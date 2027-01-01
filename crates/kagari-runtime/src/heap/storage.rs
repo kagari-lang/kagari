@@ -440,8 +440,8 @@ impl GcHeap {
     /// Every miss leaves the original edge intact for effect dispatch.
     ///
     /// # Safety
-    /// Both slots must be live in this heap or leased. For a mutable struct
-    /// the caller must establish the field type and permit retaining the child.
+    /// Both slots must be live in this heap or leased. The caller must prove
+    /// write access to the field and the exact type of the replacement.
     #[inline]
     pub(crate) unsafe fn try_set_struct_ref(
         &mut self,
@@ -995,8 +995,8 @@ impl GcPtr {
         Ok(unsafe { slice::from_raw_parts(self.at::<GcSlot>(offset), count) }.to_vec())
     }
 
-    // The caller keeps the object live and its edges stable. Hosts
-    // and dirty cardless owners consume the whole physical projection.
+    // The caller keeps the object live and its edges stable. A dirty
+    // cardless owner requires the whole physical projection.
     #[inline(always)]
     pub(super) unsafe fn visit_edges(
         self,

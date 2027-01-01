@@ -740,7 +740,7 @@ fn extending_a_local_grant_preserves_the_owner_and_isolates_other_branches() {
 }
 
 #[test]
-fn patch_host_free_proof_belongs_to_the_selected_capture_prefix() {
+fn patch_checks_capture_prefixes_and_keeps_selected_carriers_distinct() {
     let cancel = CancellationToken::default();
     let (mut directory, mut body) = installation(&cancel);
     body.identity.declaration = DefinitionId::root(body.identity.module().clone())
@@ -760,26 +760,46 @@ fn patch_host_free_proof_belongs_to_the_selected_capture_prefix() {
             .iter()
             .copied(),
     );
-    let admit = |base: &mut Directory, body: CompactFunction| {
+    let admit = |base: &mut Directory, body: CompactFunction| -> Result<_, Error> {
         let patch = Patch {
             modules: vec![Part::new(body.identity.module().clone())],
             functions: vec![Function::Add(body)],
             ..Patch::default()
         };
         let bytes = patch.encode(base.predecessor(), &cancel).unwrap();
-        let patch = base
-            .verify_bytes(&bytes, &Script(true), false, &cancel)
-            .unwrap();
-        base.commit(patch.extension, &cancel).unwrap();
-        patch.bodies.verified
+        let patch = base.verify_bytes(&bytes, &Script(true), false, &cancel)?;
+        base.commit(patch.extension, &cancel)?;
+        Ok(patch.bodies.verified)
     };
     let id = FunctionRef::new(0);
-    let old = admit(&mut directory, body.clone());
-    assert!(old.closure_entry(id).unwrap().definitely_host_free());
-    body.refs[0] = SlotType::Cell(text);
-    let new = admit(&mut directory, body);
-    assert!(!new.closure_entry(id).unwrap().definitely_host_free());
-    assert!(old.closure_entry(id).unwrap().definitely_host_free());
+    let old = admit(&mut directory, body.clone()).unwrap();
+    let old_entry = old.closure_entry(id).unwrap();
+    assert_eq!(old_entry.capture_counts(), (1, 0));
+    assert_eq!(old_entry.entry_pc(), 1);
+
+    let mut skipped = body.clone();
+    skipped.words[0] = encode(Opcode::CaptureRef, Fields::A { a: 1 })
+        .unwrap()
+        .as_words()[0];
+    assert_matches!(
+        admit(&mut directory, skipped),
+        Err(Error::Verify(VerifyError::InvalidProduct {
+            rule: Rule::Root,
+            reason: "closure capture must extend the incoming bank prefix",
+            site: Site {
+                record: Record::Function(0),
+                pc: Some(0)
+            },
+        }))
+    );
+
+    body.refs[0] = SlotType::Cell(text.clone());
+    let new = admit(&mut directory, body).unwrap();
+    assert_eq!(
+        new.closure_entry(id).unwrap().captures(),
+        &[SlotType::Cell(text.clone())]
+    );
+    assert_eq!(old_entry.captures(), &[SlotType::Value(text)]);
 }
 
 #[test]

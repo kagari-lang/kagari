@@ -166,7 +166,6 @@ impl Execution<'_> {
                     ArrayInit::RepeatScalar(kind, seed, n)
                 } else {
                     let seed = self.scratch.refs[r + op.b() as usize];
-                    self.reject_host_storage(&[seed])?;
                     ArrayInit::RepeatRef(seed, n)
                 };
                 // SAFETY: the verified seed is a checked scalar or a still-rooted
@@ -191,9 +190,7 @@ impl Execution<'_> {
                     }
                     None => {
                         let start = r + op.b() as usize;
-                        let edges = &self.scratch.refs[start..start + n];
-                        self.reject_host_storage(edges)?;
-                        ArrayInit::Refs(edges)
+                        ArrayInit::Refs(&self.scratch.refs[start..start + n])
                     }
                     _ => return Err(Fault::InvalidEntry),
                 };

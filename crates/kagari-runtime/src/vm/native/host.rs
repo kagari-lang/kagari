@@ -95,7 +95,11 @@ impl<'call> HostCtx<'_, 'call, '_> {
     ) -> Result<HostOutput<T>, NativeFault> {
         self.native.execution.check_reentry_failure()?;
         let handle = self.native.host_handle_at(value.index())?;
-        self.access().check_retention(handle).map_err(Fault::from)?;
+        let expected = self.native.argument_type(value)?;
+        self.access()
+            .validate_transfer(handle, expected)
+            .map_err(Fault::from)?;
+
         Ok(HostOutput::from_handle(handle))
     }
 
@@ -328,8 +332,7 @@ fn allocate_tuple(execution: &mut Execution<'_>, values: &[NativeOutput]) -> Res
     for root in &roots {
         refs.push(execution.heap.root_slot(root)?);
     }
-    // SAFETY: every child stays rooted until the completed tuple gets its own
-    // root. The ordinary Host storage checks still apply when script stores it.
+    // SAFETY: every child stays rooted until the completed tuple gets its own root.
     let slot = unsafe { execution.heap.alloc_tuple(&refs, &scalars) }?;
     Ok(unsafe { execution.heap.root(slot) }?)
 }

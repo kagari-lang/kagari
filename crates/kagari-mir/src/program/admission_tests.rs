@@ -710,6 +710,82 @@ fn host_field_ops_require_exact_values_and_declared_access() {
 }
 
 #[test]
+fn host_array_projection_only_elides_an_in_bounds_read() {
+    let cancel = Default::default();
+    for index in [0, 1] {
+        let [mut consumer, _] = host_field_modules();
+        let function = &mut consumer.functions[0];
+        let block = &mut function.blocks[0];
+        let Instruction::Move { dst, src } = block.instructions[1] else {
+            unreachable!()
+        };
+        let Instruction::LoadConst { dst: offset, .. } = block.instructions[2] else {
+            unreachable!()
+        };
+        let array = MirValue {
+            temp: TempId::new(function.temps.len()),
+            ty: ValueType::HeapObject,
+        };
+        let element = function.semantic.registers[&src.temp.index()].clone();
+        function.temps.push(MirTemp { ty: array.ty });
+        function
+            .semantic
+            .registers
+            .insert(array.temp.index(), Ty::array(Box::new(element.clone())));
+        block.instructions.splice(
+            1..3,
+            [
+                Instruction::MakeArray {
+                    dst: array,
+                    element,
+                    elements: [src].into_iter().collect(),
+                },
+                Instruction::LoadConst {
+                    dst: offset,
+                    constant: Constant::I32(index),
+                },
+                Instruction::ReadAggregateIndex {
+                    dst,
+                    base: array,
+                    index: offset,
+                },
+            ],
+        );
+        block.instruction_spans.push(Default::default());
+        block.instruction_scopes.push(0);
+        function.effects = block
+            .instructions
+            .iter()
+            .fold(Default::default(), |effects, op| {
+                effects.union(op.effects())
+            });
+
+        let module = verify_mir(consumer, &cancel).unwrap();
+        let optimized = optimize(module, Default::default(), &Default::default(), &cancel).unwrap();
+        let ops = &optimized.module.functions[0].blocks[0].instructions;
+        assert_eq!(
+            ops.iter()
+                .any(|op| matches!(op, Instruction::MakeArray { .. })),
+            index == 1
+        );
+        assert_eq!(
+            ops.iter()
+                .any(|op| matches!(op, Instruction::ReadAggregateIndex { .. })),
+            index == 1
+        );
+        assert!(matches!(
+            ops.as_slice(),
+            [
+                ..,
+                Instruction::HostGetField { .. },
+                Instruction::HostGetField { .. },
+                Instruction::HostSetField { .. }
+            ]
+        ));
+    }
+}
+
+#[test]
 fn host_field_callbacks_survive_optimization_and_keep_exact_update_evidence() {
     let cancel = Default::default();
     let mut modules = host_field_modules().to_vec();
@@ -826,6 +902,8 @@ fn host_field_callbacks_survive_optimization_and_keep_exact_update_evidence() {
         assert_eq!(point.safepoint(), SafepointKind::Runtime);
         assert!(point.live().contains_temp(loaded.temp));
         assert!(point.live().contains_temp(input.temp));
+        assert!(point.roots().contains_temp(loaded.temp));
+        assert!(!point.roots().contains_temp(input.temp));
     }
 
     // Another valid field has the same type and access, but not the same identity.

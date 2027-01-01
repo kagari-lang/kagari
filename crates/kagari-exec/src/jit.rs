@@ -468,9 +468,6 @@ pub enum JitInstruction {
     FrameFits {
         pc: usize,
         dst: u32,
-        /// The skipped constructor must check the capture unless this
-        /// activation excludes issued Host handles.
-        check_captures: bool,
     },
     /// A displaced call or a finite operation with explicit entry and
     /// exit checks retains its original word through working graph edits.
@@ -486,7 +483,7 @@ pub enum JitInstruction {
         result: JitSlot,
     },
     /// Run the original constructor at this PC unless the linker supplies
-    /// a reservation. Only the verifier can rule out a Host storage check.
+    /// a reservation.
     Construct(Constructor),
     /// Fixed non-collecting reservation with a canonical effect on miss.
     Allocate(Box<Allocation>),
@@ -495,8 +492,6 @@ pub enum JitInstruction {
     ArrayRepeat {
         pc: usize,
         storage: ArrayStorage,
-        /// A root input without an ordinary-storage proof needs dynamic Host exclusion.
-        requires_host_check: bool,
         dst: u32,
         value: JitSlot,
         count: u32,
@@ -668,7 +663,6 @@ pub struct Constructor {
     pub pc: u32,
     pub dst: u32,
     pub kind: ConstructorKind,
-    pub requires_host_check: bool,
     pub args: CallArgs,
 }
 
@@ -684,7 +678,7 @@ pub enum ConstructorKind {
     Named,
     /// Verified generated closures pin this exact body in this product.
     Closure(FunctionRef),
-    /// Runtime retains the selected resume body and checks parkable inputs.
+    /// Runtime retains the selected resume body and roots the inputs.
     Future,
     RefArray,
     /// The verified element count is independent of the scalar transport width.
@@ -806,8 +800,8 @@ impl InstalledOp {
         }
     }
 
-    /// A sealed element access has exact terminal faults. A new reference
-    /// edge can also require Runtime storage and parking checks.
+    /// Sealed element accesses have terminal faults. Reference stores also
+    /// require the noncollecting write barrier.
     pub fn effect(&self) -> NativeEffect {
         match self {
             Self::Intrinsic(_)
@@ -815,11 +809,9 @@ impl InstalledOp {
             | Self::Read(_)
             | Self::ReadProduct { .. }
             | Self::ReadPacked(_) => NativeEffect::Local,
-            Self::Write(ArrayKind::Ref)
-            | Self::StringSlice
-            | Self::StringCompare(_)
-            | Self::NewBuffer(_)
-            | Self::UnitLeaf(_) => NativeEffect::Runtime,
+            Self::StringSlice | Self::StringCompare(_) | Self::NewBuffer(_) | Self::UnitLeaf(_) => {
+                NativeEffect::Runtime
+            }
             Self::CopyRange { .. }
             | Self::Write(_)
             | Self::WriteProduct { .. }
@@ -1047,8 +1039,10 @@ impl FieldLayout {
             (self.refs, self.scalars)
         };
         let write = matches!(transfer, Transfer::WriteScalar(_) | Transfer::WriteRoot(_));
-        let writable = matches!(self.shape, FieldShape::Struct { mutable: true })
-            || (self.shape == FieldShape::Cell && !reference);
+        let writable = matches!(
+            self.shape,
+            FieldShape::Struct { mutable: true } | FieldShape::Cell
+        );
         (self.ordinal < count && (!write || writable))
             .then(|| i32::from(start) + i32::from(self.ordinal))
     }
@@ -1056,7 +1050,7 @@ impl FieldLayout {
 
 /// Struct, Tuple and Cell project exact non-null tails. Runtime preserves
 /// the checked counts through typed ingress and across allocation epochs.
-/// Only a mutable Struct field or scalar Cell has a writable path here. A variant still
+/// Only a mutable Struct field or Cell has a writable path here. A variant still
 /// needs the active discriminator before its fields can be read.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FieldShape {
@@ -1188,7 +1182,6 @@ pub enum Transfer {
     /// representation alone need not identify the semantic width.
     WriteScalar(u32),
     /// An initialized reference value, including tagged immediates.
-    /// Projection excludes Host proxies and transparent tuples.
     WriteRoot(u32),
 }
 
@@ -1590,10 +1583,6 @@ pub struct JitVmCtx {
     /// Both pointers must address the supplied byte count. The sign is
     /// the lexicographic order of unsigned bytes, with zero for equality.
     pub compare_bytes: unsafe extern "C" fn(*const c_void, *const c_void, usize) -> c_int,
-    /// No Host capability has been issued in this actor. Required when
-    /// a constructor or repeat lacks an input proof or a Buffer accepts
-    /// a new reference. Read-only operations need no such proof.
-    pub no_host_handles: u8,
     /// Set only by the activation taking a local trap, before it unwinds.
     pub trap_tail_elided: u8,
     /// Allocation generation selected at entry, including for private
@@ -1643,10 +1632,9 @@ pub struct JitVmCtx {
     /// ancestor position (zero for self) and method ordinal to a stable
     /// slot in [Self::bindings]. Null or `usize::MAX` requires replay.
     pub method_slot: Option<unsafe extern "C" fn(*const c_void, u32, u32, u32) -> usize>,
-    /// Build a small reference array from a live element and a u64 length.
-    /// Requires a verified ordinary-storage proof or no Host handles. Null is
-    /// a side-effect-free miss. Root a non-null result before any transfer.
-    /// The leaf cannot collect.
+    /// Build a small reference array from a rooted element and a u64 length.
+    /// The leaf cannot collect. Null is a side-effect-free miss. Root a
+    /// non-null result before any transfer.
     pub repeat_ref: Option<unsafe extern "C" fn(*mut c_void, *mut c_void, u64) -> *mut u8>,
     /// Null disables inline repeats. Otherwise the immutable table covers
     /// lengths 0..REPEAT_SLOTS and follows the same loan as fixed bitmaps.

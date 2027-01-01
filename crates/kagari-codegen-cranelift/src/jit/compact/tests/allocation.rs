@@ -37,7 +37,6 @@ fn constructor(kind: ConstructorKind, layout: AllocationLayout) -> JitBody {
                     pc: 0,
                     dst: 1,
                     kind,
-                    requires_host_check: false,
                     args: CallArgs::default(),
                 },
                 layout,
@@ -50,7 +49,7 @@ fn constructor(kind: ConstructorKind, layout: AllocationLayout) -> JitBody {
     }
 }
 
-fn repeat_body(requires_host_check: bool) -> JitBody {
+fn repeat_body() -> JitBody {
     let item = Ty::array(Box::new(Ty::builtin(BuiltinType::I32)));
     JitBody {
         group_result: None,
@@ -76,7 +75,6 @@ fn repeat_body(requires_host_check: bool) -> JitBody {
             instructions: vec![ArrayRepeat {
                 pc: 7,
                 storage: ArrayStorage::plain(ArrayKind::Ref),
-                requires_host_check,
                 dst: 2,
                 value: JitSlot::Root(1),
                 count: 0,
@@ -90,7 +88,7 @@ fn repeat_body(requires_host_check: bool) -> JitBody {
 }
 
 #[test]
-fn repeat_ref_checks_host_exclusion_only_without_a_storage_proof() {
+fn repeat_ref_preserves_the_seed_and_full_count_on_reservation_miss() {
     #[repr(C)]
     #[derive(Default)]
     struct Trace {
@@ -118,22 +116,20 @@ fn repeat_ref_checks_host_exclusion_only_without_a_storage_proof() {
         JIT_STATUS_ENGINE_FAULT
     }
 
-    let bodies = [false, true].map(|check| Some(repeat_body(check)));
     let image = CraneliftBackend::for_host()
         .unwrap()
         .compile_jit(
-            &bodies,
-            JitTargets::Eager(bodies.len()),
+            &[Some(repeat_body())],
+            JitTargets::Eager(1),
             &CancellationToken::default(),
         )
         .unwrap();
-    for (check, clear, count, called, hit) in [
-        (false, false, 2, true, true),
-        (true, false, 2, false, false),
-        (true, true, 2, true, true),
-        (false, false, (1u64 << 32) + 2, true, false),
+    let entry = image.entry(0).unwrap().select(true);
+    for (enabled, count, hit) in [
+        (true, 2, true),
+        (false, 2, false),
+        (true, (1u64 << 32) + 2, false),
     ] {
-        let entry = image.entry(usize::from(check)).unwrap().select(true);
         let mut item = 0u64;
         let source = ptr::from_mut(&mut item).cast::<c_void>();
         let mut result = [source; 2];
@@ -145,15 +141,14 @@ fn repeat_ref_checks_host_exclusion_only_without_a_storage_proof() {
         trace.banks.scalars = &mut scalar;
         trace.banks.heap = slot;
         let mut ctx = isolated_context(ptr::from_mut(&mut trace).cast());
-        ctx.no_host_handles = u8::from(clear);
-        ctx.repeat_ref = Some(repeat);
+        ctx.repeat_ref = enabled.then_some(repeat);
         ctx.effect = effect;
         let mut out = UNWRITTEN;
         // SAFETY: the banks and inert root identities outlive the entry. Neither
         // the generated body nor the callbacks dereference the object payloads.
         let status = unsafe { entry.invoke(&mut ctx, &count, &mut out) };
-        assert_eq!(trace.calls, usize::from(called));
-        assert_eq!(trace.input, called.then_some((source, count)));
+        assert_eq!(trace.calls, usize::from(enabled));
+        assert_eq!(trace.input, enabled.then_some((source, count)));
         if hit {
             assert_eq!((status, trace.effect), (JIT_STATUS_OK, None));
             assert_eq!(roots[1], slot);
@@ -240,7 +235,7 @@ fn preflight_reloads_last_use_repeat_inputs_from_relocated_banks() {
         }
     }
 
-    let mut body = repeat_body(false);
+    let mut body = repeat_body();
     body.outgoing_refs = 1;
     body.blocks[0]
         .instructions
@@ -404,7 +399,7 @@ fn scalar_repeat_reloads_separate_homes_and_preserves_a_staged_root() {
         }
     }
 
-    let mut body = repeat_body(false);
+    let mut body = repeat_body();
     body.param_count = 3;
     body.slots = vec![U64, I64, I32];
     body.ssa.homes = Box::new([Scalar(0), Scalar(1), Scalar(2), Root(0), Root(1)]);
@@ -415,7 +410,6 @@ fn scalar_repeat_reloads_separate_homes_and_preserves_a_staged_root() {
         ArrayRepeat {
             pc: 7,
             storage: ArrayStorage::plain(ArrayKind::I8),
-            requires_host_check: false,
             dst: 4,
             value: JitSlot::Scalar(2),
             count: 0,
@@ -653,7 +647,7 @@ fn short_dynamic_repeats_take_one_bit_without_a_leaf_or_partial_fill() {
     let image = CraneliftBackend::for_host()
         .unwrap()
         .compile_jit(
-            &[Some(repeat_body(true))],
+            &[Some(repeat_body())],
             JitTargets::Eager(1),
             &CancellationToken::default(),
         )
@@ -698,7 +692,6 @@ fn short_dynamic_repeats_take_one_bit_without_a_leaf_or_partial_fill() {
             let mut ctx = isolated_context(ptr::from_mut(&mut state).cast());
             ctx.repeat_ref = Some(miss);
             ctx.repeat_slots = rows.as_ptr();
-            ctx.no_host_handles = 1;
             let mut out = UNWRITTEN;
             // SAFETY: every row addresses the same live projection. Three
             // slots of the widest class fit in the initialized page.

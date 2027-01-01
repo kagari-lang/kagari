@@ -36,9 +36,6 @@ library (`S1`–`S3`) plus reloadable ordinary domain packages (`S4`).
 
 ### Non-goals, rejected traps and deferred work
 
-- **No `B1` static `host_free` expansion and no `B-Hybrid` (`E0406` without
-  runtime rejection).** `B-Full` supersedes both cleanly; retire `E0406` along
-  with runtime `check_parkable` / `reject_host_storage`.
 - **Keep `Guard`; no `revision`-only retirement, field embedding or Script
   `PureKey` bypass.** Structural `revision` misses existing-key overwrites,
   `Vec.set` and `reserve` backing swaps (causing `remove(A)` to delete an
@@ -70,48 +67,7 @@ library (`S1`–`S3`) plus reloadable ordinary domain packages (`S4`).
 
 ## Key decisions and invariants
 
-### 1. Access-time $O(1)$ Host capability model (`B-Full`)
-
-A `HostHandle` proxy is an immutable, actor-local, revocable GC leaf
-(`ref_shape() == (0, 0)`) holding `(registry, actor, slot, generation, kind,
-readonly)` with no Rust pointer; `ScopeSlot::drop` revokes scoped slots
-unconditionally on exit/trap/unwind.
-
-1. **Install $O(1)$ `validate_host_export` (`validate_transfer`) BEFORE
-   deleting `check_parkable`:** cover `Execution::finish` (keeping internal
-   Script returns free to return scoped proxies inside an active scope),
-   synchronous Host reentry, direct selected Native returns, reflected
-   struct/array/tuple/interface extraction, Native enum extraction, conversion
-   leaves, `root_host` and Watch-reflected extractions. Opaque outer roots
-   (`ArrayRoot`/`FutureRoot`/`NativeRoot`/`ValueRoot`) may retain graphs with
-   expired proxies without granting payload access; `Outcome::result()` clones
-   an already-published lease validated while the actor owned completion.
-2. **Interface dispatch:** remove boxing-time `check_interface_retention`
-   (`vm/interfaces.rs`); validate expired Host receivers at interface dispatch
-   without duplicating loan acquisition on mapped Host methods.
-3. **Sealed storage linking (`Buffer<Host>` / `[Host]`):** distinguish sealed
-   VM-managed storage adapters (`Buffer`, fixed-array `Index`/`Fill`) moving
-   managed `GcSlot`s from external Rust providers in `code/native.rs`
-   (including result-carrier alignment instead of `PreparedNativeResult::Host`).
-   **Preserve `BufferElements`'s Guard layout validator** (`code/native/storage.rs`).
-4. **Clean deletion & `# Safety` rewrites:** delete `check_parkable`,
-   `reject_host_storage`, `reject_host_edges`, `no_host_handles`,
-   `has_issued_handles`, `Fault::HostStorage`, `Sema E0406`,
-   `verify/host_free.rs`, `ParkLiveness.host_free`, `ClosureEntry.host_free`,
-   `opaque_storage_reference`, `opaque_inputs`, the 5 `Safe*` VM dispatch
-   variants (`SafeEnumRef`, `SafeEnumPortable`, `SafeSetStructFieldRef`,
-   `SafeArraySetRef`, `ComponentSafeStorage`) plus AArch64 `cbnz w5, Lkg_stop`,
-   `JitVmCtx::no_host_handles`, `requires_host_check`,
-   `FrameFits::check_captures` (keep `FrameFits`), `escape.rs` Host guards and
-   `access::buffer`'s `admit` callback. Rewrite `# Safety` comments in
-   `heap/arrays.rs`, `vm/arrays.rs` and `vm/dispatch/arm64.rs`. Keep all GC
-   roots (`vm/parking.rs`), write barriers, dirty cards and `full_required`
-   fallback intact. Promote `BufferOperation::Write` on `ArrayKind::Ref` to
-   `PreparedBuffer::is_transfer()` and `InstalledOp::Write(ArrayKind::Ref)` to
-   `NativeEffect::Store`, with explicit index-conversion vs cancellation vs
-   bounds precedence.
-
-### 2. `Buffer::fill` (`B2a`) & cancellation-safe `ReadProduct` (`B2b`)
+### `Buffer::fill` (`B2a`) & cancellation-safe `ReadProduct` (`B2b`)
 
 - **`Buffer::fill(self, start: u64, count: u64, value: T)`:** validate
   `start <= capacity && count <= capacity - start` via `tail_index` and
@@ -134,7 +90,7 @@ unconditionally on exit/trap/unwind.
   original PC (preserving original destination including aliased index) →
   publish destinations → retire window. Zero extra code when disabled.
 
-### 3. Collection contracts & data-structure invariants (`C2`/`C3`/`C4`, `S1`–`S4`)
+### Collection contracts & data-structure invariants (`C2`/`C3`/`C4`, `S1`–`S4`)
 
 - **Sequence growth (`C4`):** `Vec` and `VecDeque` `reserve(additional)` grows
   geometrically (clamped to representable `u32` Buffer extent) without bumping
@@ -171,7 +127,6 @@ Core/Std sources change; never bump format/ABI versions).
 
 | Step | Scope | Key deliverables & exit criteria |
 | :-: | :--- | :--- |
-| **2** | **`B-Full` Host simplification** | Update 8 normative spec/arch docs (`host-interop`, `bytecode`, `conformance`, `collection-access`, `jit`, `traits`, `debugger`, `runtime`); implement $O(1)$ `validate_host_export` & dispatch checks; fix `Buffer<Host>`/`[Host]` linking & carriers; delete DFS/storage-rejection/`E0406`/`host_free`/`Safe*`/JIT guards; enable `Buffer<Ref>` `is_transfer` & `NativeEffect::Store`; add stale-proxy tests (arrays, statics, closures, parked Futures, reflected returns, revoked outcomes). |
 | **3** | **`B2a` `Buffer::fill`** | Implement checked Runtime + `split_buffer` Fill, adopt in `Vec::from_repeat`, regenerate Core/Std images; test empty, exact-fit, overflow (`u32::MAX`/`1<<32`/`u64::MAX`), canonical `Unit`/scalars, `Packed`/`Wide`, partial `Product` bitmap (`0`/`7`/`8`/last, zero-stride), cross-card GC barriers and source-free parity. |
 | **4** | **`B2b` `ReadProduct` cancel** | Stage decoded fields before original-PC cancel check; open both `compiled/product.rs` and `graph/check.rs`; add deterministic second-checkpoint cancel test verifying aliased-index preservation and bounds/vacancy precedence. |
 | **5** | **Refresh `S0` baseline** | Pair the [initial controls](../performance/collections.md#storage-foundation-controls) with `B-Full` + `B2` before collection edits. |

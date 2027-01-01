@@ -141,13 +141,16 @@ once the chain is gone. Foreign or inactive targets cannot expose another
 actor's values. See the [facade scenario](../../crates/kagari-runtime/tests/compact_facade/inspection.rs).
 
 A watch is a binding name, not an expression. Missing frames, unavailable
-locals and values that cannot safely be retained produce an unavailable
+locals and uninitialized homes produce an unavailable
 `WatchValue` (`ty()` is `None`); capture can also return an execution error.
 `scalar<T>()` requires the exact type. `string_root()` and `indexed_root()`
 can retain supported managed values independently. A root keeps an actor
 lease, **not** a deep copy of mutable contents. Use the owning actor's
 [checked access](reflection.md#access-control); a watch grants no access to
-private fields or Rust storage.
+private fields or Rust storage. Capturing a proxy or an opaque graph does
+not inspect Host authority or prolong a loan. Direct Host extraction through
+a watch requires [transfer authority](host-interop.md#external-host-access-and-scope)
+at extraction, even if the watch was captured before revocation.
 
 MIR execution liveness is separate from lexical visibility. Only initialized,
 in-scope bindings can be inspected. Shadowing must not reveal an outer value
@@ -193,12 +196,11 @@ inspection extends a scoped loan, triggers static initialization or runs Script.
 
 `setVariable` requires an authorized top-frame home, a mutable binding, an
 exact supported value and live writable access through every path component.
-Validate conversion, ownership, bounds, Host storage and escape rules before
+Validate conversion, ownership, bounds and declared write permissions before
 commit. Apply normal managed write barriers and invalidate affected handles.
 Flattened value structs, tuples, enums, Host values and fields, static cells,
 parked frames and fault stops are read-only. A rejected change leaves storage
-unchanged. Retaining a value still requires the independent escape checks
-of [observation](#variable-inspection).
+unchanged. Observation alone never grants Host access.
 
 ## Static inspection
 

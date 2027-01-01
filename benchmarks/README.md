@@ -1279,8 +1279,9 @@ check, eleven calls, median ns). `export_ns` includes session setup, checking
 and encoding; `load_ns` includes decoding, layout checks and linking, not
 provider installation. Both are separate from warm timing. After the common
 `cancellation,backend,host,case` columns, `entries` reports interpreted and
-JIT counts, `time` reports ns, and `work` reports retention visits, Runtime
-call replays, other effects, general Native invocations, allocations, charged
+JIT counts, `time` reports ns, and `work` reports retention visits (`removed`
+when the walk no longer exists), Runtime call replays, other effects,
+general Native invocations, allocations, charged
 bytes and collections on one warm call. See [collection evidence](../docs/performance/collections.md).
 
 ## Frontend

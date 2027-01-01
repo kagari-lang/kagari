@@ -1,0 +1,12 @@
+host struct Player;
+
+host struct Team;
+
+struct Record {
+    var owner: Player,
+}
+
+fn store(record: Record, team: Team) {
+    val mixed = [record.owner, team];
+    record.owner = team;
+}

@@ -243,9 +243,6 @@ pub(super) enum Fault {
     #[error("compact execution cannot suspend at this boundary")]
     SuspensionUnavailable,
 
-    #[error("direct Host capabilities cannot enter ordinary script storage")]
-    HostStorage,
-
     #[error(transparent)]
     Host(#[from] HostFault),
 
@@ -448,6 +445,13 @@ pub(super) enum Value {
     Unit,
     Scalar(u64),
     Ref(TypedRoot),
+}
+
+/// A rooted result can be an internal handoff, not a transfer to Rust.
+#[derive(Clone, Copy)]
+enum ResultOwner {
+    Rust,
+    Script,
 }
 
 /// A drive borrows this pair through all conversions, tasks and reentry.
@@ -973,7 +977,7 @@ impl<'a> Execution<'a> {
         let result = self
             .enter_body(index, Some(body), None, None, arguments)
             .and_then(|()| self.run_sync(0, &mut fault_origin, Some(body)))
-            .and_then(|returned| self.finish(returned));
+            .and_then(|returned| self.finish(returned, ResultOwner::Rust));
         result.map_err(|fault| {
             #[cfg(feature = "debugger")]
             self.debug_trap(&fault, 0);
@@ -1095,17 +1099,22 @@ impl<'a> Execution<'a> {
 
     #[cfg(test)]
     fn run_loop(&mut self, fault_origin: &mut FaultOrigin) -> Result<Value, Fault> {
-        self.run_from(0, fault_origin)
+        self.run_from(0, fault_origin, ResultOwner::Rust)
     }
 
-    fn run_from(&mut self, floor: usize, fault_origin: &mut FaultOrigin) -> Result<Value, Fault> {
+    fn run_from(
+        &mut self,
+        floor: usize,
+        fault_origin: &mut FaultOrigin,
+        owner: ResultOwner,
+    ) -> Result<Value, Fault> {
         let returned = self.run_sync(floor, fault_origin, None)?;
-        self.finish(returned)
+        self.finish(returned, owner)
     }
 
     #[cfg(test)]
     fn drive_loop(&mut self, fault_origin: &mut FaultOrigin) -> Result<RunOutcome, Fault> {
-        self.drive_task(fault_origin, None, true)
+        self.drive_task(fault_origin, None, true, ResultOwner::Rust)
     }
 
     fn in_static_initializer(&self) -> bool {
@@ -1145,14 +1154,17 @@ impl<'a> Execution<'a> {
         *frame
     }
 
-    fn finish(&mut self, returned: Returned) -> Result<Value, Fault> {
+    fn finish(&mut self, returned: Returned, owner: ResultOwner) -> Result<Value, Fault> {
         match returned {
             Returned::Unit => Ok(Value::Unit),
             Returned::Scalar(bits) => Ok(Value::Scalar(bits)),
             Returned::Ref(slot) => {
-                self.check_parkable(&[slot], false)?;
                 let frame = *self.scratch.frames.last().expect("returning frame");
-                let ty = self.body(frame).signature.result.clone();
+                let ty = &self.body(frame).signature.result;
+                if matches!(owner, ResultOwner::Rust) {
+                    self.validate_host_export(slot, ty)?;
+                }
+                let ty = ty.clone();
                 // SAFETY: the return is live in the bank or leased by the
                 // active lineage. There is no safepoint before registration.
                 let root = unsafe { self.heap.root(slot) }?;

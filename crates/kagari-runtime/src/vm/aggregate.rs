@@ -1,8 +1,6 @@
 pub(super) mod value;
 mod wide;
 
-use std::slice;
-
 use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::{
     verify::layout::StoredField,
@@ -185,15 +183,15 @@ impl Vm {
             return Err(ReflectionAccessError::ReadOnly);
         }
         cancel.check().map_err(|_| Fault::Cancelled)?;
-        let value = self.reflect_argument(ty, value)?;
         self.with_execution([0, 0], cancel, |execution| {
-            execution.check_reflected_store(value)?;
+            let value = execution.reflect_argument(ty, value)?;
+            execution.check_cancel()?;
             // SAFETY: both operands remain rooted and the field proof checks
             // the exact public var. Every store validates before committing.
             unsafe {
                 match field.storage {
                     StoredField::Bank(_, offset) => {
-                        execution.store_struct_field(receiver, offset, value, false)?
+                        execution.store_struct_field(receiver, offset, value)?
                     }
                     StoredField::Inline { offset, layout } => {
                         let Returned::Ref(slot) = value else {
@@ -205,23 +203,6 @@ impl Vm {
             }
             Ok(())
         })
-    }
-
-    pub(super) fn reflect_argument(
-        &self,
-        ty: &Ty,
-        value: Argument<'_>,
-    ) -> Result<Returned, ReflectionAccessError> {
-        match (SlotBank::for_value(ty), value) {
-            (SlotBank::Scalar, Argument::Unit) if is_unit(ty) => Ok(Returned::Scalar(0)),
-            (SlotBank::Scalar, Argument::Scalar(bits)) if valid_scalar(ty, bits) => {
-                Ok(Returned::Scalar(bits))
-            }
-            (SlotBank::Ref, Argument::Ref(root)) if root.ty() == ty => Ok(Returned::Ref(
-                self.heap.root_slot(root.root()).map_err(Fault::from)?,
-            )),
-            _ => Err(ReflectionAccessError::Type),
-        }
     }
 
     /// The value must have the exact type given here; a reference must stay live
@@ -237,9 +218,10 @@ impl Vm {
             Returned::Scalar(bits) if valid_scalar(ty, bits) => Ok(Value::Scalar(bits)),
             Returned::Ref(slot) if SlotBank::for_value(ty) == SlotBank::Ref => {
                 self.with_execution([0, 0], cancel, |execution| {
-                    execution.check_parkable(slice::from_ref(&slot), false)?;
+                    execution.validate_host_export(slot, ty)?;
                     execution.check_cancel()?;
-                    // SAFETY: retention checking cannot collect or run script.
+                    // SAFETY: export validation and cancellation cannot collect
+                    // or run Script while the receiver roots this exact edge.
                     let root = unsafe { execution.heap.root(slot) }.map_err(Fault::from)?;
                     Ok(Value::Ref(TypedRoot {
                         ty: ty.clone(),
@@ -273,6 +255,27 @@ pub(super) enum TailAllocation {
 }
 
 impl Execution<'_> {
+    /// A direct Host argument enters from Rust; an opaque root only supplies
+    /// a managed edge, not authority over any proxy reachable through it.
+    pub(super) fn reflect_argument(
+        &self,
+        ty: &Ty,
+        value: Argument<'_>,
+    ) -> Result<Returned, ReflectionAccessError> {
+        match (SlotBank::for_value(ty), value) {
+            (SlotBank::Scalar, Argument::Unit) if is_unit(ty) => Ok(Returned::Scalar(0)),
+            (SlotBank::Scalar, Argument::Scalar(bits)) if valid_scalar(ty, bits) => {
+                Ok(Returned::Scalar(bits))
+            }
+            (SlotBank::Ref, Argument::Ref(root)) if root.ty() == ty => {
+                let slot = self.heap.root_slot(root.root()).map_err(Fault::from)?;
+                self.validate_host_entry(slot, ty)?;
+                Ok(Returned::Ref(slot))
+            }
+            _ => Err(ReflectionAccessError::Type),
+        }
+    }
+
     pub(super) fn enum_leaf(
         &mut self,
         tag: u16,
@@ -286,8 +289,7 @@ impl Execution<'_> {
         Ok(self.heap.alloc_leaf(tag, payload.as_slice())?)
     }
 
-    /// Box a fresh scalar or fieldless enum as the sole edge of another
-    /// variant. No Host handle or borrowed edge can enter this path.
+    /// Box a fresh scalar or fieldless enum as the sole edge of another variant.
     pub(super) fn wrapped_enum_leaf(
         &mut self,
         outer: u16,
@@ -343,9 +345,6 @@ impl Execution<'_> {
         let scalar_start = frame.scalar_base as usize + bases[1] as usize;
         let refs = &self.scratch.refs[ref_start..ref_start + refs];
         let scalars = &self.scratch.scalars[scalar_start..scalar_start + scalars];
-        if !matches!(allocation, TailAllocation::Tuple) {
-            self.reject_host_storage(refs)?;
-        }
         // SAFETY: staging holds verified live edges. No collection intervenes
         // between allocation and publication in the caller's root window.
         Ok(unsafe {
@@ -432,35 +431,21 @@ impl Execution<'_> {
         };
         // SAFETY: the verifier and ingress preserve the exact mutable field,
         // both local types and their rooted liveness across this operation.
-        unsafe {
-            self.store_struct_field(parent, offset, value, instruction.dispatch.storage_safe())
-        }
+        unsafe { self.store_struct_field(parent, offset, value) }
     }
 
-    pub(super) fn check_reflected_store(&self, value: Returned) -> Result<(), Fault> {
-        if let Returned::Ref(slot) = value {
-            self.check_parkable(slice::from_ref(&slot), false)?;
-        }
-        self.check_cancel()
-    }
-
-    // Both operands must be live, and offset must name the exact mutable field
-    // of this struct in the value's bank. This operation cannot collect.
+    /// # Safety
+    /// Both operands must be live, and offset must name the exact mutable field
+    /// of this struct in the value's bank. This operation cannot collect.
     pub(super) unsafe fn store_struct_field(
         &mut self,
         parent: GcSlot,
         offset: usize,
         value: Returned,
-        storage_safe: bool,
     ) -> Result<(), Fault> {
         unsafe { check_field_tag(self.heap, parent, FieldTag::Struct) }?;
         match value {
-            Returned::Ref(child) => {
-                if !storage_safe {
-                    self.reject_host_storage(slice::from_ref(&child))?;
-                }
-                unsafe { self.heap.set_ref(parent, offset, child) }
-            }
+            Returned::Ref(child) => unsafe { self.heap.set_ref(parent, offset, child) },
             Returned::Scalar(bits) => unsafe { self.heap.set_scalar(parent, offset, bits) },
             Returned::Unit => unreachable!("tail elements always have a bank slot"),
         }
@@ -615,12 +600,10 @@ impl Registers<'_> {
         &mut self,
         body: &PreparedFunc,
         instruction: &PreparedInstruction,
-        needs_host_checks: bool,
     ) -> bool {
-        let needs_host_checks = needs_host_checks && !instruction.dispatch.storage_safe();
         let value = match body.aggregate_site(instruction.extension().bits()) {
-            AggregateSite::DirectRef if !needs_host_checks => self.refs[instruction.a() as usize],
-            AggregateSite::NestedEnum { tag, child } if !needs_host_checks => {
+            AggregateSite::DirectRef => self.refs[instruction.a() as usize],
+            AggregateSite::NestedEnum { tag, child } => {
                 let input = self.refs[instruction.a() as usize];
                 let Some(value) = GcSlot::nested_enum(tag, child, input) else {
                     return false;
@@ -693,7 +676,7 @@ impl Registers<'_> {
         let parent = self.refs[instruction.a() as usize];
         let child = self.refs[instruction.b() as usize];
         // SAFETY: the verified bank roots both operands and proves field
-        // mutability and type. Dispatch has discharged ordinary storage checks.
+        // mutability and type. The heap owns the reference write barrier.
         unsafe { heap.try_set_struct_ref(parent, offset, child) }
     }
 

@@ -5,7 +5,7 @@
 //! its captures, so CallHandoff places it immediately after the caller's
 //! locals in both banks. Save that single prefix, sparsely for references.
 
-use std::{slice, sync::Arc};
+use std::sync::Arc;
 
 use kagari_bytecode::{
     program::DebugLocal,
@@ -47,8 +47,6 @@ struct ParkedFrame {
 struct ParkedRef {
     index: usize,
     slot: GcSlot,
-    watch_only: bool,
-    host_free: bool,
 }
 
 pub(super) enum ParkedWatch {
@@ -170,7 +168,7 @@ impl ParkedChain {
         let mut scalars = Vec::new();
         reserve(&mut scalars, locals[1])?;
         scalars.extend_from_slice(&execution.scratch.scalars[..locals[1]]);
-        let root = root_refs(execution, &mut refs, awaited)?;
+        let root = root_refs(execution, &refs)?;
         Ok(Self {
             frames,
             refs,
@@ -350,7 +348,7 @@ fn save_refs(
     // Locals and aggregate root homes each visit the bank in order.
     // Resolve a shared run once for adjacent slots in the same word.
     let mut current = usize::MAX;
-    let mut bits = [0; 2];
+    let mut bits = 0;
     let mut keep = |local: usize, offset: usize| -> Result<(), Fault> {
         let slot = slots[offset];
         if slot.is_null() {
@@ -358,18 +356,14 @@ fn save_refs(
         }
         if current != local / 64 {
             current = local / 64;
-            bits = mask.words(current);
+            let [program, watched] = mask.words(current);
+            bits = program | watched;
         }
-        let bit = 1 << (local % 64);
-        let program_live = bits[0] & bit != 0;
-        if program_live || bits[1] & bit != 0 {
+        if bits & (1 << (local % 64)) != 0 {
             reserve(saved, 1)?;
             saved.push(ParkedRef {
                 index: base + offset,
                 slot,
-                watch_only: !program_live,
-                // Component offsets share the owning logical local's proof.
-                host_free: mask.definitely_host_free(local),
             });
         }
         Ok(())
@@ -388,45 +382,13 @@ fn save_refs(
     Ok(())
 }
 
-fn root_refs(
-    execution: &mut Execution<'_>,
-    refs: &mut Vec<ParkedRef>,
-    awaited: GcSlot,
-) -> Result<Option<Root>, Fault> {
-    // Only unproven program edges join the mandatory walk. The pending
-    // operand is mandatory even when its local is dead or watch-only.
-    let mut edges = Vec::new();
-    reserve(&mut edges, refs.len() + 1)?;
-    edges.extend(
-        refs.iter()
-            .filter(|value| !value.watch_only && !value.host_free)
-            .map(|value| value.slot),
-    );
-    edges.push(awaited);
-    execution.check_parkable(&edges, false)?;
-    // Reuse the buffer for GC, independently of the walk's visited set.
-    // Preserve every alias and absolute index except inaccessible watches.
-    edges.clear();
-    let mut kept = 0;
-    for index in 0..refs.len() {
-        let value = &refs[index];
-        if value.watch_only {
-            if value.host_free {
-                if execution.host.is_some() {
-                    execution.check_cancel()?;
-                }
-            } else if !execution.check_parkable(slice::from_ref(&value.slot), true)? {
-                continue;
-            }
-        }
-        edges.push(value.slot);
-        refs.swap(kept, index);
-        kept += 1;
-    }
-    refs.truncate(kept);
-    if edges.is_empty() {
+fn root_refs(execution: &mut Execution<'_>, refs: &[ParkedRef]) -> Result<Option<Root>, Fault> {
+    if refs.is_empty() {
         return Ok(None);
     }
+    let mut edges = Vec::new();
+    reserve(&mut edges, refs.len())?;
+    edges.extend(refs.iter().map(|value| value.slot));
     execution.poll_tail([edges.len(), 0])?;
     // SAFETY: the banks are still intact through admission, and neither
     // allocation nor root registration collects. The aggregate owns the edges.

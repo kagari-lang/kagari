@@ -58,14 +58,14 @@ fn wide_update_stops_at_the_poll_or_first_uncommitted_record() {
     let start = body.suffix(body.entry_pc);
     // SAFETY: the verified helper has no inputs or managed values. Its
     // complete bank and selected body stay live for both calls.
-    let mut rest = unsafe { advance(body, start, &mut registers, &mut heap, false) };
+    let mut rest = unsafe { advance(body, start, &mut registers, &mut heap) };
     if EXECUTION_CANCELLATION {
         assert_eq!(body.word_pc(body.position(rest)), back);
         assert_eq!(registers.scalars[256], (i32::MIN + 1) as u64);
         // SAFETY: emulate a successful poll and take its exact verified
         // edge. The frame and the loans are unchanged.
         let target = ExecPc::branch(&rest[0]);
-        rest = unsafe { advance(body, body.suffix(target), &mut registers, &mut heap, false) };
+        rest = unsafe { advance(body, body.suffix(target), &mut registers, &mut heap) };
     }
     assert_eq!(body.word_pc(body.position(rest)), update);
     assert_eq!(registers.scalars[256], (i32::MIN + 1) as u64);
@@ -113,7 +113,7 @@ fn counted_step_returns_before_a_polling_update_or_overflow() {
     };
     let start = body.suffix(body.entry_pc);
     // SAFETY: verified, input-free helper with its full scalar window.
-    let rest = unsafe { advance(body, start, &mut registers, &mut heap, false) };
+    let rest = unsafe { advance(body, start, &mut registers, &mut heap) };
     assert_eq!(body.word_pc(body.position(rest)), update);
     // A taken edge can require a poll after the write. In that build
     // Rust owns the entire update. Otherwise the second update overflows.
@@ -180,13 +180,13 @@ fn signed_remainder_and_product_stop_before_an_overlapping_overflow() {
     };
     let start = body.suffix(body.entry_pc);
     // SAFETY: the input-free helper has its entire verified scalar bank.
-    let rest = unsafe { advance(body, start, &mut registers, &mut heap, false) };
+    let rest = unsafe { advance(body, start, &mut registers, &mut heap) };
     assert_eq!(body.word_pc(body.position(rest)), product);
     assert_eq!(registers.scalars, &[(-65539_i64 * 21) as u64, 21]);
 }
 
 #[test]
-fn proven_stores_ignore_host_issuance_but_stop_before_new_barrier_work() {
+fn reference_stores_stop_before_new_barrier_or_card_work() {
     let cancel = CancellationToken::default();
     let product = verify(authored(
         "compact-kernel-host-segment.kgr",
@@ -199,12 +199,7 @@ fn proven_stores_ignore_host_issuance_but_stop_before_new_barrier_work() {
 
     // The large receiver already has a record for its final card. The
     // write to slot zero must still stop before committing on a clean card.
-    for (needs_host_checks, old, count) in [
-        (true, false, 1),
-        (false, false, 1),
-        (false, true, 1),
-        (true, true, 129),
-    ] {
+    for (old, count) in [(false, 1), (true, 1), (true, 129)] {
         let mut heap = GcHeap::new();
         let empty = |heap: &mut GcHeap| {
             heap.alloc_array(ArrayKind::I32, 0, |_, _| Ok::<_, GcError>(()))
@@ -236,19 +231,13 @@ fn proven_stores_ignore_host_issuance_but_stop_before_new_barrier_work() {
             };
             registers.refs[..3].copy_from_slice(&[holder, entries, next]);
             let start = body.suffix(body.entry_pc);
-            let mut rest = advance(body, start, &mut registers, &mut heap, needs_host_checks);
+            let mut rest = advance(body, start, &mut registers, &mut heap);
             assert_eq!(heap.scalars(holder).unwrap(), &[1]);
             if old {
                 assert_eq!(rest[0].opcode(), Opcode::ArraySetRef);
                 assert_eq!(heap.array_ref(entries, 0).unwrap(), original);
                 heap.array_set_ref(entries, 0, next).unwrap();
-                rest = advance(
-                    body,
-                    &rest[1..],
-                    &mut registers,
-                    &mut heap,
-                    needs_host_checks,
-                );
+                rest = advance(body, &rest[1..], &mut registers, &mut heap);
                 assert_eq!(rest[0].opcode(), Opcode::SetStructFieldRef);
                 assert_eq!(heap.refs(holder).unwrap(), &[original]);
                 heap.set_ref(holder, 0, next).unwrap();
@@ -260,7 +249,7 @@ fn proven_stores_ignore_host_issuance_but_stop_before_new_barrier_work() {
             if old {
                 let child = empty(&mut heap);
                 registers.refs[..3].copy_from_slice(&[holder, entries, child]);
-                let rest = advance(body, start, &mut registers, &mut heap, needs_host_checks);
+                let rest = advance(body, start, &mut registers, &mut heap);
                 assert_eq!(rest[0].opcode(), Opcode::ReturnUnit);
                 assert_eq!(heap.scalars(holder).unwrap(), &[2]);
                 heap.collect(&[entries, holder]).unwrap();
@@ -318,7 +307,7 @@ fn packed_array_segment_commits_the_store_only_after_the_checked_read() {
     ] {
         let body = image.revision.function(entry).unwrap();
         let start = body.suffix(body.entry_pc);
-        let probe = |i: usize, indices: [u64; 2], host: bool, stop: Opcode| {
+        let probe = |i: usize, indices: [u64; 2], stop: Opcode| {
             let (old, previous) = states[i];
             let (new, next) = states[(i + 1) % states.len()];
             let mut heap = GcHeap::new();
@@ -349,8 +338,8 @@ fn packed_array_segment_commits_the_store_only_after_the_checked_read() {
             }
             registers.scalars[..2].copy_from_slice(&indices);
             // SAFETY: complete verified banks with the live array and an
-            // immediate replacement. No Host handles are actually present.
-            let rest = unsafe { advance(body, start, &mut registers, &mut heap, host) };
+            // immediate replacement. No observer or collection can intervene.
+            let rest = unsafe { advance(body, start, &mut registers, &mut heap) };
             let at = start.iter().position(|op| op.opcode() == stop).unwrap();
             assert_eq!(body.position(rest), body.position(&start[at..]));
             let committed = stop == Opcode::ReturnRef;
@@ -370,13 +359,12 @@ fn packed_array_segment_commits_the_store_only_after_the_checked_read() {
             }
         };
         for i in 0..states.len() {
-            probe(i, [1, 1], false, Opcode::ReturnRef);
+            probe(i, [1, 1], Opcode::ReturnRef);
         }
         if entry == rune {
             let wide = (1 << 32) + 1;
-            probe(2, [1, 1], true, Opcode::ReturnRef);
-            probe(2, [wide, 1], false, Opcode::ArrayGetRef);
-            probe(2, [1, wide], true, Opcode::ArraySetRef);
+            probe(2, [wide, 1], Opcode::ArrayGetRef);
+            probe(2, [1, wide], Opcode::ArraySetRef);
         }
     }
 }
@@ -408,7 +396,7 @@ fn nested_segment_retires_only_committed_roots_and_projects_dense_ranks() {
         let at = start
             .iter()
             .position(|op| match op.dispatch {
-                Dispatch::SafeEnumRef => entry == make,
+                Dispatch::EnumRef => entry == make,
                 Dispatch::Word(Opcode::GetEnumPayloadRef) => entry == peel,
                 _ => false,
             })
@@ -421,7 +409,7 @@ fn nested_segment_retires_only_committed_roots_and_projects_dense_ranks() {
             let before = regs.refs.to_vec();
             // SAFETY: complete banks with the only live operand initialized
             // to an immediate of its verified input type. No observers.
-            let rest = unsafe { advance(body, start, &mut regs, &mut heap, true) };
+            let rest = unsafe { advance(body, start, &mut regs, &mut heap) };
             assert_eq!(body.position(rest), body.position(start));
             assert_eq!(regs.refs, before.as_slice());
         }
@@ -434,7 +422,7 @@ fn nested_segment_retires_only_committed_roots_and_projects_dense_ranks() {
             };
             regs.refs[src] = input;
             // SAFETY: complete banks with a matching immediate and no observers.
-            let rest = unsafe { advance(body, start, &mut regs, &mut heap, true) };
+            let rest = unsafe { advance(body, start, &mut regs, &mut heap) };
             assert_eq!(rest[0].opcode(), Opcode::ReturnRef);
             assert_eq!(regs.refs[rest[0].a() as usize], expected);
             if entry == make {
@@ -469,8 +457,7 @@ fn enum_immediates_preserve_signedness_and_direct_publication_retires_the_root()
         }
         let start = body.suffix(body.entry_pc);
         // SAFETY: complete verified banks, canonical inputs, no observers.
-        // Even with Host checks enabled these variants have no edges.
-        let rest = unsafe { advance(body, start, &mut registers, &mut heap, true) };
+        let rest = unsafe { advance(body, start, &mut registers, &mut heap) };
         assert_eq!(rest[0].opcode(), Opcode::ReturnRef);
         assert_eq!(
             registers.refs[rest[0].a() as usize],
@@ -490,7 +477,7 @@ fn enum_immediates_preserve_signedness_and_direct_publication_retires_the_root()
     registers.refs[0] = edge;
     let start = body.suffix(body.entry_pc);
     // SAFETY: the verified input is live throughout the noncollecting segment.
-    let rest = unsafe { advance(body, start, &mut registers, &mut heap, true) };
+    let rest = unsafe { advance(body, start, &mut registers, &mut heap) };
     assert_eq!(rest[0].opcode(), Opcode::ReturnRef);
     assert_eq!(registers.refs[rest[0].a() as usize], edge);
     assert_eq!(&registers.refs[body.local_refs..], &[GcSlot::NULL]);

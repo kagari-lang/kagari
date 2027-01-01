@@ -31,8 +31,10 @@ pub enum ValueType {
 }
 
 impl ValueType {
+    /// Classifies VM slots, not Native carriers or detached transfer eligibility.
+    /// A Host slot references a managed proxy, not the raw Rust capability.
     pub fn may_contain_gc_reference(self) -> bool {
-        matches!(self, Self::HeapObject | Self::Generic)
+        matches!(self, Self::HeapObject | Self::HostHandle | Self::Generic)
     }
 }
 
@@ -83,25 +85,6 @@ pub fn semantic_representation(ty: &Ty) -> ValueType {
             ValueType::Generic
         }
         _ => ValueType::HeapObject,
-    }
-}
-
-/// Verified references that cannot expose a Host proxy to ordinary storage.
-/// Direct enums independently require non-null, non-tuple object carriers.
-/// An interface or closure stops this check, but not a retention walk.
-pub fn opaque_storage_reference(ty: &Ty) -> bool {
-    match ty.kind() {
-        TyKind::Struct(_)
-        | TyKind::Array(_)
-        | TyKind::Builtin(BuiltinType::String)
-        | TyKind::Enum(_)
-        | TyKind::NativeObject(_)
-        | TyKind::Function { .. }
-        | TyKind::Trait(_) => true,
-        TyKind::Tuple(items) => items.iter().all(|item| {
-            matches!(item.kind(), TyKind::Builtin(_)) || opaque_storage_reference(item)
-        }),
-        _ => false,
     }
 }
 

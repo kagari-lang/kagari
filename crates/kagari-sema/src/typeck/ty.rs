@@ -3,7 +3,6 @@
 //! invalid or incomplete spelling produces diagnostics and recovery types.
 
 use crate::{
-    DiagnosticBuffer,
     declarations::{DeclarationId, Declarations},
     language::types::TypeConstructor,
     resolver::resolved::ResolvedName,
@@ -19,7 +18,6 @@ use crate::{
 use kagari_base::{
     cancellation::CancellationToken,
     identity::{DefinitionKind, definition::DefinitionId},
-    span::Span,
 };
 use kagari_hir::hir::{
     ids::{BodyOwner, GenericParamId, HirOwner, ImplId, TraitId, TypeRefId},
@@ -43,31 +41,6 @@ use std::iter;
 pub(super) fn needs_type_diagnostic(ty: &Ty) -> bool {
     let flags = ty.flags();
     flags.contains(TypeFlags::HAS_ERROR) || flags.contains(TypeFlags::HAS_INFER)
-}
-
-/// Only tuples expose their elements. Do not inspect type arguments or defer
-/// this check to instantiation: a parameter may sit beside a concrete handle.
-pub(super) fn check_script_storage(
-    ty: &Ty,
-    span: impl FnOnce() -> Span,
-    diagnostics: &mut DiagnosticBuffer,
-) {
-    fn exposed_host(ty: &Ty) -> Option<&Ty> {
-        match ty.kind() {
-            TyKind::Host(_) => Some(ty),
-            TyKind::Tuple(items) => items.iter().find_map(exposed_host),
-            _ => None,
-        }
-    }
-
-    if let Some(host) = exposed_host(ty) {
-        diagnostics.push(
-            Diagnostic::error(DiagnosticKind::InvalidHostStorage {
-                type_name: host.display_name(),
-            })
-            .with_span(span()),
-        );
-    }
 }
 
 /// Borrowed declaration environment for resolving one written type.

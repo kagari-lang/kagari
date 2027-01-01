@@ -1,14 +1,26 @@
 pub host struct Player {
-    pub var hp: i32
+    pub var hp: i32,
 }
 
 pub trait Vitality {
     fn hit_points(self) -> i32;
+
+    fn constant(self) -> i32;
+
+    fn set_hp(self, hp: i32);
 }
 
 impl Vitality for Player {
     fn hit_points(self) -> i32 {
         self.hp
+    }
+
+    fn constant(self) -> i32 {
+        19
+    }
+
+    fn set_hp(self, hp: i32) {
+        self.hp = hp;
     }
 }
 
@@ -18,6 +30,14 @@ pub fn view(player: Player) -> Vitality {
 
 pub fn read_view(view: Vitality) -> i32 {
     view.hit_points()
+}
+
+pub fn constant_view(view: Vitality) -> i32 {
+    view.constant()
+}
+
+pub fn write_view(view: Vitality) {
+    view.set_hp(51);
 }
 
 pub fn read_boxed(player: Player) -> i32 {

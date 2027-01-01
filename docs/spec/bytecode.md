@@ -144,8 +144,11 @@ clean windows. Completion writes the designated result once. Pending
 execution parks the continuation with the operand rooted independently.
 Resume uses the same selected code and commits the result before the
 next step. Preserve the faulting operation on failure. Check transitive
-ownership and suspension eligibility before parking. No Host loan,
-unpublished value or raw stack address can survive across suspension.
+ownership and suspension eligibility before parking. No Rust loan, active
+mutation Guard, unpublished value or raw stack address can cross suspension.
+A Host proxy is not a loan. Capturing one in a closure or cold Script
+Future, entering that body and parking or resuming it require no Host
+reachability or liveness check. Access and export still obey G1.
 
 Derive one suspension state per reachable Await from the final CFG.
 A result write kills the previous value for normal resumption. Keep
@@ -171,6 +174,13 @@ dispatch relationship comes from the final linked tables. Method code
 can change under compatible publication. No operation derives a view
 by searching source impls or by matching a coincidentally equal ABI.
 
+Boxing and upcasting a Host proxy preserve its exact identity and
+readonly restriction without testing transfer authority. At CallInterface
+validate the unboxed Host receiver against the installed concrete type
+and live registration before entering even a Script implementation that
+ignores its receiver. A mapped Host method acquires its declared loan
+once, not once for dispatch and again for the method.
+
 ## GC and safepoint metadata
 
 **9. G1.** Track the exact live managed edges of initialized locals,
@@ -183,27 +193,42 @@ window retires its old roots. Preserve required barriers and ownership
 checks on all reference writes. A reentrant Host call must observe a
 consistent caller and cannot publish stale results after cancellation.
 
-Apply [Host retention and storage rules](host-interop.md) at every
-boundary, including Native arguments and results. Reject direct storage
-of scoped and durable Host capabilities in ordinary fields, arrays and
-statics, looking through tuples. For ordinary storage only, verified input
-carriers can discharge the dynamic test: opaque objects (including closures
-and interface boxes) stop traversal; a tuple requires safe elements throughout.
-Use the actual selected variant inputs, not an assumed direct representation
-of a Host payload. An unproved input still needs the check unless the execution
-excludes all proxies. This is not a retention proof.
-Check reachable cells, captures, boxes,
-reservations and live guards before parking. A revoked durable proxy
-does not regain authority by remaining reachable. A scoped capability
-cannot survive suspension. Check these conditions before committing.
-A separate transitive proof may exclude a verified edge from the Host walk,
-never from GC liveness. Follow tuple elements, all applied fields (including
-mutable fields), array elements and every variant payload. Aliased writes
-must preserve these types. Recursive graphs qualify only if no path reaches
-a possible capability. Host, open interfaces, cells, Futures, opaque Native
-payloads and unknown closures remain dynamic. A closure constructor can use
-only its exact generated target's verified capture prefix. Recompute on
-patch admission; retained bodies and frames keep their own facts.
+A [Host proxy](host-interop.md#external-host-access-and-scope) is an
+immutable actor-local GC leaf holding registry, actor, slot, generation,
+kind and readonly status. It contains neither a Rust pointer nor outgoing
+managed edges. Trace every live edge **to** it. Scoped and durable proxies,
+even expired ones, can occupy any otherwise legal managed position, including
+nested tuples, fields, variant payloads, arrays, Buffers, statics, cells,
+captures and interface boxes. Moving or storing a proxy neither inspects
+the reachable graph nor acquires a loan. Preserve write barriers, dirty
+cards and the full-collection fallback even when the child is a leaf.
+
+Scope exit revokes the scoped slot on return, trap, cancellation or unwind.
+Explicit removal revokes a durable registration. Neither a root nor slot
+reuse revives an old generation. At ingress, dispatch and payload access
+validate each proxy in constant time against its registry, actor, slot,
+generation, kind, exact schema and required scope. Enforce installed rights,
+readonly restrictions and loan compatibility for the operation. A stale
+access faults before invoking the provider or publishing a result; prior
+effects stand.
+
+**Host export.** An internal Script return can pass a scoped proxy back
+within its scope. Before publishing a direct Host value to Rust, check
+transfer authority in constant time: require a live, exact, durable
+registration with no outstanding reservation. Preserve readonly status.
+Apply this to execution completion (including synchronous reentry), direct
+selected Native returns, `root_host` and each Host leaf exposed by conversion
+or extraction from a struct, array, tuple, interface or Native enum, including
+through a Watch. External Host arguments still follow the installed passing
+mode; validate every transferred Host leaf of a provider result, including
+nested tuples, before publication.
+
+An opaque `ArrayRoot`, `FutureRoot`, `NativeRoot` or `ValueRoot` can keep a
+graph containing expired proxies without inspecting its descendants or
+granting payload access. Check a Host leaf when it is exposed. Validate a
+direct Host outcome while the actor owns completion; `Outcome::result()`
+only clones the published lease. Subsequent use still checks authority.
+Detached async transfers and `Snapshot` values cannot carry Host proxies.
 
 **G2.** Derive flow, live sets, root maps, frame offsets, GC-safe
 transitions, polling sites and JIT assumptions from verified code and
@@ -214,6 +239,13 @@ untrusted scalar bits as a managed address. Apply the same contract
 to [native projections](codegen-backend.md). No live handle, machine
 address, heap content, prepared dispatch tag or backend cache is a
 portable input.
+
+Neither initial verification nor patch admission derives or consumes
+proofs that captures, parked locals or storage inputs exclude Host proxies.
+Do not specialize stores or captures by the actor's handle issuance history.
+Keep exact capture prefixes, frame limits, program and Watch liveness masks
+and root maps for each selected body. Host reachability neither adds nor
+removes GC roots.
 
 [Concrete integer traversal](builtins.md#range-values-and-bounds) uses
 ordinary verified field, arithmetic and control-flow instructions. Verify
@@ -246,6 +278,22 @@ ownership, generation and [Host isolation](host-interop.md). Fail
 binding when a declared service cannot be supplied. Linking cannot
 silently select a different instance. Reflection and public binding
 are limited to accessible concrete exports and explicit metadata.
+
+Distinguish sealed VM storage adapters from external Rust providers by
+the installed binding, not the signature. `Buffer<Host>` operations and
+fixed `[Host]` Index and Fill move managed reference slots. A Host element
+result uses the managed reference carrier, not a provider handle result.
+Do not reject an element because its layout contains a Host type. Keep
+exact element, access, occupancy and [Guard](builtins.md#backing-storage-and-guards)
+layout checks. External providers still require the authorized Host adapter
+and passing modes of L3.
+
+A sealed Buffer `write` to a physical reference slot is a destructive
+transfer with a store effect. Check cancellation at call entry if enabled,
+then convert the `u64` index to `u32` and check capacity. Either index
+failure reports `IndexOutOfBounds` before mutation. Keep the operands
+rooted through the checked write and barrier. The transfer performs no
+Host walk and has no intermediate or exit poll.
 
 For every platform or fixed definition, compare against an independently
 selected installation contract after F5 relocation. Check the defining
@@ -337,8 +385,8 @@ information or normalize storage before a collecting transition.
 
 **V-ROOT.** An executable check must either establish the safety condition
 or retain a dynamic check. Array bounds, active variant, resource limits,
-Host handle liveness, installed access and cancellation remain runtime
-obligations. Failure raises a defined fault with cleanup. Do not reject
+Host authority at use or export, installed access and cancellation remain
+runtime obligations. Failure raises a defined fault with cleanup. Do not reject
 a valid program merely because one path could trap. No producer field
 may certify a raw pointer, a GC map, an omitted check or a JIT invariant.
 
@@ -529,9 +577,8 @@ and private resume-body signatures, output type and suspension capability. Await
 encodes operand and typed destination; the following PC resumes only after output
 initialization. Independent verification derives initialized live slots, rejects
 direct resume-body calls and non-suspendable resources, and permits rooted cursors.
-Before parking, Runtime checks reachable Host state on edges not proved
-transitively Host-free. Mutable fields and arrays with Host-free contents
-still participate in ordinary GC tracing.
+`ClosureEntry` describes the checked capture prefix, not the capabilities
+reachable from its values.
 
 Independent verification derives one `ParkLiveness` record per `Await`, ordered by
 the instruction's starting word PC (including a `Wide` prefix). Each record
@@ -546,6 +593,9 @@ The program mask describes reference locals needed after resumption. A result
 write kills the old destination. The pending operand is independently rooted
 and appears in this mask only if used again. A second, disjoint mask covers
 debugger-only demand, including pre-instruction watches of the old destination.
+Root every demanded managed edge, including each component root home,
+and preserve aliases and slot positions across collection and restore.
+A scoped or expired proxy is no reason to drop a program or Watch edge.
 Synchronous calls have no suspension record. Their inputs, writes and watches
 still affect earlier awaits. Equal words may share a range of suspension
 sites within that verified body. An absent word means no demand. A Watch
@@ -560,4 +610,4 @@ It allocates cold state without invoking the target. A Task role is valid for Aw
 but never MakeFuture. Both awaitable roles require exactly one output parameter,
 exact operand and destination semantic types, and a suspendable caller. The same
 checked liveness and resource facts apply to both; accepting Task cannot bypass
-scoped-host or mutation-guard checks.
+loan or mutation-guard checks.

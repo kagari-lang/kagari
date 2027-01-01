@@ -222,13 +222,6 @@ impl HostStore {
 }
 
 impl<'scope> HostAccess<'scope> {
-    /// A new store has no reachable proxies. Slots are never removed, even
-    /// after revocation, and only outer actor ingress can issue a first
-    /// handle. Native calls and reentry can only use previously issued ones.
-    pub(crate) fn has_issued_handles(&self) -> bool {
-        !self.store.slots.is_empty()
-    }
-
     /// Check the actor-local, live capability against the exact declared Host Ty.
     /// This does not require write permission: readonly aliases are valid inputs.
     pub(crate) fn validate_ingress(
@@ -236,6 +229,10 @@ impl<'scope> HostAccess<'scope> {
         handle: HostHandle,
         expected: &Ty,
     ) -> Result<(), HostFault> {
+        self.checked_entry(handle, expected).map(|_| ())
+    }
+
+    fn checked_entry(&self, handle: HostHandle, expected: &Ty) -> Result<&Entry, HostFault> {
         let entry = self.store.entry(handle)?;
         if &entry.schema.ty != expected {
             return Err(HostFault::SchemaMismatch);
@@ -243,7 +240,7 @@ impl<'scope> HostAccess<'scope> {
         if handle.kind == HostKind::Scoped {
             checked_scope(self.scoped.as_ref(), handle)?;
         }
-        Ok(())
+        Ok(entry)
     }
 
     /// Check the same shared reservation as a getter, without invoking Rust code.
@@ -253,8 +250,7 @@ impl<'scope> HostAccess<'scope> {
         handle: HostHandle,
         expected: &Ty,
     ) -> Result<(), HostFault> {
-        self.validate_ingress(handle, expected)?;
-        let entry = self.store.entry(handle)?;
+        let entry = self.checked_entry(handle, expected)?;
         Reservation::acquire(&entry.borrow, handle, HostBorrow::Shared)?;
         Ok(())
     }
@@ -275,15 +271,20 @@ impl<'scope> HostAccess<'scope> {
         })
     }
 
-    /// Transfer requires both a live exact-schema capability and permission to
-    /// retain it. Retention alone allows revoked durable handles.
+    /// Only live durable capabilities without outstanding loans may cross into Rust.
     pub(crate) fn validate_transfer(
         &self,
         handle: HostHandle,
         expected: &Ty,
     ) -> Result<(), HostFault> {
-        self.validate_ingress(handle, expected)?;
-        self.check_retention(handle)
+        let entry = self.checked_entry(handle, expected)?;
+        if handle.kind == HostKind::Scoped {
+            return Err(HostFault::ScopedRetention);
+        }
+        if entry.is_borrowed() {
+            return Err(HostFault::BorrowConflict);
+        }
+        Ok(())
     }
 
     pub(crate) fn admit_scoped(
@@ -293,19 +294,6 @@ impl<'scope> HostAccess<'scope> {
     ) -> Result<HostHandle, HostFault> {
         self.validate_ingress(scoped.handle, expected)?;
         Ok(scoped.handle)
-    }
-
-    /// Unlike access, computation retention does not require a durable handle
-    /// to still be registered. Revocation cannot turn it into a new capability.
-    pub(crate) fn check_retention(&self, handle: HostHandle) -> Result<(), HostFault> {
-        self.store.check_authority(handle)?;
-        if handle.kind == HostKind::Scoped {
-            return Err(HostFault::ScopedRetention);
-        }
-        if self.store.entry(handle).is_ok_and(Entry::is_borrowed) {
-            return Err(HostFault::BorrowConflict);
-        }
-        Ok(())
     }
 
     /// Reserve access for the duration of a kernel operation. Even a panic or
@@ -610,10 +598,10 @@ mod tests {
         let (decl, _) = declaration("Counter", BuiltinType::I32, false);
         let schema = bindings.install_type::<i32>(decl).unwrap();
         let mut store = HostStore::new(&bindings);
-        assert!(!store.access().has_issued_handles());
+
         let first = store.insert_host(&schema, 1).unwrap();
         store.access().remove_host(first).unwrap();
-        assert!(store.access().has_issued_handles());
+
         store.slots[first.slot as usize].generation = u32::MAX;
         let last = store.insert_host(&schema, 2).unwrap();
         assert_eq!(first.slot, last.slot);

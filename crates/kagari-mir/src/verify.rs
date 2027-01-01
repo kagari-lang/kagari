@@ -5,10 +5,7 @@ use crate::{
     instruction::{Constant, Instruction, MirValue, OperationResult, Terminator},
     passes::OptLevel,
     program::bridges,
-    verify::{
-        analysis::Budget,
-        ssa::{Definitions, TupleFields},
-    },
+    verify::ssa::{Definitions, TupleFields},
 };
 use kagari_base::{
     cancellation::CancellationToken, identity::definition::DefinitionId, observe, span::Span,
@@ -33,6 +30,7 @@ mod operation;
 pub(crate) mod ownership;
 mod ssa;
 pub(crate) mod statics;
+#[cfg(test)]
 mod suspension;
 #[cfg(test)]
 mod tests;
@@ -463,7 +461,6 @@ fn verify_function(
     }
     verify_frame(function, context)?;
     types::verify_frame(function, context)?;
-    let mut budget = Budget::default();
     let tuple_fields = verify_body(function, checked, context)?;
     if function
         .params
@@ -477,12 +474,11 @@ fn verify_function(
             "uninhabited entry must be unreachable",
         ));
     }
-    let mut analysis = analysis::build(function, inspect_locals, context, &mut budget)?;
+    let mut analysis = analysis::build(function, inspect_locals, context)?;
     for (block, point, field) in tuple_fields {
         context.check_cancel()?;
         analysis.blocks[block.index()].points[point].tuple_field = Some(field);
     }
-    suspension::verify(function, &analysis, context, &mut budget)?;
     Ok(analysis)
 }
 

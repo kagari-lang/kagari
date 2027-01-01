@@ -59,8 +59,7 @@ impl Execution<'_> {
             .try_reserve_exact(storage.counts[0])
             .and_then(|()| scalars.try_reserve_exact(storage.counts[1]))
             .map_err(|_| Fault::AllocationFailure)?;
-        let start = frame.ref_base as usize + bases[0] as usize;
-        let mut root = start;
+        let mut root = frame.ref_base as usize + bases[0] as usize;
         let mut scalar = frame.scalar_base as usize + bases[1] as usize;
         for field in &storage.fields {
             match *field {
@@ -79,7 +78,6 @@ impl Execution<'_> {
                 }
             }
         }
-        self.reject_host_storage(&self.scratch.refs[start..root])?;
         // SAFETY: declaration order supplies the checked physical fields.
         // The published window still roots every remaining reference.
         Ok(unsafe { self.heap.alloc_struct(epoch, &roots, &scalars) }?)
@@ -154,7 +152,6 @@ impl Execution<'_> {
     ) -> Result<(), Fault> {
         // SAFETY: the receiver remains live under the caller's field proof.
         unsafe { check_field_tag(self.heap, receiver, FieldTag::Struct) }?;
-        self.reject_host_storage(&[value])?;
         match layout {
             InlineField::Enum(layout) => {
                 let words = self.components(GroupLayout::Enum(layout), value)?;

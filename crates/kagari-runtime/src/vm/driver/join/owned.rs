@@ -159,7 +159,7 @@ impl OwnedJoin {
                 }
             }
         }
-        execution.reject_host_storage(&refs[..r])?;
+
         execution.poll_tail([r, s])?;
         // SAFETY: both values still own all references, and allocation and
         // publication of the tuple root do not collect.

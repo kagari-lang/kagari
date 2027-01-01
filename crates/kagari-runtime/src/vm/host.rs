@@ -1,6 +1,6 @@
-//! Host proxy ingress, field execution, and managed retention checks.
+//! Host proxy ingress, field execution and direct export.
 
-use std::{any::Any, collections::HashSet, sync::Arc};
+use std::{any::Any, sync::Arc};
 
 use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::word::Opcode;
@@ -9,22 +9,13 @@ use kagari_types::ty::{Ty, TyKind};
 
 #[cfg(feature = "debugger")]
 use crate::debugger::DebugController;
-#[cfg(feature = "jit-dump")]
-use crate::jit_metrics;
 use crate::{
-    heap::{GcError, GcHeap, GcSlot},
-    host::{HostFault, HostHandle, HostRefKind, HostRefValue, HostSchema},
+    heap::{GcHeap, GcSlot},
+    host::{HostAccess, HostFault, HostHandle, HostRefKind, HostRefValue, HostSchema, HostStore},
 };
 
 #[cfg(test)]
 use crate::code::NamedEntry;
-#[cfg(test)]
-use std::cell::RefCell;
-
-#[cfg(test)]
-thread_local! {
-    pub(super) static RETENTION_VISITS: RefCell<Option<Vec<(GcSlot, bool)>>> = const { RefCell::new(None) };
-}
 
 use super::{
     Argument, CallFrame, Execution, ExecutionError, Fault, TypedRoot, Value, Vm,
@@ -53,8 +44,21 @@ impl Vm {
         expected: &Ty,
     ) -> Result<TypedRoot, Fault> {
         let access = self.host.as_mut().ok_or(HostFault::MissingSchema)?.access();
-        access.validate_ingress(handle, expected)?;
+        access.validate_transfer(handle, expected)?;
         root_proxy(&mut self.heap, handle, expected)
+    }
+
+    /// # Safety
+    /// The enclosing actor root must keep this exact field live until registration.
+    pub(crate) unsafe fn root_export(&mut self, slot: GcSlot, ty: &Ty) -> Result<TypedRoot, Fault> {
+        let access = self.host.as_mut().map(HostStore::access);
+        validate_host_export(&self.heap, access.as_ref(), slot, ty)?;
+        // SAFETY: transfer validation cannot collect or invoke user code.
+        let root = unsafe { self.heap.root(slot) }?;
+        Ok(TypedRoot {
+            ty: ty.clone(),
+            root,
+        })
     }
 
     pub(crate) fn remove_host(&mut self, handle: HostHandle) -> Result<(), Fault> {
@@ -167,6 +171,24 @@ fn root_proxy(heap: &mut GcHeap, handle: HostHandle, expected: &Ty) -> Result<Ty
     })
 }
 
+/// Only a directly exposed Host leaf transfers authority. An opaque root
+/// neither exposes its descendants nor certifies their future liveness.
+fn validate_host_export(
+    heap: &GcHeap,
+    access: Option<&HostAccess<'_>>,
+    slot: GcSlot,
+    expected: &Ty,
+) -> Result<(), Fault> {
+    if matches!(expected.kind(), TyKind::Host(_)) {
+        // SAFETY: the exporting frame or enclosing root still owns this edge.
+        let handle = unsafe { heap.host_handle(slot) }.ok_or(HostFault::StaleHandle)?;
+        access
+            .ok_or(HostFault::MissingSchema)?
+            .validate_transfer(handle, expected)?;
+    }
+    Ok(())
+}
+
 fn snapshot_ref(
     heap: &GcHeap,
     slot: GcSlot,
@@ -270,6 +292,10 @@ impl Execution<'_> {
         Ok(())
     }
 
+    pub(super) fn validate_host_export(&self, slot: GcSlot, expected: &Ty) -> Result<(), Fault> {
+        validate_host_export(self.heap, self.host.as_ref(), slot, expected)
+    }
+
     pub(super) fn validate_host_entry(&self, slot: GcSlot, expected: &Ty) -> Result<(), Fault> {
         if matches!(expected.kind(), TyKind::Host(_)) {
             // SAFETY: checked entry has resolved a live same-actor root.
@@ -278,134 +304,6 @@ impl Execution<'_> {
                 .as_ref()
                 .ok_or(HostFault::MissingSchema)?
                 .validate_ingress(handle, expected)?;
-        }
-        Ok(())
-    }
-
-    /// Inspect the actual reachable values, not just their nominal type. Cells,
-    /// closures and interface values can hide a Host capability. The caller owns
-    /// all roots until this non-collecting check completes.
-    pub(super) fn check_parkable(&self, roots: &[GcSlot], watch_only: bool) -> Result<bool, Fault> {
-        let Some(access) = &self.host else {
-            return Ok(true);
-        };
-        if self.no_host_handles() {
-            // Preserve the first DFS checkpoint, including for a null input.
-            if !roots.is_empty() {
-                self.check_cancel()?;
-            }
-            return Ok(true);
-        }
-        let mut work = Vec::new();
-        let mut seen = HashSet::new();
-        work.try_reserve_exact(roots.len())
-            .map_err(|_| Fault::AllocationFailure)?;
-        work.extend_from_slice(roots);
-        while let Some(slot) = work.pop() {
-            self.check_cancel()?;
-            if slot.is_null() || seen.contains(&slot) {
-                continue;
-            }
-            seen.try_reserve(1).map_err(|_| Fault::AllocationFailure)?;
-            seen.insert(slot);
-            #[cfg(feature = "jit-dump")]
-            jit_metrics::record(|c| c.retention_visits += 1);
-            #[cfg(test)]
-            RETENTION_VISITS.with_borrow_mut(|visits| {
-                if let Some(visits) = visits {
-                    visits.push((slot, watch_only));
-                }
-            });
-            // SAFETY: these are rooted, same-heap objects or leased literals.
-            // Neither this check nor Host capability inspection collects.
-            if let Some(handle) = unsafe { self.heap.host_handle(slot) } {
-                match access.check_retention(handle) {
-                    Ok(()) => {}
-                    Err(HostFault::ScopedRetention | HostFault::BorrowConflict) if watch_only => {
-                        return Ok(false);
-                    }
-                    Err(error) => return Err(error.into()),
-                }
-            } else {
-                // SAFETY: the same rooted graph stays live and pushing edges
-                // to the worklist does not reenter or modify the heap.
-                unsafe {
-                    self.heap.visit_edges(slot, &mut |edges| {
-                        work.try_reserve(edges.len())
-                            .map_err(|_| GcError::AllocationFailure)?;
-                        work.extend_from_slice(edges);
-                        Ok(())
-                    })
-                }
-                .map_err(|error| match error {
-                    GcError::AllocationFailure => Fault::AllocationFailure,
-                    error => error.into(),
-                })?;
-            }
-        }
-        Ok(true)
-    }
-
-    /// Issuance is an outer actor operation. Synchronous reentry cannot
-    /// introduce the first handle, and revocation never clears this history.
-    #[inline]
-    pub(super) fn no_host_handles(&self) -> bool {
-        self.host
-            .as_ref()
-            .is_none_or(|host| !host.has_issued_handles())
-    }
-
-    /// Tuples are transparent values for ordinary storage. Do not follow the
-    /// retention edges of closures, interfaces, native objects, or other owners.
-    pub(super) fn reject_host_storage(&self, slots: &[GcSlot]) -> Result<(), Fault> {
-        if self.no_host_handles() {
-            return Ok(());
-        }
-        self.heap.reject_host_edges(slots)
-    }
-}
-
-impl GcHeap {
-    pub(super) fn reject_host_edges(&self, slots: &[GcSlot]) -> Result<(), Fault> {
-        let mut pending = Vec::new();
-        let mut seen = HashSet::new();
-        for &slot in slots {
-            self.check_storage_value(slot, &mut pending, &mut seen)?;
-        }
-        while let Some(fields) = pending.pop() {
-            for &field in fields {
-                self.check_storage_value(field, &mut pending, &mut seen)?;
-            }
-        }
-        Ok(())
-    }
-
-    fn check_storage_value<'a>(
-        &'a self,
-        slot: GcSlot,
-        pending: &mut Vec<&'a [GcSlot]>,
-        seen: &mut HashSet<GcSlot>,
-    ) -> Result<(), Fault> {
-        // A sequence of plain field stores may publish a completed Buffer edit.
-        // This finite storage check must not introduce a cancellation point.
-        // SAFETY: callers supply rooted operands. Following immutable tuple
-        // fields does not collect, reenter, or inspect opaque object payloads.
-        if slot.is_null() {
-            return Ok(());
-        }
-        if unsafe { self.host_handle(slot) }.is_some() {
-            return Err(Fault::HostStorage);
-        }
-        if let Some(fields) = unsafe { self.tuple_refs(slot) }
-            && !fields.is_empty()
-            && !seen.contains(&slot)
-        {
-            seen.try_reserve(1).map_err(|_| Fault::AllocationFailure)?;
-            pending
-                .try_reserve(1)
-                .map_err(|_| Fault::AllocationFailure)?;
-            seen.insert(slot);
-            pending.push(fields);
         }
         Ok(())
     }

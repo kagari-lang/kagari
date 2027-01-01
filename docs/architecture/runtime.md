@@ -138,12 +138,12 @@ For example, in a struct with two scalar fields surrounding one reference,
 the second scalar is at byte 24 on the supported 64-bit targets. The
 eight-byte header precedes the one reference and both scalars. Runtime
 owns allocation and tracing. [Direct code](../../crates/kagari-codegen-cranelift/src/jit/compact/lower/managed.rs)
-borrows addresses only between callbacks. It shares the rooted Scratch
-windows and the [Host storage rule](../../crates/kagari-runtime/src/vm/host.rs).
+borrows addresses only between callbacks and shares the rooted Scratch
+windows.
 [Shared lowering](../../crates/kagari-codegen/src/compact/physical/access.rs)
 emits the same post-store barrier for JIT and offline bodies. ARM64
-dispatch can commit a managed write when it needs no Host check and no
-metadata change. For a queued large array this requires the destination
+dispatch can commit a checked managed write when no barrier metadata
+needs changing. For a queued large array this requires the destination
 card to be dirty. Otherwise dispatch stops before the write and the Rust
 interpreter performs the checked operation once.
 
@@ -311,10 +311,10 @@ at zero in both banks. A nested Future uses captures, not caller arguments.
 It starts after the parent's locals, or after its complete window when the
 parent has component homes. Save one scalar prefix and sparse references in
 absolute slot order, including live component edges. Each frame retains its
-exact code lease. The awaited operand has its own root. Check program edges
-together, then filter optional watch-only edges. A rooted heap aggregate
-protects the saved edges; the sparse list also stores their slots for
-restore. Running and parked [watches](../../crates/kagari-runtime/src/vm/tests/async_execution/debugger.rs)
+exact code lease. The awaited operand has its own root even when its local
+is dead. A rooted heap aggregate protects all saved program and watch-only
+edges, including aliases and Host proxies. The sparse list preserves each
+slot for restore. Running and parked [watches](../../crates/kagari-runtime/src/vm/tests/async_execution/debugger.rs)
 admit a whole value snapshot before packing any component.
 
 Restore reserves the maximum bank ends across all frames, since a caller can
@@ -495,8 +495,8 @@ the scalar count high in `aux`. References precede the aligned scalar
 tail. For example, one child and two integers occupy 32 bytes on a
 64-bit host. The marker follows just the child. The interpreter borrows
 both slices after checking the live kind and field shape. It bounds each access
-in its own bank. Scalar writes still use the checked heap setter and
-reference writes retain Host storage checks. Wider objects and Futures
+in its own bank. Scalar writes use the checked heap setter and reference
+writes use the managed store barrier. Wider objects and Futures
 use two full u32 lengths and the general projection. A Future can clear
 its captures without changing its allocation. Heap limits count the
 resulting page stride or individual allocation size.
@@ -538,9 +538,9 @@ or an installed storage site for the exact nested application.
 Neither an array nor a struct header needs to identify
 a variant. A wrong empty case fails before publishing a payload.
 Unwrapping preserves the same object and all its aliases. GC reaches
-the child directly. Host retention checks still traverse it. Other
-one-edge variants use a traced allocation, including the outer Some
-in `Some(Some(node))`. On smaller targets variants remain boxed.
+the child directly. Other one-edge variants use a traced allocation,
+including the outer Some in `Some(Some(node))`. On smaller targets
+variants remain boxed.
 
 For `Option<Buffer<T>>`, verification recognizes only the exact applied
 declaration. The [storage linker](../../crates/kagari-runtime/src/code/native/storage.rs)
@@ -626,12 +626,40 @@ retention. Resolve exact PCs against verified boundaries, not reconstructed
 instructions or a newer publication. Debuggable preparation consumes the full
 Watch maps before frame preparation and parked-frame projection.
 
-Backward propagation from possible Host carriers over verified applied
-layouts distinguishes transitive Host freedom from ordinary storage safety.
-Bind the resulting capture and parking facts to the selected body, not a
-reusable declaration name. Parked program edges and eligible watches remain
-GC roots even when they need no Host walk. An actor that has never issued
-handles cannot contain residual proxies; revocation does not restore that state.
+A Host proxy is an immutable, actor-local GC leaf. Its `HostHandle` records
+registry, actor, slot, generation, kind and readonly status, never a Rust
+pointer. Aggregates, arrays, Buffers, statics, cells, closures, interfaces,
+Futures and parked frames can hold it like any other managed reference.
+Neither storage nor parking walks the graph for capabilities. Keeping the
+proxy alive does not keep the registration or a Rust loan alive.
+[`ScopeSlot::drop`](../../crates/kagari-runtime/src/host/store.rs) revokes
+the scoped slot on return, trap or unwind. Reusing the slot cannot revive
+an old proxy.
+
+Host ingress and access validate the current registry, actor, slot,
+generation, kind, exact schema and, for scoped handles, active scope.
+Access enforces declared
+permissions, readonly restrictions and dynamic borrowing. Interface boxing
+only roots and stores the receiver. Dispatch must reject a stale Host
+receiver even if the method never reads a field; a mapped Host method
+acquires its receiver loan once. No Rust loan crosses suspension.
+
+`validate_host_export` uses `validate_transfer` in constant time per direct
+Host value. It requires a live, exact-schema handle. Even live handles
+cannot be exported while scoped or borrowed. Apply it before publication in
+`Execution::finish`, synchronous returns to Rust on reentry, directly
+selected Native returns and `root_host`. Apply the same check when extracting
+a Host value through struct, array, tuple or interface reflection, Native
+enum access, conversion leaves or Watch reflection. Internal Script returns
+can pass a scoped proxy within its scope.
+
+An opaque `ArrayRoot`, `FutureRoot`, `NativeRoot` or `ValueRoot` can keep a
+graph containing expired proxies alive without granting payload access.
+Validate a direct Host result while the actor owns task completion.
+`Outcome::result()` clones the published lease without borrowing the actor;
+later revocation leaves the lease intact but prevents subsequent Host use.
+Detached async transfers still reject Host proxies, and `Snapshot` excludes
+both VM edges and Host capabilities.
 
 Explicit roots cover active banks, registered parked edges, external leases,
 statics, tasks, protected temporary Native values and scoped reentry. Source and
@@ -656,8 +684,8 @@ context exclusively borrowed for the lifetime of a shared or mutable
 payload loan. Collection and reentry cannot overlap the loan. The
 [heap](../../crates/kagari-runtime/src/heap/storage/native.rs) checks
 quarantine, presence, object kind, tag, Rust type and absence of traced
-edges. These payloads cannot retain a Host graph. A value returned or
-retained independently still needs its own root and retention checks.
+edges. An independently retained managed value needs its own root;
+a direct Host export also needs transfer validation.
 Host-facing rooted access checks owner and generation before using the
 same payload projection. Traced fields keep their scoped edit protocol.
 
@@ -741,9 +769,13 @@ kind and physical extent, not logical length or membership. The verified type
 and operation distinguish an initialized `[T]` from writable backing storage.
 The [storage linker](../../crates/kagari-runtime/src/code/native/storage.rs)
 recognizes the canonical Buffer declaration, not an arbitrary opaque payload
-with the same name. It checks stored fields and enum payloads transitively
-for Host values, not unused type arguments. Managed ingress still requires
-live, retainable values of the exact type, including behind opaque owners.
+with the same name. Sealed VM adapters for `Buffer<Host>` and fixed-array
+`Index`/`Fill` on `[Host]` move managed `GcSlot`s of the exact element type.
+A Host element read returns a managed reference, not the external Rust
+provider's `PreparedNativeResult::Host`. This does not authorize arbitrary
+providers to accept or return Host values. `BufferElements` independently
+checks the public `Guard` layout: exactly one private mutable `state: u64`
+field, addressed as scalar zero.
 
 Physical reference tails of at least 64 slots carry one zeroed byte
 per 64 slots after the final element. On 64-bit hosts 63 slots fit a
@@ -751,7 +783,7 @@ per 64 slots after the final element. On 64-bit hosts 63 slots fit a
 Moves log the destination, even if it aliases the source. A swap marks
 both cards. For example, writing slot 0 then slot 128 registers the
 parent once and dirties cards 0 and 2. A failed append leaves the write
-committed and requires full collection, including clearing unlogged
+committed and sets `full_required`. Full collection clears even unlogged
 cards in surviving arrays. Shorter arrays and scalar tails have no cards.
 
 On 64-bit targets fixed arrays and Buffers whose enum elements have
@@ -780,14 +812,14 @@ reflection checks the exact declared type before inspecting storage.
 The [Core adapter](../../crates/kagari-runtime/src/vm/native/array_access.rs)
 allocates one private, traceable array for `from_fn`. The Native argument window
 roots the closure and a separate root retains the array across each synchronous
-reentry. Each returned edge passes Host retention checks before the store.
+reentry. Each returned edge stays rooted through the checked store.
 Only the complete array is returned. Failure releases the private root and
 keeps completed callback effects. An uninhabited element type admits only
 an empty tail, so a positive count must execute the first diverging callback.
 
 A [Cranelift repeat](../../crates/kagari-codegen-cranelift/src/jit/compact/lower/allocation.rs)
-may hand a live reference and count to an actor-local leaf when Host handles
-are absent or the verified element is safe for ordinary storage. The heap chooses the class using its existing array layout and
+may hand a rooted reference and count to an actor-local leaf. The heap
+chooses the class using its existing array layout and
 charges an attached slot only below the collection threshold. A miss leaves
 the instruction uncommitted. The ordinary effect publishes live operands,
 including staged arguments, and owns any collection or diagnostic.
@@ -816,12 +848,11 @@ reference access carries zero in the prepared extension. A packed access
 selects a [linked record](../../crates/kagari-runtime/src/code/control.rs)
 in the same body. The ARM64 segment checks extent, physical kind, tag
 and scalar domain before committing. A failed guard leaves the original
-instruction and operands for Rust. The linker specializes dispatch for
-ordinary storage-safe reference writes and direct or nested enum construction,
-without changing the 12-byte instruction or PC. Both Rust and ARM64 retain
-all bounds and barrier checks. Writes requiring Host checks return to Rust
-before mutation. Fixed arrays admit only initialized slots at
-publication, so a verified machine-code read needs no vacancy branch.
+instruction and operands for Rust. Rust and ARM64 use the same bounds and
+barrier rules. Dispatch for reference writes and enum construction depends
+on the linked representation, not the actor's Host state. Fixed arrays
+admit only initialized slots at publication, so a verified machine-code
+read needs no vacancy branch.
 
 Scalar slots use their physical width and start at zero in a fresh buffer.
 Managed slots start vacant. A vacant slot is not a valid element, including
@@ -842,12 +873,21 @@ The Script owner publishes
 the replacement after preparing it. Physical capacity determines the managed
 scan range, even for a nearly empty buffer. See the [sparse scan control](../performance/collections.md#script-collections).
 
+For a physical `Buffer<Ref>` write, `PreparedBuffer::is_transfer()` selects
+the [register transfer](../../crates/kagari-runtime/src/vm/native/transfer.rs).
+`try_native` polls on entry when cancellation is enabled. Then
+[`transfer`](../../crates/kagari-runtime/src/vm/native/buffer.rs) checks
+the `u64` to `u32` index conversion with `tail_index`. `array_set_value`
+uses a zero-distance insertion: check capacity, validate the non-null
+reference, write once and run the barrier. The Unit result needs no
+`finish_native` exit poll. The [installed JIT store](../spec/jit.md#managed-operations)
+preserves this fault order and barrier.
+
 For example, inserting into a Vec with spare capacity validates the value and
 both ranges before `shift_right`. The move and fill are one bounded operation.
 Only ordinary non-failing stores may follow it before length and revision agree.
-The [Host storage check](../../crates/kagari-runtime/src/vm/host.rs) still rejects
-Host handles, but installing Host must not add a poll between plain stores.
-Calls and loop edges remain possible interruption points. No rollback runs.
+No poll separates these stores. Calls and taken back edges remain possible
+interruption points. No rollback runs.
 
 A separate `Guard` stays with the logical owner, not the replaceable buffer.
 A read probe permits nested reads but excludes writes. An exclusive edit
@@ -906,10 +946,9 @@ through ordinary dispatch. A prior read does not authorize a later write.
   offsets, tracks occupied buckets with dense indices and rebuilds privately
   from stored hashes using the same probe sequence. These
   are implementation choices, not a [callback trace](../spec/value-semantics.md#hash-containers-and-user-obligations).
-  An equal-key update writes a replacement row through Buffer admission, so
-  values face the same retention checks as on insertion. The original key and
-  revision survive. A callback trap prevents
-  the pending edit, not completed effects elsewhere.
+  An equal-key update writes one replacement row through the same checked
+  Buffer store as insertion. The original key and revision survive. A callback
+  trap prevents the pending edit, not completed effects elsewhere.
 
 Cursors retain the object and logical position, not a backing pointer. They
 check the revision even before reporting exhaustion. Map iteration builds the
@@ -972,11 +1011,14 @@ usable. A shared allocation releases its charge with its last owner.
 ## Test ownership
 
 The [storage probe](../../benchmarks/README.md#storage-baseline) uses
-`jit-dump` invocation counters, never timing builds, to count distinct
-non-null objects per Host retention walk and original calls handed from
-machine code to `call_from_jit`. The latter includes ordinary bridges and
-misses, not just failed Host guards. Other effect callbacks account for the
-remaining helper sites. Interpreter Native calls do not count as JIT replays.
+`jit-dump` invocation counters separately from timing builds. In the
+[frozen baseline](../performance/collections.md#storage-foundation-controls),
+`retention_visits` counted distinct non-null objects per Host graph walk,
+summed across walks. Neither GC tracing nor direct capability checks are
+retention visits.
+`call_replays` counts original calls handed from machine code to
+`call_from_jit`, including ordinary bridges and misses, not interpreter
+Native calls. Other effect callbacks account for the remaining helper sites.
 
 Wire limits, typed operands, and proof rejection belong to Bytecode. Runtime owns
 native admission and payload/Host loans, actor roots, GC, publication and task
@@ -998,8 +1040,10 @@ review criteria, not claims of passing coverage:
   must identify the original spawn site without the diagnostic itself
   pinning code. Distinguish other live leases from diagnostics and check
   sibling actors collecting independently.
-- Reject a scoped Host proxy at the attempted static store. On unwind,
-  restore outer reservations. When replacing a traced payload's sole child,
+- Store a scoped Host proxy in a static, unwind and restore outer
+  reservations. After slot reuse the static still roots the old proxy;
+  access and direct export must fail without touching the new occupant.
+  When replacing a traced payload's sole child,
   protect the displaced edge before the loan ends and force collection at
   the next legal boundary. Neither a raw loan nor a pending write may park.
 - For a proposed fast path, count warmed Rust and managed allocations

@@ -98,7 +98,7 @@ pub(crate) struct PreparedBuffer {
 }
 
 impl PreparedBuffer {
-    /// Slot moves need no incoming value conversion or Host retention.
+    /// Slot moves need no incoming value conversion.
     pub(crate) fn is_move(self) -> bool {
         matches!(
             self.operation,

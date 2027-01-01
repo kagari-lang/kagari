@@ -518,11 +518,12 @@ Std containers have ordinary Script object identity. Read-only access is
 expressed by ordinary interface types, not by a `CollectionAccess` descriptor
 or a separate concrete read-only Map/Set family. A read-only interface cannot
 recover writable access; another concrete alias can still mutate the receiver.
-External Host state and scoped Host handles remain subject to
-[Host interop](host-interop.md), not a collection-specific exception. Linking
-rejects direct and tuple-wrapped Host handles as Buffer elements. A different
-admitted reference can still hide a scoped or actively borrowed capability;
-retention checks apply before publication. See [arrays, buffers and guards](../architecture/runtime.md#arrays-buffers-and-guards).
+Fixed arrays and Buffers can store [Host proxies](host-interop.md#external-host-access-and-scope),
+including scoped and tuple-wrapped values. Sealed storage adapters move managed
+references, not Rust payloads. Copying an expired proxy is not access; extracting
+it directly to Rust or using its Host authority fails. This does not grant an
+external Native provider permission to accept Host arguments. Ordinary bounds,
+vacancy, Guard and [GC barrier rules](../architecture/runtime.md#arrays-buffers-and-guards) apply.
 
 The [single-entry Serde record witness](../../crates/kagari/tests/compact_composition/map_entry_record.rs)
 uses an explicit record conversion and ordinary `Map`/`MutableMap` calls. It

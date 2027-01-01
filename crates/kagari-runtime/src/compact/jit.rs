@@ -61,8 +61,6 @@ pub struct InvocationWork {
     pub helpers: usize,
     /// Original calls executed by Runtime from generated code, including ordinary bridges.
     pub call_replays: usize,
-    /// Distinct non-null objects per Host retention walk, summed across walks.
-    pub retention_visits: usize,
     /// Transfers through the general Native invoker, including from helpers.
     pub native_calls: usize,
     /// Calls into the compiled Native leaf bridge. Raw byte moves count only bytes.

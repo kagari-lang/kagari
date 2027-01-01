@@ -913,7 +913,6 @@ fn compact_jit_banked_calls_signal_runtime_staging_and_do_not_restart() {
                                         count: 1,
                                     },
                                 },
-                                requires_host_check: false,
                             }),
                         ]);
                         call

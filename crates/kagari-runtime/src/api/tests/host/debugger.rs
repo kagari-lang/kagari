@@ -382,7 +382,7 @@ fn late_pause_in_reentry_preserves_the_outer_unique_loan_and_effects(
             panic!("unexpected log output")
         };
         assert_eq!(site, target);
-        reject_indirect_host_edits(&endpoint, id);
+        edit_borrowed_host_wrappers(&endpoint, id);
         assert_eq!(calls.load(Ordering::Relaxed), 0);
         id
     } else {
@@ -408,7 +408,7 @@ fn late_pause_in_reentry_preserves_the_outer_unique_loan_and_effects(
     assert_eq!(writes.into_iter().collect::<Vec<_>>(), [18]);
 }
 
-fn reject_indirect_host_edits(endpoint: &DebugEndpoint, id: StopId) {
+fn edit_borrowed_host_wrappers(endpoint: &DebugEndpoint, id: StopId) {
     let page = Page { start: 0, count: 8 };
     let find = |query, name: &str| -> Variable {
         let InspectReply::Variables { variables, .. } = endpoint.inspect(id, query).unwrap() else {
@@ -436,25 +436,28 @@ fn reject_indirect_host_edits(endpoint: &DebugEndpoint, id: StopId) {
             },
         )
     };
-    let outer = local(1, "outside");
-    assert!(outer.binding.unwrap().mutable && !outer.writable);
-    let source = local(0, "source");
-    assert!(source.writable);
-    // The wrapper only reaches the exclusively borrowed Player through its
-    // closure. An ordinary direct Host edge check alone would permit the store.
-    for (target, marker) in [
-        (child(local(0, "container").handle, "saved"), "1"),
-        (child(local(0, "items").handle, "[0]"), "2"),
-    ] {
+    // Each committed edit invalidates all previous inspection coordinates.
+    for (owner, field, marker) in [("container", "saved", "1"), ("items", "[0]", "2")] {
+        let outer = local(1, "outside");
+        assert!(outer.binding.unwrap().mutable && !outer.writable);
+        let source = local(0, "source");
+        assert!(source.writable);
+        let current = || child(local(0, owner).handle, field);
+        let target = current();
         assert!(target.writable);
+        assert_eq!(child(target.handle, "marker").value, marker);
         assert_eq!(
             replace(target.handle, outer.handle).unwrap_err(),
             DebugError::ReadOnly
         );
+        assert!(matches!(
+            replace(target.handle, source.handle),
+            Ok(InspectReply::Updated)
+        ));
         assert_eq!(
             replace(target.handle, source.handle).unwrap_err(),
-            DebugError::Storage
+            DebugError::StaleHandle
         );
-        assert_eq!(child(target.handle, "marker").value, marker);
+        assert_eq!(child(current().handle, "marker").value, "4");
     }
 }

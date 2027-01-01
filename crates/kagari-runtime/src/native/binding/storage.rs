@@ -46,9 +46,6 @@ pub enum NativeStorageFault {
 
     #[error("Native payload tag capacity exhausted")]
     TagLimit,
-
-    #[error("Buffer elements cannot store Host handles directly or inside aggregates")]
-    UnsupportedBufferElement,
 }
 
 #[derive(Debug)]

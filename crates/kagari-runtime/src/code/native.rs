@@ -8,7 +8,7 @@ mod patch_tests;
 use self::storage::BufferElements;
 #[cfg(test)]
 use super::{Unit, machine::Addresses};
-use std::{collections::HashSet, iter, sync::Arc};
+use std::{collections::HashSet, sync::Arc};
 
 use kagari_base::{
     cancellation::CancellationToken,
@@ -22,14 +22,15 @@ use kagari_bytecode::{
     },
 };
 use kagari_exec::{
-    abi::representation::SlotBank, exec_types::ConcreteFunctionIdentity,
-    layout::storage::StorageLayouts,
+    abi::representation::SlotBank, declarations::native::BufferMethod,
+    exec_types::ConcreteFunctionIdentity, layout::storage::StorageLayouts,
 };
 use kagari_types::{scalar::BuiltinType, ty::TyKind};
 use rpds::{HashTrieMapSync, HashTrieSetSync, VectorSync};
 
 use crate::{
     native::{
+        array::{ArrayOperation, PreparedArray, PreparedBuffer},
         binding::{
             NativeBindings, NativeInvoker, NativeLinkFault, PreparedNativeCall,
             PreparedNativeResult, PreparedRefResult, ResultEncoding, storage::ManagedStorage,
@@ -424,17 +425,29 @@ impl<'a> NativeTargets<'a> {
         if matches!(invoker, NativeInvoker::Task(_)) && !task_storage {
             return Err(NativeLinkFault::Mismatch);
         }
-        if !matches!(invoker, NativeInvoker::HostHandles(_))
-            && import
-                .signature
-                .params
-                .iter()
-                .chain(iter::once(&import.signature.result))
-                .any(|ty| matches!(ty.kind(), TyKind::Host(_)))
+        // Only sealed element stores consume the managed slot directly. A
+        // matching Rust signature cannot substitute for a Host passing plan.
+        if import
+            .signature
+            .params
+            .iter()
+            .any(|ty| matches!(ty.kind(), TyKind::Host(_)))
+            && !matches!(
+                invoker,
+                NativeInvoker::HostHandles(_)
+                    | NativeInvoker::Buffer(PreparedBuffer {
+                        operation: BufferMethod::Write | BufferMethod::ShiftRight,
+                        ..
+                    })
+                    | NativeInvoker::Array(PreparedArray {
+                        operation: ArrayOperation::Fill,
+                        ..
+                    })
+            )
         {
             return Err(NativeLinkFault::Mismatch);
         }
-        let result = self.prepare_result(import, encoding)?;
+        let result = self.prepare_result(import, &invoker, encoding)?;
         if matches!(invoker, NativeInvoker::Scalar(_))
             && !matches!(result, PreparedNativeResult::Scalar)
         {
@@ -476,6 +489,7 @@ impl<'a> NativeTargets<'a> {
     fn prepare_result(
         &self,
         import: &Native,
+        invoker: &NativeInvoker,
         encoding: ResultEncoding,
     ) -> Result<PreparedNativeResult, NativeLinkFault> {
         let result = &import.signature.result;
@@ -495,12 +509,23 @@ impl<'a> NativeTargets<'a> {
         } else {
             (result, None)
         };
-        if matches!(result.kind(), TyKind::Host(_)) {
-            return if matches!(encoding, ResultEncoding::Direct) && vtable.is_none() {
-                Ok(PreparedNativeResult::Host)
-            } else {
-                Err(NativeLinkFault::Mismatch)
-            };
+        if matches!(provider_result.kind(), TyKind::Host(_)) {
+            if !matches!(encoding, ResultEncoding::Direct) || vtable.is_some() {
+                return Err(NativeLinkFault::Mismatch);
+            }
+            match invoker {
+                NativeInvoker::HostHandles(_) => return Ok(PreparedNativeResult::Host),
+                // Reads return the existing proxy, not a handle to wrap in a new proxy.
+                NativeInvoker::Buffer(PreparedBuffer {
+                    operation: BufferMethod::Read,
+                    ..
+                })
+                | NativeInvoker::Array(PreparedArray {
+                    operation: ArrayOperation::Index,
+                    ..
+                }) => {}
+                _ => return Err(NativeLinkFault::Mismatch),
+            }
         }
         // The script observes a box, but the provider returns its concrete
         // receiver. Resolve the bank before preparing a reference decoder.

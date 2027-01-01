@@ -181,7 +181,6 @@ impl<'call> NativeCtx<'call, '_> {
                 let exec = self.execution;
                 let input = if storage.logical() == ArrayKind::Ref {
                     let edge = exec.scratch.refs[refs + 1];
-                    exec.reject_host_storage(&[edge])?;
                     exec.array_ref_input(edge, storage, Fault::from)?
                 } else {
                     ArrayValue::Scalar(exec.scratch.scalars[scalars])
@@ -248,7 +247,6 @@ impl<'call> NativeCtx<'call, '_> {
             match value {
                 Value::Ref(child) if kind == ArrayKind::Ref => {
                     let edge = exec.heap.root_slot(child.root())?;
-                    exec.reject_host_storage(&[edge])?;
                     unsafe {
                         exec.insert_array_ref(array, i as usize, 0, edge, storage, array_fault)
                     }?;

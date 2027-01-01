@@ -244,21 +244,17 @@ pub fn array<B: Memory>(
             packed: storage.packed(),
             action,
         },
-        None,
     )
 }
 
 /// An installed Buffer operation uses already evaluated Native arguments.
-/// A possibly Host-bearing edge must first pass the installation's retention
-/// check. Every miss replays the original invocation, including its error order.
+/// After the call poll, bounds and vacancy faults are terminal at this PC.
 pub fn buffer<B: Memory>(
     b: &mut B,
     pc: usize,
     op: &InstalledOp,
     args: CallArgs,
     result: JitSlot,
-    miss: Option<B::Miss>,
-    admit: impl FnOnce(&mut B, B::Miss),
 ) -> Result<(), BackendCompileError> {
     let arg = |b: &B, index| scalar_arg(args.scalars, b.body(), index);
     let position = arg(b, 0)?;
@@ -302,7 +298,6 @@ pub fn buffer<B: Memory>(
             Move::Write(b.root_arg(args, 1)?),
         ),
         (InstalledOp::Write(ArrayKind::Ref), JitSlot::Empty) => {
-            admit(b, miss.ok_or_else(|| invalid("unguarded reference store"))?);
             (ArrayKind::Ref, None, Move::Write(b.root_arg(args, 1)?))
         }
         (InstalledOp::Write(kind), JitSlot::Empty)
@@ -325,25 +320,7 @@ pub fn buffer<B: Memory>(
             packed,
             action,
         },
-        miss,
     )
-}
-
-fn check<B: Memory>(
-    b: &mut B,
-    pc: usize,
-    bad: B::V,
-    trap: JitTrap,
-    miss: Option<B::Miss>,
-) -> Result<(), BackendCompileError> {
-    if let Some(miss) = miss {
-        let zero = b.int(1, 0);
-        let valid = b.cmp(Comparison::Eq, false, bad, zero);
-        b.require(valid, miss);
-        Ok(())
-    } else {
-        b.trap_if(bad, pc, trap)
-    }
 }
 
 pub fn length<B: Memory>(b: &mut B, ptr: B::V) -> B::V {
@@ -376,7 +353,6 @@ fn checked_index<B: Memory>(
     pc: usize,
     receiver: Receiver,
     position: u32,
-    miss: Option<B::Miss>,
 ) -> Result<CheckedIndex<B::V>, BackendCompileError> {
     let ptr = match receiver {
         Receiver::Local(id) => b.root(id)?,
@@ -392,8 +368,9 @@ fn checked_index<B: Memory>(
         } else {
             length(b, ptr)
         };
+        // Comparing the full unsigned index also rejects values outside u32.
         let outside = b.cmp(Comparison::Ge, false, position, limit);
-        check(b, pc, outside, JitTrap::ArrayIndexOutOfBounds, miss)?;
+        b.trap_if(outside, pc, JitTrap::ArrayIndexOutOfBounds)?;
         Some(limit)
     } else {
         None
@@ -437,7 +414,7 @@ pub fn product<B: Memory>(
         ));
     }
     let CheckedIndex { ptr, position, .. } =
-        checked_index(b, pc, Receiver::Local(receiver), index, None)?;
+        checked_index(b, pc, Receiver::Local(receiver), index)?;
     let base = b.address(pc, ptr, heap::PRODUCT_DATA, position, layout.stride());
     if read {
         load_product(b, base, layout, ids)
@@ -459,7 +436,7 @@ fn buffer_product<B: Memory>(
         ptr,
         position,
         limit,
-    } = checked_index(b, pc, Receiver::Window(args), index, None)?;
+    } = checked_index(b, pc, Receiver::Window(args), index)?;
     // InRange proves the access, not the offset of the bitmap. Allocation
     // checked both tails against this exact capacity, even at stride zero.
     let capacity = limit.unwrap_or_else(|| length(b, ptr));
@@ -606,11 +583,7 @@ fn barrier<B: Memory>(b: &mut B, parent: B::V, position: Option<B::V>) {
     });
 }
 
-fn indexed<B: Memory>(
-    b: &mut B,
-    access: Index<B::V>,
-    miss: Option<B::Miss>,
-) -> Result<(), BackendCompileError> {
+fn indexed<B: Memory>(b: &mut B, access: Index<B::V>) -> Result<(), BackendCompileError> {
     let Index {
         pc,
         receiver,
@@ -619,7 +592,7 @@ fn indexed<B: Memory>(
         packed,
         action,
     } = access;
-    let access = checked_index(b, pc, receiver, position, miss)?;
+    let access = checked_index(b, pc, receiver, position)?;
     let CheckedIndex { ptr, position, .. } = access;
     // The full-width comparison also guards zero-size accesses.
     if kind == ArrayKind::Unit {
@@ -671,7 +644,7 @@ fn indexed<B: Memory>(
             let code = b.resize(code, 64, false);
             if vacant {
                 let empty = cmp(b, Comparison::Eq, code, 0);
-                check(b, pc, empty, JitTrap::Trap, miss)?;
+                b.trap_if(empty, pc, JitTrap::Trap)?;
             }
             let ordinal = add(b, code, -1);
             write(b, tag, ordinal, false)?;
@@ -700,7 +673,7 @@ fn indexed<B: Memory>(
             let code = b.resize(raw, 64, false);
             if vacant {
                 let empty = cmp(b, Comparison::Eq, code, 0);
-                check(b, pc, empty, JitTrap::Trap, miss)?;
+                b.trap_if(empty, pc, JitTrap::Trap)?;
             }
             let word = if let Some(layout) = packed {
                 enumeration::unpack(b, layout, code)

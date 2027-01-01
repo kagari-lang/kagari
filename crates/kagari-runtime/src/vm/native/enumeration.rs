@@ -110,7 +110,6 @@ impl<'call> NativeCtx<'call, '_> {
     {
         let (expected, contract) = self.enum_variant(self.argument_type(value)?, variant)?;
         let slot = self.execution.scratch.refs[value.index()];
-        self.execution.check_parkable(&[slot], false)?;
         // SAFETY: the exact receiver is rooted by the live argument window.
         let tag = unsafe { enum_tag(self.execution.heap, slot, contract.storage.direct_tag()) }?;
         if usize::from(tag) >= contract.variants.len() {
@@ -161,7 +160,6 @@ impl<'call> NativeCtx<'call, '_> {
             }
         }
         let slot = self.execution.scratch.refs[value.index()];
-        self.execution.check_parkable(&[slot], false)?;
         self.execution.check_cancel()?;
         // SAFETY: the typed receiver stays rooted in the argument window.
         // The admitted layout supplies both counts and the selected coordinate.

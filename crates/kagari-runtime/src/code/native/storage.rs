@@ -64,8 +64,8 @@ pub(super) fn link(
     Ok(linked)
 }
 
-/// Walk only physically stored components in the closed graph. A phantom
-/// type argument does not introduce a Host edge into the array.
+/// Resolve stored layouts, not phantom arguments. Host proxies are leaves;
+/// their schema is checked independently at installation.
 #[derive(Default)]
 pub(super) struct BufferElements<'a> {
     definitions: HashMap<Ty, &'a Layout>,
@@ -158,7 +158,6 @@ impl<'a> BufferElements<'a> {
                 continue;
             }
             match ty.kind() {
-                TyKind::Host(_) => return Err(fault(NativeStorageFault::UnsupportedBufferElement)),
                 TyKind::Tuple(items) => self.pending.extend(items),
                 TyKind::Array(item) => self.pending.push(item),
                 TyKind::NativeObject(nominal) if is_buffer_declaration(&nominal.declaration) => {
@@ -187,19 +186,26 @@ impl<'a> BufferElements<'a> {
 
 #[cfg(test)]
 mod tests {
-    use kagari_base::identity::{DefinitionKind, definition::DefinitionId};
+    use kagari_base::identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId};
     use kagari_bytecode::{
         patch::{Error, Part, Patch},
         program::contract::Key,
         verify::{Rule, VerifyError, layout::EnumStorage},
     };
     use kagari_exec::{
-        declarations::{TypeDeclaration, TypeDef, TypeDefKind, native::NativeStorageLayout},
+        declarations::{
+            FnDecl, NativeDeclaration, TypeDeclaration, TypeDef, TypeDefKind,
+            callable::CallableImplementation, native::NativeStorageLayout,
+        },
         exec_types::ConcreteFunctionIdentity,
-        layout::{EnumLayout, EnumVariantLayout, StructFieldLayout, StructLayout},
+        heap::ArrayKind,
+        layout::{
+            EnumLayout, EnumVariantLayout, StructFieldLayout, StructLayout, storage::StorageLayouts,
+        },
     };
     use kagari_types::{
         callable::Signature,
+        declaration::{FnSignatureCore, Param},
         scalar::BuiltinType,
         ty::{GenericParam, NominalTy},
     };
@@ -207,12 +213,18 @@ mod tests {
     use crate::{
         code::{
             Bindings, Published,
+            aggregate::AggregateContracts,
+            interfaces::InterfaceLink,
+            native::{AdmittedNatives, NativeProviders, NativeTargets},
             patch::Binary,
             tests::{empty_product, verify},
         },
         native::{
-            binding::{NativeBindings, ReferenceType, storage::valid_storage},
-            bundled::StorageBinding,
+            binding::{
+                NativeBindings, NativeInvoker, Operation, PreparedNativeResult, PreparedRefResult,
+                ReferenceType, ResultEncoding, storage::valid_storage,
+            },
+            bundled::{CompactProviders, StorageBinding},
             managed::{ManagedType, NativeTarget},
         },
     };
@@ -614,12 +626,200 @@ mod tests {
             unreachable!()
         };
         layout.fields[0].mutable = true;
+        layout.fields[0].ty = Ty::builtin(BuiltinType::I64);
+        assert_eq!(check(&program).err(), invalid());
+        let Shape::Structure(layout) = &mut program.modules[0].layouts[0].shape else {
+            unreachable!()
+        };
+        layout.fields[0].ty = Ty::builtin(BuiltinType::U64);
         program.modules[0].layouts[0].access = Visibility::Private;
         assert_eq!(check(&program).err(), invalid());
     }
 
+    fn admit(
+        program: &CompactProgram,
+        bindings: &NativeBindings,
+    ) -> Result<AdmittedNatives, LinkError> {
+        let cancel = CancellationToken::default();
+        let providers = NativeProviders::link(program, Some(bindings), &cancel)?;
+        let interfaces = InterfaceLink::new(&program.modules, &[vec![]], &[], &cancel)?;
+        let aggregates = AggregateContracts::default();
+        let layouts = StorageLayouts::default();
+        let targets =
+            NativeTargets::new(program, &[], &interfaces, &aggregates, &layouts, &cancel)?;
+        AdmittedNatives::link(program, providers, &targets, &cancel)
+    }
+
     #[test]
-    fn buffer_applications_reject_host_values_only_at_storage_boundaries() {
+    fn sealed_storage_moves_host_elements_in_managed_slots() {
+        let mut program = empty_product("storage-link");
+        let module = &mut program.modules[0];
+        let root = DefinitionId::root(module.identity.clone()).unwrap();
+        let host = Ty::host(root.child(DefinitionKind::HostType, "Ticket", 0).unwrap());
+        let buffer = buffer();
+        let alloc = DefinitionId::root(buffer.declaration.module().clone()).unwrap();
+        let core =
+            DefinitionId::root(ModuleIdentity::new("kagari-core", ["array"]).unwrap()).unwrap();
+        let method = |owner: &DefinitionId, ordinal, name: &str, params, result| {
+            let id = owner
+                .child(DefinitionKind::Impl, "", ordinal)
+                .unwrap()
+                .child(DefinitionKind::Method, name, 0)
+                .unwrap();
+            let mut call = import(id, params, result);
+            call.instance.arguments.push(host.clone());
+            call
+        };
+        let buf = application(&buffer, host.clone());
+        let array = Ty::array(Box::new(host.clone()));
+        let u = Ty::builtin(BuiltinType::U64);
+        let unit = Ty::builtin(BuiltinType::Unit);
+        module.layouts.push(service(
+            &buffer.declaration,
+            vec![host.clone()],
+            ServiceRole::Storage,
+        ));
+        module.native_imports = vec![
+            method(
+                &alloc,
+                0,
+                "read",
+                vec![buf.clone(), u.clone()],
+                host.clone(),
+            ),
+            method(
+                &core,
+                1,
+                "index",
+                vec![array.clone(), u.clone()],
+                host.clone(),
+            ),
+            method(
+                &alloc,
+                0,
+                "write",
+                vec![buf.clone(), u.clone(), host.clone()],
+                unit.clone(),
+            ),
+            method(
+                &alloc,
+                0,
+                "shift_right",
+                vec![buf, u.clone(), u, host.clone()],
+                unit.clone(),
+            ),
+            method(&core, 0, "fill", vec![array, host.clone()], unit),
+        ];
+        let bindings = CompactProviders::core(&CancellationToken::default())
+            .unwrap()
+            .into_native();
+        let linked = admit(&program, &bindings).unwrap();
+        let [read, index, write, shift, fill] = linked.imports[0].as_ref() else {
+            panic!("expected all five storage imports");
+        };
+        let linked_call = |slot: &u32, counts| {
+            let call = linked.dispatch.get(*slot);
+            let storage = match call.invoker {
+                NativeInvoker::Array(array) => array.storage,
+                NativeInvoker::Buffer(buffer) => buffer.storage,
+                _ => panic!("expected a sealed storage adapter"),
+            };
+            assert_eq!(storage.physical(), ArrayKind::Ref);
+            assert_eq!(call.argument_counts, counts);
+            assert!(call.payload_tags.is_empty());
+            call
+        };
+        for slot in [read, index] {
+            let call = linked_call(slot, [1, 1]);
+            assert!(matches!(
+                &call.result,
+                PreparedNativeResult::Ref {
+                    encoding: PreparedRefResult::Direct(ty),
+                    vtable: None,
+                } if ty == &host
+            ));
+        }
+        for (slot, counts) in [(write, [2, 1]), (shift, [2, 2]), (fill, [2, 0])] {
+            let call = linked_call(slot, counts);
+            assert_eq!(call.signature.params.last(), Some(&host));
+            assert!(matches!(call.result, PreparedNativeResult::Unit));
+        }
+
+        let read = &mut program.modules[0].native_imports[0];
+        read.signature.result = Ty::builtin(BuiltinType::String);
+        let declaration = read.instance.declaration.clone();
+        assert_eq!(
+            admit(&program, &bindings).err(),
+            Some(LinkError::NativeImport {
+                declaration,
+                source: NativeLinkFault::Mismatch,
+            })
+        );
+    }
+
+    #[test]
+    fn matching_array_signatures_do_not_authorize_external_host_carriers() {
+        let mut program = empty_product("external");
+        let root = DefinitionId::root(program.modules[0].identity.clone()).unwrap();
+        let host = Ty::host(root.child(DefinitionKind::HostType, "Ticket", 0).unwrap());
+        let array = Ty::array(Box::new(host.clone()));
+        for (name, params, result) in [
+            (
+                "index",
+                vec![array.clone(), Ty::builtin(BuiltinType::U64)],
+                host.clone(),
+            ),
+            ("fill", vec![array, host], Ty::builtin(BuiltinType::Unit)),
+        ] {
+            let id = root.child(DefinitionKind::Function, name, 0).unwrap();
+            let call = import(id.clone(), params, result);
+            let declaration = NativeDeclaration {
+                declaration: id.clone(),
+                function: FnDecl {
+                    signature: FnSignatureCore {
+                        name: name.into(),
+                        params: call
+                            .signature
+                            .params
+                            .iter()
+                            .enumerate()
+                            .map(|(i, ty)| Param {
+                                name: format!("arg{i}"),
+                                ty: ty.clone(),
+                                mutable: false,
+                            })
+                            .collect(),
+                        generic_params: vec![],
+                        bounds: vec![],
+                        return_type: call.signature.result.clone(),
+                    },
+                    implementation: CallableImplementation::Native(id.clone()),
+                    host_policy: None,
+                    method_policy: Default::default(),
+                },
+                callable_requirements: vec![],
+                concrete_result: None,
+            };
+            let operation = Operation::bound(
+                call.signature.clone(),
+                Arc::new(|_, _| unreachable!()),
+                ResultEncoding::Direct,
+            );
+            let mut bindings = NativeBindings::default();
+            bindings.bind_operation(declaration, operation).unwrap();
+            program.modules[0].native_imports = vec![call];
+            assert_eq!(
+                admit(&program, &bindings).err(),
+                Some(LinkError::NativeImport {
+                    declaration: id,
+                    source: NativeLinkFault::Mismatch,
+                })
+            );
+        }
+    }
+
+    #[test]
+    fn buffer_applications_allow_host_edges_but_require_resolved_layouts() {
         let cancel = CancellationToken::default();
         let buffer = buffer();
         let mut bindings = NativeBindings::default();
@@ -701,11 +901,20 @@ mod tests {
             entry_ty,
         ] {
             program.modules[0].native_imports.push(new_buffer(item));
+            link(&program, installed, &cancel).unwrap();
+            program.modules[0].native_imports.pop();
+        }
+        let missing = Ty::structure(nominal(&row, vec![Ty::builtin(BuiltinType::Bool)]));
+        for item in [
+            missing,
+            Ty::native_object(nominal(&buffer.declaration, vec![])),
+        ] {
+            program.modules[0].native_imports.push(new_buffer(item));
             assert!(matches!(
                 link(&program, installed, &cancel),
                 Err(LinkError::NativeImport {
                     declaration,
-                    source: NativeLinkFault::Storage(NativeStorageFault::UnsupportedBufferElement),
+                    source: NativeLinkFault::Storage(NativeStorageFault::Mismatch),
                 }) if declaration == id
             ));
             program.modules[0].native_imports.pop();

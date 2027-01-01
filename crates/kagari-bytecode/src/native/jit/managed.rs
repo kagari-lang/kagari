@@ -3,7 +3,7 @@
 
 use kagari_base::cancellation::CancellationToken;
 use kagari_exec::{
-    abi::representation::{SlotBank, opaque_storage_reference},
+    abi::representation::SlotBank,
     heap::ArrayKind,
     ids::FunctionRef,
     jit::{
@@ -82,13 +82,10 @@ impl<'a> Layouts<'a> {
         value: JitSlot,
         count: u32,
     ) -> JitInstruction {
-        let element = self.array_element(dst);
         JitInstruction::ArrayRepeat {
             pc,
             dst,
-            storage: self.program.storage_layouts().array(element),
-            requires_host_check: matches!(value, JitSlot::Root(_))
-                && !opaque_storage_reference(element),
+            storage: self.array_storage(dst),
             value,
             count,
         }
@@ -117,13 +114,13 @@ impl<'a> Layouts<'a> {
         args: CallArgs,
         physical: bool,
     ) -> Option<JitInstruction> {
-        let (dst, kind, requires_host_check) = match (op.opcode, op.operands) {
+        let (dst, kind) = match (op.opcode, op.operands) {
             (Opcode::MakeStruct, Operands::Construct { dst, layout, .. }) => {
                 let tail = &self.module.structures[layout as usize];
                 if !physical && tail.storage.is_some() {
-                    (dst, ConstructorKind::MappedStruct, true)
+                    (dst, ConstructorKind::MappedStruct)
                 } else {
-                    (dst, ConstructorKind::Struct, !tail.opaque_inputs)
+                    (dst, ConstructorKind::Struct)
                 }
             }
             (
@@ -152,46 +149,35 @@ impl<'a> Layouts<'a> {
                         operation: EnumOp::Construct { tag, payload },
                     });
                 }
-                (dst, ConstructorKind::Variant(tag), !variant.opaque_inputs)
+                (dst, ConstructorKind::Variant(tag))
             }
-            (Opcode::MakeArrayRef, Operands::MakeArray { dst, .. }) => (
-                dst,
-                ConstructorKind::RefArray,
-                !opaque_storage_reference(self.array_element(dst)),
-            ),
+            (Opcode::MakeArrayRef, Operands::MakeArray { dst, .. }) => {
+                (dst, ConstructorKind::RefArray)
+            }
             (Opcode::MakeClosure, Operands::MakeClosure { dst, target, .. }) => {
                 let id = FunctionRef::new(target as usize);
                 // Only this generated body owns a verified capture prefix.
                 // Named function values still need ordinary Runtime selection.
-                match self.program.closure_entry(id) {
-                    Some(entry) => (
-                        dst,
-                        ConstructorKind::Closure(id),
-                        !entry.definitely_host_free(),
-                    ),
-                    None => (dst, ConstructorKind::Named, true),
+                if self.program.closure_entry(id).is_some() {
+                    (dst, ConstructorKind::Closure(id))
+                } else {
+                    (dst, ConstructorKind::Named)
                 }
             }
             // Keep the entire window. Runtime retrieves the exact target at this PC.
             (Opcode::MakeFuture, Operands::MakeFuture { dst, .. }) => {
-                (dst, ConstructorKind::Future, true)
+                (dst, ConstructorKind::Future)
             }
-            // Runtime owns the full construction, including storage checks.
             (Opcode::MakeArrayScalar, Operands::MakeArray { dst, .. }) => {
-                (dst, ConstructorKind::ScalarArray, true)
+                (dst, ConstructorKind::ScalarArray)
             }
-            (Opcode::MakeTuple, Operands::MakeTuple { dst, .. }) => {
-                // Tuples keep the individual loans of their elements.
-                // Like VM construction, they impose no storage check.
-                (dst, ConstructorKind::Tuple, false)
-            }
+            (Opcode::MakeTuple, Operands::MakeTuple { dst, .. }) => (dst, ConstructorKind::Tuple),
             _ => return None,
         };
         Some(JitInstruction::Construct(Constructor {
             pc: op.start_pc as u32,
             dst,
             kind,
-            requires_host_check,
             args,
         }))
     }
@@ -264,16 +250,7 @@ impl<'a> Layouts<'a> {
                 },
             }));
         }
-        let source = match (op.opcode, op.operands) {
-            (Opcode::SetStructFieldRef, Operands::StructFieldWrite { src, .. })
-            | (Opcode::ArraySetRef, Operands::Abc { c: src, .. }) => Some(src),
-            _ => None,
-        };
-        if let Some(src) = source
-            && !opaque_storage_reference(self.function.refs[src as usize].semantic_type())
-        {
-            return Ok(None);
-        }
+
         let pc = op.start_pc;
         Ok(match (op.opcode, op.operands) {
             (
@@ -294,15 +271,17 @@ impl<'a> Layouts<'a> {
                 text: matches!(opcode, Opcode::StringEq | Opcode::StringNotEq),
                 invert: matches!(opcode, Opcode::StringNotEq | Opcode::IdentityNotEq),
             }),
-            // Ref writes must run check_parkable, including transitive edges.
             (
-                opcode @ (Opcode::ReadCellScalar | Opcode::WriteCellScalar | Opcode::ReadCellRef),
+                opcode @ (Opcode::ReadCellScalar
+                | Opcode::WriteCellScalar
+                | Opcode::ReadCellRef
+                | Opcode::WriteCellRef),
                 Operands::Ab {
                     a: receiver,
                     b: slot,
                 },
             ) => {
-                let reference = opcode == Opcode::ReadCellRef;
+                let reference = matches!(opcode, Opcode::ReadCellRef | Opcode::WriteCellRef);
                 let layout = FieldLayout {
                     refs: u16::from(reference),
                     scalars: u16::from(!reference),
@@ -311,6 +290,7 @@ impl<'a> Layouts<'a> {
                 };
                 let transfer = match opcode {
                     Opcode::WriteCellScalar => Transfer::WriteScalar(slot),
+                    Opcode::WriteCellRef => Transfer::WriteRoot(slot),
                     Opcode::ReadCellRef => Transfer::ReadRoot(slot),
                     _ => Transfer::ReadScalar(slot),
                 };

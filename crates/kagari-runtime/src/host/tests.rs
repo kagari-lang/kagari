@@ -325,7 +325,7 @@ fn equal_slab_coordinates_do_not_grant_actor_registry_or_schema_authority() {
         Err(HostFault::RegistryMismatch)
     );
     assert_eq!(
-        access.check_retention(peer_handle),
+        access.validate_transfer(peer_handle, schema.ty()),
         Err(HostFault::ActorMismatch)
     );
     assert_eq!(
@@ -345,7 +345,10 @@ fn equal_slab_coordinates_do_not_grant_actor_registry_or_schema_authority() {
     assert_eq!(local.slot, next.slot);
     assert_ne!(local.generation, next.generation);
     let access = actor.access();
-    assert_eq!(access.check_retention(local), Ok(()));
+    assert_eq!(
+        access.validate_transfer(local, schema.ty()),
+        Err(HostFault::StaleHandle)
+    );
     #[cfg(feature = "debugger")]
     {
         assert_eq!(
@@ -375,7 +378,7 @@ fn operation_reservations_overlap_for_reads_and_unwind_without_leaking() {
         .unwrap();
     assert_eq!(access.get_scalar(handle.readonly(), &field), Ok(11));
     assert_eq!(
-        access.check_retention(handle),
+        access.validate_transfer(handle, schema.ty()),
         Err(HostFault::BorrowConflict)
     );
     assert_eq!(
@@ -386,7 +389,10 @@ fn operation_reservations_overlap_for_reads_and_unwind_without_leaking() {
         Err(HostFault::BorrowConflict)
     );
     outer.release(&access);
-    assert_eq!(access.check_retention(handle), Ok(()));
+    assert_eq!(
+        access.validate_transfer(handle.readonly(), schema.ty()),
+        Ok(())
+    );
     assert_eq!(
         access
             .method_receiver(handle.readonly(), schema.ty())
@@ -406,7 +412,7 @@ fn operation_reservations_overlap_for_reads_and_unwind_without_leaking() {
         }))
         .is_err()
     );
-    assert_eq!(access.check_retention(handle), Ok(()));
+    assert_eq!(access.validate_transfer(handle, schema.ty()), Ok(()));
     access
         .method_receiver(handle, schema.ty())
         .unwrap()
@@ -429,8 +435,9 @@ fn scope_revokes_on_return_trap_and_unwind_without_undoing_a_commit() {
                     let handle = access.admit_scoped(&scoped, schema.ty()).unwrap();
                     issued = Some(handle);
                     assert_eq!(handle.kind(), HostKind::Scoped);
+
                     assert_eq!(
-                        access.check_retention(handle),
+                        access.validate_transfer(handle, schema.ty()),
                         Err(HostFault::ScopedRetention)
                     );
                     assert_eq!(access.remove_host(handle), Err(HostFault::BorrowConflict));
@@ -474,9 +481,10 @@ fn scope_revokes_on_return_trap_and_unwind_without_undoing_a_commit() {
             access.validate_ingress(handle, schema.ty()),
             Err(HostFault::StaleHandle)
         );
+
         assert_eq!(
-            access.check_retention(handle),
-            Err(HostFault::ScopedRetention)
+            access.validate_transfer(handle, schema.ty()),
+            Err(HostFault::StaleHandle)
         );
         previous = Some(handle);
     }

@@ -261,9 +261,7 @@ fn view(
         .working
         .scope(site.pc as usize)
         .ok_or_else(|| invalid("missing private field origin"))?;
-    if site.requires_host_check
-        || !matches!(site.kind, ConstructorKind::Struct | ConstructorKind::Tuple)
-    {
+    if !matches!(site.kind, ConstructorKind::Struct | ConstructorKind::Tuple) {
         return Err(invalid("invalid private field layout"));
     }
     for &(source, op) in origins {
@@ -456,23 +454,12 @@ pub(super) fn verify(
                 return Err(invalid("SSA root conversion signature"));
             }
             let Some(pc) = origin(op) else { continue };
-            if let Op::FrameFits {
-                dst,
-                check_captures,
-                ..
-            } = *op
-            {
+            if let Op::FrameFits { dst, .. } = *op {
                 let Some(fragment) = fragments.get(&pc) else {
                     return Err(invalid("missing SSA partial call"));
                 };
-                // Any deferred retention check must guard the bypass,
-                // even when the decision has a constant result.
                 let slow = &body.blocks[fragment.residual].instructions;
-                if check_captures
-                    != slow
-                        .iter()
-                        .any(|op| matches!(op, Op::Allocate(plan) if plan.site.requires_host_check))
-                    || body.value_type(dst) != Some(ValueType::Bool)
+                if body.value_type(dst) != Some(ValueType::Bool)
                     || !entries.get(&pc).is_some_and(|scope| {
                         scope.inputs.is_none()
                             && slow.iter().any(|op| {

@@ -1,6 +1,5 @@
 // Leaf AAPCS64. x0 first record, x1 current, x2 scalar bank, x3 ref bank,
-// x4 constants, w5 Host storage checks, x6 storage sites, x7 table base,
-// x8-x17 and d0-d1 temporary. Keep w5 intact through every handler.
+// x4 constants, x5 storage sites, x7 table base, x8-x17 and d0-d1 temporary.
 // Keep x1 on the current record through the last fallible check.
 
 .macro kg_fetch
@@ -366,8 +365,6 @@ Lkg_array_set_scalar:
 3:  kg_next
 
 Lkg_array_set_ref:
-    cbnz w5, Lkg_stop
-Lkg_safe_array_set_ref:
     kg_array
     cmp w14, #{ref_kind}
     b.hi Lkg_stop
@@ -398,7 +395,7 @@ Lkg_safe_array_set_ref:
 .endif
     cbz w9, Lkg_stop
     sub w9, w9, #1
-    add x9, x6, x9, lsl #4
+    add x9, x5, x9, lsl #4
 .if \nested
     ldrh w14, [x9, #2]
 .else
@@ -629,8 +626,6 @@ Lkg_set_scalar:
     kg_next
 
 Lkg_set_ref:
-    cbnz w5, Lkg_stop
-Lkg_safe_set_ref:
     kg_field 0, 1, 0
     tbnz w14, #{barrier}, Lkg_stop
     ldr x13, [x3, x10, lsl #3]
@@ -662,8 +657,6 @@ Lkg_make_scalar:
 
 // A is the sole outgoing root and C is a local. Publish before clearing.
 Lkg_make_ref:
-    cbnz w5, Lkg_stop
-Lkg_safe_make_ref:
     ldr w8, [x1]
     tbnz w8, #31, Lkg_nested_make
     ldrh w9, [x1, #4]

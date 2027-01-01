@@ -308,36 +308,16 @@ pub enum Dispatch {
     EnumRef,
     /// Unboxed construction requiring the full outgoing root window.
     EnumPortable,
-    /// Ordinary storage is proven safe, independently of issued Host handles.
-    SafeEnumRef,
-    SafeEnumPortable,
-    SafeSetStructFieldRef,
-    SafeArraySetRef,
     /// The linked site converts between a managed root and a physical pair.
     WideField,
     /// VM-only transfers selected from the verified frame plan.
     ComponentMove,
     ComponentStage,
     ComponentEffect,
-    ComponentSafeStorage,
     ComponentWideField,
     ComponentNative,
     /// MakeClosure uses its framing byte for the exact-target bit.
     ComponentClosure,
-}
-
-impl Dispatch {
-    /// Only discharges ordinary storage checks, never retention or GC barriers.
-    pub fn storage_safe(self) -> bool {
-        matches!(
-            self,
-            Self::SafeEnumRef
-                | Self::SafeEnumPortable
-                | Self::SafeSetStructFieldRef
-                | Self::SafeArraySetRef
-                | Self::ComponentSafeStorage
-        )
-    }
 }
 
 const _: () = assert!(size_of::<Dispatch>() == 1);
@@ -408,17 +388,12 @@ impl PreparedInstruction {
             Dispatch::ComponentStage => Opcode::MoveToOutRef,
             Dispatch::ComponentNative => Opcode::CallNative,
             Dispatch::ComponentClosure => Opcode::MakeClosure,
-            Dispatch::WideField
-            | Dispatch::ComponentWideField
-            | Dispatch::ComponentEffect
-            | Dispatch::ComponentSafeStorage => self.original_opcode(),
-            Dispatch::SafeSetStructFieldRef => Opcode::SetStructFieldRef,
-            Dispatch::SafeArraySetRef => Opcode::ArraySetRef,
+            Dispatch::WideField | Dispatch::ComponentWideField | Dispatch::ComponentEffect => {
+                self.original_opcode()
+            }
             Dispatch::EnumTagOnly
             | Dispatch::EnumScalar
             | Dispatch::EnumRef
-            | Dispatch::SafeEnumRef
-            | Dispatch::SafeEnumPortable
             | Dispatch::EnumPortable => Opcode::MakeEnum,
             Dispatch::AddF64 | Dispatch::MulF64 | Dispatch::SubF64 | Dispatch::DivF64 => {
                 Opcode::NumericBinary
@@ -430,12 +405,6 @@ impl PreparedInstruction {
     pub fn without_components(mut self) -> Self {
         self.dispatch = match self.dispatch {
             Dispatch::ComponentWideField => Dispatch::WideField,
-            Dispatch::ComponentSafeStorage => match self.original_opcode() {
-                Opcode::SetStructFieldRef => Dispatch::SafeSetStructFieldRef,
-                Opcode::ArraySetRef => Dispatch::SafeArraySetRef,
-                Opcode::MakeEnum => Dispatch::SafeEnumPortable,
-                _ => unreachable!("verified component storage"),
-            },
             Dispatch::ComponentMove
             | Dispatch::ComponentStage
             | Dispatch::ComponentNative

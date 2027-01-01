@@ -1,5 +1,6 @@
 use crate::{
     heap::{GcError, GcHeap, GcSlot},
+    host::{HostBindings, HostFault, HostStore},
     scalar::ArrayElement,
     vm::{Fault, poll_heap},
 };
@@ -8,6 +9,10 @@ use kagari_base::{
     identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId},
 };
 use kagari_exec::{
+    declarations::{
+        TypeDeclaration, TypeDef, TypeDefKind,
+        host::{HostReflectionPolicy, HostTypeOwnership, HostTypePolicy},
+    },
     heap::HEADER,
     layout::{StructFieldLayout, StructLayout, logical::Applications, storage::StorageLayouts},
 };
@@ -687,6 +692,71 @@ fn repeated_edges_and_scoped_buffer_holes_survive_only_until_release() {
         heap.scoped_truncate(base);
         heap.collect(&[]).unwrap();
         assert_eq!(heap.live_bytes(), 0);
+    }
+}
+
+#[test]
+fn copying_an_expired_proxy_remembers_the_edge_without_reviving_the_slot() {
+    let declaration = DefinitionId::root(ModuleIdentity::single_file("array-host"))
+        .unwrap()
+        .child(DefinitionKind::HostType, "Counter", 0)
+        .unwrap();
+    let mut bindings = HostBindings::default();
+    let schema = bindings
+        .install_type::<i32>(TypeDeclaration {
+            declaration,
+            definition: TypeDef {
+                name: "Counter".to_owned(),
+                kind: TypeDefKind::Host(HostTypePolicy {
+                    ownership: HostTypeOwnership::HostRoot,
+                    reflection: HostReflectionPolicy::Metadata,
+                }),
+                generic_params: Vec::new(),
+                bounds: Vec::new(),
+                fields: Vec::new(),
+                variants: Vec::new(),
+            },
+        })
+        .unwrap();
+    let mut store = HostStore::new(&bindings);
+    let mut heap = GcHeap::new();
+    let buffer = heap.alloc_array(ArrayKind::Ref, 65, admit).unwrap();
+    // SAFETY: promote the sole live object before allocating the proxy.
+    unsafe { heap.collect(&[buffer]) }.unwrap();
+    let baseline = heap.live_bytes();
+    let (array, handle) = store
+        .scope_host(&schema, &mut 13, |access, scoped| {
+            let handle = access
+                .admit_scoped(&scoped, schema.ty())
+                .unwrap()
+                .readonly();
+            let proxy = heap.alloc_host_handle(handle).unwrap();
+            // SAFETY: the allocation check cannot collect the fresh proxy.
+            let array = unsafe { heap.init_array(ArrayInit::Refs(&[proxy]), admit) }.unwrap();
+            (array, handle)
+        })
+        .unwrap();
+    let replacement = store.insert_host(&schema, 42).unwrap();
+    // SAFETY: both tails are live and have the same exact element type.
+    // Only the old Buffer retains the young proxy across the minor collection.
+    unsafe {
+        heap.array_copy(array, 0, buffer, 64, 1).unwrap();
+        assert_eq!(buffer.ptr().unwrap().card_bytes(), Some(&[0, 1][..]));
+        heap.minor(&[buffer]).unwrap();
+        let edge = heap.array_ref(buffer, 64).unwrap();
+        assert_eq!(heap.host_handle(edge), Some(handle));
+        assert_eq!(
+            store.access().validate_ingress(handle, schema.ty()),
+            Err(HostFault::StaleHandle)
+        );
+        store
+            .access()
+            .validate_ingress(replacement, schema.ty())
+            .unwrap();
+        heap.array_release(buffer, 64, 1, false).unwrap();
+        heap.collect(&[buffer]).unwrap();
+        assert_eq!(heap.array_ref(buffer, 64), Err(GcError::InvalidSlot));
+        assert_eq!(heap.live_bytes(), baseline);
     }
 }
 

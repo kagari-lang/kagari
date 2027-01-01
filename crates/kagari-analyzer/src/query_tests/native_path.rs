@@ -291,8 +291,6 @@ fn field_write_navigation_survives_neighbor_edits_and_immutable_field_diagnostic
 
 #[test]
 fn source_and_host_field_chains_navigate_each_declared_member() {
-    // A Script field cannot directly declare Host storage. Project the handle
-    // through a generic field without constructing or storing a value.
     let text = include_str!("../../tests/fixtures/host-field-chain-client.kgr");
     let mut sources = SourceDatabase::default();
     let root = insert_client(&mut sources, "chain.kgr", text);
@@ -316,31 +314,37 @@ fn source_and_host_field_chains_navigate_each_declared_member() {
         "{:?}",
         file.analyze(&Default::default()).unwrap().diagnostics()
     );
-    let chain = "value.inner.host.related.count";
-    for start in [text.find(chain).unwrap(), text.rfind(chain).unwrap()] {
-        let queries = FileQueries::new(file, &Default::default()).unwrap();
-        assert_eq!(queries.field_at(start), None);
-        for name in ["inner", "host"] {
-            let offset = start + chain.find(name).unwrap();
-            let target = queries.definition_at(offset).unwrap();
-            let location = target.source_location().unwrap();
-            let declaration = text.find(&format!("{name}: ")).unwrap();
-            assert_eq!(
-                location,
-                file.source()
-                    .span(Span::new(declaration, declaration + name.len()))
-                    .unwrap()
-            );
-            assert_eq!(queries.field_at(offset - 1), None);
-        }
-        for (package, name, ty) in [
-            ("left", "related", Ty::host(item_id("right"))),
-            ("right", "count", Ty::builtin(BuiltinType::I32)),
-        ] {
-            let offset = start + chain.find(name).unwrap();
-            assert_field_at(file, offset, package, name, true, ty);
-            assert_eq!(queries.field_at(offset - 1), None);
-            assert_eq!(queries.field_at(offset + name.len()), None);
+    snapshot.check_program(root, &Default::default()).unwrap();
+    let queries = FileQueries::new(file, &Default::default()).unwrap();
+    for member in ["host", "direct"] {
+        let chain = format!("value.inner.{member}.related.count");
+        let read = text.find(&chain).unwrap();
+        let write = text.rfind(&chain).unwrap();
+        assert_ne!(read, write);
+        for start in [read, write] {
+            assert_eq!(queries.field_at(start), None);
+            for name in ["inner", member] {
+                let offset = start + chain.find(name).unwrap();
+                let target = queries.definition_at(offset).unwrap();
+                let location = target.source_location().unwrap();
+                let declaration = text.find(&format!("{name}: ")).unwrap();
+                assert_eq!(
+                    location,
+                    file.source()
+                        .span(Span::new(declaration, declaration + name.len()))
+                        .unwrap()
+                );
+                assert_eq!(queries.field_at(offset - 1), None);
+            }
+            for (package, name, ty) in [
+                ("left", "related", Ty::host(item_id("right"))),
+                ("right", "count", Ty::builtin(BuiltinType::I32)),
+            ] {
+                let offset = start + chain.find(name).unwrap();
+                assert_field_at(file, offset, package, name, true, ty);
+                assert_eq!(queries.field_at(offset - 1), None);
+                assert_eq!(queries.field_at(offset + name.len()), None);
+            }
         }
     }
 }

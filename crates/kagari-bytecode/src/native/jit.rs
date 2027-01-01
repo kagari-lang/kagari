@@ -450,7 +450,6 @@ impl Projection<'_> {
                             kind: ConstructorKind::GroupArray {
                                 count: count.try_into().expect("budgeted literal"),
                             },
-                            requires_host_check: false,
                             args,
                         }))
                     }

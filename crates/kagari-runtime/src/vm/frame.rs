@@ -169,15 +169,14 @@ impl Registers<'_> {
         Ok(())
     }
 
-    /// Local operations and Host retention checks never collect. An
-    /// operand with a managed representation uses the usual heap operation.
+    /// Local operations never collect. An operand with a managed
+    /// representation uses the usual heap operation.
     #[inline]
     fn local_value(
         &mut self,
         body: &PreparedFunc,
         record: &PreparedInstruction,
         access: &Access,
-        check_storage: impl FnOnce(&[GcSlot]) -> Result<(), Fault>,
     ) -> Result<bool, Fault> {
         let frame = body.values.as_deref().expect("component frame");
         let a = record.a() as usize;
@@ -198,16 +197,10 @@ impl Registers<'_> {
                         roots: a,
                         scalars: b,
                     };
-                    if home.layout.tagged() && case.tail.roots != 0 {
-                        check_storage(&self.refs[a..src.plus(case.tail).roots])?;
-                    }
                     let dst = self.prepare_copy(home, access.case, first, case.tail);
                     self.copy_value(src, dst, case.tail);
                 } else {
                     let value = self.construct_nested(frame, home, case, access.case, [a, b]);
-                    if home.layout.tagged() && home.layout.width.roots != 0 {
-                        check_storage(&value.roots[..usize::from(home.layout.width.roots)])?;
-                    }
                     value.store(home.start, home.layout.width, self);
                 }
                 clear_arguments(self.refs, body);
@@ -248,12 +241,11 @@ impl Execution<'_> {
         &mut self,
         pc: ExecPc,
         body: &PreparedFunc,
-        needs_host_checks: bool,
         effect: RootSite,
     ) -> Result<FrameEffect, Fault> {
         let access = body.access(pc).expect("linked component effect");
         let record = body.record(pc).without_components();
-        if self.prepare_frame_access(pc, body, &record, access, needs_host_checks, effect)? {
+        if self.prepare_frame_access(pc, body, &record, access, effect)? {
             return Ok(FrameEffect::Continue);
         }
         let frame = *self
@@ -262,10 +254,7 @@ impl Execution<'_> {
             .last()
             .expect("published component site");
         let result = if record.opcode() == Opcode::MakeEnum
-            && self
-                .scratch
-                .registers(frame)
-                .try_make_enum(body, &record, needs_host_checks)
+            && self.scratch.registers(frame).try_make_enum(body, &record)
         {
             FrameEffect::Continue
         } else {
@@ -285,13 +274,12 @@ impl Execution<'_> {
         &mut self,
         pc: ExecPc,
         body: &PreparedFunc,
-        needs_host_checks: bool,
         effect: RootSite,
         call: RootSite,
     ) -> Result<(), Fault> {
         let access = body.access(pc).expect("linked component arguments");
         let record = body.record(pc).without_components();
-        if self.prepare_frame_access(pc, body, &record, access, needs_host_checks, effect)? {
+        if self.prepare_frame_access(pc, body, &record, access, effect)? {
             return Ok(());
         }
         let linked = self.image.native_call(record.extension().function_target());
@@ -320,17 +308,11 @@ impl Execution<'_> {
         body: &PreparedFunc,
         record: &PreparedInstruction,
         access: &Access,
-        needs_host_checks: bool,
         effect: RootSite,
     ) -> Result<bool, Fault> {
         let frame = *self.scratch.frames.last().expect("active compact frame");
         let mut registers = self.scratch.registers(frame);
-        match registers.local_value(body, record, access, |roots| {
-            if needs_host_checks && !record.dispatch.storage_safe() {
-                self.heap.reject_host_edges(roots)?;
-            }
-            Ok(())
-        }) {
+        match registers.local_value(body, record, access) {
             Ok(true) => return Ok(true),
             Err(fault) => {
                 self.publish_pc(pc);
@@ -422,8 +404,7 @@ impl Execution<'_> {
                     layout.words(),
                 )?;
             }
-            Dispatch::Word(Opcode::ArrayGetRef | Opcode::ArraySetRef)
-            | Dispatch::SafeArraySetRef => {
+            Dispatch::Word(Opcode::ArrayGetRef | Opcode::ArraySetRef) => {
                 let Some(layout) = element(body.array_transfer(record), 1) else {
                     return Ok(false);
                 };

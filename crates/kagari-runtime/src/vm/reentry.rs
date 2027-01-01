@@ -8,7 +8,7 @@ use stacker::remaining_stack;
 use kagari_exec::ids::FunctionRef;
 
 use super::{
-    Argument, Execution, ExecutionError, Fault, FaultOrigin, Value,
+    Argument, Execution, ExecutionError, Fault, FaultOrigin, ResultOwner, Value,
     closures::{ResolvedClosure, resolve_closure},
     native::guard::GuardFloor,
     statics::{abandoned_initializer, initializer_failure},
@@ -52,6 +52,9 @@ impl Execution<'_> {
         Ok(())
     }
 
+    /// Invoke a managed callback for a VM operation such as `Array::from_fn`.
+    /// Its temporary result root stays internal, unlike `reenter_export`.
+    ///
     /// # Safety
     /// `receiver` must be a live, function-typed argument rooted below the
     /// nested frame, in this execution's heap and lineage.
@@ -65,12 +68,9 @@ impl Execution<'_> {
         // the outer outgoing bank. No bank or heap borrow spans the callback.
         let resolved = unsafe { resolve_closure(self.image, self.heap, receiver, None, |_| true) }?;
         match resolved {
-            ResolvedClosure::Active(index, body) => self.reenter_admitted(
-                (index, Some(body)),
-                None,
-                body.closure_captures.is_some().then_some(receiver),
-                arguments,
-            ),
+            ResolvedClosure::Active(index, body) => {
+                self.reenter_admitted((index, Some(body)), None, Some(receiver), arguments)
+            }
             ResolvedClosure::Retained(lease) => self.reenter_admitted(
                 (lease.body.local(), None),
                 Some(lease.clone()),
@@ -127,9 +127,20 @@ impl Execution<'_> {
         &mut self,
         (index, prepared): (BodyIndex, Option<&PreparedFunc>),
         retained: Option<Selection>,
-        receiver: Option<GcSlot>,
+        callback: Option<GcSlot>,
         arguments: &[Argument<'_>],
     ) -> Result<Value, ExecutionError> {
+        // A managed callback can be a named function with no capture prefix.
+        // Its result still belongs to the VM operation, not a Rust caller.
+        let (owner, receiver) = match callback {
+            Some(slot) => (
+                ResultOwner::Script,
+                prepared
+                    .is_none_or(|body| body.closure_captures.is_some())
+                    .then_some(slot),
+            ),
+            None => (ResultOwner::Rust, None),
+        };
         let mut suffix = Reentry::new(self)?;
         let execution = &mut suffix.execution;
         let mut origin = FaultOrigin::Instruction;
@@ -138,7 +149,7 @@ impl Execution<'_> {
             .and_then(|()| {
                 #[cfg(feature = "jit-dump")]
                 execution.scratch.frames[suffix.frames].mark_reentry();
-                execution.run_from(suffix.frames, &mut origin)
+                execution.run_from(suffix.frames, &mut origin, owner)
             });
         result.map_err(|fault| {
             #[cfg(feature = "debugger")]

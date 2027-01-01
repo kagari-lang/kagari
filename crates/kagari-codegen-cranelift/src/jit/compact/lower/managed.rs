@@ -345,20 +345,6 @@ impl BodyLowering<'_> {
         })
     }
 
-    pub(super) fn no_host_handles(&mut self) -> ir::Value {
-        self.builder.ins().load(
-            types::I8,
-            MemFlagsData::trusted(),
-            self.vmctx,
-            offset_of!(JitVmCtx, no_host_handles) as i32,
-        )
-    }
-
-    pub(super) fn require_no_host_handles(&mut self, miss: ir::Block) {
-        let absent = self.no_host_handles();
-        self.require(absent, miss);
-    }
-
     pub(super) fn primitive(
         &mut self,
         pc: usize,
@@ -440,15 +426,7 @@ impl BodyLowering<'_> {
             (InstalledOp::UnitLeaf(slot), JitSlot::Empty) => {
                 self.unit_leaf(*slot, args, miss.expect("leaf can miss"))?;
             }
-            _ => access::buffer(
-                self,
-                pc,
-                kind,
-                args,
-                result,
-                miss,
-                Self::require_no_host_handles,
-            )?,
+            _ => access::buffer(self, pc, kind, args, result)?,
         }
         self.retire_staged()?;
         if let Some(miss) = miss {

@@ -16,7 +16,7 @@ use kagari_types::{
 };
 
 #[test]
-fn checked_capture_needs_an_admitted_bypass_not_just_a_deferred_call() {
+fn deferred_capture_sinks_only_on_an_admitted_traversal_bypass() {
     // The new closure captures an opaque callback. The traversal either
     // always invokes it, or has a short path that never reads the capture.
     let callback = SlotType::Value(Ty::new(TyKind::Function {
@@ -34,7 +34,6 @@ fn checked_capture_needs_an_admitted_bypass_not_just_a_deferred_call() {
             pc: 1,
             dst: 2,
             kind: ConstructorKind::Closure(FunctionRef::new(2)),
-            requires_host_check: true,
             args,
         },
         layout: AllocationLayout {
@@ -138,7 +137,7 @@ fn checked_capture_needs_an_admitted_bypass_not_just_a_deferred_call() {
     };
     assert_eq!(
         retained(graph.bodies()[0].as_ref().unwrap()),
-        [(1, 2, "host-check-without-admission")]
+        [(1, 2, "retained")]
     );
 
     visit.blocks.insert(
@@ -162,7 +161,7 @@ fn checked_capture_needs_an_admitted_bypass_not_just_a_deferred_call() {
     assert!(retained(body).is_empty());
     assert!(matches!(
         body.blocks[0].instructions.as_slice(),
-        [Op::ClearRoot { dst }, Op::FrameFits { pc: 2, check_captures: true, .. }]
+        [Op::ClearRoot { dst }, Op::FrameFits { pc: 2, .. }]
             if body.ssa.homes[*dst as usize] == Home::Root(1)
     ));
     assert_eq!(body.blocks[fragment.residual].instructions, [make, call]);

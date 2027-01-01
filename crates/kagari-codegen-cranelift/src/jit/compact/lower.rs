@@ -619,21 +619,11 @@ impl<'a> BodyLowering<'a> {
             JitInstruction::Dispatch(ref group) => self.dispatch(group, cancel)?,
             JitInstruction::Direct(ref site) => self.direct(site, cancel)?,
             JitInstruction::Probe { ref call, view } => self.probe(call, view, cancel)?,
-            JitInstruction::FrameFits {
-                pc,
-                dst,
-                check_captures,
-            } => {
+            JitInstruction::FrameFits { pc, dst } => {
                 let ready = match self.plan.prefix_route(pc) {
                     Some((_, _, Admission::Reserved)) => self.builder.ins().iconst(types::I8, 1),
                     Some((_, target, Admission::Check)) => self.child_fits(target.id)?,
                     None => self.current_permission(),
-                };
-                let ready = if check_captures {
-                    let free = self.no_host_handles();
-                    self.builder.ins().band(ready, free)
-                } else {
-                    ready
                 };
                 self.write(dst, ValueType::Bool, ready)?;
             }
@@ -665,7 +655,6 @@ impl<'a> BodyLowering<'a> {
                 value: JitSlot::Scalar(seed),
                 count,
                 storage,
-                ..
             } if self.plan.may_reserve
                 && !matches!(storage.logical(), ArrayKind::Ref | ArrayKind::Never) =>
             {
@@ -677,9 +666,8 @@ impl<'a> BodyLowering<'a> {
                 value: JitSlot::Root(src),
                 count,
                 storage,
-                requires_host_check,
             } if self.plan.may_reserve && storage.physical() == ArrayKind::Ref => {
-                self.repeat_ref(pc, dst, src, count, requires_host_check)?
+                self.repeat_ref(pc, dst, src, count)?
             }
             JitInstruction::ArrayRepeat {
                 pc,
@@ -687,7 +675,6 @@ impl<'a> BodyLowering<'a> {
                 value,
                 count,
                 storage,
-                ..
             } => {
                 access::repeat(self, pc, dst, storage, value, count)?;
             }

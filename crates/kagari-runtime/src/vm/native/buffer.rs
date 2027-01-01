@@ -67,19 +67,14 @@ impl Registers<'_> {
 }
 
 impl PreparedBuffer {
-    /// Only reads requiring a managed conversion and writes that need
-    /// Host retention checks or a split need access to the full execution.
+    /// Wide and Product values need conversion or a split scalar home.
     #[inline]
     pub(super) fn is_transfer(self) -> bool {
         match self.operation {
             BufferOperation::Capacity => true,
-            BufferOperation::Read => !matches!(
+            BufferOperation::Read | BufferOperation::Write => !matches!(
                 self.storage.physical(),
                 ArrayKind::Wide | ArrayKind::Product
-            ),
-            BufferOperation::Write => !matches!(
-                self.storage.physical(),
-                ArrayKind::Ref | ArrayKind::Wide | ArrayKind::Product
             ),
             _ => self.is_move(),
         }
@@ -119,8 +114,7 @@ impl PreparedBuffer {
                 Returned::Scalar(bits)
             });
         }
-        // Only scalar and packed slots can be written without retaining
-        // a graph. Use the same initializer as an insertion at count zero.
+        // The heap commits the checked reference and its barrier together.
         let value = if kind == ArrayKind::Ref {
             ArrayValue::element_ref(refs[1], self.storage.packed()).map_err(buffer_fault)?
         } else {
@@ -186,13 +180,6 @@ impl Execution<'_> {
                 };
                 if kind == ArrayKind::Ref {
                     let child = self.scratch.refs[refs + 1];
-                    // Only physical edges can retain a Host capability.
-                    if prepared.storage.physical() == ArrayKind::Ref {
-                        // Transparent Host fields are forbidden, and opaque owners
-                        // may hide scoped capabilities. Inspect only the incoming graph.
-                        self.reject_host_storage(&[child])?;
-                        self.check_parkable(&[child], false)?;
-                    }
                     // SAFETY: the linked receiver and complete input stay
                     // rooted through the single checked store or insertion.
                     unsafe {

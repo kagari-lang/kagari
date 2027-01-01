@@ -51,9 +51,6 @@ impl BodyLowering<'_> {
         }
         let reserve = self.header_word(self.vmctx, offset_of!(JitVmCtx, reserve));
         self.require(reserve, miss);
-        if site.requires_host_check {
-            self.require_no_host_handles(miss);
-        }
         let claim = self.fixed_claim(site, args, miss)?;
         let slot = self.reserve_slot(plan, reserve, claim.miss);
         // Reservation cannot collect or move either bank. Read the verified
@@ -143,14 +140,10 @@ impl BodyLowering<'_> {
         dst: u32,
         src: u32,
         count: u32,
-        requires_host_check: bool,
     ) -> Result<(), BackendCompileError> {
         let miss = self.miss_block();
         let callback = self.header_word(self.vmctx, offset_of!(JitVmCtx, repeat_ref));
         self.require(callback, miss);
-        if requires_host_check {
-            self.require_no_host_handles(miss);
-        }
         let length = self.read_bits(count)?;
         let claim = self.preflight(
             pc,

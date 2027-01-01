@@ -33,8 +33,7 @@ fn json_artifact(cancel: &CancellationToken) -> Vec<u8> {
 
 fn json_program(bytes: &[u8], json: JsonLimits, cancel: &CancellationToken) -> Program {
     let artifact = verify_stripped_compact(bytes, cancel);
-    // Keep Host retention checks enabled even though the JSON bridge carries
-    // only text and scalars and the resulting DOM contains no Host values.
+    // Installing an unrelated Host schema must not change JSON conversion.
     let identity = ModuleIdentity::single_file("json-test-host.kgr");
     let declaration = DefinitionId::root(identity.clone())
         .unwrap()

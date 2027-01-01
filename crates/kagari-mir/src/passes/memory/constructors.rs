@@ -12,9 +12,7 @@ use crate::{
     verify::MirVerificationError,
 };
 use kagari_exec::{
-    abi::representation::{
-        ValueType, builtin_representation, opaque_storage_reference, semantic_representation,
-    },
+    abi::representation::{SlotBank, builtin_representation, semantic_representation},
     slots::SemanticSlots,
 };
 use kagari_types::{
@@ -245,8 +243,11 @@ fn find_projections(
                                     .value
                                     .project(instruction, &function.semantic, &indices)
                             && (region.latest == Some(base.temp)
-                                || replacement.output().expect("projection").ty
-                                    != ValueType::HeapObject)
+                                || !replacement
+                                    .output()
+                                    .expect("projection")
+                                    .ty
+                                    .may_contain_gc_reference())
                         {
                             projections
                                 .direct
@@ -475,11 +476,10 @@ fn admit<'a>(
     }
 }
 
-// All storage inputs, including unprojected ones, must pass storage
-// admission. Forward a reference itself, never a mutable referent.
+// Forward the checked reference slot itself, never a mutable referent.
 fn admitted_storage_input(semantic: &SemanticSlots, value: MirValue, ty: &Ty) -> bool {
     admitted_scalar(semantic, value, ty)
-        || (opaque_storage_reference(ty)
+        || (SlotBank::for_value(ty) == SlotBank::Ref
             && value.ty == semantic_representation(ty)
             && semantic.registers.get(&value.temp.index()) == Some(ty))
 }
@@ -497,8 +497,7 @@ fn admitted_scalar(semantic: &SemanticSlots, value: MirValue, ty: &Ty) -> bool {
     let TyKind::Builtin(builtin) = ty.kind() else {
         return false;
     };
-    // Every input, even an unprojected field, must already satisfy runtime
-    // admission. No managed, host or narrow-integer checks are elided.
+    // Even an unprojected narrow integer can require a runtime range check.
     matches!(
         builtin,
         BuiltinType::Unit

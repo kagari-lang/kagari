@@ -33,8 +33,8 @@ use self::{
     script::ScriptOwner,
 };
 use super::{
-    CallFrame, Execution, ExecutionError, Fault, FaultOrigin, Location, PendingAwait, RunOutcome,
-    TypedRoot, Value, Vm,
+    CallFrame, Execution, ExecutionError, Fault, FaultOrigin, Location, PendingAwait, ResultOwner,
+    RunOutcome, TypedRoot, Value, Vm,
     debug::{DebugDispatch, Observer, WatchValue},
     parking::{ParkedChain, ParkedWatch},
     poll_heap,
@@ -854,7 +854,11 @@ impl Task {
             }),
             _ => None,
         };
-        let next = match execution.drive_task(&mut origin, debug, fresh_frame) {
+        let owner = match self.owner {
+            TaskOwner::Host { .. } => ResultOwner::Rust,
+            TaskOwner::Script(_) | TaskOwner::Branch(_) => ResultOwner::Script,
+        };
+        let next = match execution.drive_task(&mut origin, debug, fresh_frame, owner) {
             Ok(RunOutcome::Complete(value)) => {
                 if matches!(self.owner, TaskOwner::Host { .. }) {
                     let frame = *execution.scratch.frames.last().expect("returning frame");

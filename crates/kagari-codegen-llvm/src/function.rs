@@ -203,7 +203,6 @@ impl<'a> Function<'a> {
                 value,
                 count,
                 dst,
-                ..
             } => access::repeat(self, pc, dst, storage, value, count)?,
             JitInstruction::BindArrayLength { root, length } => {
                 // The binding names the reaching definition. Its count

@@ -2,7 +2,9 @@
 
 use super::*;
 use crate::{
-    program::contract::{Layout, Shape},
+    program::contract::{Key, Layout, ServiceRole, Shape},
+    verify::{Record, Rule, Site, VerifyError},
+    wire,
     word::{
         AggregateMember,
         numeric::{NumericBinaryOp, NumericOp},
@@ -11,11 +13,147 @@ use crate::{
 use kagari_base::cancellation::Cancelled;
 use kagari_codegen::compact::guards::{ArrayBounds, Guards};
 use kagari_exec::{
-    jit::{ProductTransfer, Transfer},
+    heap::ArrayKind,
+    jit::{FieldLayout, FieldShape, ProductTransfer, Transfer},
     layout::{StructFieldLayout, StructLayout},
 };
 use kagari_types::scalar::BuiltinType::U64;
-use std::collections::HashSet;
+use std::{assert_matches, collections::HashSet};
+
+#[test]
+fn host_stores_project_as_root_writes_but_a_cell_is_not_its_payload() {
+    let mut fixture = Fixture::new();
+    fixture.0.modules.truncate(1);
+    let module = &mut fixture.0.modules[0];
+    module.dependencies.clear();
+    let root = DefinitionId::root(module.identity.clone()).unwrap();
+    let host = Ty::host(root.child(DefinitionKind::HostType, "Handle", 0).unwrap());
+    module.layouts.push(Layout {
+        access: Visibility::Private,
+        shape: Shape::Service {
+            ty: host.clone(),
+            role: ServiceRole::Host,
+            binding: Key {
+                owner: module.identity.clone(),
+                symbol: "Handle".into(),
+                arguments: vec![],
+            },
+        },
+    });
+    let declaration = root.child(DefinitionKind::Struct, "Holder", 0).unwrap();
+    let holder = StructLayout {
+        fields: vec![StructFieldLayout {
+            declaration: declaration.child(DefinitionKind::Field, "item", 0).unwrap(),
+            name: "item".into(),
+            visibility: Visibility::Private,
+            ty: host.clone(),
+            mutable: true,
+        }],
+        declaration,
+        is_value: false,
+        arguments: vec![],
+    };
+    let record = holder.application();
+    module.structures.push(record.clone());
+    module.layouts.push(Layout {
+        access: Visibility::Private,
+        shape: Shape::Structure(holder),
+    });
+    let array = Ty::array(Box::new(host.clone()));
+    let mut body = fixture.script(
+        0,
+        "store",
+        vec![
+            array.clone(),
+            record.clone(),
+            host.clone(),
+            Ty::builtin(U64),
+        ],
+        host.clone(),
+    );
+    body.role = BodyRole::Captured;
+    body.refs = vec![
+        SlotType::Cell(host.clone()),
+        SlotType::Value(array),
+        SlotType::Value(record),
+        SlotType::Value(host),
+    ];
+    body.scalars.push(SlotType::Value(Ty::builtin(U64)));
+    body.emit(Opcode::CaptureRef, Operands::A { a: 0 });
+    body.emit(Opcode::ArraySetRef, Operands::Abc { a: 1, b: 0, c: 3 });
+    body.emit(
+        Opcode::SetStructFieldRef,
+        Operands::StructFieldWrite {
+            receiver: 2,
+            src: 3,
+            layout: 0,
+            field: 0,
+        },
+    );
+    body.emit(Opcode::WriteCellRef, Operands::Ab { a: 0, b: 3 });
+    body.emit(Opcode::ReturnRef, Operands::A { a: 3 });
+    fixture.body(body);
+
+    let cancel = CancellationToken::default();
+    let bytes = wire::encode(&fixture.0, &cancel).unwrap();
+    let mut program = wire::decode(&bytes, &cancel).unwrap();
+    let verified = VerifiedCompactProgram::new(program.clone(), &cancel).unwrap();
+    let body = project(&verified, FunctionRef::new(0), &cancel).unwrap();
+    let [
+        JitInstruction::Array {
+            receiver: array,
+            storage,
+            index,
+            transfer: Transfer::WriteRoot(value),
+            ..
+        },
+        JitInstruction::Field {
+            receiver: holder,
+            layout: field,
+            transfer: Transfer::WriteRoot(item),
+            ..
+        },
+        JitInstruction::Field {
+            receiver: cell,
+            layout,
+            transfer: Transfer::WriteRoot(payload),
+            ..
+        },
+    ] = body.blocks[0].instructions[..]
+    else {
+        panic!("expected managed root stores");
+    };
+    assert_eq!(storage.physical(), ArrayKind::Ref);
+    assert_eq!((index, item, payload), (0, value, value));
+    assert_eq!(
+        [cell, array, holder, value].map(|id| body.ssa.homes[id as usize]),
+        [0, 1, 2, 3].map(Home::Root)
+    );
+    assert_eq!(field.shape, FieldShape::Struct { mutable: true });
+    assert_eq!(
+        layout,
+        FieldLayout {
+            shape: FieldShape::Cell,
+            ..field
+        }
+    );
+    assert_eq!(layout.word(Transfer::WriteRoot(value)), Some(0));
+
+    program.functions[0].words[1] = encode(Opcode::ArraySetRef, Operands::Abc { a: 1, b: 0, c: 0 })
+        .unwrap()
+        .as_words()[0];
+    assert_matches!(
+        VerifiedCompactProgram::new(program, &cancel),
+        Err(VerifyError::InvalidProduct {
+            rule: Rule::Word,
+            site: Site {
+                record: Record::Function(0),
+                pc: Some(1)
+            },
+            reason: "local operand exact type",
+        })
+    );
+}
 
 #[test]
 fn nested_product_windows_follow_fields_and_keep_unsupported_array_uses_rooted() {
@@ -274,7 +412,6 @@ fn jit_projection_tracks_array_values_across_back_edges_and_temporary_writes() {
     let [
         JitInstruction::Construct(Constructor {
             pc: 0,
-            requires_host_check: false,
             dst: initial,
             kind: ConstructorKind::RefArray,
             args: first_args,

@@ -264,47 +264,33 @@ loan on the same registration. A live reservation blocks removal.
 Readonly access constrains the selected alias. Another authorized alias
 may write when the loan permits it.
 
-Sema rejects concrete Host storage (`E0406`) in Script struct fields,
-enum payloads, statics, elements of nonempty array literals and repeated
-array values (even `[player; 0]`). Inspect the checked type itself and recurse
-only through tuple elements. For example, `(T, (Player, i32))` exposes
-`Player`, but `T`, unresolved types and `[Player]` do not. Native and Host
-field declarations, function signatures, temporary tuples, `Option<Player>`
-and `Result<Player, E>` as types, and an empty `[]` remain legal. This is not
-a generic bound or a layout test. Instantiation does not rerun the rule.
-Generic stores and independently verified source-free programs retain the
-runtime `HostStorage` fault after completed operand effects.
+A proxy is an immutable, actor-local GC leaf. It identifies a registry,
+actor, slot, generation, kind and readonly restriction, not a Rust pointer.
+Script may store scoped or durable proxies in otherwise legal positions,
+including fields, statics, tuples, enums, arrays, Buffers, interfaces,
+closures and Futures. Storage, capture, parking and resumption preserve GC
+edges without walking the graph for Host authority. They never extend a loan.
+Detached async transport still excludes proxies; no Rust loan can suspend.
+Storage grants no implicit equality, identity comparison, hashing or JSON codec.
 
-The [runtime](../../crates/kagari-runtime/src/vm/host.rs) distinguishes
-ordinary storage from retention by a computation.
+For example, a [range](syntax.md#range-expressions) can store a start of
+`(0, (player, 1))` within a scope. After scope exit the tuple still contains
+both integers, but reading a field of `player` fails even if the slot has
+been reused. Prior effects stand. The same rule applies without source.
 
-- Neither scoped nor durable capabilities can be written directly into
-  ordinary script storage such as arrays, record fields or statics.
-  Tuples are transparent to this check. A rejected store preserves the
-  previous value and effects already completed while evaluating operands.
-- [Retention checks](../../crates/kagari-runtime/src/vm/host.rs) walk the
-  reachable graph, including cells, captures and boxed receivers, with
-  cycle detection. Check Script Future captures at construction and entry,
-  and live program edges again before parking: an alias can change them.
-  The [transitive proof](bytecode.md#gc-and-safepoint-metadata) may
-  skip a Host walk, never a GC root. A mutable field or array is safe only
-  if every value its verified type admits is transitively Host-free. For
-  example, `[String]` qualifies, but `[fn() -> i32]` and cells do not.
-  A scoped capability or a durable one under reservation cannot be retained.
-  A debugger-only reference that would violate this rule may be omitted;
-  a required program edge cannot be silently dropped.
-- Retention does not prove [transfer authority](../../crates/kagari-runtime/src/host/store.rs).
-  A revoked durable proxy can stay reachable. Access or transfer still
-  requires the live registration, exact schema and permitted access. Apply
-  these checks to nested Host results too. Moving the actor or rooting its
-  proxy neither renews a generation nor prolongs a scoped Rust borrow.
+Before exposing a direct proxy to Rust, validate [transfer authority](../../crates/kagari-runtime/src/host/store.rs)
+in constant time: require a live, exact-schema, durable registration with no
+outstanding reservation. Preserve readonly status. This applies to `root_host`,
+execution and synchronous reentry results, directly selected Native returns,
+reflected fields, indices and interface results, entry failures, Native enum
+payloads, Watch extractions and conversion leaves. External providers must
+validate nested Host results as well. Internal Script returns are not exports.
 
-[Range construction](syntax.md#range-expressions) is an ordinary field store.
-For example, reject storing `(0, (player, 1))` as a `RangeFrom` start when
-`player` is a scoped or durable Host capability. Tuple nesting cannot hide
-it. A stored interface or closure endpoint still participates in reachable
-retention checks before suspension. These checks apply equally to loaded
-products without source; a well-formed field type is not dynamic authority.
+An opaque `ArrayRoot`, `FutureRoot`, `NativeRoot` or `ValueRoot` may retain a
+graph containing expired proxies. It grants no access to their payloads.
+Validate a direct Host result at publication while the actor owns completion;
+`Outcome::result()` only clones that published lease. Later revocation does
+not invalidate the clone operation. Ingress and use still check liveness.
 
 ## Kagari-side semantics
 
@@ -318,7 +304,9 @@ can expose `Iterable<Item = i32, Iter = ScalarBox>`. Calling `iter`
 through its checked table returns the opaque `ScalarBox` cursor.
 Its `next` still requires the registered receiver loan. `IteratorExt` operations are ordinary checked methods and
 retain callback/iteration behavior through the selected body. Dynamic interface
-boxing cannot turn a scoped Host receiver into a durable one or authorize
+boxing stores a proxy without acquiring a loan. Dispatch checks receiver
+liveness even for a Script method that ignores `self`; a mapped Host method
+acquires its declared receiver loan exactly once. Boxing cannot authorize
 private members. Reflection remains within the linked metadata and declared
 access contract.
 

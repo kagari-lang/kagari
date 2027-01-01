@@ -15,7 +15,7 @@ use crate::{
     api::value::{Parameter, StringRoot, sealed::ValueType},
     scalar::Scalar,
     vm::{
-        ExecutionError, Fault, TypedRoot, Value, Vm,
+        ExecutionError, Fault, Value, Vm,
         driver::{TaskHandle, TaskOutcome},
     },
 };
@@ -92,11 +92,7 @@ impl Runtime {
                 let field = *field;
                 // SAFETY: the enclosing root still owns this exact Result field
                 // and there is no collection before the separate lease is made.
-                let root = unsafe { heap.root(field) }?;
-                Value::Ref(TypedRoot {
-                    ty: ty.clone(),
-                    root,
-                })
+                Value::Ref(unsafe { self.vm.root_export(field, ty) }?)
             }
             _ => return Err(Fault::InvalidAggregateLayout),
         };

@@ -355,7 +355,6 @@ impl<'drive> Execution<'drive> {
             };
             *count = count.saturating_add(1);
         }
-        let no_host_handles = self.no_host_handles();
         let guard_floor = self.scratch.guard_mark();
         let previous = mem::replace(&mut self.scratch.guard_floor, guard_floor);
         let scope = GuardFloorReset {
@@ -405,7 +404,6 @@ impl<'drive> Execution<'drive> {
         context.constants = constants;
         context.constant_owner = constant_owner;
         if active {
-            context.no_host_handles = u8::from(no_host_handles);
             context.struct_epoch = u16::try_from(lease.descriptors.epoch()).unwrap_or(u16::MAX);
             context.closure_image = lease.descriptors.image_id();
             context.reserve = Some(reserve);

@@ -1,4 +1,4 @@
-use std::{ptr, slice};
+use std::ptr;
 
 use kagari_bytecode::word::{Opcode, read::PreparedInstruction};
 use kagari_exec::ids::FunctionRef;
@@ -65,9 +65,7 @@ impl<'image> Execution<'image> {
         }
         let ref_start = frame.ref_base as usize + bases[0] as usize;
         let scalar_start = frame.scalar_base as usize + bases[1] as usize;
-        let roots = &self.scratch.refs[ref_start..ref_start + refs];
-        let mut words = Vec::new();
-        let scalars = if let Some((prefix, at, layouts)) = stored {
+        if let Some((prefix, at, layouts)) = stored {
             // A VM constructor supplies one slot per capture. Encode only
             // the immutable tail, leaving every source live until publication.
             let all = &self.scratch.refs[ref_start..ref_start + prefix + layouts.len()];
@@ -76,6 +74,7 @@ impl<'image> Execution<'image> {
                 .try_reserve_exact(refs)
                 .map_err(|_| Fault::AllocationFailure)?;
             edges.extend_from_slice(&all[..prefix]);
+            let mut words = Vec::new();
             words
                 .try_reserve_exact(scalars)
                 .map_err(|_| Fault::AllocationFailure)?;
@@ -105,16 +104,14 @@ impl<'image> Execution<'image> {
             if [edges.len(), words.len()] != [refs, scalars] {
                 return Err(Fault::InvalidCallable);
             }
-            self.check_parkable(&edges, false)?;
             // SAFETY: all original inputs still root their component edges,
             // and allocation cannot collect after the poll above.
             let object = unsafe { self.heap.alloc_callable(target, &edges, &words) }?;
             self.publish_tail(frame, dst, object);
             return Ok(());
-        } else {
-            self.check_parkable(roots, false)?;
-            &self.scratch.scalars[scalar_start..scalar_start + scalars]
-        };
+        }
+        let roots = &self.scratch.refs[ref_start..ref_start + refs];
+        let scalars = &self.scratch.scalars[scalar_start..scalar_start + scalars];
         // SAFETY: the verifier checks the exact capture carriers in these
         // outgoing windows. Allocation does not collect or change the banks.
         let object = unsafe { self.heap.alloc_callable(target, roots, scalars)? };
@@ -398,7 +395,6 @@ impl<'image> Execution<'image> {
             Opcode::MakeCellRef => {
                 self.poll_tail([1, 0])?;
                 let payload = self.scratch.refs[reference];
-                self.check_parkable(slice::from_ref(&payload), false)?;
                 // SAFETY: the exact payload is live in the verified ref local.
                 self.scratch.refs[cell] = unsafe { self.heap.alloc(0, &[payload], &[]) }?;
             }
@@ -408,7 +404,6 @@ impl<'image> Execution<'image> {
                 self.scratch.refs[reference] = *refs.first().ok_or(GcError::InvalidIndex)?;
             }
             Opcode::WriteCellRef => {
-                self.check_parkable(slice::from_ref(&self.scratch.refs[reference]), false)?;
                 // SAFETY: both operands are verified live in this heap.
                 unsafe {
                     self.heap

@@ -30,6 +30,20 @@ pub fn wrap(player: Player) -> Record<Player> {
     Record::Entry((player, 11))
 }
 
+pub fn unpack(record: Record<Player>) -> (Player, i32) {
+    match record {
+        Record::Entry(pair) => pair,
+    }
+}
+
+pub fn copy_player(items: [Player]) -> [Player] {
+    singleton(items[0])
+}
+
+pub fn read_item(items: [Player]) -> i32 {
+    items[0].hp
+}
+
 pub fn call_opaque(player: Player) -> i32 {
     val closure = || player.hp;
     val items = [(true, (closure, 7))];
@@ -67,6 +81,14 @@ pub struct Holder<T> {
     var value: T,
 }
 
+pub fn make_holder(player: Player) -> Holder<(Player, i32)> {
+    Holder { value: (player, 7) }
+}
+
+pub fn read_holder(holder: Holder<(Player, i32)>) -> i32 {
+    holder.value[0].hp + holder.value[1]
+}
+
 pub fn mutate_field(holder: Holder<(Player, i32)>, player: Player) {
     player.hp = 33;
     holder.value = (player, 11);
@@ -102,6 +124,24 @@ static var SUPPLIER: fn() -> Player = || missing_player();
 
 pub fn supply(player: Player) {
     SUPPLIER = || player;
+}
+
+pub fn supplied() -> Player {
+    SUPPLIER()
+}
+
+pub fn callback() -> fn() -> Player {
+    supplied
+}
+
+fn identity(player: Player) -> Player {
+    player
+}
+
+pub fn export_player(player: Player) -> Player {
+    val alias = identity(player);
+    alias.hp = 42;
+    alias
 }
 
 pub fn fetch_player() -> Player {

@@ -13,7 +13,7 @@ mod transfer;
 
 #[cfg(feature = "jit-dump")]
 use crate::jit_metrics;
-use std::{slice, sync::Arc};
+use std::sync::Arc;
 
 use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::verify::layout::EnumStorage;
@@ -176,7 +176,7 @@ impl<'call, 'vm> NativeCtx<'call, 'vm> {
         let value = match operation {
             PreparedTaskOperation::Pair(plan) => {
                 let second = execution.scratch.refs[base + 1];
-                execution.check_parkable(&[first, second], false)?;
+
                 let frame = *execution.scratch.frames.last().ok_or(Fault::InvalidEntry)?;
                 let origin = TaskOrigin::from_body(execution.body(frame));
                 let upcoming = execution.heap.upcoming_future_bytes(2, 0)?;
@@ -310,8 +310,8 @@ impl<'call, 'vm> NativeCtx<'call, 'vm> {
     ) -> Result<TypedRoot, NativeFault> {
         let ty = self.argument_type(value)?.clone();
         let slot = self.execution.scratch.refs[value.index()];
-        self.execution
-            .check_parkable(slice::from_ref(&slot), false)?;
+        self.execution.validate_host_export(slot, &ty)?;
+
         // SAFETY: typed admission establishes the staged slot, which stays
         // live in the outer bank until this call finishes.
         let root = unsafe { self.execution.heap.root(slot) }?;
@@ -463,15 +463,7 @@ impl<'call, 'vm> NativeCtx<'call, 'vm> {
     ) -> Result<(), NativeFault> {
         let owner = self.root_argument(owner)?;
         let tag = self.execution.image.native_storage().tag::<T>(owner.ty())?;
-        let replacement = if let Some(replacement) = replacement {
-            let root = replacement.root();
-            let slot = self.execution.heap.root_slot(root)?;
-            self.execution
-                .check_parkable(slice::from_ref(&slot), false)?;
-            Some(root)
-        } else {
-            None
-        };
+        let replacement = replacement.map(TypedRoot::root);
         self.displaced_edges
             .try_reserve(1)
             .map_err(|_| GcError::AllocationFailure)?;
@@ -753,7 +745,8 @@ impl Execution<'_> {
                     Returned::Scalar(bits) => return Ok(Value::Scalar(bits)),
                     Returned::Ref(slot) => slot,
                 };
-                execution.check_parkable(slice::from_ref(&slot), false)?;
+                execution.validate_host_export(slot, &linked.signature.result)?;
+
                 // SAFETY: no collecting safepoint intervenes between
                 // materialization and registration of this host root.
                 let root = unsafe { execution.heap.root(slot) }?;
@@ -913,7 +906,7 @@ impl Execution<'_> {
             // SAFETY: no collection between the fresh or retained value and
             // this registration. The scope spans the allocating Some wrapper.
             unsafe { execution.heap.scoped_set(root, payload) };
-            execution.reject_host_storage(&[payload])?;
+
             if layout.storage.direct_tag() == Some(layout.some) {
                 return Ok(payload);
             }

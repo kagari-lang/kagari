@@ -51,7 +51,6 @@ impl<Owner: ManagedType, Child: ReferenceType> StorageType for TracedNative<Owne
 )]
 impl<'call> NativeCtx<'call, '_> {
     /// Allocate an installed one-field Native object holding this exact argument.
-    /// A non-parkable argument is rejected before the payload is published.
     pub fn alloc_traced_field<Owner: ManagedType, Child: ReferenceType>(
         &mut self,
         child: &NativeRef<'call, Managed<Child>>,

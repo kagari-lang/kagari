@@ -502,7 +502,6 @@ fn jit_projection_banks_native_and_closure_calls_and_loads_capture_prefix() {
             // The exact generated prefix contains only String and a scalar.
             JitInstruction::Construct(Constructor {
                 pc: 5,
-                requires_host_check: false,
                 dst: callable,
                 kind: ConstructorKind::Closure(FunctionRef::new(1)),
                 args: CallArgs {

@@ -1,8 +1,6 @@
 //! Validate the whole storage path before a single commit. Only String input
 //! may collect; its receiver remains rooted in the published banks.
 
-use std::slice;
-
 use kagari_exec::abi::representation::valid_scalar_bits;
 use kagari_types::{scalar::BuiltinType, ty::TyKind};
 
@@ -12,7 +10,7 @@ use super::{
 };
 use crate::{
     debugger::{DebugError, EditValue, InspectHandle, InspectReply},
-    vm::{Execution, Fault, Returned},
+    vm::{Execution, Returned},
 };
 
 // The actor cannot resume, reenter or collect between preparation and commit.
@@ -71,18 +69,8 @@ impl Inspection<'_> {
             }
             _ => return Err(DebugError::TypeMismatch),
         };
-        let next_base = if let Returned::Ref(slot) = value {
-            // Retention follows opaque edges (including captures); ordinary
-            // storage separately rejects direct and tuple-carried Host values.
-            exec.check_reflected_store(value)
-                .map_err(|error| match error {
-                    Fault::Cancelled => DebugError::StaleStop,
-                    _ => DebugError::Storage,
-                })?;
-            if matches!(place, Place::Field(..) | Place::Element(..)) {
-                exec.reject_host_storage(slice::from_ref(&slot))
-                    .map_err(|_| DebugError::Storage)?;
-            }
+        let next_base = if matches!(value, Returned::Ref(_)) {
+            exec.check_cancel().map_err(|_| DebugError::StaleStop)?;
             Some(
                 self.base
                     .checked_add(self.paths.len())
@@ -110,9 +98,8 @@ impl Edit {
             value,
             next_base,
         } = self;
-        // SAFETY: preparation proved the exact bank, receiver, type and Host
-        // storage policy. No actor code or safepoint intervenes; keep the
-        // ordinary bounds checks and barriers without repeating the graph walk.
+        // SAFETY: preparation proved the exact bank, receiver, type and write
+        // authority. No actor code or safepoint intervenes before the checked store.
         unsafe {
             match (place, value) {
                 (Place::Scalar(at), Returned::Scalar(bits)) => exec.scratch.scalars[at] = bits,
@@ -126,10 +113,10 @@ impl Edit {
                     .set_ref(cell, 0, slot)
                     .map_err(|_| DebugError::Storage)?,
                 (Place::Field(object, offset), value) => exec
-                    .store_struct_field(object, offset, value, true)
+                    .store_struct_field(object, offset, value)
                     .map_err(|_| DebugError::Storage)?,
                 (Place::Element(array, index, storage), value) => exec
-                    .store_array_element(array, index, value, storage, true)
+                    .store_array_element(array, index, value, storage)
                     .map_err(|_| DebugError::Storage)?,
                 _ => return Err(DebugError::TypeMismatch),
             }

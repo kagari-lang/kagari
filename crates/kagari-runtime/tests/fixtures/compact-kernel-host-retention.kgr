@@ -10,6 +10,10 @@ pub host struct Player {
     pub var hp: i32,
 }
 
+pub async fn return_player(player: Player) -> Player {
+    player
+}
+
 pub async fn update_after_wait(player: Player, pending: Future<i32>) -> i32 {
     val delta = pending.await;
     player.hp = player.hp + delta;
@@ -38,20 +42,36 @@ pub async fn park_mutable(pending: Future<i32>) -> i32 {
 
 pub async fn watch_only(player: Player, marker: i32, pending: Future<i32>) -> i32 {
     val wrapped = ((marker, true), player);
+    val items = [player];
     pending.await;
     marker
 }
 
-pub async fn watch_program_live(player: Player, marker: i32, pending: Future<i32>) -> i32 {
-    val range = capture_range(player);
-    pending.await;
-    val apply = range.start;
-    apply(player)
+pub fn delay_swap(player: Player, next: Player, pending: Future<i32>) -> Future<i32> {
+    resume_swap(capture_range(player), next, pending)
+}
+
+async fn resume_swap(range: RangeFrom<fn(Player) -> i32>, next: Player, pending: Future<i32>) -> i32 {
+    val delta = pending.await;
+    if delta == 0 {
+        37
+    } else {
+        val apply = range.start;
+        apply(next)
+    }
 }
 
 pub fn store_range(player: Player) -> RangeFrom<(i32, (Player, i32))> {
     player.hp = 29;
     (0, (player, 1))..
+}
+
+pub fn range_start(range: RangeFrom<(i32, (Player, i32))>) -> (i32, (Player, i32)) {
+    range.start
+}
+
+pub fn range_hp(range: RangeFrom<(i32, (Player, i32))>) -> i32 {
+    range.start[1][0].hp
 }
 
 pub struct Swap {

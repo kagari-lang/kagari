@@ -101,7 +101,7 @@ impl Value {
     }
 
     /// Count the complete materialization and require only the selected
-    /// case's edges. A parked watch may have lost one to Host retention.
+    /// case's edges. Inactive root lanes may be null.
     pub(in crate::vm) fn charge(self, heap: &GcHeap, layout: &Layout) -> Result<usize, Fault> {
         let (_, case) = self.selected(layout)?;
         if layout.tagged() && case.fields.is_empty() && usize::BITS == 64 {

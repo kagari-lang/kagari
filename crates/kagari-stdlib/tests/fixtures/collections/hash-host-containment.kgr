@@ -2,7 +2,20 @@ use std::collections::HashMap;
 
 pub host struct Ticket;
 
-pub fn append(ticket: Ticket) {
-    val entries: HashMap<i32, ((Ticket, i32), bool)> = HashMap::new();
+static val entries: HashMap<i32, ((Ticket, i32), bool)> = HashMap::new();
+
+pub fn append(ticket: Ticket) -> i32 {
     entries.insert(7, ((ticket, 42), true));
+    val ((item, answer), active) = entries[7];
+    entries.insert(8, ((item, answer), active));
+    if active {
+        answer
+    } else {
+        0
+    }
+}
+
+pub fn extract() -> Ticket {
+    val ((item, _), _) = entries[8];
+    item
 }

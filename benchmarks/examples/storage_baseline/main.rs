@@ -53,8 +53,7 @@ fn measure(label: &str, expected: i32, invoke: impl FnMut() -> i32) {
     assert_eq!(result, expected, "{label}");
     let work = work.unwrap();
     println!(
-        "work,{label},{},{},{},{},{},{},{}",
-        work.retention_visits,
+        "work,{label},removed,{},{},{},{},{},{}",
         work.call_replays,
         work.helpers - work.call_replays,
         work.native_calls,

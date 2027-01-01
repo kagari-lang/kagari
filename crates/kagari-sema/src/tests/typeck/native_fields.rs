@@ -4,8 +4,7 @@ use crate::{
     resolver::resolved::ResolvedName,
     tests::analyze_with_standard,
 };
-use kagari_hir::hir::ids::BodyOwner;
-use kagari_hir::hir::ids::FieldOwner;
+use kagari_hir::hir::ids::{BodyOwner, FieldOwner};
 use kagari_source::{identity::FileId, source_database::SourceSnapshot};
 use kagari_types::ty::{Ty, TyKind};
 use std::sync::Arc;
@@ -48,45 +47,51 @@ fn unused_generic_storage_declarations_are_rejected_at_their_binders() {
 }
 
 #[test]
-fn host_storage_rejects_exposed_handles_at_each_script_storage_site() {
-    let text = include_str!("../../../tests/fixtures/typeck/host_storage_invalid.kgr");
+fn host_storage_accepts_direct_and_tuple_wrapped_proxies() {
+    let text = include_str!("../../../tests/fixtures/typeck/host_storage_direct.kgr");
     let (snapshot, id) = analyze(text);
     let file = snapshot.module(id).unwrap();
     let analysis = file.analyze(&Default::default()).unwrap();
-    let diagnostics = analysis.diagnostics();
-    let mut spans = Vec::new();
-    for diagnostic in diagnostics {
-        assert_eq!(diagnostic.kind.code(), "E0406", "{diagnostic:?}");
-        assert!(matches!(
-            &diagnostic.kind,
-            DiagnosticKind::InvalidHostStorage { type_name } if type_name == "Player"
-        ));
-        let span = diagnostic.span.unwrap();
-        spans.push((span.start, &text[span.start..span.end]));
-    }
-    spans.sort_unstable();
-    assert_eq!(
-        spans.iter().map(|&(_, text)| text).collect::<Vec<_>>(),
-        [
-            "Handle",
-            "(T, (Player, i32))",
-            "Player",
-            "(bool, (i32, Player))",
-            "Player",
-            "(i32, (Player, bool))",
-            "player",
-            "other",
-            "(item, (player, true))",
-            "current()",
-            "(true, (player, item))",
-        ]
+    assert!(
+        analysis.diagnostics().is_empty(),
+        "{:?}",
+        analysis.diagnostics()
+    );
+    snapshot.check_program(id, &Default::default()).unwrap();
+}
+
+#[test]
+fn host_storage_preserves_exact_field_and_array_element_types() {
+    let text = include_str!("../../../tests/fixtures/typeck/host_storage_mismatch.kgr");
+    let (snapshot, id) = analyze(text);
+    let file = snapshot.module(id).unwrap();
+    let analysis = file.analyze(&Default::default()).unwrap();
+    let [array, field] = analysis.diagnostics() else {
+        panic!("{:?}", analysis.diagnostics());
+    };
+    assert!(
+        matches!(
+            &array.kind,
+            DiagnosticKind::ArrayElementTypeMismatch { expected, found }
+                if expected == "Player" && found == "Team"
+        ),
+        "{array:?}"
+    );
+    assert!(
+        matches!(
+            &field.kind,
+            DiagnosticKind::AssignmentTypeMismatch { expected, found }
+                if expected == "Player" && found == "Team"
+        ),
+        "{field:?}"
     );
     assert!(snapshot.check_program(id, &Default::default()).is_err());
 }
 
 #[test]
-fn host_storage_does_not_mistake_unresolved_types_for_handles() {
-    let (snapshot, id) = analyze("struct Record { val field: (i32, Missing) }");
+fn host_storage_reports_an_unresolved_tuple_member() {
+    let (snapshot, id) =
+        analyze("host struct Player; struct Record { val field: (Player, Missing) }");
     let file = snapshot.module(id).unwrap();
     let analysis = file.analyze(&Default::default()).unwrap();
     let [diagnostic] = analysis.diagnostics() else {

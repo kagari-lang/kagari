@@ -1,8 +1,7 @@
 use super::*;
 use kagari_exec::jit::LeafExport;
 
-// Only the last declaration captures by value. All the other carriers are
-// cells, even though their payloads are Host-free scalars.
+// Only the last declaration captures by value. The others capture scalar cells.
 fn projected(
     count: u32,
     forwarded: &[u32],

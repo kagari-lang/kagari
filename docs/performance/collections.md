@@ -44,6 +44,27 @@ have 1 with cancellation off but 1,001 on; 4/16/17 stay at 2,001 either way.
 Thus the grouped read penalty is independent of issuance. These are controls
 for paired comparisons, not claims about candidate improvements.
 
+### Access-time Host checks
+
+Paired with the frozen `5d2e111b7` binaries under the same conditions above,
+using equal-length paths. Seven alternating pairs, frozen first in odd pairs.
+These are median candidate/baseline warm time ratios [min–max] after removing
+Host graph walks and issuance guards, **before** changing Buffer primitives.
+All 120 medians were below 1.05. The highest was the no-Host scalar VM with
+cancellation, 1.025 [1.000–1.200]; the highest growing Vec ratio was 1.013
+[1.000–1.615]. The range is not a confidence interval.
+
+| After revocation | VM off | JIT off | VM on | JIT on |
+| --- | --- | --- | --- | --- |
+| Repeated reference Vec | 0.536 [0.528–0.548] | 0.0075 [0.0060–0.0076] | 0.572 [0.555–0.585] | 0.0094 [0.0085–0.0103] |
+| HashMap | 0.824 [0.813–0.828] | 0.182 [0.170–0.196] | 0.808 [0.681–0.857] | 0.182 [0.178–0.214] |
+
+The repeated Vec and map now replay 1 and 6 JIT calls respectively even on
+the revoked actor. Their managed allocations and charged bytes remain
+4/8,104 and 1,030/94,776 per invocation on both backends. The eliminated
+walk has no counter in the candidate. These controls isolate the cost of
+issuance history, not the cost of accessing a live Rust payload.
+
 ## Script collections
 
 **Local paired comparison, not a speedup or a CI result.** Frozen `88e7a6dff`

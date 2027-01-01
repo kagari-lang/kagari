@@ -1,24 +1,19 @@
 use kagari_base::cancellation::CancellationToken;
-use kagari_bytecode::word::Opcode;
-use kagari_exec::abi::native_call::EXECUTION_CANCELLATION;
+use kagari_bytecode::{verify::VerifiedCompactProgram, wire, word::Opcode};
 use kagari_types::{scalar::BuiltinType, ty::Ty};
 
-use crate::vm::{
-    Argument, Fault, TypedRoot, Value, debug::DebugPoint, driver::DriveStatus,
-    host::RETENTION_VISITS,
+use crate::{
+    host::HostFault,
+    vm::{
+        Argument, Fault, RuntimeLimits, TypedRoot, Value, Vm, aggregate::ReflectionAccessError,
+        driver::DriveStatus,
+    },
 };
 
-use super::{retention_fixture, run_ref};
-
-// Ignore the separate, dynamic retention checks at Future creation and entry.
-fn observe_await(point: &mut DebugPoint<'_, '_>) {
-    if point.opcode() == Opcode::Await {
-        RETENTION_VISITS.set(Some(Vec::new()));
-    }
-}
+use super::{link_fixture, retention_fixture, run_ref};
 
 #[test]
-fn host_free_park_edges_skip_retention_but_keep_component_aliases_and_watches() {
+fn parked_roots_keep_component_aliases_and_watches() {
     let cancel = CancellationToken::default();
     let (mut vm, [factory], schema) = retention_fixture(&cancel).link(["park_strings"], &cancel);
     let handle = vm.insert_host(&schema, 12_i32).unwrap();
@@ -34,19 +29,7 @@ fn host_free_park_edges_skip_retention_but_keep_component_aliases_and_watches() 
     let task = vm.start_task(&future).unwrap();
     drop(future);
 
-    assert_eq!(
-        vm.drive_observed(&mut observe_await, None).unwrap(),
-        DriveStatus::Waiting
-    );
-    let visits = RETENTION_VISITS.take().expect("reached Await");
-    assert!(visits.contains(&(proxy, false)));
-    assert!(visits.contains(&(awaited, false)));
-    assert!(
-        !visits
-            .iter()
-            .any(|&(slot, _)| slot == text || slot == watch)
-    );
-
+    assert_eq!(vm.drive_watched(None).unwrap(), DriveStatus::Waiting);
     let location = vm.parked_location(&task, 0).unwrap();
     let body = vm.view.revision.code.body(location.body).unwrap();
     let park = body.park(body.exec_pc(location.pc)).unwrap();
@@ -104,7 +87,7 @@ fn host_free_park_edges_skip_retention_but_keep_component_aliases_and_watches() 
 }
 
 #[test]
-fn mutable_host_free_objects_skip_the_walk_but_survive_parked_collection() {
+fn mutable_objects_and_awaited_operand_survive_parked_collection() {
     let cancel = CancellationToken::default();
     let (mut vm, [factory], schema) = retention_fixture(&cancel).link(["park_mutable"], &cancel);
     let handle = vm.insert_host(&schema, 12_i32).unwrap();
@@ -113,25 +96,15 @@ fn mutable_host_free_objects_skip_the_walk_but_survive_parked_collection() {
     let future = run_ref(&mut vm, &factory, &[Argument::Ref(&pending)], &cancel);
     let task = vm.start_task(&future).unwrap();
     drop((future, pending));
-    assert_eq!(
-        vm.drive_observed(&mut observe_await, None).unwrap(),
-        DriveStatus::Waiting
-    );
-    let visits = RETENTION_VISITS.take().expect("reached Await");
-    assert!(visits.contains(&(awaited, false)));
+    assert_eq!(vm.drive_watched(None).unwrap(), DriveStatus::Waiting);
     let slots = ["counter", "values"].map(|name| {
         let watch = vm.watch_parked(&task, 0, name).unwrap();
-        let slot = vm.heap.root_slot(watch.root().unwrap().root()).unwrap();
-        assert!(
-            !visits.iter().any(|&(visited, _)| visited == slot),
-            "{name}"
-        );
-        slot
+        vm.heap.root_slot(watch.root().unwrap().root()).unwrap()
     });
     // SAFETY: the watches have dropped. Inspect the parked slots only during marking.
     unsafe {
         vm.heap.collect_with_weak(&[], |marked| {
-            for slot in slots {
+            for slot in slots.into_iter().chain([awaited]) {
                 assert!(marked.is_marked(slot));
             }
         })
@@ -147,41 +120,158 @@ fn mutable_host_free_objects_skip_the_walk_but_survive_parked_collection() {
 }
 
 #[test]
-fn only_never_issued_host_handles_bypass_dynamic_retention() {
+fn scoped_watch_edges_survive_gc_until_resume_or_cancellation() {
     let cancel = CancellationToken::default();
-    let (mut vm, [], schema) = retention_fixture(&cancel).link([], &cancel);
-    let root = vm.root_string("before issuance", &cancel).unwrap();
-    let slot = vm.heap.root_slot(&root).unwrap();
-    vm.with_execution([0, 0], &cancel, |execution| {
-        assert!(execution.host.is_some());
-        RETENTION_VISITS.set(Some(Vec::new()));
-        assert!(execution.check_parkable(&[slot], false).unwrap());
-        assert!(RETENTION_VISITS.take().unwrap().is_empty());
-    });
-    let cancelled = CancellationToken::default();
-    cancelled.cancel();
-    vm.with_execution([0, 0], &cancelled, |execution| {
-        assert!(execution.check_parkable(&[], false).unwrap());
+    let (mut vm, [factory], schema) = retention_fixture(&cancel).link(["watch_only"], &cancel);
+    for cancelled in [false, true] {
+        let (pending, completion) = vm.pending_future(Ty::builtin(BuiltinType::I32)).unwrap();
+        let Value::Ref(future) = vm
+            .run_scoped_host(
+                &schema,
+                &mut 17_i32,
+                &factory,
+                &[Argument::Scalar(37), Argument::Ref(&pending)],
+                &cancel,
+            )
+            .unwrap()
+        else {
+            panic!("expected a cold Future");
+        };
+        let task = vm.start_task(&future).unwrap();
+        drop((pending, future));
+        assert_eq!(vm.drive_watched(None).unwrap(), DriveStatus::Waiting);
+        let replacement = vm.insert_host(&schema, 99_i32).unwrap();
+        // SAFETY: the saved Watch edges are the sole roots of the expired proxy.
+        unsafe { vm.heap.collect(&[]) }.unwrap();
+        let player = vm.watch_parked(&task, 0, "player").unwrap();
+        let wrapped = vm.watch_parked(&task, 0, "wrapped").unwrap();
+        assert_eq!(player.ty(), Some(schema.ty()));
         assert_eq!(
-            matches!(
-                execution.check_parkable(&[slot], false),
-                Err(Fault::Cancelled)
-            ),
-            EXECUTION_CANCELLATION
+            vm.watch_parked(&task, 0, "marker").unwrap().scalar::<i32>(),
+            Some(37)
         );
-    });
+        let proxy = vm.heap.root_slot(player.root().unwrap().root()).unwrap();
+        let tuple = wrapped.root().unwrap();
+        assert!(
+            matches!(vm.reflect_get_index(tuple, 1, schema.ty(), &cancel),
+            Err(ReflectionAccessError::Fault(error)) if matches!(error.fault, Fault::Host(HostFault::StaleHandle)))
+        );
+        drop(wrapped);
+        if cancelled {
+            task.cancel();
+        } else {
+            assert!(completion.complete(Value::Scalar(7)).unwrap());
+        }
+        assert_eq!(vm.drive_watched(None).unwrap(), DriveStatus::Idle);
+        let result = task.outcome().unwrap();
+        if cancelled {
+            assert!(
+                matches!(result.as_ref(), Err(error) if matches!(error.fault, Fault::Cancelled))
+            );
+        } else {
+            assert!(matches!(result.as_ref(), Ok(Value::Scalar(37))));
+        }
+        assert!(vm.parked_location(&task, 0).is_none());
+        assert!(vm.watch_parked(&task, 0, "player").unwrap().ty().is_none());
+        drop(player);
+        // SAFETY: no collection intervenes after releasing the last Watch root.
+        unsafe {
+            vm.heap
+                .collect_with_weak(&[], |marked| assert!(!marked.is_marked(proxy)))
+        }
+        .unwrap();
+        vm.remove_host(replacement).unwrap();
+    }
+}
 
-    let handle = vm.insert_host(&schema, 12_i32).unwrap();
-    let player = vm.host_root(handle, schema.ty()).unwrap();
-    let proxy = vm.heap.root_slot(player.root()).unwrap();
-    vm.remove_host(handle).unwrap();
-    vm.with_execution([0, 0], &cancel, |execution| {
-        RETENTION_VISITS.set(Some(Vec::new()));
-        assert!(execution.check_parkable(&[proxy, proxy], false).unwrap());
-        assert_eq!(RETENTION_VISITS.take().unwrap(), [(proxy, false)]);
-        assert!(matches!(
-            execution.reject_host_storage(&[proxy]),
-            Err(Fault::HostStorage)
-        ));
-    });
+#[test]
+fn cold_closure_cell_defers_expiry_to_the_resumed_field_read() {
+    let cancel = CancellationToken::default();
+    let fixture = retention_fixture(&cancel);
+    for stripped in [false, true] {
+        let mut program = wire::decode(&fixture.bytes, &cancel).unwrap();
+        if stripped {
+            for body in &mut program.functions {
+                body.debug.locals.clear();
+            }
+        }
+        let product = VerifiedCompactProgram::new(program, &cancel).unwrap();
+        let (bindings, schema) = fixture.install(
+            |_| panic!("stale getter ran"),
+            |_, _| panic!("unexpected setter"),
+        );
+        let linked = link_fixture(product, bindings, &cancel);
+        let factory = linked.bind_export("delay_swap").unwrap();
+        let mut vm = Vm::dedicated(linked.revision, RuntimeLimits::default());
+        let next = vm.insert_host(&schema, 26_i32).unwrap();
+        let next = vm.host_root(next, schema.ty()).unwrap();
+        for (scoped, read) in [(false, false), (false, true), (true, false), (true, true)] {
+            let (pending, completion) = vm.pending_future(Ty::builtin(BuiltinType::I32)).unwrap();
+            let (future, handle) = if scoped {
+                let Value::Ref(future) = vm
+                    .run_scoped_host(
+                        &schema,
+                        &mut 17_i32,
+                        &factory,
+                        &[Argument::Ref(&next), Argument::Ref(&pending)],
+                        &cancel,
+                    )
+                    .unwrap()
+                else {
+                    panic!("expected a scoped Future");
+                };
+                (future, None)
+            } else {
+                let handle = vm.insert_host(&schema, 41_i32).unwrap();
+                let player = vm.host_root(handle, schema.ty()).unwrap();
+                (
+                    run_ref(
+                        &mut vm,
+                        &factory,
+                        &[
+                            Argument::Ref(&player),
+                            Argument::Ref(&next),
+                            Argument::Ref(&pending),
+                        ],
+                        &cancel,
+                    ),
+                    Some(handle),
+                )
+            };
+            drop(pending);
+            // SAFETY: only the cold Future owns the closure and its capture cell.
+            unsafe { vm.heap.collect(&[]) }.unwrap();
+            let task = vm.start_task(&future).unwrap();
+            drop(future);
+            assert_eq!(vm.drive_watched(None).unwrap(), DriveStatus::Waiting);
+            // SAFETY: the parked chain and awaited operand have registered roots.
+            unsafe { vm.heap.collect(&[]) }.unwrap();
+            assert_eq!(
+                vm.watch_parked(&task, 0, "range").unwrap().ty().is_none(),
+                stripped
+            );
+            if let Some(handle) = handle {
+                vm.remove_host(handle).unwrap();
+            }
+            let replacement = vm.insert_host(&schema, 99_i32).unwrap();
+            assert!(completion.complete(Value::Scalar(u64::from(read))).unwrap());
+            assert_eq!(vm.drive_watched(None).unwrap(), DriveStatus::Idle);
+            let result = task.outcome().unwrap();
+            if read {
+                let Err(error) = result.as_ref() else {
+                    panic!("unexpected access to a replacement")
+                };
+                assert!(matches!(error.fault, Fault::Host(HostFault::StaleHandle)));
+                let site = error.location.as_ref().unwrap();
+                let body = vm.view.revision.code.body(site.body).unwrap();
+                assert_eq!(
+                    body.instruction(site.pc).opcode(),
+                    Opcode::HostGetFieldScalar
+                );
+            } else {
+                assert!(matches!(result.as_ref(), Ok(Value::Scalar(37))));
+            }
+            vm.remove_host(replacement).unwrap();
+        }
+    }
 }

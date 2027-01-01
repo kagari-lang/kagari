@@ -28,7 +28,7 @@ use kagari_types::{
 #[cfg(feature = "debugger")]
 use super::ReturnTo;
 use super::{
-    CallFrame, Execution, Fault, FaultOrigin, Returned, RunOutcome,
+    CallFrame, Execution, Fault, FaultOrigin, ResultOwner, Returned, RunOutcome,
     call::{CallHandoff, Reply, ScriptCall},
     debug::DebugDispatch,
     futures::PendingAwait,
@@ -78,11 +78,12 @@ impl<'image> Execution<'image> {
         fault_origin: &mut FaultOrigin,
         debug: Option<DebugDispatch<'_, '_>>,
         fresh_frame: bool,
+        owner: ResultOwner,
     ) -> Result<RunOutcome, Fault> {
         match self.drive_until_boundary(0, fault_origin, debug, fresh_frame, None, None)? {
             RunOutcome::Complete(reply) => {
                 let returned = self.managed_reply(reply)?;
-                self.finish(returned).map(RunOutcome::Complete)
+                self.finish(returned, owner).map(RunOutcome::Complete)
             }
             RunOutcome::Waiting(pending) => Ok(RunOutcome::Waiting(pending)),
         }
@@ -194,7 +195,6 @@ impl<'image> Execution<'image> {
             let eligible = eligible && self.before_instruction.is_none();
             eligible
         };
-        let needs_host_checks = !self.no_host_handles();
         let batch_dynamic = batch && !observing && self.scratch.reentry_failure.is_none();
         'frame: loop {
             // Keep only the loans across straight-line instructions. A
@@ -251,18 +251,9 @@ impl<'image> Execution<'image> {
                     #[cfg(all(target_os = "macos", target_arch = "aarch64", not(miri)))]
                     if batch && body.values.is_none() {
                         // SAFETY: selection and resume bind both loans to this
-                        // verified frame. Stepping is inactive. Retaining stores
-                        // stop before mutation when Host checks may be needed.
-                        // The segment returns before any enabled poll or effect.
-                        suffix = unsafe {
-                            arm64::advance(
-                                body,
-                                suffix,
-                                &mut registers,
-                                self.heap,
-                                needs_host_checks,
-                            )
-                        };
+                        // verified frame. Stepping is inactive. The segment
+                        // stops before a poll or a store needing barrier work.
+                        suffix = unsafe { arm64::advance(body, suffix, &mut registers, self.heap) };
                     }
 
                     if INSTRUMENTED {
@@ -643,7 +634,7 @@ impl<'image> Execution<'image> {
 
                         // The current image selects the adapter.
                         keys::COMPONENT_NATIVE => {
-                            self.component_native(pc!(), body, needs_host_checks, effect, call)?;
+                            self.component_native(pc!(), body, effect, call)?;
                             advance!();
                         }
                         keys::CALL_NATIVE => {
@@ -681,9 +672,8 @@ impl<'image> Execution<'image> {
                                 return Err(fault);
                             }
                         }
-                        keys::SET_STRUCT_FIELD_REF | keys::SAFE_SET_STRUCT_FIELD_REF
-                            if (!needs_host_checks || instruction.dispatch.storage_safe())
-                                && registers.try_set_struct_ref(instruction, self.heap) => {}
+                        keys::SET_STRUCT_FIELD_REF
+                            if registers.try_set_struct_ref(instruction, self.heap) => {}
                         keys::GET_STRUCT_FIELD_SCALAR
                         | keys::GET_STRUCT_FIELD_REF
                         | keys::GET_ENUM_PAYLOAD_SCALAR
@@ -694,16 +684,13 @@ impl<'image> Execution<'image> {
                         | keys::ARRAY_GET_REF
                         | keys::ARRAY_SET_SCALAR
                         | keys::ARRAY_SET_REF
-                        | keys::SAFE_ARRAY_SET_REF
-                            if (instruction.dispatch != Word(Opcode::ArraySetRef)
-                                || !needs_host_checks)
-                                && (!matches!(
-                                    instruction.opcode(),
-                                    Opcode::ArrayGetRef | Opcode::ArraySetRef
-                                ) || !matches!(
-                                    body.array_transfer(instruction).physical(),
-                                    ArrayKind::Wide | ArrayKind::Product
-                                )) =>
+                            if !matches!(
+                                instruction.opcode(),
+                                Opcode::ArrayGetRef | Opcode::ArraySetRef
+                            ) || !matches!(
+                                body.array_transfer(instruction).physical(),
+                                ArrayKind::Wide | ArrayKind::Product
+                            ) =>
                         {
                             if let Err(fault) = registers.array_access(self.heap, body, instruction)
                             {
@@ -717,14 +704,11 @@ impl<'image> Execution<'image> {
                         | keys::ENUM_TAG_ONLY
                         | keys::ENUM_SCALAR
                         | keys::ENUM_REF
-                        | keys::SAFE_ENUM_REF
-                        | keys::SAFE_ENUM_PORTABLE
-                            if registers.try_make_enum(body, instruction, needs_host_checks) => {}
+                            if registers.try_make_enum(body, instruction) => {}
                         keys::COMPONENT_EFFECT
-                        | keys::COMPONENT_SAFE_STORAGE
                         | keys::COMPONENT_WIDE_FIELD
                         | keys::COMPONENT_CLOSURE => {
-                            match self.component_effect(pc!(), body, needs_host_checks, effect)? {
+                            match self.component_effect(pc!(), body, effect)? {
                                 FrameEffect::Continue => advance!(),
                                 FrameEffect::EnteredFrame => break 'dispatch,
                                 FrameEffect::Waiting(pending) => {

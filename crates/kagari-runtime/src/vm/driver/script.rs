@@ -97,10 +97,7 @@ impl Execution<'_> {
         if scope.closed.check().is_err() {
             return Ok(Err(SpawnError::ScopeClosed));
         }
-        if let FutureInput::Script(slot) | FutureInput::Pair(slot, _) = future {
-            // SAFETY: validation authenticated the live Future in this heap.
-            self.check_parkable(unsafe { self.heap.refs(slot) }?, false)?;
-        }
+
         let site = self
             .scratch
             .frames
