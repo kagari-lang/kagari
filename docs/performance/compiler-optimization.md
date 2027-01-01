@@ -53,3 +53,35 @@ has a `Write(Ref)` runtime transfer and the other needs at least 169 units
 with 153 remaining. Neither a larger growth allowance nor inlining across
 that transfer follows from a static Host-free capture. Keep dynamic capture
 checks on paths without a proven admission; do not cache parkability.
+
+## Cranelift alias regions
+
+**Keep JIT memory untagged.** Cranelift 0.139.1 treats untagged memory as a
+separate `other` region, not a wildcard. The isolated Speed comparison used
+per-function region handles and classified addressed bytes, not pointer values:
+
+- Header plus physical cards: payload lengths, tags, flags, fresh header
+  stores, direct-call guards and bulk length checks. No `readonly` assertion.
+- Indexed payload and text: array construction, wide and repeated fills,
+  product and occupancy bytes, element operations and unaligned text reads.
+- `other`: fields and constructor tails, prefixes, borrowed captures through
+  bank or argument loads, virtual arguments, root spill/reload, mutable
+  `JitBanks`, staging, stack, context and allocation or binding tables.
+  Runtime callbacks remain fences.
+
+Same Windows host and Rust toolchain as above, workspace Release, default
+features and parallelism, clean isolated target with offline dependency cache.
+One serial process per mode, no warmup, 23 definitions and 23 invocations per
+mode. Raw CLIF matched after stripping region annotations. Both modes passed
+construction followed by immediate read, flags and cards across remember,
+bank relocation and borrowed capture checks. Inspect surviving CLIF layout
+operations after compilation, not arena totals or machine instructions.
+
+| Speed | Loads / stores | Emitted bytes | Compile and define (µs) |
+| --- | ---: | ---: | ---: |
+| Untagged | 337 / 210 | 12,612 | 5,912.6 |
+| Two named regions | 335 / 210 | 12,604 | 7,012.1 |
+
+Only two Buffer length loads disappeared. Compilation cost more in this
+sample. Invocation probes included first use and zero-duration readings;
+they establish neither a warm speedup nor a net benefit.
