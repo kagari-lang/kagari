@@ -793,6 +793,14 @@ actors created from the linked program. A foreign program, wrong carrier or
 foreign actor-local root rejects at its corresponding binding or invocation
 boundary.
 
+For optional hooks, `Program::try_bind`, `try_bind_async`, `try_bind_scoped`
+and `try_function` perform the same single-publication lookup as their required
+counterparts. Only `NotFound` (`BindError::Missing`) returns `Ok(None)`.
+A malformed path, wrong target kind or inconsistent graph returns
+`BindError::Path` with the original lookup error. Signature and Host failures
+remain errors. For example, a missing `teardown` can be skipped, but a public
+module named `teardown` cannot stand in for the hook.
+
 `function_metadata` and `public_type` expose the declared public surface.
 `bind_struct::<A>(function)` resolves the verified signature and public
 struct or value-struct layout in one publication. A public closed alias

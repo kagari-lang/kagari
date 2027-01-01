@@ -2,9 +2,7 @@
 
 ## Status and links
 
-Active multi-phase plan, audited against `main` (`70c782ac4`, after Topic 3
-and `sdk-ergonomics` Phases 1–5b shipped durable `HostRoot<T>` and actor-data /
-cancellation injection).
+Active multi-phase plan. See [optional hook lookup](../spec/embedding-api.md#installed-programs-and-public-paths) for the binding contract.
 
 - **Authoritative contracts:** [Architecture](../architecture.md),
   [Embedding API](../spec/embedding-api.md),
@@ -38,7 +36,7 @@ and hot-reload semantics intact.
 
 ### 1. Minimal public surface
 
-Expose one retained callback handle and seven ergonomic methods without adding a
+Expose one retained callback handle and three invocation methods without adding a
 parallel public conversion trait family:
 
 - `CallbackRoot<A, R>` wrapping `TypedRoot` + `PhantomData<fn(A) -> R>`, with a
@@ -57,11 +55,7 @@ parallel public conversion trait family:
     shares the nested execution guard in `runtime/vm/reentry.rs`, and preserves
     sticky terminal failures such as cancellation, stack exhaustion, allocation
     failure, and resource limits so a host provider cannot swallow them).
-- Optional hook probing on `kagari::Program`: `try_bind`, `try_bind_async`,
-  `try_bind_scoped`, and `try_function`. Tighten `runtime/code/entry.rs` so
-  only genuine `NotFound` maps to `BindError::Missing` -> `Ok(None)`; preserve
-  `InvalidPath`, `WrongTargetKind`, `InvalidGraph`, `BindError::Signature`, and
-  `BindError::Host` as explicit errors, without two-step lookup races.
+
 
 ### 2. Carrier unification, SDK validation and Host-bearing callbacks
 
@@ -172,12 +166,12 @@ parallel public conversion trait family:
 
 ## Remaining steps and acceptance
 
-Phases **1, 2, and 6** are independent and may proceed in parallel with Phases
+Phases **2 and 6** are independent and may proceed in parallel with Phases
 **3–5**.
 
 | Phase | Scope | Acceptance gate |
 | --- | --- | --- |
-| **Phase 1 · Optional hook probing** | Tighten `runtime/code/entry.rs` `NotFound` vs malformed/wrong-kind errors; add `Program::try_bind`, `try_bind_async`, `try_bind_scoped`, `try_function`. | Missing exports return `Ok(None)`; signature mismatch, Host mismatch, invalid path, and wrong target kind return `Err(...)`. |
+
 | **Phase 2 · Loose-file disk cache** | Explicit `Policy::Directory` caching in `Engine::compile_file_with_cancel`; generalized loose `SourceState::Captured`; update `docs/spec/embedding-api.md`. | Cross-engine hit; source/provider/overflow/policy invalidation; `Policy::Workspace` writes nothing beside loose files; debug-server bypass; corrupt entry rebuilds; post-hit `reload_source` succeeds even after disk file & cache deletion; loose `reload_changed` still rejects. |
 | **Phase 3 · `CallbackRoot` & outer calls** | `CallbackRoot<A, R>` (`Clone`, `Send + Sync`), `ProviderIndex` type/storage projection on sealed call traits, SDK `TyKind::Function` validation & rendering, `func_with_ctx` rooting via `root_argument` (`check_parkable`), `Runtime::call_callback*`. | Clone/drop/post-actor-drop & cross-actor (`StaleHandle`) tests; mixed arg ordinals; owned record/array/`Option`/`Result` round-trip; scoped-Host capture escape rejected; `async_func`/`pending_func` rejected; source-free `.kbc` delivery; reload `11 -> 12 -> 22` + named-fn current selection. |
 | **Phase 4 · Reentrant `NativeCtx::call_callback`** | Private shared conversion context for `&mut Vm` and `&mut Execution`; `NativeCtx::call_callback` reusing nested guard & sticky terminal failure rules. | Nested callbacks across scratch growth, GC relocation, and recoverable inner traps; provider cannot swallow cancellation/stack exhaustion; VM & JIT parity with aliased object mutation + GC. |

@@ -2,6 +2,7 @@
 
 use std::marker::PhantomData;
 
+use kagari_exec::exports::path::PublicPathError;
 use kagari_types::ty::Ty;
 
 use crate::{
@@ -98,12 +99,12 @@ fn bind_interface_func<A: Parameters>(
     program: &Published,
     path: &str,
 ) -> Result<InterfaceFunc<A>, BindError> {
-    let entry = program.bind_export(path).ok_or(BindError::Missing)?;
+    let entry = program.bind_export(path)?;
     let body = program
         .revision
         .resolve_named(&entry)
         .and_then(|slot| program.revision.function(slot))
-        .ok_or(BindError::Missing)?;
+        .ok_or(PublicPathError::InvalidGraph)?;
     let view = body.signature.result.clone();
     if !program.reflected_interface(&view) {
         return Err(BindError::Signature);

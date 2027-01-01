@@ -122,6 +122,47 @@ fn sdk_identity_uses_the_installation_not_the_name_or_static_declaration() -> ka
 }
 
 #[test]
+fn optional_hooks_preserve_signature_and_host_failures() -> kagari::Result<()> {
+    let program = Engine::builder()
+        .module("game::combat", |m| m.host_type::<Player>())?
+        .build()?
+        .compile(SOURCE)?;
+    assert!(program.try_bind::<(), ()>("absent")?.is_none());
+    assert!(program.try_bind_async::<(), ()>("absent")?.is_none());
+    assert!(
+        program
+            .try_bind_scoped::<Player, (), ()>("absent")?
+            .is_none()
+    );
+    assert!(program.try_function("absent")?.is_none());
+    assert!(program.try_bind::<(), i32>("resumed")?.is_some());
+    assert!(program.try_function("resumed")?.is_some());
+    assert!(
+        program
+            .try_bind_async::<Delayed, HostRoot<Player>>("delayed")?
+            .is_some()
+    );
+    assert!(
+        program
+            .try_bind_scoped::<Player, (), i32>("health")?
+            .is_some()
+    );
+    assert!(matches!(
+        program.try_bind::<(), bool>("resumed"),
+        Err(Error::Bind(BindError::Signature))
+    ));
+    assert!(matches!(
+        program.try_bind_async::<(), i32>("resumed"),
+        Err(Error::Bind(BindError::Signature))
+    ));
+    assert!(matches!(
+        program.try_bind_scoped::<Archived, (), i32>("health"),
+        Err(Error::Bind(BindError::Host(_)))
+    ));
+    Ok(())
+}
+
+#[test]
 fn durable_host_vm() -> kagari::Result<()> {
     exercise(Engine::builder(), false)
 }

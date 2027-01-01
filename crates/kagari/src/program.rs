@@ -14,8 +14,8 @@ use crate::{Engine, Result, Runtime, RuntimeLimits};
 use kagari_bytecode::source_package::SourcePackage;
 use kagari_exec::exports::path::PublicPathError;
 use kagari_runtime::compact::{
-    self, AsyncFunc, AsyncStructMethod, CallParameters, CallResult, ConversionLimits, Func,
-    FunctionMetadata, ScopedFunc, StructField, StructFunc, StructMethod, TypeMetadata,
+    self, AsyncFunc, AsyncStructMethod, BindError, CallParameters, CallResult, ConversionLimits,
+    Func, FunctionMetadata, ScopedFunc, StructField, StructFunc, StructMethod, TypeMetadata,
     TypeMetadataError, TypedFunc, ValueType,
 };
 use kagari_types::ty::Ty;
@@ -45,6 +45,14 @@ pub struct Program {
     #[cfg(feature = "source")]
     replay: Arc<Mutex<Option<SourceState>>>,
     limits: Limits,
+}
+
+fn optional<T>(binding: RustResult<T, BindError>) -> Result<Option<T>> {
+    match binding {
+        Ok(handle) => Ok(Some(handle)),
+        Err(BindError::Missing) => Ok(None),
+        Err(error) => Err(error.into()),
+    }
 }
 
 impl Program {
@@ -186,6 +194,35 @@ impl Program {
     /// Bind a dynamic call and inspect its supported signature.
     pub fn function(&self, path: &str) -> Result<Func> {
         Ok(self.inner.function(path)?)
+    }
+
+    /// Like [`Self::bind`], returning `None` only for a missing export.
+    pub fn try_bind<A: CallParameters, R: CallResult>(
+        &self,
+        path: &str,
+    ) -> Result<Option<TypedFunc<A, R>>> {
+        optional(self.inner.bind(path))
+    }
+
+    /// Like [`Self::bind_async`], returning `None` only for a missing export.
+    pub fn try_bind_async<A: CallParameters, R: CallResult>(
+        &self,
+        path: &str,
+    ) -> Result<Option<AsyncFunc<A, R>>> {
+        optional(self.inner.bind_async(path))
+    }
+
+    /// Like [`Self::bind_scoped`], preserving Host schema and signature errors.
+    pub fn try_bind_scoped<T: Any + Send, A: CallParameters, R: CallResult>(
+        &self,
+        path: &str,
+    ) -> Result<Option<ScopedFunc<T, A, R>>> {
+        optional(self.inner.bind_scoped_from_signature(path))
+    }
+
+    /// Like [`Self::function`], returning `None` only for a missing export.
+    pub fn try_function(&self, path: &str) -> Result<Option<Func>> {
+        optional(self.inner.function(path))
     }
 
     /// Bind a method without type arguments.

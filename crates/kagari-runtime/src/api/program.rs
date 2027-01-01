@@ -61,11 +61,23 @@ pub enum BindError {
     #[error("no closed implementation at the verified public function path")]
     Missing,
 
+    #[error("invalid public function lookup: {0:?}")]
+    Path(PublicPathError),
+
     #[error("the named implementation does not match the requested signature")]
     Signature,
 
     #[error(transparent)]
     Host(#[from] HostFault),
+}
+
+impl From<PublicPathError> for BindError {
+    fn from(error: PublicPathError) -> Self {
+        match error {
+            PublicPathError::NotFound => Self::Missing,
+            other => Self::Path(other),
+        }
+    }
 }
 
 /// Stable named slot with its introduction and lineage proof; owns no code.
@@ -386,10 +398,7 @@ impl SharedProgram {
     }
 
     fn binding(&self, path: &str) -> Result<ExportBinding, BindError> {
-        let (entry, image) = self
-            .publication
-            .bind_export(path)
-            .ok_or(BindError::Missing)?;
+        let (entry, image) = self.publication.bind_export(path)?;
         Ok(ExportBinding { entry, image })
     }
 
@@ -475,7 +484,7 @@ struct ExportBinding {
 impl ExportBinding {
     fn new(program: &Published, path: &str) -> Result<Self, BindError> {
         Ok(Self {
-            entry: program.bind_export(path).ok_or(BindError::Missing)?,
+            entry: program.bind_export(path)?,
             image: program.revision.clone(),
         })
     }
@@ -547,7 +556,7 @@ impl ExportBinding {
             .image
             .resolve_named(&self.entry)
             .and_then(|slot| self.image.function(slot))
-            .ok_or(BindError::Missing)?;
+            .ok_or(PublicPathError::InvalidGraph)?;
         if body.is_async {
             return Err(BindError::Signature);
         }
