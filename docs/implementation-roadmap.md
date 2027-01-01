@@ -37,7 +37,11 @@ Keep the [Std queue](plans/stdlib.md) in order: [files and mounted I/O](plans/st
 then [HTTP and SQLite](plans/stdlib/services.md). Complete the ordered
 [stdlib and storage foundations](plans/stdlib-and-storage-foundations.md)
 (`B-Full` Host simplification, `B2` `Buffer` primitives, `C2`/`C3`/`C4`
-collection cleanups and `S0`–`S4`) alongside application services. Utilities and
+collection cleanups and `S0`–`S4`) alongside application services. Deliver
+drop-in embedding and editor ergonomics via
+[plugin and configuration ergonomics](plans/plugin-ergonomics.md) (`CallbackRoot`,
+`try_bind*`, loose-file caching, standalone `.kagari-host` LSP discovery, and
+`examples/plugin_host`). Utilities and
 [official packages](plans/stdlib/packages.md) can proceed alongside numbered
 steps without blocking scale acceptance. Measure new business workloads
 separately from the fixed mixed corpus on the same revision.
