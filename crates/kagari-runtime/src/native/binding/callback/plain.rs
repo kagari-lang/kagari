@@ -8,7 +8,7 @@ use kagari_types::callable::Signature;
 use crate::{
     native::{
         binding::{BoundThunk, NativeFault, arguments::ArgumentCursor},
-        provider::{ActorData, Callback, IntoCallback, Plain, ProviderIndex},
+        provider::{ActorData, Callback, HostInputs, IntoCallback, Plain, ProviderIndex},
     },
     vm,
 };
@@ -118,7 +118,8 @@ macro_rules! infer {
             let payloads = hosts.iter().enumerate()
                 .filter_map(|(i, ty)| Some((i, (*ty)?)))
                 .collect();
-            Some(Callback::host(signature, vec![$($param::PASSING),*], false, payloads, storage, thunk))
+            let inputs = HostInputs::Loans { method: false, payloads };
+            Some(Callback::host(signature, vec![$($param::PASSING),*], inputs, storage, thunk))
         }
 
         prefix!($prepare, [] (), |_, _| []; $($param $kind $arg),*);

@@ -34,17 +34,6 @@ and hot-reload semantics intact.
 
 ## Key decisions and invariants
 
-### Host policy
-
-- Because `requires_host_policy()` recursively inspects `TyKind::Function`,
-  callbacks containing `HostType` (e.g., `on_save(|buf: Buffer|)`) need a
-  narrow Host-policy admission branch that validates nested Host types and
-  storage, uses conservative `host_value_policy` effects (`may_allocate`,
-  `may_trap`, `may_call_host_services`, `may_mutate_host_state`), grants no
-  direct top-level Host payload loan, and keeps recursive Host detection
-  strict. Keep callback-capable native calls on the opaque `NativeEffect::Runtime`
-  barrier path so JIT never assumes purity or non-collection.
-
 ### 4. Standalone `.kagari-host` discovery in Analyzer and live LSP
 
 - Reuse `Engine::export_declarations(dir.join(".kagari-host/declarations"))`
@@ -96,7 +85,6 @@ and hot-reload semantics intact.
 | Phase | Scope | Acceptance gate |
 | --- | --- | --- |
 
-| **Phase 5 · Host-bearing callbacks** | Narrow Host-policy admission for callback signatures containing durable `HostRoot<T>` (building on shipped `b3dbc7332`/`70c782ac4`), preserving recursive `requires_host_policy` & storage checks. | `on_save(|buf: Buffer|)` works in source, exported declarations, and source-free `.kbc`; revoked Host handle rejected; scoped escape through closure capture rejected. |
 | **Phase 6 · Standalone `.kagari-host` LSP discovery** | Shared ancestor discovery for `EditorWorkspace` and live LSP; loose consumer aliases; profile-scoped rootless contexts; full watch/refresh & error isolation. | Workspace & LSP tests: `use app::...` completion/hover/goto/signature help; explicit empty Std; malformed/partial recovery; two conflicting rootless apps isolated; nearer export & `Kagari.toml` boundary rules; symlink/reparse rejection; unsaved overlays preserved on refresh. |
 | **Phase 7 · `examples/plugin_host` & 50-plugin check** | Reference host with fixed `.kgr` fixtures (`init.kgr`, loose & package plugins), both reload policies, queued cross-plugin commands, unload, and 50-plugin startup/memory measurement. | Example compiles & passes end-to-end assertions; 50-plugin cold/warm/idle/`collect_idle`/reload/unload measurements recorded under `docs/performance/` (raw dumps under `target/`). |
 

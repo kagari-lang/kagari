@@ -459,6 +459,10 @@ as typed calls: scalars, unit, owned strings, collections, records, options,
 results and supported typed roots with their exact storage obligations.
 Detached producers (`async_func` and `pending_func`) cannot receive a
 callback. A callback signature cannot carry Futures or task scopes.
+For `fn(Buffer) -> ()`, register `Buffer` and receive a
+`CallbackRoot<(HostRoot<Buffer>,), ()>`. Pass `(&buffer_root,)` when
+invoking it. The [Host policy](host-interop.md#function-registration)
+checks durable handles without lending the Rust payload at registration.
 
 Inside a synchronous provider, use `NativeCtx::call_callback(&hook, args)`
 after ending any actor-data or payload borrow. It returns `Result<R, NativeFault>`

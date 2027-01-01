@@ -1,6 +1,8 @@
 //! Retain script function values in actor data and invoke them from the host.
 #![cfg(feature = "source")]
 
+#[path = "callbacks/host.rs"]
+mod host;
 #[path = "callbacks/reentry.rs"]
 mod reentry;
 
@@ -211,20 +213,31 @@ fn owned_conversion_errors_distinguish_skipped_calls_from_completed_effects() ->
     Ok(())
 }
 
-#[test]
-fn published_callback_declarations_type_check_the_original_caller() -> kagari::Result<()> {
-    let project =
-        Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("host-callbacks-{}", process::id()));
+fn published_declarations(engine: &Engine, name: &str, caller: &str) -> kagari::Result<String> {
+    let project = Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("host-callbacks-{name}-{}", process::id()));
     fs::create_dir_all(&project)?;
-    let path = project.join("scores.kgr");
-    fs::write(&path, OWNED)?;
+    let path = project.join("main.kgr");
+    fs::write(&path, caller)?;
     fs::write(
         project.join("Kagari.toml"),
-        "declarations_dir='editor'\n[package]\nname='rules'\nversion='1.0.0'\nroot='scores.kgr'\n[dependencies]\napp={host='app'}\n",
+        "declarations_dir='editor'\n[package]\nname='rules'\nversion='1.0.0'\nroot='main.kgr'\n[dependencies]\napp={host='app'}\n",
     )?;
     let directory = project.join("editor");
-    scores()?.export_declarations(&directory)?;
-    let app = fs::read_to_string(directory.join("app.kgr"))?;
+    engine.export_declarations(&directory)?;
+    let cancel = CancellationToken::default();
+    let mut editor = EditorWorkspace::from_disk(&project, &cancel).unwrap();
+    let file = editor
+        .open(path.to_str().unwrap(), caller.to_owned())
+        .unwrap();
+    let view = editor.analyze(&cancel).unwrap();
+    view.check_program(file, &cancel).unwrap();
+    Ok(fs::read_to_string(directory.join("app.kgr"))?)
+}
+
+#[test]
+fn published_callback_declarations_type_check_the_original_caller() -> kagari::Result<()> {
+    let app = published_declarations(&scores()?, "scores", OWNED)?;
     assert_eq!(
         app.lines()
             .find(|line| line.starts_with("pub native fn register(")),
@@ -235,25 +248,16 @@ fn published_callback_declarations_type_check_the_original_caller() -> kagari::R
         ))
     );
 
-    let cancel = CancellationToken::default();
-    let mut editor = EditorWorkspace::from_disk(&project, &cancel).unwrap();
-    let file = editor
-        .open(path.to_str().unwrap(), OWNED.to_owned())
-        .unwrap();
-    let view = editor.analyze(&cancel).unwrap();
-    view.check_program(file, &cancel).unwrap();
     Ok(())
 }
 
-#[test]
-fn stripped_caller_requires_the_exact_nested_callback_signature() -> kagari::Result<()> {
+fn stripped(producer: &Engine, uri: &str, caller: &str) -> kagari::Result<Vec<u8>> {
     let cancel = CancellationToken::default();
-    let producer = scores()?;
     let encoded = producer.host_contract().unwrap().to_bytes(&cancel)?;
     let contract = HostContract::from_bytes(&encoded, &cancel)?;
     let mut compiler = SourceSession::core(None, &cancel)?;
     compiler.bind_host_contract("app", contract, &cancel)?;
-    let checked = compiler.compile_source(SourceFile::new("memory:///scores.kgr", OWNED))?;
+    let checked = compiler.compile_source(SourceFile::new(uri, caller))?;
     let bytes = export(&checked, Default::default())?.to_bytes(&cancel)?;
     assert!(
         CompactArtifact::from_bytes(&bytes, &cancel)?
@@ -261,6 +265,28 @@ fn stripped_caller_requires_the_exact_nested_callback_signature() -> kagari::Res
             .is_none()
     );
 
+    Ok(bytes)
+}
+
+#[track_caller]
+fn assert_import_mismatch(producer: &Engine, other: &Engine, bytes: &[u8], name: &str) {
+    assert_ne!(
+        producer.registered_modules_fingerprint(),
+        other.registered_modules_fingerprint()
+    );
+    let Err(Error::Link(error)) = other.load_bytes(bytes) else {
+        panic!("expected a link failure after changing the callback signature of {name}");
+    };
+    assert!(
+        matches!(&*error, LinkError::NativeImport { declaration, source: NativeLinkFault::Mismatch } if declaration.name() == Some(name)),
+        "{error:?}"
+    );
+}
+
+#[test]
+fn stripped_caller_requires_the_exact_nested_callback_signature() -> kagari::Result<()> {
+    let producer = scores()?;
+    let bytes = stripped(&producer, "memory:///scores.kgr", OWNED)?;
     let program = scores()?.load_bytes(&bytes)?;
     let mut actor = program.actor_with_data(None::<Transform>);
     actor.call(program.bind::<(), ()>("install")?, ())?;
@@ -277,17 +303,7 @@ fn stripped_caller_requires_the_exact_nested_callback_signature() -> kagari::Res
             m.func_with_ctx("register", retain::<Changed>)
         })?
         .build()?;
-    assert_ne!(
-        producer.registered_modules_fingerprint(),
-        other.registered_modules_fingerprint()
-    );
-    let Err(Error::Link(error)) = other.load_bytes(&bytes) else {
-        panic!("expected a link failure after changing the callback error type");
-    };
-    assert!(
-        matches!(&*error, LinkError::NativeImport { declaration, source: NativeLinkFault::Mismatch } if declaration.name() == Some("register")),
-        "{error:?}"
-    );
+    assert_import_mismatch(&producer, &other, &bytes, "register");
     Ok(())
 }
 

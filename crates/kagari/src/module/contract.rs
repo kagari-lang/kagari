@@ -136,7 +136,9 @@ impl Records for Buffer<'_> {
 mod tests {
     use super::*;
     #[cfg(feature = "derive")]
-    use crate::SharedType;
+    use crate::{
+        CallbackRoot, HostRoot, HostType, NativeCtx, NativeType, SharedType, advanced::NativeRoot,
+    };
     use crate::{
         Completion, Engine,
         engine::source::SourceSession,
@@ -361,6 +363,55 @@ mod tests {
             Err(Error::Cancelled)
         ));
         assert!(matches!(contract.to_bytes(&cancel), Err(Error::Cancelled)));
+        Ok(())
+    }
+
+    #[cfg(feature = "derive")]
+    #[test]
+    fn retained_host_callbacks_require_conservative_effects_on_import() -> Result<()> {
+        #[derive(HostType)]
+        struct Player {
+            level: i32,
+        }
+
+        #[derive(Clone, Copy, Debug, NativeType)]
+        struct Inventory;
+
+        type Hook = CallbackRoot<(HostRoot<Player>, NativeRoot<Inventory>), ()>;
+
+        let cancel = CancellationToken::default();
+        let engine = Engine::builder()
+            .module("app", |m| {
+                m.func_with_ctx("listen", |_: &mut NativeCtx<'_, '_>, _: Hook| ())
+            })?
+            .module("game", |m| {
+                m.host_type::<Player>()?;
+                m.native_type::<Inventory>()
+            })?
+            .build()?;
+        let bytes = engine.host_contract().unwrap().to_bytes(&cancel)?;
+        let reject = |modified: &HostContract| {
+            let error = import_modified(&bytes, modified, &cancel).unwrap_err();
+            assert!(
+                matches!(&error, Error::Configuration(message)
+                if message.contains("invalid retained Host callback")),
+                "{error}"
+            );
+        };
+        let mut contract = HostContract::from_bytes(&bytes, &cancel)?;
+        let specs = Arc::get_mut(&mut contract.specs).unwrap();
+        let function = &mut specs[0].executable.native_declarations[0].function;
+        let effects = &mut function.host_policy.as_mut().unwrap().effects;
+        assert!(effects.may_allocate);
+        effects.may_allocate = false;
+        reject(&contract);
+
+        let mut missing = HostContract::from_bytes(&bytes, &cancel)?;
+        Arc::get_mut(&mut missing.specs).unwrap()[1]
+            .executable
+            .native_storage
+            .clear();
+        reject(&missing);
         Ok(())
     }
 

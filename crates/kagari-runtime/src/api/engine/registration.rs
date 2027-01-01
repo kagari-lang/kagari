@@ -38,7 +38,7 @@ use crate::{
             storage::{NativeStorageFault, StorageType, StorageUse, valid_storage},
         },
         bundled::CompactProviders,
-        provider::{Callback, RecordContract},
+        provider::{Callback, HostInputs, RecordContract},
         shared::collections::ViewStorage,
     },
     vm::conversion::{derive::RecordDefinition, named::RecordSchema},
@@ -132,26 +132,45 @@ impl<'a> HostPackage<'a> {
             return Err(native_error(id, NativeLinkFault::Mismatch));
         }
         if let Some(host) = &callback.host {
-            let snapshot = |id: &DefinitionId| self.native.storage().is_snapshot(id);
-            let valid = if host.method {
-                host_value_method(authorized, snapshot)
-            } else {
-                host_value_function(authorized, snapshot)
-            };
-            if !valid {
-                return Err(native_error(id, NativeLinkFault::Mismatch));
-            }
-            for &(index, payload) in &host.payloads {
-                let Some(TyKind::Host(owner)) =
-                    callback.signature().params.get(index).map(Ty::kind)
-                else {
-                    return Err(native_error(id, NativeLinkFault::Mismatch));
-                };
+            let storage = self.native.storage();
+            let mismatch = || native_error(id, NativeLinkFault::Mismatch);
+            let registry = |owner: &DefinitionId| {
                 self.host
                     .as_ref()
-                    .ok_or(HostFault::MissingSchema)
-                    .and_then(|registry| registry.check_payload(&owner.declaration, payload))
-                    .map_err(|source| host_error(&owner.declaration, source))?;
+                    .ok_or_else(|| host_error(owner, HostFault::MissingSchema))
+            };
+            match &host.inputs {
+                HostInputs::Retained(hosts) => {
+                    if !host_value_function(authorized, |id| storage.contains(id)) {
+                        return Err(mismatch());
+                    }
+                    for (owner, payload) in hosts {
+                        registry(owner)?
+                            .check_sdk_payload(owner, *payload)
+                            .map_err(|source| host_error(owner, source))?;
+                    }
+                }
+                HostInputs::Loans { method, payloads } => {
+                    let snapshot = |id: &DefinitionId| storage.is_snapshot(id);
+                    let valid = if *method {
+                        host_value_method(authorized, snapshot)
+                    } else {
+                        host_value_function(authorized, snapshot)
+                    };
+                    if !valid {
+                        return Err(mismatch());
+                    }
+                    for &(index, payload) in payloads {
+                        let Some(TyKind::Host(owner)) =
+                            callback.signature().params.get(index).map(Ty::kind)
+                        else {
+                            return Err(mismatch());
+                        };
+                        registry(&owner.declaration)?
+                            .check_payload(&owner.declaration, payload)
+                            .map_err(|source| host_error(&owner.declaration, source))?;
+                    }
+                }
             }
         }
         self.native

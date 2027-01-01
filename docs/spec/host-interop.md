@@ -129,6 +129,17 @@ outer Host call. Reserve the batch before exposing any views. End all
 views and release reservations on return, error or unwind. Encode results
 after release. A failed output conversion preserves completed writes.
 
+A synchronous context adapter can instead receive a retained function whose
+parameters or result include durable Host handles. For example, in
+`on_save(handler: fn(Buffer) -> ())`, `handler` is passed by value. The
+installation checks the nested `Buffer` declaration and payload identity
+and all Native storage obligations. This form grants **no** top-level Host
+loan. It does not authorize a direct Host argument or a detached producer.
+The call may allocate, trap, call Host services and mutate Host state; it
+is neither pure nor suspending. Execution checks actor, generation and
+access again at the actual transfer. Retaining a callback does not extend
+a registration or make a revoked proxy usable.
+
 For a synchronous SDK Host method, the first parameter is the exact Host
 receiver. Its passing style grants a shared or exclusive loan. Borrowed
 `&str` inputs use shared String views. Other arguments and the result use

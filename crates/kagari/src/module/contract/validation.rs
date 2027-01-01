@@ -19,7 +19,7 @@ use kagari_exec::{
         NativeDeclaration, TypeDeclaration, TypeDefKind,
         callable::CallableImplementation,
         collection::CollectionDemand,
-        host::{HostPassingStyle, HostTypeOwnership},
+        host::{HostPassingStyle, HostTypeOwnership, host_value_function},
         native::{NativeStorageLayout, snapshot_getter},
         reference::ReferenceAccess,
         verify::{type_definition_valid, validate_native_declarations},
@@ -244,6 +244,17 @@ fn functions<'a>(
             || item.concrete_result.is_some()
         {
             return Err(invalid("expected a closed Native binding"));
+        }
+        // Explicit Host bindings can declare narrower effects. A function
+        // parameter with a Host policy selects the retained context adapter.
+        if item.function.host_policy.is_some()
+            && signature
+                .params
+                .iter()
+                .any(|param| matches!(param.ty.kind(), TyKind::Function { .. }))
+            && !host_value_function(item, |id| types.is_native_storage(id))
+        {
+            return Err(invalid("invalid retained Host callback"));
         }
         let receiver = if item.declaration.kind() == Some(DefinitionKind::Method) {
             Some(receiver(spec, item)?)

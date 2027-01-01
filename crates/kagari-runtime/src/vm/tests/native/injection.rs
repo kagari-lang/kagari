@@ -16,7 +16,7 @@ use crate::{
     code::{Bindings, Published},
     native::{
         binding::NativeFault,
-        provider::{ActorData, Callback, Context, IntoCallback, Plain, ProviderIndex},
+        provider::{ActorData, Callback, Context, HostInputs, IntoCallback, Plain, ProviderIndex},
     },
     vm::{
         self, Argument, Fault, RuntimeLimits, Value, Vm,
@@ -54,6 +54,10 @@ fn callback_root_projection_does_not_authorize_policy_free_host_calls() {
     assert!(project(&index, register).is_none());
     index.insert_host::<Counter>(&id).unwrap();
     let callback = project(&index, register).unwrap();
+    assert_eq!(
+        callback.host_policy().unwrap().passing,
+        [HostPassingStyle::Owned]
+    );
     let signature = callback.signature();
     let host = Ty::host(id);
     let hook = Ty::new(TyKind::Function {
@@ -67,8 +71,11 @@ fn callback_root_projection_does_not_authorize_policy_free_host_calls() {
         signature.params.clone(),
         signature.result.clone(),
     );
-    let free = declaration(import, vec![param("hook", hook)]);
-    assert!(validate_native_declarations(&[free], &owner, &CancellationToken::default()).is_err());
+    let mut free = declaration(import, vec![param("hook", hook)]);
+    let cancel = CancellationToken::default();
+    assert!(validate_native_declarations(slice::from_ref(&free), &owner, &cancel).is_err());
+    free.function.host_policy = callback.host_policy().cloned();
+    validate_native_declarations(&[free], &owner, &cancel).unwrap();
 }
 
 #[test]
@@ -132,10 +139,14 @@ fn prefixes_do_not_consume_script_positions_or_host_passing_modes() {
     passing[1] = HostPassingStyle::SharedBorrow;
     passing[15] = HostPassingStyle::UniqueBorrow;
     assert_eq!(callback.host_policy().unwrap().passing, passing);
-    assert_eq!(
-        callback.host.unwrap().payloads,
-        [(15, TypeId::of::<Counter>())]
-    );
+    let HostInputs::Loans {
+        method: false,
+        payloads,
+    } = callback.host.unwrap().inputs
+    else {
+        panic!("expected free Host loans");
+    };
+    assert_eq!(payloads, [(15, TypeId::of::<Counter>())]);
 }
 
 #[test]

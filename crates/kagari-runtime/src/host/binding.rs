@@ -202,6 +202,22 @@ impl HostBindings {
         Ok(())
     }
 
+    pub(crate) fn check_sdk_payload(
+        &self,
+        declaration: &DefinitionId,
+        expected: TypeId,
+    ) -> Result<(), HostFault> {
+        self.check_payload(declaration, expected)?;
+        let schema = self
+            .sdk_schemas
+            .get(&expected)
+            .ok_or(HostFault::MissingSchema)?;
+        if schema.declaration.declaration != *declaration {
+            return Err(HostFault::SchemaMismatch);
+        }
+        Ok(())
+    }
+
     /// Resolve the file's field request against this installation alone.
     /// The instruction verifier separately enforces the subset of requested rights.
     pub(crate) fn link_field(

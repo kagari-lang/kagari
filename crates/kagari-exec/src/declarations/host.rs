@@ -17,7 +17,7 @@ use kagari_base::{
 use kagari_types::{
     language::binding,
     scalar::BuiltinType,
-    ty::{Ty, TyKind},
+    ty::{NominalTy, Ty, TyKind},
 };
 use serde::{Deserialize, Serialize};
 use std::{collections::HashSet, iter};
@@ -306,11 +306,12 @@ pub fn host_value_method(
         && value_carrier(&signature.return_type, &snapshot)
 }
 
-/// Validate an inferred synchronous free function. Each Host argument
-/// carries its own exact identity and may come from another module.
+/// Validate a synchronous free function with either direct loans or retained
+/// callbacks. The installation authorizes snapshots for the loan adapter and
+/// exact Native storage for the context adapter.
 pub fn host_value_function(
     native: &NativeDeclaration,
-    snapshot: impl Fn(&DefinitionId) -> bool,
+    storage: impl Fn(&DefinitionId) -> bool,
 ) -> bool {
     let id = &native.declaration;
     let function = &native.function;
@@ -318,6 +319,10 @@ pub fn host_value_function(
     let Some(policy) = &function.host_policy else {
         return false;
     };
+    let retained = signature
+        .params
+        .iter()
+        .any(|param| matches!(param.ty.kind(), TyKind::Function { .. }));
     let mut has_host = false;
     id.depth() == 1
         && id.kind() == Some(DefinitionKind::Function)
@@ -339,29 +344,62 @@ pub fn host_value_function(
                 if param.mutable || param.name == "self" {
                     return false;
                 }
+                if retained {
+                    return *passing == HostPassingStyle::Owned
+                        && context_parameter(&param.ty, &storage, &mut has_host);
+                }
                 let TyKind::Host(host) = param.ty.kind() else {
-                    return value_carrier(&param.ty, &snapshot);
+                    return value_carrier(&param.ty, &storage);
                 };
                 has_host = true;
-                let owner = &host.declaration;
-                host.arguments.is_empty()
-                    && host.associated_types.is_empty()
-                    && owner.depth() == 1
-                    && owner.kind() == Some(DefinitionKind::HostType)
-                    && owner.occurrence() == Some(0)
-                    && owner.name().is_some_and(|name| !name.is_empty())
+                host_root(host)
                     && matches!(
                         passing,
                         HostPassingStyle::SharedBorrow | HostPassingStyle::UniqueBorrow
                     )
             })
         && has_host
-        && value_carrier(&signature.return_type, &snapshot)
+        && value_carrier(&signature.return_type, &storage)
+}
+
+fn host_root(host: &NominalTy) -> bool {
+    let owner = &host.declaration;
+    host.arguments.is_empty()
+        && host.associated_types.is_empty()
+        && owner.depth() == 1
+        && owner.kind() == Some(DefinitionKind::HostType)
+        && owner.occurrence() == Some(0)
+        && owner.name().is_some_and(|name| !name.is_empty())
+}
+
+// Only immediate callback inputs and results can carry a durable Host root.
+// The registering context receives neither a Host argument nor a payload loan.
+fn context_parameter(
+    ty: &Ty,
+    storage: &impl Fn(&DefinitionId) -> bool,
+    has_host: &mut bool,
+) -> bool {
+    match ty.kind() {
+        TyKind::Function { params, result } => {
+            params.len() <= 16
+                && ty.within_wire_limits()
+                && params.iter().chain(iter::once(result.as_ref())).all(|ty| {
+                    if let TyKind::Host(host) = ty.kind() {
+                        *has_host = true;
+                        host_root(host)
+                    } else {
+                        value_carrier(ty, storage)
+                    }
+                })
+        }
+        TyKind::Builtin(_) | TyKind::NativeObject(_) => value_carrier(ty, storage),
+        _ => false,
+    }
 }
 
 // Collections cross the call as arrays. A nominal record has no parameters of
 // its own; only the exact core Option and Result supply generic wrappers.
-fn value_carrier(ty: &Ty, snapshot: &impl Fn(&DefinitionId) -> bool) -> bool {
+fn value_carrier(ty: &Ty, storage: &impl Fn(&DefinitionId) -> bool) -> bool {
     if !ty.within_wire_limits() {
         return false;
     }
@@ -394,7 +432,7 @@ fn value_carrier(ty: &Ty, snapshot: &impl Fn(&DefinitionId) -> bool) -> bool {
                     || id.name().is_none_or(str::is_empty)
                     || !nominal.associated_types.is_empty()
                     || nominal.arguments.len() != arity
-                    || (kind == DefinitionKind::NativeType && !snapshot(id))
+                    || (kind == DefinitionKind::NativeType && !storage(id))
                 {
                     return false;
                 }

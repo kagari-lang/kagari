@@ -22,7 +22,9 @@ use crate::{
     native::{
         managed::NativeIdentity,
         payload::NativeData,
-        provider::{Callback, Context, IntoCallback, Method, ProviderIndex},
+        provider::{
+            Callback, Context, ContextUses, HostInputs, IntoCallback, Method, ProviderIndex,
+        },
         shared::{self, SharedType},
     },
     scalar::Scalar,
@@ -295,7 +297,7 @@ where
 trait ContextArg<K> {
     type Decoded<'call>;
 
-    fn ty(resolve: &ProviderIndex, storage: &mut Vec<StorageUse>) -> Option<Ty>;
+    fn ty(resolve: &ProviderIndex, uses: &mut ContextUses) -> Option<Ty>;
 
     fn decode<'call>(
         cx: &mut NativeCtx<'call, '_>,
@@ -306,7 +308,7 @@ trait ContextArg<K> {
 impl<T: Scalar> ContextArg<Value> for T {
     type Decoded<'call> = T;
 
-    fn ty(_: &ProviderIndex, _: &mut Vec<StorageUse>) -> Option<Ty> {
+    fn ty(_: &ProviderIndex, _: &mut ContextUses) -> Option<Ty> {
         Some(Ty::builtin(T::TYPE))
     }
 
@@ -318,7 +320,7 @@ impl<T: Scalar> ContextArg<Value> for T {
 impl ContextArg<Text> for NativeRef<'static, str> {
     type Decoded<'call> = NativeRef<'call, str>;
 
-    fn ty(_: &ProviderIndex, _: &mut Vec<StorageUse>) -> Option<Ty> {
+    fn ty(_: &ProviderIndex, _: &mut ContextUses) -> Option<Ty> {
         Some(Ty::builtin(BuiltinType::String))
     }
 
@@ -333,8 +335,8 @@ impl ContextArg<Text> for NativeRef<'static, str> {
 impl<T: NativeData + NativeIdentity> ContextArg<Payload> for NativeRef<'static, Managed<T>> {
     type Decoded<'call> = NativeRef<'call, Managed<T>>;
 
-    fn ty(resolve: &ProviderIndex, storage: &mut Vec<StorageUse>) -> Option<Ty> {
-        resolve.native::<T>(storage)
+    fn ty(resolve: &ProviderIndex, uses: &mut ContextUses) -> Option<Ty> {
+        resolve.native::<T>(&mut uses.storage)
     }
 
     fn decode<'call>(
@@ -348,8 +350,8 @@ impl<T: NativeData + NativeIdentity> ContextArg<Payload> for NativeRef<'static, 
 impl<A: CallParameters + 'static, R: CallResult> ContextArg<Retained> for CallbackRoot<A, R> {
     type Decoded<'call> = Self;
 
-    fn ty(index: &ProviderIndex, storage: &mut Vec<StorageUse>) -> Option<Ty> {
-        callback_type::<A, R>(index, storage)
+    fn ty(index: &ProviderIndex, uses: &mut ContextUses) -> Option<Ty> {
+        callback_type::<A, R>(index, uses)
     }
 
     fn decode(
@@ -382,17 +384,23 @@ macro_rules! infer {
             $($param: ContextArg<$kind>,)*
         {
             fn prepare(self, resolve: &ProviderIndex) -> Option<Callback> {
-                let mut storage = Vec::new();
+                let mut uses = ContextUses::default();
                 let signature = Signature {
-                    params: vec![$($param::ty(resolve, &mut storage)?),*],
-                    result: R::result(resolve, &mut storage)?,
+                    params: vec![$($param::ty(resolve, &mut uses)?),*],
+                    result: R::result(resolve, &mut uses.storage)?,
                 };
-                Some(callback(signature,None,storage,Arc::new(move |mut cx,bases| {
+                let thunk: Arc<BoundThunk> = Arc::new(move |mut cx, bases| {
                     let mut cursor = ArgumentCursor::new(bases);
                     let _ = &mut cursor;
                     $(let $arg = $param::decode(&mut cx, &mut cursor)?;)*
                     self(&mut cx,$($arg),*).finish(&mut cx)
-                })))
+                });
+                if uses.hosts.is_empty() {
+                    return Some(callback(signature, None, uses.storage, thunk));
+                }
+                let passing = vec![HostPassingStyle::Owned; signature.params.len()];
+                let inputs = HostInputs::Retained(uses.hosts);
+                Some(Callback::host(signature, passing, inputs, uses.storage, thunk))
             }
         }
     };
@@ -517,7 +525,8 @@ macro_rules! host_method {
                     }).map_err(Fault::from)?;
                     output.finish(&mut cx)
                 });
-                Some(Callback::host(signature, passing, true, vec![(0, TypeId::of::<T>())], storage, thunk))
+                let inputs = HostInputs::Loans { method: true, payloads: vec![(0, TypeId::of::<T>())] };
+                Some(Callback::host(signature, passing, inputs, storage, thunk))
             }
         }
     };

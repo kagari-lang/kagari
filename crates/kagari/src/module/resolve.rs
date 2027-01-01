@@ -204,6 +204,11 @@ impl Types {
         );
     }
 
+    #[cfg(feature = "source")]
+    pub(super) fn is_native_storage(&self, id: &DefinitionId) -> bool {
+        self.0.get(id) == Some(&TypeKind::NativeStorage)
+    }
+
     fn declared(&self, nominal: &NominalTy, kind: TypeKind) -> bool {
         nominal.arguments.is_empty()
             && nominal.associated_types.is_empty()

@@ -3,6 +3,7 @@ mod callback;
 mod debugger;
 mod parking;
 mod references;
+mod retained;
 
 use std::sync::{Arc, Mutex};
 

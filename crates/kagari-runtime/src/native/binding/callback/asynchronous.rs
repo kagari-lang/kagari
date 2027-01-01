@@ -148,14 +148,16 @@ call_arities!(infer);
 mod tests {
     use std::{rc::Rc, sync::Mutex};
 
+    use kagari_base::identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId};
+    use kagari_derive::HostType;
     use kagari_types::ty::Ty;
 
     use crate::{
         api::{
             runtime::conversion::callback_type,
-            value::{ArrayRoot, CallbackRoot, FutureRoot, StringRoot, TaskScopeRoot},
+            value::{ArrayRoot, CallbackRoot, FutureRoot, HostRoot, StringRoot, TaskScopeRoot},
         },
-        native::provider::ProviderIndex,
+        native::provider::{ContextUses, ProviderIndex},
         vm::conversion::element::Types,
     };
 
@@ -169,15 +171,29 @@ mod tests {
 
         assert_lease::<CallbackRoot<(NotClone,), NotClone>>();
 
-        let index = ProviderIndex::default();
-        let mut storage = Vec::new();
-        let callback =
-            callback_type::<(StringRoot, ()), ArrayRoot<i32>>(&index, &mut storage).unwrap();
-        for ty in [callback.clone(), Ty::array(Box::new(callback))] {
-            assert!(signature::<i32>(Types::Preparing(&index, &mut storage), vec![ty]).is_none());
+        #[derive(HostType)]
+        struct Counter {
+            value: i32,
         }
-        assert!(callback_type::<(TaskScopeRoot,), ()>(&index, &mut storage).is_none());
-        assert!(callback_type::<(), FutureRoot<i32>>(&index, &mut storage).is_none());
-        assert!(callback_type::<(ArrayRoot<FutureRoot<i32>>,), ()>(&index, &mut storage).is_none());
+
+        let mut index = ProviderIndex::default();
+        let id = DefinitionId::root(ModuleIdentity::root("hooks"))
+            .unwrap()
+            .child(DefinitionKind::HostType, "Counter", 0)
+            .unwrap();
+        index.insert_host::<Counter>(&id).unwrap();
+        let mut uses = ContextUses::default();
+        let callback =
+            callback_type::<(StringRoot, ()), ArrayRoot<i32>>(&index, &mut uses).unwrap();
+        let host =
+            callback_type::<(HostRoot<Counter>,), HostRoot<Counter>>(&index, &mut uses).unwrap();
+        for ty in [callback.clone(), Ty::array(Box::new(callback)), host] {
+            assert!(
+                signature::<i32>(Types::Preparing(&index, &mut uses.storage), vec![ty]).is_none()
+            );
+        }
+        assert!(callback_type::<(TaskScopeRoot,), ()>(&index, &mut uses).is_none());
+        assert!(callback_type::<(), FutureRoot<i32>>(&index, &mut uses).is_none());
+        assert!(callback_type::<(ArrayRoot<FutureRoot<i32>>,), ()>(&index, &mut uses).is_none());
     }
 }

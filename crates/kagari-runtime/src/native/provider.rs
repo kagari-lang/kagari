@@ -65,9 +65,22 @@ pub struct Callback {
     pub(crate) storage: Box<[StorageUse]>,
 }
 
+#[derive(Default)]
+pub(crate) struct ContextUses {
+    pub(crate) storage: Vec<StorageUse>,
+    pub(crate) hosts: Vec<(DefinitionId, TypeId)>,
+}
+
+pub(crate) enum HostInputs {
+    Loans {
+        method: bool,
+        payloads: Vec<(usize, TypeId)>,
+    },
+    Retained(Vec<(DefinitionId, TypeId)>),
+}
+
 pub(crate) struct HostParameters {
-    pub(crate) method: bool,
-    pub(crate) payloads: Vec<(usize, TypeId)>,
+    pub(crate) inputs: HostInputs,
     policy: HostCallPolicy,
 }
 
@@ -75,8 +88,7 @@ impl Callback {
     pub(super) fn host(
         signature: Signature,
         passing: Vec<HostPassingStyle>,
-        method: bool,
-        payloads: Vec<(usize, TypeId)>,
+        inputs: HostInputs,
         storage: Vec<StorageUse>,
         thunk: Arc<BoundThunk>,
     ) -> Self {
@@ -87,8 +99,7 @@ impl Callback {
             encoding: ResultEncoding::Direct,
             storage: storage.into_boxed_slice(),
             host: Some(HostParameters {
-                method,
-                payloads,
+                inputs,
                 policy: host_value_policy(passing),
             }),
         }
