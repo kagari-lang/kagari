@@ -12,7 +12,7 @@
         }
       }
     ],
-    "message": "value of type `local function values accept positional type arguments only` cannot be called",
+    "message": "value of type `function values accept positional type arguments only` cannot be called",
     "notes": [],
     "helps": [],
     "suggestions": [],
