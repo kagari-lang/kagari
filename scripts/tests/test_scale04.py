@@ -32,7 +32,10 @@ class ResourceTests(unittest.TestCase):
                 product_path(sibling, root)
 
     def test_large_output_and_peak(self):
-        row = execute([sys.executable, "-c", """
+        # A Windows venv launcher runs Python in a grandchild. The resource
+        # contract measures the direct child, which must own the allocation.
+        python = sys._base_executable if os.name == "nt" else sys.executable
+        row = execute([python, "-c", """
 import sys
 import time
 held = bytearray(32 * 1024**2)
