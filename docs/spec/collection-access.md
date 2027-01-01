@@ -64,7 +64,7 @@ construction can finish without allocation. A later failure materializing the
 returned value for the host preserves the completed advance. See
 [heap accounting](runtime.md#collection-pressure-and-failure).
 Adding a new entry, removing an existing entry or clearing
-the table invalidates existing cursors; the next read traps. Duplicate set
+the table invalidates live cursors; their next read traps. Duplicate set
 insertion and missed removal do not invalidate cursors.
 
 ## Stored key protocols across reload
@@ -116,9 +116,9 @@ fn main() -> u64 {
 Replacing `readable[0]` or calling `readable.push(...)` is rejected. Updating its
 referenced Cell is permitted and requires no container writeback. Read-only views
 provide neither deep freezing nor snapshots. Structural edits through any writable alias
-invalidate existing Std cursors, which check revisions on subsequent reads.
+invalidate live Std cursors, which check revisions on subsequent reads.
 A structural revision must never wrap back to a value held by an old
-cursor. Exhaustion traps before the edit commits in either
+cursor. Revision exhaustion traps before the edit commits in either
 [integer profile](value-semantics.md#explicit-integer-arithmetic).
 
 ## Conversion and dispatch
@@ -255,6 +255,15 @@ key and value for a map) implement `Debug`. Each concrete cursor implements
 `Iterator` and `Iterable`; starting another traversal of a container creates an
 independent cursor, while iterating an existing cursor shares its progress.
 
+`VecIter`, `DequeIter`, `HashMapIter` and `HashSetIter` are fused. Once their
+own `next()` successfully produces `None`, all aliases keep returning `None`
+without consulting the collection, even after a structural edit. This includes
+interface views of that cursor. Returning the last `Some`, failing to construct
+a result, leaving a loop with `break` or exhausting a `take(0)` adapter does
+not fuse the underlying cursor. Until the first successful `None`, even an
+empty cursor must check access and revision. This is not a requirement on
+custom iterators or adapters.
+
 [`HashMap::from_entries`](../../library/std/std/collections/hash/map.kgr)
 inserts pairs in array order. Repeated equal keys keep the first stored key
 and the last value. `map.to_entries()` returns a fresh `[(K, V)]` in
@@ -290,7 +299,7 @@ A deque copies only its occupied runs, in logical order.
 exclusive length, in order. It writes directly into fresh storage. A trap
 publishes no vector and preserves earlier callback effects. `first` and
 `last` return None on empty input. `truncate(length)` removes the suffix
-and invalidates cursors only when shortening the vector. It retains capacity.
+and invalidates live cursors only when shortening the vector. It retains capacity.
 
 There is no `try_reserve`, `shrink_to_fit`, `Vec::reverse` or `Vec::distinct`, no generic list
 `dedup`, `reverse` or `retain`, and no installed windows/chunks, set algebra,
@@ -303,7 +312,7 @@ for proposed additions, not current capabilities.
 `swap(left: u64, right: u64)` validates both indices before any change, even
 if they are equal. An invalid index fails with `HostCallFailure`. Equal valid
 indices leave values and cursors unchanged. Different valid indices exchange the
-two elements and invalidate existing cursors in a single commit. A failure before
+two elements and invalidate live cursors in a single commit. A failure before
 the commit changes neither value nor cursor revision.
 
 ### `VecDeque<T>`
@@ -316,7 +325,7 @@ capacity. It preserves length, order and cursor revision. Reads and writes at
 offsets at or beyond `len()` trap with `HostCallFailure`.
 `get` uses the same offset; missing entries, including the
 front or back of an empty deque, return `None`. Pushes return `()`.
-A successful push or pop, or any successful `clear`, invalidates cursors; an
+A successful push or pop, or any successful `clear`, invalidates live cursors; an
 empty pop returns `None` without invalidating them. `clear` keeps the backing
 capacity. A pop roots a removed reference before clearing its slot; once the
 removal commits, a later failure to publish the `Option` does not undo it.
@@ -363,7 +372,7 @@ a helper that already short-circuited does not read further to detect one.
 
 These interface helpers preserve left-to-right execution of callbacks and iterator
 reads and retain completed effects.
-Structural edits to Std collections invalidate existing cursors; the next affected read traps.
+Structural edits to Std collections invalidate live cursors; the next affected read traps.
 Custom iterators retain their declared behavior. Working values stay rooted.
 Script calls and loops follow [execution cancellation](execution.md#opt-in-execution-cancellation);
 finite storage moves need no internal polls. No implicit snapshot, freeze,

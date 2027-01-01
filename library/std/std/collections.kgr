@@ -43,6 +43,9 @@ use core::ops::{Index, IndexSet};
 
 use core::option::Option;
 
+// Buffer extents (including the one-past-end cursor) fit u32.
+const FUSED_INDEX: u64 = !0u64;
+
 /// A read-only sequence view. Another alias can edit the same sequence.
 /// Use `get` for a position that may be absent. Indexing outside the sequence traps.
 pub trait List<T>: Index<u64, Output = T> {

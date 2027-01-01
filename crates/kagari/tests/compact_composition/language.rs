@@ -158,6 +158,32 @@ fn scalar_contracts(#[case] family: &str) {
 }
 
 #[test]
+fn interrupted_traversal_does_not_fuse_the_source_cursor() {
+    let path = concat!(
+        "language/iteration_traits/ordinary/",
+        "lazy_cursors_allow_edits_when_no_further_source_read_is_needed.kgr"
+    );
+    let cancel = CancellationToken::default();
+    let session = SourceSession::standard(None, &cancel).unwrap();
+    let bytes = build(&session, &format!("memory://{path}"), &input(path))
+        .to_bytes(&cancel)
+        .unwrap();
+    for (engine, _) in engines(|| standard(&cancel)) {
+        let program = engine.link(load(&bytes, &cancel), &cancel).unwrap();
+        let interrupted = program.bind::<(i32,), ()>("interrupted").unwrap();
+        let mut actor = program.runtime(Default::default());
+        for mode in [0, 1] {
+            let error = actor.call(interrupted, (mode,)).unwrap_err();
+            assert_eq!(error.kind(), RuntimeErrorKind::HostCallFailure);
+            assert_eq!(
+                error.to_string(),
+                "native call failed: collection changed during iteration"
+            );
+        }
+    }
+}
+
+#[test]
 fn sequence_reserve_bounds_copy_cost_and_preserves_wrapped_storage_on_failure() {
     let cancel = CancellationToken::default();
     let session = SourceSession::standard(None, &cancel).unwrap();

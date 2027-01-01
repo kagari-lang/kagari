@@ -12,10 +12,18 @@ fn make_cursor(seed: i32, retain_alias: bool) -> VecIter<String> {
     values.iter()
 }
 
-pub async fn read_after_park(input: Future<i32>, seed: i32, retain_alias: bool) -> Option<String> {
+pub async fn read_after_park(input: Future<i32>, seed: i32, retain_alias: bool, pulls: i32) -> Option<
+    String
+> {
     val suffix = "mapped:{seed}";
     val cursor = make_cursor(seed, retain_alias).map(|value| "{value}/{suffix}");
     cursor.next();
+    if pulls >= 2 {
+        assert(cursor.next().is_some());
+    }
+    if pulls == 3 {
+        assert(cursor.next().is_none());
+    }
     input.await;
     cursor.next()
 }

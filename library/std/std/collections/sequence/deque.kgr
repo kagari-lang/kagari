@@ -4,6 +4,8 @@
 
 use super::{append_sequence_item, reservation_capacity, sequence_capacity};
 
+use crate::collections::FUSED_INDEX;
+
 use alloc::buffer::{Buffer, Guard};
 
 use alloc::string::{String, StringBuilder};
@@ -45,7 +47,8 @@ pub struct VecDeque<T> {
     val guard: Guard,
 }
 
-/// A live cursor. Structural edits through any alias invalidate subsequent reads.
+/// Structural edits invalidate a live cursor. Once `next` returns `None`,
+/// all aliases keep returning `None`.
 pub struct DequeIter<T> {
     val values: VecDeque<T>,
     var index: u64,
@@ -349,10 +352,15 @@ impl<T> Iterator for DequeIter<T> {
     type Item = T;
 
     fn next(self) -> Option<T> {
+        if self.index == FUSED_INDEX {
+            return None;
+        }
         val values = self.values;
         values.check_revision(self.revision);
         if self.index >= values.length {
-            return None;
+            val end: Option<T> = None;
+            self.index = FUSED_INDEX;
+            return end;
         }
         val item = Some(values.item_at(self.index));
         self.index += 1u64;

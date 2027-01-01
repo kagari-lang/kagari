@@ -4,7 +4,7 @@
 
 use super::{HashTable, table_eq};
 
-use crate::collections::{Set, MutableSet};
+use crate::collections::{FUSED_INDEX, Set, MutableSet};
 
 use alloc::string::{String, StringBuilder};
 
@@ -40,7 +40,8 @@ pub struct HashSet<T> where T: Eq + Hash {
     val table: HashTable<T, ()>,
 }
 
-/// A live cursor over a set. Structural edits invalidate the next read.
+/// Structural edits invalidate a live set cursor. Once `next` returns `None`,
+/// all aliases keep returning `None`.
 pub struct HashSetIter<T> where T: Eq + Hash {
     val values: HashSet<T>,
     var index: u64,
@@ -184,9 +185,14 @@ impl<T> Iterator for HashSetIter<T> where T: Eq + Hash {
     type Item = T;
 
     fn next(self) -> Option<T> {
+        if self.index == FUSED_INDEX {
+            return None;
+        }
         val table = self.values.table;
         if self.index >= table.checked_length(self.revision) {
-            return None;
+            val end: Option<T> = None;
+            self.index = FUSED_INDEX;
+            return end;
         }
         val item = Some(table.row(self.index).key);
         self.index += 1u64;

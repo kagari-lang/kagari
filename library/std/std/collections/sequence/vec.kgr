@@ -6,7 +6,7 @@
 
 use super::{append_sequence_item, reservation_capacity, sequence_capacity};
 
-use crate::collections::{List, MutableList};
+use crate::collections::{FUSED_INDEX, List, MutableList};
 
 use alloc::buffer::{Buffer, Guard};
 
@@ -48,8 +48,8 @@ pub struct Vec<T> {
     val guard: Guard,
 }
 
-/// A shared cursor over a Vec. Structural edits invalidate the next read;
-/// element replacement and capacity changes do not.
+/// Structural edits invalidate a live cursor, but replacement and capacity changes do not.
+/// Once `next` returns `None`, all aliases keep returning `None`.
 pub struct VecIter<T> {
     val values: Vec<T>,
     var index: u64,
@@ -681,10 +681,15 @@ impl<T> Iterator for VecIter<T> {
     type Item = T;
 
     fn next(self) -> Option<T> {
+        if self.index == FUSED_INDEX {
+            return None;
+        }
         val values = self.values;
         values.check_revision(self.revision);
         if self.index >= values.length {
-            return None;
+            val end: Option<T> = None;
+            self.index = FUSED_INDEX;
+            return end;
         }
         val item = Some(values.buffer.read(self.index));
         self.index += 1u64;

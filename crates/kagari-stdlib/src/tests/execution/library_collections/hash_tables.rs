@@ -367,15 +367,15 @@ fn hash_nc04a_equality_keeps_the_left_row_across_the_right_probe() {
 }
 
 #[test]
-fn hash_nc03_committed_structural_edits_invalidate_existing_cursors() {
+fn hash_nc03_committed_structural_edits_invalidate_only_live_cursors() {
     let cancel = CancellationToken::default();
     let program = linked_compact(
         "hash-cursor-edits.kgr",
         include_str!("../../../../tests/fixtures/collections/hash-cursor-edits.kgr"),
         &cancel,
     );
-    let edit_map = program.bind::<(i32,), bool>("edit_map").unwrap();
-    let read_map = program.bind::<(), ()>("read_map_cursor").unwrap();
+    let edit_map = program.bind::<(i32, bool), bool>("edit_map").unwrap();
+    let read_map = program.bind::<(), bool>("read_map_cursor").unwrap();
     for (edit, operation) in [
         (0, "map insert"),
         (1, "map remove"),
@@ -385,24 +385,34 @@ fn hash_nc03_committed_structural_edits_invalidate_existing_cursors() {
     ] {
         let mut actor = program.runtime(Default::default());
         assert!(
-            actor.call_with_cancel(edit_map, (edit,), &cancel).unwrap(),
+            actor
+                .call_with_cancel(edit_map, (edit, false), &cancel)
+                .unwrap(),
             "{operation}"
         );
         assert_invalidated_cursor(
             actor.call_with_cancel(read_map, (), &cancel).unwrap_err(),
             operation,
         );
+        if edit >= 3 {
+            assert!(
+                actor
+                    .call_with_cancel(edit_map, (edit, true), &cancel)
+                    .unwrap()
+            );
+            assert!(actor.call_with_cancel(read_map, (), &cancel).unwrap());
+        }
     }
 
     let remove_set = program.bind::<(), bool>("remove_set").unwrap();
-    let read_set = program.bind::<(), ()>("read_set_cursor").unwrap();
+    let read_set = program.bind::<(), bool>("read_set_cursor").unwrap();
     let mut actor = program.runtime(Default::default());
     assert!(actor.call_with_cancel(remove_set, (), &cancel).unwrap());
     assert_invalidated_cursor(
         actor.call_with_cancel(read_set, (), &cancel).unwrap_err(),
         "set remove",
     );
-    let reuse_set = program.bind::<(bool,), bool>("reuse_set").unwrap();
+    let reuse_set = program.bind::<(bool, bool), bool>("reuse_set").unwrap();
     for (insert, operation) in [
         (true, "set reinsert after erase"),
         (false, "set clear when empty"),
@@ -410,13 +420,19 @@ fn hash_nc03_committed_structural_edits_invalidate_existing_cursors() {
         let mut actor = program.runtime(Default::default());
         assert!(
             actor
-                .call_with_cancel(reuse_set, (insert,), &cancel)
+                .call_with_cancel(reuse_set, (insert, false), &cancel)
                 .unwrap()
         );
         assert_invalidated_cursor(
             actor.call_with_cancel(read_set, (), &cancel).unwrap_err(),
             operation,
         );
+        assert!(
+            actor
+                .call_with_cancel(reuse_set, (insert, true), &cancel)
+                .unwrap()
+        );
+        assert!(actor.call_with_cancel(read_set, (), &cancel).unwrap());
     }
 }
 

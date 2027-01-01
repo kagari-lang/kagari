@@ -933,6 +933,12 @@ probe or physical address spans the RHS. Each getter and setter selects the
 [current implementation](../spec/module-activation.md#live-installations-and-call-selection)
 through ordinary dispatch. A prior read does not authorize a later write.
 
+The four [Std cursors](../spec/collection-access.md#concrete-std-surface)
+reserve `u64::MAX` in their existing index for a completed `None`. Even the
+one-past-end position fits `u32` because the backing extent does. This keeps
+exhaustion distinct from the last item without another field or a reserved
+revision. Only a fused cursor bypasses its collection's read checks.
+
 - [Vec](../../library/std/std/collections/sequence/vec.kgr) owns length and
   revision. `set` and `index_set` share `replace_at`, which checks the write
   guard and current bounds without changing the revision. Its stable merge

@@ -4,7 +4,7 @@
 
 use super::{HashTable, table_eq};
 
-use crate::collections::{Map, MutableMap};
+use crate::collections::{FUSED_INDEX, Map, MutableMap};
 
 use alloc::buffer::Buffer;
 
@@ -46,7 +46,8 @@ pub struct HashMap<K, V> where K: Eq + Hash {
     val table: HashTable<K, V>,
 }
 
-/// A live cursor over a map. Structural edits invalidate the next read.
+/// Structural edits invalidate a live map cursor. Once `next` returns `None`,
+/// all aliases keep returning `None`.
 pub struct HashMapIter<K, V> where K: Eq + Hash {
     val values: HashMap<K, V>,
     var index: u64,
@@ -266,9 +267,14 @@ impl<K, V> Iterator for HashMapIter<K, V> where K: Eq + Hash {
     type Item = (K, V);
 
     fn next(self) -> Option<(K, V)> {
+        if self.index == FUSED_INDEX {
+            return None;
+        }
         val table = self.values.table;
         if self.index >= table.checked_length(self.revision) {
-            return None;
+            val end: Option<(K, V)> = None;
+            self.index = FUSED_INDEX;
+            return end;
         }
         val row = table.row(self.index);
         val item = Some((row.key, row.value));
