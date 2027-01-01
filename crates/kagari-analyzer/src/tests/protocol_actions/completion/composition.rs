@@ -142,7 +142,7 @@ fn colon_trigger_completes_a_type_family_before_the_next_field() {
     }
 }
 
-fn triggered_items(
+pub(super) fn triggered_items(
     client: &mut TestLspClient,
     file: &Uri,
     at: Position,

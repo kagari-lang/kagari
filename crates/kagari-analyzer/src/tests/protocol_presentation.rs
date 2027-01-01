@@ -1,17 +1,24 @@
 //! Live inlay and lazy CodeLens contracts at the running server boundary.
 
-use super::harness::{Scratch, TestLspClient, file_uri};
+use super::{
+    harness::{Gate, Scratch, TestLspClient, file_uri, folder},
+    protocol_contexts::{RefreshDeclarations, rules_root},
+};
 use crate::main_loop::Hooks;
 use kagari_source::{line_index::PositionEncoding, source::SourceFile};
+use lsp_server::{ErrorCode, RequestId};
 use lsp_types::{
-    CodeLens, CodeLensParams, DidChangeConfigurationParams, DidCloseTextDocumentParams, InlayHint,
-    InlayHintKind, InlayHintLabel, InlayHintParams, Location, Position, Range,
-    TextDocumentIdentifier, Uri,
-    notification::{DidChangeConfiguration, DidCloseTextDocument},
+    ClientCapabilities, CodeLens, CodeLensParams, DidChangeConfigurationParams,
+    DidChangeWorkspaceFoldersParams, DidCloseTextDocumentParams, InlayHint, InlayHintKind,
+    InlayHintLabel, InlayHintParams, Location, Position, Range, TextDocumentIdentifier, Uri,
+    WorkspaceFoldersChangeEvent,
+    notification::{DidChangeConfiguration, DidChangeWorkspaceFolders, DidCloseTextDocument},
     request::{CodeLensRequest, CodeLensResolve, InlayHintRequest, InlayHintResolveRequest},
 };
 use serde_json::{Value, from_value, json};
-use std::fs;
+use std::{fs, path::Path, sync::Arc};
+
+const MAIN: &str = include_str!("../../tests/fixtures/lsp/presentation-main.kgr");
 
 const HINTS: &str = include_str!("../../tests/fixtures/lsp/presentation-hints.kgr");
 const ROOT: &str = include_str!("../../tests/fixtures/lsp/presentation-lenses.kgr");
@@ -162,7 +169,12 @@ fn code_lens_resolves_exact_workspace_counts_and_tracks_config_and_source() {
     fs::write(root.join("downstream.kgr"), DOWNSTREAM).unwrap();
     let file = file_uri(&root.join("root.kgr"));
     let downstream = file_uri(&root.join("downstream.kgr"));
-    let mut client = TestLspClient::start(&scratch.0, &[&root], Hooks::default());
+    let mut client = TestLspClient::start_with_capabilities(
+        &scratch.0,
+        &[&root],
+        Hooks::default(),
+        commands(json!(["kagari.peekReferences"])),
+    );
     client.open(&file, 1, ROOT);
     let measure = find_range(ROOT, "measure");
     let declaration = find_range(ROOT, "CountValue");
@@ -252,6 +264,273 @@ fn code_lens_resolves_exact_workspace_counts_and_tracks_config_and_source() {
     client.shutdown();
 }
 
+#[test]
+fn code_lens_requires_advertised_commands_and_explicit_opt_in() {
+    let scratch = Scratch::new();
+    let path = scratch.0.join("file with spaces & 100%.kgr");
+    let file = file_uri(&path);
+    fs::write(&path, MAIN).unwrap();
+    for caps in [
+        ClientCapabilities::default(),
+        commands(json!(["unknown.run"])),
+        commands(json!("kagari.run")),
+        commands(json!(["kagari.run", false])),
+    ] {
+        let mut client =
+            TestLspClient::start_with_capabilities(&scratch.0, &[], Hooks::default(), caps);
+        client.open(&file, 1, MAIN);
+        configure(
+            &client,
+            json!({"codeLens": {"references": true, "implementations": true, "runnables": true}}),
+        );
+        assert!(lenses(&mut client, &file).is_empty());
+        client.shutdown();
+    }
+
+    for (names, expected) in [
+        (json!(["kagari.run"]), vec![("Run", "kagari.run")]),
+        (json!(["kagari.debug"]), vec![("Debug", "kagari.debug")]),
+        (json!(["kagari.runTests"]), vec![]),
+        (
+            json!(["kagari.run", "kagari.debug", "kagari.runTests"]),
+            vec![("Run", "kagari.run"), ("Debug", "kagari.debug")],
+        ),
+    ] {
+        let mut client = TestLspClient::start_with_capabilities(
+            &scratch.0,
+            &[],
+            Hooks::default(),
+            commands(names),
+        );
+        client.open(&file, 1, MAIN);
+        assert!(lenses(&mut client, &file).is_empty());
+        configure(&client, json!({"codeLens": {"runnables": true}}));
+        configure(&client, json!({"codeLens": {"references": true}}));
+        assert_runnables(&mut client, &path, None, &expected);
+        for uri in [
+            "untitled:main.kgr".parse().unwrap(),
+            file_uri(&scratch.0.join("main.txt")),
+        ] {
+            client.open(&uri, 1, MAIN);
+            assert!(lenses(&mut client, &uri).is_empty());
+        }
+        client.shutdown();
+    }
+}
+
+#[test]
+fn code_lens_uses_workspace_manifest_and_only_member_roots_without_semantic_views() {
+    let scratch = Scratch::new();
+    let app = scratch.package("app", MAIN);
+    let lib = scratch.package("lib", ROOT);
+    let child = lib.join("downstream.kgr");
+    fs::write(&child, MAIN).unwrap();
+    let manifest = scratch.0.join("Kagari.toml");
+    fs::write(&manifest, "[workspace]\nmembers = ['app', 'lib']\n").unwrap();
+    let mut client = TestLspClient::start_with_capabilities(
+        &scratch.0,
+        &[&scratch.0],
+        Hooks {
+            request: Some(Arc::new(|_, views| assert!(views.is_empty()))),
+            ..Default::default()
+        },
+        commands(json!(["kagari.run", "kagari.debug", "kagari.runTests"])),
+    );
+    configure(&client, json!({"codeLens": {"runnables": true}}));
+    let main = app.join("root.kgr");
+    client.open(&file_uri(&main), 1, MAIN);
+    assert_runnables(
+        &mut client,
+        &main,
+        Some((&manifest, "app")),
+        &[("Run Tests", "kagari.runTests"), ("Run", "kagari.run")],
+    );
+    let library = lib.join("root.kgr");
+    client.open(&file_uri(&library), 1, ROOT);
+    assert_runnables(
+        &mut client,
+        &library,
+        Some((&manifest, "lib")),
+        &[("Run Tests", "kagari.runTests")],
+    );
+    client.open(&file_uri(&child), 1, MAIN);
+    assert!(lenses(&mut client, &file_uri(&child)).is_empty());
+    client.shutdown();
+}
+
+#[test]
+fn code_lens_never_picks_a_shared_root_or_non_member_dependency() {
+    let scratch = Scratch::new();
+    let path = scratch.0.join("rules.kgr");
+    fs::write(&path, MAIN).unwrap();
+    let a = rules_root(&scratch, "a", MAIN);
+    let b = rules_root(&scratch, "b", MAIN);
+    let mut client = TestLspClient::start_with_capabilities(
+        &scratch.0,
+        &[&a, &b],
+        Hooks::default(),
+        commands(json!(["kagari.run", "kagari.debug", "kagari.runTests"])),
+    );
+    client.roundtrip::<RefreshDeclarations>(()).unwrap();
+    configure(&client, json!({"codeLens": {"runnables": true}}));
+    let file = file_uri(&path);
+    client.open(&file, 1, MAIN);
+    assert!(lenses(&mut client, &file).is_empty());
+    let dep = file_uri(&a.join("backend/lib.kgr"));
+    client.open(&dep, 1, MAIN);
+    assert!(lenses(&mut client, &dep).is_empty());
+    client.notify::<DidChangeWorkspaceFolders>(DidChangeWorkspaceFoldersParams {
+        event: WorkspaceFoldersChangeEvent {
+            added: vec![],
+            removed: vec![folder(&b)],
+        },
+    });
+    assert_runnables(
+        &mut client,
+        &path,
+        Some((&a.join("Kagari.toml"), "a")),
+        &[("Run Tests", "kagari.runTests"), ("Run", "kagari.run")],
+    );
+    client.shutdown();
+}
+
+#[test]
+fn code_lens_rechecks_runnable_identity_lifetime_config_and_publication() {
+    let scratch = Scratch::new();
+    let root = scratch.package("app", MAIN);
+    let file = file_uri(&root.join("root.kgr"));
+    let (resolve, hold_resolve) = Gate::new("runnable resolve before config change");
+    let (list, hold_list) = Gate::new("runnable list before owner loss");
+    let mut client = TestLspClient::start_with_capabilities(
+        &scratch.0,
+        &[&root],
+        Hooks {
+            request: Some(Arc::new(move |id, _| {
+                if *id == RequestId::from(9001) {
+                    hold_resolve();
+                }
+                if *id == RequestId::from(9002) {
+                    hold_list();
+                }
+            })),
+            ..Default::default()
+        },
+        commands(json!(["kagari.run", "kagari.runTests"])),
+    );
+    client.open(&file, 1, MAIN);
+    configure(&client, json!({"codeLens": {"runnables": true}}));
+    let run = |client: &mut TestLspClient| {
+        lenses(client, &file)
+            .into_iter()
+            .find(|lens| lens.range == find_range(MAIN, "main"))
+            .unwrap()
+    };
+    let old = run(&mut client);
+    let mut tampered = old.clone();
+    tampered.data.as_mut().unwrap()["kind"] = json!({"runnable": "runTests"});
+    assert_eq!(
+        client
+            .roundtrip::<CodeLensResolve>(tampered)
+            .unwrap_err()
+            .code,
+        ErrorCode::InvalidParams as i32
+    );
+    client.change(&file, 2, MAIN);
+    assert!(client.roundtrip::<CodeLensResolve>(old).is_err());
+    let old = run(&mut client);
+    client.close(&file);
+    client.open(&file, 2, MAIN);
+    assert!(client.roundtrip::<CodeLensResolve>(old).is_err());
+
+    let fresh = run(&mut client);
+    let id = RequestId::from(9001);
+    client.request_with_id::<CodeLensResolve>(id.clone(), fresh.clone());
+    resolve.wait();
+    configure(&client, json!({"codeLens": {"runnables": false}}));
+    client.fence();
+    resolve.release();
+    assert_eq!(
+        client.response(&id).unwrap_err().code,
+        ErrorCode::ContentModified as i32
+    );
+    assert!(
+        client
+            .roundtrip::<CodeLensResolve>(fresh)
+            .unwrap_err()
+            .message
+            .contains("disabled")
+    );
+    configure(&client, json!({"codeLens": {"runnables": true}}));
+    let fresh = run(&mut client);
+    let id = RequestId::from(9002);
+    client.request_with_id::<CodeLensRequest>(id.clone(), lens_params(&file));
+    list.wait();
+    client.notify::<DidChangeWorkspaceFolders>(DidChangeWorkspaceFoldersParams {
+        event: WorkspaceFoldersChangeEvent {
+            added: vec![],
+            removed: vec![folder(&root)],
+        },
+    });
+    client.fence();
+    list.release();
+    assert_eq!(
+        client.response(&id).unwrap_err().code,
+        ErrorCode::ContentModified as i32
+    );
+    assert!(client.roundtrip::<CodeLensResolve>(fresh).is_err());
+    client.shutdown();
+}
+
+fn assert_runnables(
+    client: &mut TestLspClient,
+    path: &Path,
+    package: Option<(&Path, &str)>,
+    expected: &[(&str, &str)],
+) {
+    let offered = lenses(client, &file_uri(path));
+    assert_eq!(offered.len(), expected.len(), "{offered:?}");
+    for (lens, &(title, name)) in offered.into_iter().zip(expected) {
+        assert!(lens.command.is_none());
+        assert_eq!(
+            lens.range,
+            if name == "kagari.runTests" {
+                Range::default()
+            } else {
+                find_range(MAIN, "main")
+            }
+        );
+        let command = client
+            .roundtrip::<CodeLensResolve>(lens)
+            .unwrap()
+            .command
+            .unwrap();
+        assert_eq!(
+            (command.title.as_str(), command.command.as_str()),
+            (title, name)
+        );
+        let arguments = command.arguments.unwrap();
+        let [arg] = arguments.as_slice() else {
+            panic!("{arguments:?}")
+        };
+        let object = arg.as_object().unwrap();
+        assert_eq!(Path::new(object["file"].as_str().unwrap()), path);
+        if let Some((manifest, package)) = package {
+            assert_eq!(object.len(), 3);
+            assert_eq!(Path::new(object["manifest"].as_str().unwrap()), manifest);
+            assert_eq!(object["package"], package);
+        } else {
+            assert_eq!(object.len(), 1);
+        }
+    }
+}
+
+fn commands(names: Value) -> ClientCapabilities {
+    ClientCapabilities {
+        experimental: Some(json!({"kagari": {"commands": names}})),
+        ..Default::default()
+    }
+}
+
 fn configure(client: &TestLspClient, settings: Value) {
     client.notify::<DidChangeConfiguration>(DidChangeConfigurationParams {
         settings: json!({"kagari": settings}),
@@ -269,13 +548,17 @@ fn inlay(client: &mut TestLspClient, file: &Uri, viewport: Range) -> Vec<InlayHi
         .unwrap_or_default()
 }
 
+fn lens_params(file: &Uri) -> CodeLensParams {
+    CodeLensParams {
+        text_document: TextDocumentIdentifier::new(file.clone()),
+        work_done_progress_params: Default::default(),
+        partial_result_params: Default::default(),
+    }
+}
+
 fn lenses(client: &mut TestLspClient, file: &Uri) -> Vec<CodeLens> {
     client
-        .roundtrip::<CodeLensRequest>(CodeLensParams {
-            text_document: TextDocumentIdentifier::new(file.clone()),
-            work_done_progress_params: Default::default(),
-            partial_result_params: Default::default(),
-        })
+        .roundtrip::<CodeLensRequest>(lens_params(file))
         .unwrap()
         .unwrap_or_default()
 }

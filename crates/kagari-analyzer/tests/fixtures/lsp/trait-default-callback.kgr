@@ -1,0 +1,19 @@
+use core::ops::Fn;
+
+trait Allowed {}
+
+trait Reader {
+    fn copy(self) -> Self {
+        apply(self, keep)
+    }
+}
+
+impl<T: Reader> Allowed for fn(T) -> T {}
+
+fn apply<T, F: Fn (T) -> T + Allowed>(input: T, callback: F) -> T {
+    callback(input)
+}
+
+fn keep<T: Reader>(input: T) -> T {
+    input
+}

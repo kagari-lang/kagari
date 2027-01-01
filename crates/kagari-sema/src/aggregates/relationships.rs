@@ -44,10 +44,7 @@ impl CatalogView<'_> {
         );
         let search = ImplementationSearchContext {
             assumptions,
-            limits: ImplementationSearchLimits {
-                max_checks: 100_000,
-                max_depth: 64,
-            },
+            limits: ImplementationSearchLimits::DISCOVERY,
             cancel,
         };
         // A named constraint probes its own trait. Member discovery starts

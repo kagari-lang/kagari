@@ -3,6 +3,7 @@
 //! types are finalized; source diagnostics retain unresolved or conflicting uses.
 
 use crate::{
+    aggregates::implementations::ImplementationSearchLimits,
     resolver::resolved::ResolvedName,
     semantic::signatures::TypedFunction,
     typeck::{
@@ -254,8 +255,9 @@ impl BodyChecker<'_> {
         }
         // A unique declaration shape supplies equalities, including through its
         // own bounds. This does not prove applicability: the checked pass still
-        // validates all bounds and rejects ambiguity. Keep inference traversal
-        // within the same candidate/depth limits as implementation validation.
+        // validates all bounds and rejects ambiguity. Nested inference shares
+        // one budget independent of the subsequent proof.
+        let limits = ImplementationSearchLimits::INFERENCE;
         let mut pending = vec![(actual.clone(), interface.clone(), 0)];
         let mut visited = HashSet::default();
         let mut checks = 0;
@@ -268,14 +270,14 @@ impl BodyChecker<'_> {
             else {
                 unreachable!("trait inference obligation");
             };
-            if depth >= 64 || !visited.insert((actual.clone(), interface.clone())) {
+            if depth >= limits.max_depth || !visited.insert((actual.clone(), interface.clone())) {
                 continue;
             }
             let mut candidates = Vec::new();
             observe::count("sema.inference_scans", 1);
             for candidate in self
                 .aggregates
-                .declared_trait_implementations(&interface.declaration, self.cancel)
+                .inference_candidates(&interface, &actual, self.cancel)
             {
                 let Ok(implementation) = candidate else {
                     self.stopped = true;
@@ -286,7 +288,7 @@ impl BodyChecker<'_> {
                 }
                 observe::count("sema.inference_rows", 1);
                 checks += 1;
-                if checks > 4096 {
+                if checks > limits.max_checks {
                     return;
                 }
                 let mut substitution = TypeSubstitution::default();

@@ -1,0 +1,16 @@
+enum Event<T> {
+    Ready,
+    Data(T),
+    Error {
+        code: i32,
+    },
+}
+
+fn fetch(code: i32) -> Event<i32> {
+    Event::Data(code)
+}
+
+fn run(code: i32) {
+    fetch(code);
+    fetch(42);
+}

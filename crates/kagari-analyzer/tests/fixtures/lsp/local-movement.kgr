@@ -1,0 +1,57 @@
+use alloc::string::String;
+use core::fmt::Display;
+
+struct Meter {
+    var count: i32,
+}
+
+impl Meter {
+    fn tick(self) -> i32 {
+        self.count += 1;
+        self.count
+    }
+
+    fn reset(self) -> Meter {
+        self.count = 0;
+        self
+    }
+}
+
+fn identity<T>(x: T) -> T {
+    x
+}
+
+fn pair(a: i32, b: i32) -> i32 {
+    a - b
+}
+
+fn move_once(m: Meter, n: i32) -> String {
+    val composed = identity(m.reset().tick()) + n;
+    val initial = Meter { count: composed };
+    val result = pair(initial.tick(), m.tick());
+    "result {result}"
+}
+
+fn order(m: Meter, n: i32, enabled: bool) {
+    var current = n;
+    val first = pair(n, m.tick());
+    val second = pair(current, m.tick());
+    val third = m.count + m.tick();
+    val fourth = n / n + m.tick();
+    val fifth = enabled || m.tick() > 0;
+    val sixth = pair(m.tick(), m.tick());
+    current += m.tick();
+    val wide: i64 = identity(3);
+    val minimum = -128i8;
+    val deferred = || m.tick();
+}
+
+fn shadow(m: Meter) -> i32 {
+    val m = m.reset();
+    m.tick()
+}
+
+fn grouped(m: Meter, n: i32) -> i32 {
+    val product = m.tick() + n;
+    product * n
+}

@@ -1,0 +1,17 @@
+pub struct Sink {}
+
+pub struct Other {}
+
+pub struct Wrap<C> {
+    val inner: C,
+}
+
+pub trait Accept<K, T> {}
+
+pub trait Relay<K, T> {}
+
+impl<K, T, C: Accept<K, T>> Relay<K, T> for Wrap<C> {}
+
+pub fn choose<K, T, C: Relay<K, T>>(value: T, target: C) -> K {
+    loop {}
+}

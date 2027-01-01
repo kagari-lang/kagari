@@ -1,0 +1,29 @@
+struct Store<T: backend::Key> {
+    val key: T,
+}
+
+fn decide() -> i32 {
+    if backend::ready() {
+        1i32
+    } else {
+        2i32
+    }
+}
+
+fn choose() -> i32 {
+    if val Some(n) = backend::read() {
+        n
+    } else {
+        0i32
+    }
+}
+
+fn stable(flag: bool) -> i32 {
+    if flag {
+        3i32
+    } else {
+        4i32
+    }
+}
+
+fn witness(sentinel: bool) {}

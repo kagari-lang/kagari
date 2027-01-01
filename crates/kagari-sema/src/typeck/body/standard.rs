@@ -3,6 +3,7 @@
 //! operators; analysis does not perform the early return itself.
 
 use crate::{
+    aggregates::implementations::ImplementationSearchLimits,
     callable::AppliedCallSignature,
     typeck::{
         BodyTypeEnv,
@@ -28,12 +29,7 @@ use std::slice;
 impl BodyChecker<'_> {
     /// A completed branch can supply the missing payload type of a sibling None.
     /// Only result expressions participate; unrelated incomplete locals remain errors.
-    pub(super) fn refine_standard_tail(
-        &mut self,
-        site: ExprId,
-        expected: &Ty,
-        env: &mut BodyTypeEnv,
-    ) {
+    pub(super) fn refine_standard_tail(&mut self, site: ExprId, expected: &Ty) {
         let mut pending = vec![site];
         while let Some(site) = pending.pop() {
             if self.interrupted() {
@@ -67,8 +63,7 @@ impl BodyChecker<'_> {
                 }
                 _ => {}
             }
-            self.type_table.insert_expr(site, actual.clone());
-            env.exprs.insert(site, actual);
+            self.type_table.insert_expr(site, actual);
         }
     }
 }
@@ -389,7 +384,7 @@ impl BodyChecker<'_> {
             .aggregates
             .declared_trait_implementations(&interface.declaration, self.cancel)
             .map_while(Result::ok)
-            .take(4096)
+            .take(ImplementationSearchLimits::INFERENCE.max_checks)
         {
             if self.interrupted() {
                 return;
@@ -490,7 +485,7 @@ impl BodyChecker<'_> {
             .aggregates
             .declared_trait_implementations(declaration, self.cancel)
             .map_while(Result::ok)
-            .take(4096)
+            .take(ImplementationSearchLimits::INFERENCE.max_checks)
             .filter_map(|implementation| {
                 self.cancel.check().ok()?;
                 let mut substitution = TypeSubstitution::default();

@@ -21,6 +21,50 @@ pub(crate) struct Fragment<'a> {
     pub elements: Vec<ElementRef<'a>>,
 }
 
+impl Fragment<'_> {
+    pub(crate) fn accepts_trigger(
+        &self,
+        kind: SyntaxKind,
+        trigger: Span,
+        cancel: &CancellationToken,
+    ) -> Result<bool, Cancelled> {
+        let [ElementRef::Node(unit)] = self.elements.as_slice() else {
+            return Ok(false);
+        };
+        // Do not climb from an array separator, interpolation hole, comment
+        // or inner brace to an enclosing statement that continues past it.
+        if unit
+            .last_token()
+            .is_none_or(|last| last.kind() != kind || last.span() != trigger)
+            || !within_typing_budget(unit.text())
+        {
+            return Ok(false);
+        }
+        for token in unit.tokens() {
+            cancel.check()?;
+            if is_comment(token.kind())
+                || matches!(
+                    token.kind(),
+                    SyntaxKind::String
+                        | SyntaxKind::ByteString
+                        | SyntaxKind::FormatStart
+                        | SyntaxKind::Char
+                        | SyntaxKind::ByteChar
+                )
+            {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+}
+
+// A compact input may expand into many lines under a narrow layout. Limit
+// both sides so a closing brace never reflows a long declaration on type.
+pub(crate) fn within_typing_budget(text: &str) -> bool {
+    text.len() <= 1024 && text.lines().count() <= 8
+}
+
 pub(crate) fn find<'a>(
     owner: NodeRef<'a>,
     selection: Span,

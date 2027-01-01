@@ -1,0 +1,41 @@
+use crate::extra::Safe as _;
+
+trait Special {}
+
+trait Reader {
+    fn read(self) -> i32;
+
+    fn existing(self) -> i32 {
+        self.read()
+    }
+
+    fn suggest<T: Reader + Special>(self, value: T) -> i32 where Self: Special {
+        value.extend()
+    }
+}
+
+mod extra {
+    pub trait Risky {
+        fn read(self) -> i32 {
+            1
+        }
+
+        fn extend(self) -> i32 {
+            2
+        }
+    }
+
+    pub trait Safe {
+        fn read(self) -> i32 {
+            3
+        }
+
+        fn extend(self) -> i32 {
+            4
+        }
+    }
+}
+
+impl<T: Reader> extra::Risky for T {}
+
+impl<T: Special> extra::Safe for T {}

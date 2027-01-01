@@ -218,13 +218,16 @@ pub(crate) fn may_shadow(
             let HirOwner::Body(owner) = expr.owner() else {
                 return Ok(true);
             };
-            let Some(bounds) = facts.declared_body_bounds(owner, catalog) else {
-                return Ok(true);
-            };
-            assumptions = match catalog.expanded_bounds(&bounds, cancel) {
-                Ok(bounds) => bounds,
+            assumptions = match facts.typed.body_assumptions(
+                &facts.lowered,
+                &facts.declarations,
+                owner,
+                catalog,
+                cancel,
+            ) {
+                Ok(Some(bounds)) => bounds,
                 Err(ImplementationSearchError::Cancelled) => return Err(Cancelled),
-                Err(ImplementationSearchError::LimitExceeded) => return Ok(true),
+                Ok(None) | Err(ImplementationSearchError::LimitExceeded) => return Ok(true),
             };
             current = Some(expr.owner());
         }

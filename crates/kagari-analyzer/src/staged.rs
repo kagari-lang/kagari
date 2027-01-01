@@ -2,9 +2,7 @@
 
 use crate::{
     declarations::DeclarationQueries,
-    file::{
-        SelectedBody, member_receiver_type_in, signature_type_at, type_at_in, type_reference_at,
-    },
+    file::{SelectedBody, member_receiver_in, signature_type_at, type_at_in, type_reference_at},
     sites::SourceSites,
     snapshot::SnapshotQueries,
 };
@@ -218,8 +216,9 @@ impl<'a> SnapshotQueries<'a> {
     /// Returns a checked member receiver within the selected body only.
     pub fn body_member_receiver_type(&self, body: &BodyView<'_>, offset: usize) -> Option<Ty> {
         body_contains(body, offset)
-            .then(|| member_receiver_type_in(body.lowered(), body.type_table(), offset))
+            .then(|| member_receiver_in(body.lowered(), body.type_table(), offset))
             .flatten()
+            .map(|(_, ty)| ty)
     }
 }
 

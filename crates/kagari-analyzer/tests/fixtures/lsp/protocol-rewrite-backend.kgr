@@ -1,0 +1,9 @@
+pub trait Key {}
+
+pub fn ready() -> bool {
+    true
+}
+
+pub fn read() -> Option<i32> {
+    Some(42i32)
+}

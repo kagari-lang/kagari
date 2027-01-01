@@ -2,7 +2,9 @@
 
 use crate::{
     aggregates::{
-        CatalogView, ModuleIndexes, implementations::ImplementationSearchError, indexed_items,
+        CatalogView, ModuleIndexes,
+        implementations::{ImplementationSearchError, ImplementationSearchLimits},
+        indexed_items,
     },
     declarations::{Declaration, DeclarationId, Declarations},
     language::items::conversion,
@@ -301,20 +303,21 @@ pub fn trait_inheritance_closure(
 ) -> Result<Vec<NominalTy>, ImplementationSearchError> {
     let mut result = Vec::new();
     let mut seen = HashSet::default();
+    let limits = ImplementationSearchLimits::PROOF;
     let mut pending = vec![(interface.clone(), Vec::<DefinitionId>::new())];
     while let Some((applied, mut path)) = pending.pop() {
         observe::count("sema.trait_visits", 1);
         cancel
             .check()
             .map_err(|_| ImplementationSearchError::Cancelled)?;
-        if path.contains(&applied.declaration) || path.len() >= 64 {
+        if path.contains(&applied.declaration) || path.len() >= limits.max_depth {
             return Err(ImplementationSearchError::LimitExceeded);
         }
         if !seen.insert(applied.clone()) {
             observe::count("sema.trait_duplicates", 1);
             continue;
         }
-        if result.len() >= 4096 {
+        if result.len() >= limits.max_checks {
             return Err(ImplementationSearchError::LimitExceeded);
         }
         let (parameters, supertraits) =

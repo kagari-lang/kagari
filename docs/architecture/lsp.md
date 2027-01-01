@@ -6,13 +6,10 @@ capture to application and gives counterexamples for testing it. See also
 [formatter preservation](syntax.md#formatting) and the
 [tool contract](../spec/toolchain-tools.md#formatting-guarantees-and-writeback).
 
-**In source:** progressive completion and inference recovery, checked
-async `.await`, generic signature help (LSP26), the explicit missing-arm
-action (part of LSP29), and versioned extract/inline **variable** actions
-(LSP30–31). **Blocked:** postfix LSP27, LSP28 and the rest of LSP29.
-[Source changes](#9-proposed-expression-editing-and-generic-help) do not
-upgrade an installed package or prove host behavior. `¦` marks the caret;
-remove it before making a request.
+See [editor requests and commands](../spec/toolchain-tools.md#editor-requests-and-commands)
+for the wire contract, and [expression editing](#9-expression-editing-and-generic-help)
+for the proofs behind the edits. Check the installed adapter and analyzer
+separately from source queries. `¦` marks the caret; remove it before a request.
 
 ## 1. Workload and boundaries
 
@@ -147,8 +144,8 @@ the exact issued operation, selector and evidence on resolve; reject altered
 or stale data. Keep a read-only hint when only its insertion disagrees.
 A suggested annotation must name the checked type: `Item` can denote a trait
 where `m::Item` denotes a struct. An E0217 repair cannot blindly turn a
-captured `val` into shared mutable storage. Field repairs can leave a free
-`__todo`; [arm repairs](#explicit-match-arm-completion) use checked calls.
+captured `val` into shared mutable storage. Field and [arm repairs](#explicit-match-arm-completion)
+share the checked Core placeholder policy.
 
 Capture open URI, lifetime and client version for edits. Check actual owners
 and revisions at publication, document epoch for formatting and generation
@@ -506,13 +503,13 @@ qualified `<H as Limit>::MAX` preserve 9. Include a private collision.
    configuration notification and initialization options. Verify both starts;
    a GUI reset was not observed.
 2. **H2.** Append `fn next() {}` on a new line after `fn consume(f: fn(i32)) { f(42); }`.
-   Native Tree-sitter plus Zed queries lost **both** function nodes; explicit
-   `-> ()` restored them. Check captures, indentation and brackets.
+   Keep both function nodes, captures, indentation and brackets with and
+   without an explicit `-> ()` on the callback.
 3. **H3.** Append the same neighbor to `fn f(x: i32) { val s = "hello {x} world!"; val n = 1; }`.
-   Delete only the interpolation `}`. Despite the closing quote, `val n`
-   became string text and `next` lost its capture. Compare fresh, incremental
-   and restored parses. TextMate preserved neighbors in both cases. Native
-   queries are not evidence for the WASM host.
+   Delete only the interpolation `}`. Keep `val n` outside the string and
+   preserve the `next` capture. Compare fresh, incremental and restored
+   parses in [Zed recovery tests](../../editors/tests/zed/recovery.test.mjs).
+   Native queries do not establish WASM host behavior.
 
 ### Progressive editing follow-up
 
@@ -624,14 +621,13 @@ block the edit. In the loose-file stdio replay, `HashMap<f32, _>` followed
 by `m.` reported E0225 once per violated bound rather than four times each.
 The uninferred value argument and missing member remain independent errors.
 
-## 9. Proposed expression editing and generic help
+## 9. Expression editing and generic help
 
-Only postfix and broader extraction remain proposals here. On the `b10c1f8b…`
-package, `Result<¦>`, `Pair<i32, ¦>` and `pair::<i32, ¦>(1,true)` returned
-no signature; `pair::<i32,bool>(1,¦true)` selected value argument 1. Local
-extract/inline were absent while annotation worked. Empty-match repair
-left unresolved `__todo` diagnostics. These are historical comparisons,
-not the following source behavior.
+Member completion, signature help and import-effect checks share Sema's
+[owner-based assumptions](hir.md#editor-query-views-and-indexes). For example,
+`self.` in a default method can use inherited methods without a concrete impl.
+An import can also affect a different body; check its receivers in that body's
+scope, not the one at the cursor.
 
 ### Generic signatures are read-only
 
@@ -650,7 +646,7 @@ substrings and dependency-only invalidation.
 
 #### Explicit match arm completion
 
-**Implemented independently of postfix.** Offer the same explicit,
+Offer the same explicit,
 non-preferred “Add missing match arms with TODOs” action inside
 `match x { ¦ }` and at E0301 on `x`. When the caret selects an intact
 empty list, do not fall back to an enclosing E0301, even if the selected
@@ -671,22 +667,37 @@ check](../../crates/kagari-analyzer/src/ide/placeholder.rs) and account for the
 actual lexical scope at the insertion point. Prefer `todo()` when it denotes
 Core's function; otherwise use `core::panic::todo()` only if that path is
 proven too. If neither spelling is safe, withhold the action. Never call a
-user-defined namesake. Budget parser depth for the generated calls. Unlike
-`__todo`, these placeholders can compile and fail at runtime if reached;
-never apply them automatically. Missing field repairs are unchanged.
+user-defined namesake. Budget parser depth for the generated calls. Missing
+fields prefer type-matched shorthand, then use the same `CoreTodo` check.
+Retain the constructor, applied type and any placeholder target and origin
+in `EditTarget::Fields`. Mark fixes with TODOs non-preferred: these calls
+can type-check and still trap if reached.
 
 ### Local refactors must preserve evaluation
 
 [Extract](../../crates/kagari-analyzer/src/ide/code_actions/local.rs) an exact
-nonempty expression or [inline](../../crates/kagari-analyzer/src/ide/code_actions/local/inline.rs)
-a simple unannotated immutable local at its binding or only resolved read in
-the next statement or tail. Require a valid named function/method root block,
-independent concrete scalar typing and an unconditional first operand path.
-Prove builtin selection per operation, not just result type. Exclude statics
-and initializer regions, captures, places, later arguments, short circuits,
-context-dependent literals and user overloads. Count uses in interpolation,
-closures and index expressions. Never move overflow before `key()` in
-`bag[key()] += n * n`. Preserve full literals including `-128i8`.
+expression in the root block of a named function or method. Keep two proofs
+separate in `LocalEvidence`:
+
+- The [evaluation path](../../crates/kagari-analyzer/src/ide/code_actions/local/evaluation.rs)
+  must preserve reachability, effects and traps. `make(n).next()` can move
+  out of `return make(n).next().get();` without crossing a call. Do not move
+  work across an earlier call, getter, mutable read or possible trap, out of
+  a short-circuit RHS or through an assignment place. In particular, never
+  move overflow before `key()` in `bag[key()] += n * n`.
+- The [expression](../../crates/kagari-analyzer/src/ide/code_actions/local/semantic.rs)
+  must keep its meaning independently of context. For complex expressions
+  compare an isolated initializer and the edited body against the original:
+  check literal widths, types, coercions, substitutions and resolved bindings,
+  fields and calls. A successful parse or an equal result type is insufficient.
+  [Drafts](../../crates/kagari-analyzer/src/ide/code_actions/recheck.rs) are
+  private to the query; skip speculative work above its document (512 KiB)
+  or project-input (8 MiB) budget. These are not source validity limits.
+
+[Inline](../../crates/kagari-analyzer/src/ide/code_actions/local/inline.rs)
+reuses the expression proof but requires an unannotated `val` with just one
+resolved read, evaluated first in the next statement or tail. Count uses in
+interpolations, closures and indexes. Preserve full literals including `-128i8`.
 
 In `return price * count + fee;` extract the product, then inline it.
 Compare the actual edits with the original: `(6,7,0)` returns 42;
@@ -701,6 +712,18 @@ Require one editable open file and `documentChanges`. Exercise parent, exact
 and unrelated `only` filters, altered URI (even an equivalent path), stale
 owners, same-text version advances and reopen. Compare selectors, evidence
 and edits on deferred resolve. No legacy fallback or server-side application.
+
+### Rewrite selectors
+
+The [rewrite query](../../crates/kagari-analyzer/src/ide/code_actions/rewrite.rs)
+retains target evidence for owner agreement. Capture owner versions according
+to the concrete selector, not `refactor.rewrite` as a group. Recheck branch
+rewrites in an isolated view: swapping the branches changes which one supplies
+context to the other. For built-in integer ordering, `<` can become `>=`;
+for floats, `!(x < y)` preserves the unordered case. Converting `if val` needs
+one unguarded pattern and an explicit fallback block. Generating an inherent
+impl separates binders (`impl<T: Hash>`) from arguments (`Cache<T>`), retains
+`where` and rejects external types and duplicate empty impls.
 
 ### Extract function is a separate decision
 
@@ -725,192 +748,76 @@ transparency under cancellation, resource exhaustion or reload.
 
 ### Postfix delivery decision
 
-**Paused.** Keep ordinary member ranking, prefix templates and checked `.await`.
-Neither completion shape nor a common deferred action meets the two-editor
-gate. A separately authorized VS Code-only `.if` experiment is an option,
-not permission to ship or to weaken the Zed path.
+Keep one [postfix plan](../../crates/kagari-analyzer/src/ide/completion/postfix.rs)
+per operation, not independently ranked edits. The server proves meaning and
+revalidates the snapshot before publication. The client commits an ordinary
+[LSP completion](../spec/toolchain-tools.md#completion-and-code-actions), not a
+command or a versioned workspace edit. Resolve cannot retract a delivered
+item. In particular, holding a refresh while editing inside a receiver does
+not give the server a compare-and-swap guarantee on the live buffer.
 
-#### Client gate replay
+For `ifx.if¦;`, filter on `if`, not `ifx.if`. The primary replacement starts
+after the dot, exactly where the additional deletion ends. The [renderer](../../crates/kagari-analyzer/src/handlers/completion/render.rs)
+escapes `\`, `$` and `}` in copied text, not generated tab stops, and uses
+ambient indentation and line endings only for generated lines. Preserve the
+original semicolon. Plain clients cannot use these rewrites; a snippet client
+choosing name-only calls still gets templates.
 
-Use the `b10c1f8b…` baseline for ordinary completions and distinguish the
-unshipped `.if` prototype from synthetic split edits. These are pinned
-client-code and converter controls, not physical typing observations.
-
-- **Wide edit.** At `fn f(ready: bool) { ready.if¦; }` replace `ready.if`
-  with `if ready {\n    $0\n}`, `filterText: ready.if`, `isIncomplete: true`.
-  Type `x`, **hold the retrigger response**, then accept the retained item.
-  [VS Code 1.151.1](https://github.com/microsoft/vscode/blob/5333c1dd678257d8b3d71cbd683e0923ad2d3d0d/src/vs/editor/contrib/suggest/browser/suggestController.ts#L573-L589)
-  overwrote `ready.ifx`. With competing `ifx()`, the wide edit for `x.if`
-  scored 27 against 10. An empty list supplied no incomplete provider to
-  retrigger. With receiver `ifx`, [Zed 1.33.0](https://github.com/zed-industries/zed/blob/3b41dc26161f439597e42a189131869c46775d8c/crates/editor/src/code_context_menus.rs#L1390-L1430)
-  still matched `ifx` inside `ifx.if` after local filtering; the projected
-  replacement consumed `ifx.ifx`. Neither refresh nor failed resolve revokes
-  an item already delivered.
-- **Split edit.** Repeat the same A/B replay with a short lookup, word
-  replacement and `additionalTextEdits` deleting through the dot. Compare
-  the first filtered item before holding refresh. At `.i` vs `i()`, VS Code
-  changed from `if` to `i`; Zed kept `i`. At `.for` vs `for_each`, Zed
-  changed from `for_each` to `for`; VS Code kept `for`. Short lookup stopped
-  Zed matching inside the receiver after filtering but not before it. VS Code
-  still deleted `v.iter().` and replaced `for_` with the loop, and still lost
-  the `x` in `ready.ifx`. No partial host write was observed; Zed projections
-  assume both edits land. This was not a rust-analyzer session.
-- **Deferred action.** With no diagnostics at one point, VS Code Quick Fix
-  and unfiltered `editor.action.codeAction` (`never`, `first`, `ifSingle`)
-  converted to the same `{"diagnostics":[],"triggerKind":1}` without `only`.
-  [Prefetch and automatic choice](#why-the-common-action-fails) undermine
-  confirmation even before the write race.
-
-Keep three independent gates:
-
-1. **Meaning.** Analyzer proves the [operand and operation](#postfix-operand-and-operation)
-   per owner on the captured inputs. A syntax match is not type evidence.
-2. **Publication.** The server must check those inputs before publishing
-   and replay the original selector for any deferred resolve. This covers
-   changes known to the server, not edits still in flight. Resolve is not a
-   user gesture.
-3. **Commit.** Only the writer can compare the live model and version with
-   the intended snapshot at the instant it edits. A version in
-   [documentChanges](https://microsoft.github.io/language-server-protocol/specifications/lsp/3.17/specification/#textdocumentedit)
-   communicates the intended input; it is not proof of that comparison.
-   Even a successful local compare cannot freeze dependencies or the caret.
-
-For example, resolve `ready.if` at version 7, insert `Not` **inside** the
-receiver at version 8, then deliver the old edit. Replaying the action on
-the server before step two cannot protect `reaNotdy`. Appending `x` to the
-end is a different test: an inward end anchor may preserve `x` while still
-losing an interior insertion. This is a source-derived risk, not a reported
-incident with the shipped arm or local actions.
-
-#### Client evidence and limits
-
-- **Zed 1.33.0.** The [extension surface](https://github.com/zed-industries/zed/blob/3b41dc26161f439597e42a189131869c46775d8c/crates/extension_api/src/extension_api.rs)
-  has no completion-commit veto in the [adapter](../../editors/zed/Cargo.toml). The client can [prefetch actions](https://github.com/zed-industries/zed/blob/3b41dc26161f439597e42a189131869c46775d8c/crates/editor/src/code_actions.rs)
-  on selection changes and [resolve on confirmation](https://github.com/zed-industries/zed/blob/3b41dc26161f439597e42a189131869c46775d8c/crates/project/src/lsp_store.rs).
-  [Range translation](https://github.com/zed-industries/zed/blob/3b41dc26161f439597e42a189131869c46775d8c/crates/project/src/lsp_store.rs)
-  can map a historical snapshot into live anchors before an asynchronous
-  [write](https://github.com/zed-industries/zed/blob/3b41dc26161f439597e42a189131869c46775d8c/crates/project/src/lsp_store.rs).
-  [Registration starts at zero](https://github.com/zed-industries/zed/blob/3b41dc26161f439597e42a189131869c46775d8c/crates/project/src/lsp_store.rs);
-  [version lookup](https://github.com/zed-industries/zed/blob/3b41dc26161f439597e42a189131869c46775d8c/crates/project/src/lsp_store.rs)
-  cannot distinguish a reopened buffer's zero from its previous lifetime.
-  Check [batch paths](https://github.com/zed-industries/zed/blob/3b41dc26161f439597e42a189131869c46775d8c/crates/project/src/lsp_store.rs)
-  separately from the menu.
-- **VS Code 1.151.1.** The [9.0.1 converter](https://github.com/microsoft/vscode-languageserver-node/blob/release/client/9.0.1/client/src/common/protocolConverter.ts#L1069-L1078)
-  maps text edits to `WorkspaceEdit.replace` without forwarding the LSP
-  version. [Resolved edits](https://github.com/microsoft/vscode/blob/5333c1dd678257d8b3d71cbd683e0923ad2d3d0d/src/vs/workbench/api/common/extHostLanguageFeatures.ts#L595-L613)
-  need not regain it; the [bulk writer](https://github.com/microsoft/vscode/blob/5333c1dd678257d8b3d71cbd683e0923ad2d3d0d/src/vs/workbench/contrib/bulkEdit/browser/bulkTextEdits.ts#L87-L92)
-  allows an absent version. [Pre-resolution](https://github.com/microsoft/vscode/blob/5333c1dd678257d8b3d71cbd683e0923ad2d3d0d/src/vs/editor/contrib/codeAction/browser/codeAction.ts#L376-L386)
-  and [automatic application](https://github.com/microsoft/vscode/blob/5333c1dd678257d8b3d71cbd683e0923ad2d3d0d/src/vs/editor/contrib/codeAction/browser/codeActionController.ts#L304-L315)
-  mean the menu need not be the last validation point.
-
-#### Dedicated command experiment
-
-Only if approved for VS Code:
-
-- Capture the active editor, open Kagari
-  document object, exact URI, version and single empty selection. Invalidate
-  the pending request on document close (including a [language switch](https://github.com/microsoft/vscode/blob/5333c1dd678257d8b3d71cbd683e0923ad2d3d0d/src/vs/workbench/api/common/extHostDocuments.ts#L119-L130)
-  on the same object), client restart, edits or selection/editor changes.
-  Release listeners on completion or cancellation.
-- Request a fresh Analyzer
-  plan for this invocation, not an edit cached in a menu. A private request
-  would carry URI, document version and UTF-16 point. Require synchronized
-  open inputs, bind the response to this request and return the same URI
-  and version, one range ending at the point, original slice and plain
-  replacement or no plan. Reject invalid or clipped coordinates.
-- Recheck identity, version, selection and exact slice after the last
-  await; reject mismatch, cancellation or invalidation. Immediately use one
-  [TextEditor.edit](https://github.com/microsoft/vscode/blob/5333c1dd678257d8b3d71cbd683e0923ad2d3d0d/src/vs/workbench/api/common/extHostTextEditor.ts#L63-L78)
-  on that editor; require the [main-thread version check](https://github.com/microsoft/vscode/blob/5333c1dd678257d8b3d71cbd683e0923ad2d3d0d/src/vs/workbench/api/browser/mainThreadEditor.ts#L479-L510)
-  and [model identity](https://github.com/microsoft/vscode/blob/5333c1dd678257d8b3d71cbd683e0923ad2d3d0d/src/vs/workbench/api/browser/mainThreadDocumentsAndEditors.ts#L43-L49).
-  Do not retry. Check actual text in acceptance: the return value alone
-  does not establish insertion.
-
-A programmatic invocation is possible. This separates the command from
-code-action automation but does not prove a human gesture. Focus, language
-and selection can still change after dispatch. No equivalent hook was
-identified for the Zed extension.
-
-#### Why the common action fails
-
-The proposed non-preferred `refactor.rewrite` required a full suffix at a
-point, absent `only`, no explicitly automatic trigger, and [data, deferred
-edit and documentChanges](../../crates/kagari-analyzer/src/handlers/lifecycle.rs).
-Neither an initial edit nor a command would be sent. Both clients support
-these capabilities, but neither `resolve` nor one point proves user intent
-or a single cursor.
-
-- Zed can [prefetch at a point](https://github.com/zed-industries/zed/blob/3b41dc26161f439597e42a189131869c46775d8c/crates/editor/src/code_actions.rs)
-  with [neither field](https://github.com/zed-industries/zed/blob/3b41dc26161f439597e42a189131869c46775d8c/crates/project/src/lsp_command.rs)
-  and reuse the result. Requiring `Invoked` would lose this path.
-- VS Code's [manual Quick Fix and unfiltered code-action commands](https://github.com/microsoft/vscode/blob/5333c1dd678257d8b3d71cbd683e0923ad2d3d0d/src/vs/editor/contrib/codeAction/browser/codeActionCommands.ts#L92-L130)
-  can produce **the same request**. An empty kind object can enable
-  [automatic choice](https://github.com/microsoft/vscode/blob/5333c1dd678257d8b3d71cbd683e0923ad2d3d0d/src/vs/editor/contrib/codeAction/browser/codeActionController.ts#L240-L252)
-  but its empty string [disappears before conversion](https://github.com/microsoft/vscode/blob/5333c1dd678257d8b3d71cbd683e0923ad2d3d0d/src/vs/workbench/api/common/extHostLanguageFeatures.ts#L532-L536).
-  With a sole valid item, `ifSingle` can resolve and apply it without a
-  picker. `first` can do the same for the first item. Filtering automatic
-  requests instead loses prefetched lightbulb results; excluding `only`
-  also loses the filtered Refactor menu. Neither fixes the collision.
-
-If revisited with new evidence, distinguish absent `only` before request
-normalization. Use an operation-and-point [selector](../../crates/kagari-analyzer/src/handlers/code_actions.rs),
-not the kind shared with annotations, for admission, [owner capture](../../crates/kagari-analyzer/src/handlers.rs)
-and [evidence replay](../../crates/kagari-analyzer/src/handlers/code_actions/edits.rs).
-Reject injected edits or commands and changed selector, title, kind, owners,
-evidence or bytes. No fallback to an eager edit or unversioned `changes`.
-This path is not needed by a dedicated command.
+Server `sortText` puts real fields, inherent methods and imported trait methods
+first. A client can still prefer `if` at `ifx.if`. Exercise actual acceptance,
+then type `x` with the menu open and accept `ifx()` without losing the receiver.
+Check the disabled setting too. Compare saved bytes and caret placement in the
+[VS Code Host](../../editors/tests/vscode-host/README.md) and [Zed Host](../../editors/zed/README.md#isolated-native-editor-smoke),
+not just the initial protocol list.
 
 ### Postfix operand and operation
 
-Even with a safe writer, require a fully typed single-line operand and exact
-adjacent keyword ending at the caret. Recover only that suffix. Verify the
-physical `;` or owning `}` independently (`x.match` can consume the outer
-brace). Decline an ambiguous following statement, `if a {} else tick().if;`,
-`pred(false).if` for `pred(i32) -> bool`, `!ready.if` and `a + b.val`;
-explicit grouping can change the operand. Require a whole statement or
-proven unit tail except the final return below. Compare inner targets too:
-`check(source()).if` is unsafe if owners disagree about `source`. Withhold
-on incomplete proof. Copy literal bytes, backslashes, `$`, indentation and
-line endings in one plain replacement. Preserve exactly one existing
-terminator, neighbors and effects. No assumed Tab stops, caret or undo.
+[Syntax](../../crates/kagari-analyzer/src/ide/completion/postfix/syntax.rs)
+recovers the suffix only. Require a single-line operand adjacent to the dot
+and independently verify the physical statement terminator or the owning
+block's closing brace. `x.match` can consume the outer brace in recovery.
+Decline `!ready.if`, `a + b.val` and `0..n.for` rather than widening or
+rewriting a subexpression. [Operand evidence](../../crates/kagari-analyzer/src/ide/completion/postfix/evidence.rs)
+checks the entire receiver: a `bool` result for `pred(false)` is insufficient
+when `pred` takes `i32`. Across owners compare operation, physical spans,
+statement/tail role, checked types and internal targets. If `source()` binds
+differently in `check(source()).if`, drop that rewrite, not unrelated members.
 
-- `.if`: checked `bool`, evaluate once. Keep real `ifx()` and `.await` controls.
-- `.val`/`.var`: independent initializer, fresh name not captured by later
-  uses or a visible constructor. `.return`: direct final statement or tail of
-  a synchronous named function with matching declared result, never a branch.
-- `.for`: `v: Vec<i32>` would yield `for _ in v { ... }`, not `.iter()` or
-  a possible unit variant named `item`. Require closed static `Iterable`
-  and iterator selections, agreed implementations, substitutions and item;
-  a checked loop record alone lacks implementation identities. Decline open
-  `Vec<T>`, dynamic dispatch and iterator alone. Compare `(0i32..4).for`
-  with open, full and character ranges. `0..n.for` must not widen selection.
-  Keep `for_each` usable from both initial and refreshed lists.
-- `.match`: closed enum to empty match only; reanalyze before the separate
-  arm action. No synthesized wildcard, invented diagnostic or expansion of
-  every variant during discovery.
+- `.if` evaluates its boolean once. `.not` must not select a custom operator.
+- `.val` and `.var` offer a fresh editable name, checking for capture including
+  constructors. `.return` requires the direct final statement or tail and the
+  exact return type of a synchronous named function or method.
+- `.for` retains the selected `Iterable` and `Iterator` implementations,
+  substitutions and physical declaration sites. `for _ in expr` introduces no
+  name or extra `.iter()`. Compare `(0i32..4).for` with open and char ranges.
+- `.match` shares the [enum planner](../../crates/kagari-analyzer/src/ide/enum_arms.rs)
+  with the explicit arm fix. The planner takes semantic coverage, not an AST
+  arm list. Above the interactive limit use `match expr { $0 }` without
+  enumerating a prefix or masking missing variants with a wildcard. The
+  explicit action still handles all 512 variants in the large-enum control.
 
-### Reopening and manual-only checks
+## 10. Lens and syntax request lifetimes
 
-Follow the [client gate](../implementation-roadmap.md#postfix-client-gate).
-Require a changed client signal or policy decision. Prove `.if` alone first.
-Test point versus selection, partial keyword, comments and bad recovery;
-compare `pred(1).if` with `pred(false).if`. Exercise empty and populated
-menus, save, batch and automatic paths. Hold refresh across the two `ifx`
-witnesses above and, only at later gates, `s.val` → `s.valu` and
-`v.iter().for` → `v.iter().for_`. Verify ordinary member acceptance too.
+[CodeLens](../../crates/kagari-analyzer/src/handlers/code_lens.rs) intersects
+client command names with live settings before finding sites. Navigation
+resolves locations lazily. Runnable targets come from the committed project
+graph: every authored binding votes, including non-roots and non-members.
+Filtering those first could make a shared `main` appear unique. Keep the open
+epoch, version and effective options in the publication check. The [client](../../editors/vscode/runnables.cjs)
+revalidates the structured target before running anything.
 
-Before publication and resolve, invalidate altered evidence, changed text,
-same-text version advances, same-version reopen, alternate URI, dependency
-or owner changes and cancellation. Separately delay **delivery and dispatch**
-across interior and trailing edits, focus, multi-cursor, model replacement,
-language switch and restart. Check committed bytes or refusal. Stop on
-lost input, automatic application, partial writes or unreachable actions.
-No retries or weaker fallback.
+[Syntax-lane admission](../../crates/kagari-analyzer/src/main_loop/requests/text_edits.rs)
+pins the open document even for on-type requests, which carry no version.
+Recheck editability, URI, lifetime, version and revision before replying.
+A close/reopen with the same text and version is a different document. The
+[VS Code adapter](../../editors/vscode/syntax.cjs) applies accepted join/move
+edits together and restores the selection in the resulting UTF-16 coordinates.
 
-Compare plain edits with hand-written output for CRLF, Unicode, comments,
-terminators, targets, effect counts and traps. Measure unrelated dot work
-and large-enum cost separately. Only real clients can establish visible
-selection, physical Tab, undo and actual caret placement. Count gestures
-for short and long conditions against prefix templates, replacing `_`,
-finishing `for_each` instead and moving into a match to request arms.
-One host cannot prove parity. No expansion without independent re-review.
+Join only safe whitespace; do not repair `(x,)`, move a line comment or
+change a block tail. Move whole sibling spans with attached attributes and
+outer docs. On-type and explicit range formatting share [fragment selection](../../crates/kagari-format/src/range.rs)
+and grammar/token preservation. Require the typed token to end a single
+complete unit and trim unchanged prefix and suffix from the edit. Enforce the
+[typing budget](../spec/toolchain-tools.md#single-document-editing) before
+scanning a long line and again on the fragment and result. Measure budget
+refusals separately from actual formatting.

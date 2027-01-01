@@ -954,7 +954,7 @@ fn trait_stub_requires_a_supported_absent_constant_for_e0209() {
     let fixed = repair(LIMIT, "E0209").unwrap();
     assert!(fixed.contains("const MAX: i32 = 0;"));
     assert_eq!(fixed.matches("const DEFAULT").count(), 1);
-    check_expressions(&fixed, 0);
+    check_expressions(&fixed);
     let mixed = LIMIT.replace("const MAX: i32;", "const MAX: i32; fn read(self) -> bool;");
     let invalid = mixed.replace("Box<T> {}", "Box<T> { const MAX: bool = false; }");
     assert!(repair(&invalid, "E0209").is_none());
@@ -1058,16 +1058,11 @@ fn repair(source: &str, code: &str) -> Option<String> {
     Some(result)
 }
 
-fn check_expressions(source: &str, placeholders: usize) {
+fn check_expressions(source: &str) {
     let cancel = CancellationToken::default();
     let (view, id) = analyze(source, &cancel);
     let diagnostics = view.diagnostics(id, &cancel).unwrap();
-    assert_eq!(diagnostics.len(), placeholders, "{source}\n{diagnostics:?}");
-    for diagnostic in &diagnostics {
-        let span = diagnostic.span.unwrap();
-        assert_eq!(&source[span.start..span.end], "__todo");
-        assert_eq!(diagnostic.kind.code(), "E0101");
-    }
+    assert!(diagnostics.is_empty(), "{source}\n{diagnostics:?}");
 }
 
 #[test]
@@ -1079,7 +1074,7 @@ fn missing_labels_preserve_existing_effects_and_require_matching_visible_locals(
     );
     let fixed = repair(&partial, "E0222").unwrap();
     assert_eq!(fixed, original);
-    check_expressions(&fixed, 0);
+    check_expressions(&fixed);
 
     let empty = AGGREGATES.replace("Signal::Hit { ready, amount }", "Signal::Hit {}");
     assert_eq!(repair(&empty, "E0222").unwrap(), AGGREGATES);
@@ -1088,13 +1083,18 @@ fn missing_labels_preserve_existing_effects_and_require_matching_visible_locals(
         "Signal::Hit {}",
         "static val amount: i32 = tick();\n    Signal::Hit {}",
     );
+    let shadow = format!("use core::panic::todo;\n{shadow}");
     let fixed = repair(&shadow, "E0222").unwrap();
     assert!(
-        fixed.contains("Signal::Hit { ready, amount: __todo }"),
+        fixed.contains("Signal::Hit { ready, amount: todo() }"),
         "{fixed}"
     );
-    check_expressions(&fixed, 1);
-    let occupied = shadow.replace("Signal::Hit {}", "val __todo=1;\n    Signal::Hit {}");
+    check_expressions(&fixed);
+    let qualified = shadow.replace("Signal::Hit {}", "val todo=1;\n    Signal::Hit {}");
+    let fixed = repair(&qualified, "E0222").unwrap();
+    assert!(fixed.contains("Signal::Hit { ready, amount: core::panic::todo() }"));
+    check_expressions(&fixed);
+    let occupied = qualified.replace("Signal::Hit {}", "val core=1;\n    Signal::Hit {}");
     assert!(repair(&occupied, "E0222").is_none());
     for invalid in [
         "Signal::Hit { ready, ready }",

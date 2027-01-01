@@ -36,6 +36,7 @@ use kagari_types::ty::{NominalTy, Ty};
 use std::{cell::OnceCell, collections::HashSet};
 
 pub(crate) struct TraitDispatch {
+    pub(crate) owner: BodyOwner,
     pub(crate) interface: NominalTy,
     pub(crate) receiver: Ty,
 }
@@ -422,9 +423,12 @@ impl<'a> FileQueries<'a> {
 
     /// Returns the checked receiver type for member access at this byte offset.
     pub fn member_receiver_type(&self, offset: usize) -> Option<Ty> {
+        self.member_receiver(offset).map(|(_, ty)| ty)
+    }
+
+    pub(crate) fn member_receiver(&self, offset: usize) -> Option<(BodyOwner, Ty)> {
         let facts = self.facts();
-        let ty = member_receiver_type_in(facts.lowered, facts.typed.type_table(), offset)?;
-        Some(ty)
+        member_receiver_in(facts.lowered, facts.typed.type_table(), offset)
     }
 
     /// Finds a declaration site or the declaration selected by a checked source reference.
@@ -621,9 +625,15 @@ impl<'a> FileQueries<'a> {
                         Some((
                             callee_span,
                             &facts.aggregates.trait_method(&method)?.declaration,
-                            receiver.map(|receiver| TraitDispatch {
-                                interface,
-                                receiver,
+                            receiver.and_then(|receiver| {
+                                let HirOwner::Body(owner) = id.owner() else {
+                                    return None;
+                                };
+                                Some(TraitDispatch {
+                                    owner,
+                                    interface,
+                                    receiver,
+                                })
                             }),
                         ))
                     }
@@ -837,11 +847,11 @@ fn types_at<I>(
     })
 }
 
-pub(crate) fn member_receiver_type_in(
+pub(crate) fn member_receiver_in(
     lowered: &LoweredModule,
     table: &TypeTable,
     offset: usize,
-) -> Option<Ty> {
+) -> Option<(BodyOwner, Ty)> {
     let expressions = lowered.module.nodes.expressions().filter_map(|(id, expr)| {
         let ExprKind::Field { receiver, .. } = &expr.kind else {
             return None;
@@ -850,7 +860,7 @@ pub(crate) fn member_receiver_type_in(
         if span.start <= offset && offset <= span.end {
             table
                 .expr_type(*receiver)
-                .map(|ty| (span.end - span.start, ty))
+                .map(|ty| (span.end - span.start, receiver.owner(), ty))
         } else {
             None
         }
@@ -864,12 +874,13 @@ pub(crate) fn member_receiver_type_in(
             .then(|| {
                 table
                     .place_type(*base)
-                    .map(|ty| (span.end - span.start, ty))
+                    .map(|ty| (span.end - span.start, base.owner(), ty))
             })
             .flatten()
     });
-    expressions
-        .chain(places)
-        .min_by_key(|(len, _)| *len)
-        .map(|(_, ty)| ty)
+    let (_, owner, ty) = expressions.chain(places).min_by_key(|(len, ..)| *len)?;
+    let HirOwner::Body(owner) = owner else {
+        return None;
+    };
+    Some((owner, ty))
 }

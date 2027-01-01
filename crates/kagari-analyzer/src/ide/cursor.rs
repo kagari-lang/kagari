@@ -85,6 +85,11 @@ pub(super) fn limits(module: ModuleView<'_>) -> ParseLimits {
     limits
 }
 
+/// Reserve the arm list, payload rest and TODO call under a match expression.
+pub(super) fn match_arms_fit(limits: ParseLimits) -> bool {
+    limits.max_nesting >= 4 && limits.max_tree_depth >= 12
+}
+
 pub(super) fn inside(mut limits: ParseLimits, node: NodeRef<'_>) -> ParseLimits {
     // A surrounding expression may enter the expression, prefix and
     // block/if guards. Account for its syntax wrapper as well as the node.

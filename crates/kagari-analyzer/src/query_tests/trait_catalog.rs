@@ -153,10 +153,7 @@ fn script_defaults_and_closed_native_helpers_keep_source_identity() {
     let cancel = Default::default();
     let search = ImplementationSearchContext {
         assumptions: &assumptions,
-        limits: ImplementationSearchLimits {
-            max_checks: 4096,
-            max_depth: 64,
-        },
+        limits: ImplementationSearchLimits::PROOF,
         cancel: &cancel,
     };
     let (default, _) = catalog

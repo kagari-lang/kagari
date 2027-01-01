@@ -1,0 +1,43 @@
+//! Module notes.
+
+/// First 🦀.
+/// Keeps its docs.
+#[editor::tag("first")]
+pub fn first() -> (i32,) {
+    val label = "🦀";
+    (1,)
+}
+
+struct Marker;
+
+enum Choice {
+    /// The left case.
+    #[codec::rename("left")]
+    Left(i32),
+    #[codec::rename("right")]
+    Right,
+}
+
+impl Marker {
+    /// One.
+    #[editor::tag("one")]
+    fn one(self) -> i32 {
+        1
+    }
+
+    fn two(self) -> i32 {
+        2
+    }
+}
+
+trait Pair {
+    fn left(self);
+
+    fn right(self);
+}
+
+mod inner {
+    fn alpha() {}
+
+    fn beta() {}
+}

@@ -99,12 +99,24 @@ impl Default for InlayHintConfig {
 pub(crate) struct CodeLensConfig {
     pub(crate) references: bool,
     pub(crate) implementations: bool,
+    pub(crate) runnables: bool,
 }
 
-#[derive(Clone, Copy, Default, Deserialize)]
-#[serde(default, rename_all = "camelCase")]
+#[derive(Clone, Copy, Default)]
 pub(crate) struct CompletionConfig {
     pub(crate) callable_snippets: CallableSnippets,
+    pub(crate) postfix: PostfixConfig,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct PostfixConfig {
+    pub(crate) enable: bool,
+}
+
+impl Default for PostfixConfig {
+    fn default() -> Self {
+        Self { enable: true }
+    }
 }
 
 #[derive(Clone, Copy, Default, Deserialize, PartialEq, Eq)]
@@ -147,7 +159,7 @@ struct ConfigUpdate {
     check_on_save: Option<CheckOnSaveMode>,
     inlay_hints: HintUpdate,
     code_lens: LensUpdate,
-    completion: Option<CompletionConfig>,
+    completion: CompletionUpdate,
     format: Option<Value>,
 }
 
@@ -171,6 +183,19 @@ struct HintUpdate {
 struct LensUpdate {
     references: Option<bool>,
     implementations: Option<bool>,
+    runnables: Option<bool>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+struct CompletionUpdate {
+    callable_snippets: Option<CallableSnippets>,
+    postfix: Option<PostfixUpdate>,
+}
+
+#[derive(Deserialize)]
+struct PostfixUpdate {
+    enable: Option<bool>,
 }
 
 impl ServerConfig {
@@ -219,7 +244,13 @@ impl ServerConfig {
         self.code_lens.implementations = lens
             .implementations
             .unwrap_or(self.code_lens.implementations);
-        self.completion = update.completion.unwrap_or(self.completion);
+        self.code_lens.runnables = lens.runnables.unwrap_or(self.code_lens.runnables);
+        if let Some(style) = update.completion.callable_snippets {
+            self.completion.callable_snippets = style;
+        }
+        if let Some(enable) = update.completion.postfix.and_then(|postfix| postfix.enable) {
+            self.completion.postfix.enable = enable;
+        }
         if let Some(format) = update.format {
             self.format_width = from_value::<FormatUpdate>(format)
                 .map(|settings| settings.max_width)

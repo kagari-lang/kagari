@@ -4,13 +4,13 @@ use crate::{
     aggregates::{
         CatalogView, InherentConstSignature, InherentMethodSignature,
         implementations::{
-            ImplementationSearchContext, ImplementationSearchError,
+            ImplementationSearchContext, ImplementationSearchError, ImplementationSearchLimits,
             search::{ProofOutcome, RootSearch},
         },
     },
     declarations::Declaration,
     language::semantics::{self as traits, ProtocolSemantics},
-    typeck::{GenericBounds, applications, generic_match, trait_solver::BODY_SEARCH_LIMITS},
+    typeck::{GenericBounds, applications, generic_match},
     types::{NamedGenericParam, NominalTyExt, TyExt, TypeSubstitution, recovery_shape},
 };
 use kagari_base::{
@@ -305,7 +305,7 @@ impl MemberQuery<'_> {
     fn search(&self) -> ImplementationSearchContext<'_> {
         ImplementationSearchContext {
             assumptions: self.assumptions,
-            limits: BODY_SEARCH_LIMITS,
+            limits: ImplementationSearchLimits::PROOF,
             cancel: self.cancel,
         }
     }

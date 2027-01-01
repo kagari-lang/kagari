@@ -172,6 +172,10 @@ impl Server {
                 "selectionRangeProvider": true,
                 "documentFormattingProvider": true,
                 "documentRangeFormattingProvider": true,
+                "documentOnTypeFormattingProvider": {
+                    "firstTriggerCharacter": ";", "moreTriggerCharacter": ["}"]
+                },
+                "experimental": {"kagari": {"joinLines": true, "moveItem": true}},
                 "workspace": {
                     "workspaceFolders": {"supported": true, "changeNotifications": true},
                     "fileOperations": {"willRename": {"filters": [{"scheme": "file", "pattern": {"glob": "**/*.kgr"}}]}}

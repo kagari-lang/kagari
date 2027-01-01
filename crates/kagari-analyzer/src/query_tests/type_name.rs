@@ -145,10 +145,7 @@ fn duplicate_declarations_have_no_winner_in_any_semantic_consumer() {
                             }),
                             ImplementationSearchContext {
                                 assumptions: &Default::default(),
-                                limits: ImplementationSearchLimits {
-                                    max_checks: 4096,
-                                    max_depth: 64,
-                                },
+                                limits: ImplementationSearchLimits::PROOF,
                                 cancel: &Default::default(),
                             },
                         )

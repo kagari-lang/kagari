@@ -183,7 +183,11 @@ Analyzer derives `ScopeIndex`, `DeclarationSiteIndex`, `SourceSites` and
 `ResolvedNames` binding directory (never reused across views or lowerings;
 cancellation never publishes a partial index). Sema owns receiver/member
 eligibility ([members.rs](../../crates/kagari-sema/src/typeck/members.rs));
-Analyzer owns completion/call/doc presentation.
+Analyzer owns completion/call/doc presentation. For each receiver, including
+those checked for import side effects away from the cursor, retain its HIR
+`BodyOwner`. Sema's [body assumptions](../../crates/kagari-sema/src/typeck/check/body_bounds.rs)
+expand that owner's declared bounds, including implicit `Self` and inherited
+traits in default methods. A shortest enclosing span is not a scope identity.
 
 ## Query work, reuse and publication
 
@@ -205,8 +209,19 @@ Analyzer owns completion/call/doc presentation.
 the receiver head + wildcard buckets (narrowing on a known first trait input
 when provably disjoint) and charges **every surviving candidate before matching**
 ([implementations.rs](../../crates/kagari-sema/src/aggregates/implementations.rs)).
-Ordinary body limits are 4,096 checks and depth 64, with expansion checks before
-growing substitutions. Neither cancellation nor exhaustion means no solution.
+`ImplementationSearchLimits` distinguishes `PROOF` (4,096 checks, depth 64),
+`DISCOVERY` (100,000, 64), `HEADER` (no proof work) and `INFERENCE` (4,096,
+64). Check expansion before growing substitutions. Neither cancellation nor
+exhaustion means no solution.
+
+For [declared-bound inference](../../crates/kagari-sema/src/typeck/body/solving.rs),
+try available bounds first. `CatalogView::inference_candidates` uses the same
+indexes but discards only provably disjoint rigid heads. A projection in the
+receiver or application disables both filters: normalization can introduce
+errors and dependencies. Retain blanket candidates and record a whole-trait
+read on a broad receiver lookup. Nested obligations share the traversal
+budget. Only a unique complete shape after the scan can constrain holes;
+this is a hint, never a substitute for independent proof.
 
 A body checker owns a per-catalog-view [trait memo](../../crates/kagari-sema/src/typeck/trait_solver.rs)
 keyed by query kind (proof / concrete selection / projection) and shared caller
@@ -216,6 +231,14 @@ stable negative outcomes may be cached. On hit, recheck cancellation, remaining
 checks and minimum required depth before debiting checks and returning.
 
 ### Inference and retry
+
+[Body checking](../../crates/kagari-sema/src/typeck/body.rs) descends flat
+left-binary, field, index, call, method and `else if` chains with explicit
+continuations. Each completed operand carries its type and normal-completion
+fact. Resuming a parent need not walk the entire prefix again. Preserve
+left-to-right checks, then-to-else context, exact overflow spans and
+cancellation in both direct and solving paths. The depth limit of 32 still
+bounds genuine recursive inference, not the length of a flat chain.
 
 Body-local [inference](../../crates/kagari-sema/src/typeck/inference.rs) keeps
 stable expression-role and `TypeRefId` hole IDs across rounds, applying numeric

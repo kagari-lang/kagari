@@ -1,0 +1,9 @@
+fn main() {
+    /* 中😀 */ val greeting=1;
+    val message="text;"; // line; }
+    val raw=r#"raw; }"#;
+    val label="hello {message}"; /* block; } */
+    val point=Point{x:1};
+    val values=[1;3];
+    if true{val count=1;}
+}

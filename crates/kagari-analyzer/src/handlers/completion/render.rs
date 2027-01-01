@@ -1,8 +1,12 @@
 //! Render agreed semantic candidates using the editor's insertion contract.
 
 use super::check_cancel;
-use kagari_analyzer::ide::completion::{CallParameters, InsertionStyle};
-use kagari_base::cancellation::CancellationToken;
+use crate::language::range;
+use kagari_analyzer::ide::completion::{
+    CallParameters, InsertionStyle,
+    postfix::{Operation, PostfixPlan},
+};
+use kagari_base::{cancellation::CancellationToken, span::Span};
 use kagari_source::source::SourceFile;
 use lsp_types::{
     CompletionItemLabelDetails, CompletionTextEdit, InsertTextFormat, Range, TextEdit,
@@ -19,6 +23,60 @@ pub(super) fn primary_edit(
         None => (spelling.to_owned(), InsertTextFormat::PLAIN_TEXT),
     };
     (CompletionTextEdit::Edit(TextEdit::new(range, text)), format)
+}
+
+pub(super) fn postfix(
+    input: &SourceFile,
+    plan: &PostfixPlan,
+    replacement: Span,
+    adjusts_indentation: bool,
+) -> Option<(String, TextEdit)> {
+    let operand = plan.operand.range;
+    if input.span(operand)? != plan.operand || plan.suffix != replacement {
+        return None;
+    }
+    let deletion = TextEdit::new(range(input, plan.deletion())?, String::new());
+    let source = input.text().get(operand.start..operand.end)?;
+    let mut snippet = String::new();
+    match &plan.operation {
+        Operation::If => snippet.push_str("if "),
+        Operation::For(_) => snippet.push_str("for _ in "),
+        Operation::Match(_) => snippet.push_str("match "),
+        Operation::Not => snippet.push('!'),
+        Operation::Return => snippet.push_str("return "),
+        Operation::Val(name) => write!(snippet, "val ${{1:{name}}} = ").expect("write to String"),
+        Operation::Var(name) => write!(snippet, "var ${{1:{name}}} = ").expect("write to String"),
+    }
+    escape(&mut snippet, source);
+    if let Operation::Match(plan) = &plan.operation {
+        if let Some(arms) = plan.arms() {
+            let newline = line_break(input, operand.start, adjusts_indentation);
+            snippet.push_str(" {");
+            for arm in arms {
+                snippet.push_str(&newline);
+                snippet.push_str("    ");
+                escape(&mut snippet, arm);
+                snippet.push(',');
+            }
+            snippet.push_str(&newline);
+            snippet.push_str("}$0");
+        } else {
+            snippet.push_str(" { $0 }");
+        }
+    } else if matches!(plan.operation, Operation::If | Operation::For(_)) {
+        let newline = line_break(input, operand.start, adjusts_indentation);
+        snippet.push_str(" {");
+        snippet.push_str(&newline);
+        snippet.push_str("    $0");
+        snippet.push_str(&newline);
+        snippet.push('}');
+    } else {
+        if plan.needs_semicolon() {
+            snippet.push(';');
+        }
+        snippet.push_str("$0");
+    }
+    Some((snippet, deletion))
 }
 
 pub(super) fn call(

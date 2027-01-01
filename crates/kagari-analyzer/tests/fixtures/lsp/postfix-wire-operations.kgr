@@ -1,0 +1,44 @@
+struct Reading {
+    val value: i32,
+}
+
+fn read(reading: Reading) {
+    reading.value;
+}
+
+struct Cursor {}
+
+impl Iterator for Cursor {
+    type Item = i32;
+
+    fn next(self) -> Option<i32> {
+        None
+    }
+}
+
+fn bump(n: i32) -> i32 {
+    n + 1
+}
+
+fn test(n: i32) -> bool {
+    n > 0
+}
+
+fn visit(n: i32) {}
+
+fn run(n: i32, ready: bool, values: Vec<i32>, cursor: Cursor) {
+    visit(n);
+    visit(42);
+}
+
+fn finish(n: i32) -> i32 {
+    bump(n)
+}
+
+fn generic<T>(open: Vec<T>) {
+    open.len();
+}
+
+fn dynamic(boxed: Iterator<Item = i32>) {
+    boxed.next();
+}

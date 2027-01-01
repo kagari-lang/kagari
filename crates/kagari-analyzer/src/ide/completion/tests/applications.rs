@@ -93,6 +93,118 @@ fn partial_binding_details_are_not_checked_candidate_types() {
 }
 
 #[test]
+fn trait_default_self_completion_matches_checked_calls_without_an_impl() {
+    let source = include_str!("../../../../tests/fixtures/lsp/trait-default-self.kgr");
+    let cancel = Default::default();
+    let (original, checked) = analyze(source);
+    let diagnostics = checked.diagnostics(original, &cancel).unwrap();
+    assert!(diagnostics.is_empty(), "{diagnostics:?}");
+
+    let draft = source.replace("self.read(self.offset(), true)", "self.");
+    let cursor = draft.find("self.").unwrap() + "self.".len();
+    let (file, view) = analyze(&draft);
+    let list = view
+        .queries()
+        .completion(file, cursor, None, Default::default(), &cancel)
+        .unwrap()
+        .unwrap();
+    for (name, detail) in [
+        ("offset", "fn() -> i32"),
+        ("read", "fn(index: i32, enabled: bool) -> i32"),
+    ] {
+        let call = source.find(&format!("self.{name}")).unwrap() + "self.".len();
+        let target = checked
+            .queries()
+            .definition_at(original, call, &cancel)
+            .unwrap()
+            .unwrap();
+        let mut matches = list.candidates.iter().filter(|item| item.label == name);
+        let item = matches
+            .next()
+            .unwrap_or_else(|| panic!("missing self.{name}"));
+        assert!(matches.next().is_none(), "duplicate self.{name}");
+        assert_eq!(item.declaration.as_ref(), Some(&target.id));
+        assert_eq!(item.detail.as_deref(), Some(detail));
+        assert!(item.trait_import.is_none());
+    }
+    assert!(!list.candidates.iter().any(|item| item.label == "write"));
+}
+
+#[test]
+fn trait_default_callback_checks_both_argument_and_candidate_bounds() {
+    let source = include_str!("../../../../tests/fixtures/lsp/trait-default-callback.kgr");
+    let cancel = Default::default();
+    let (file, view) = analyze(source);
+    let cursor = source.find("apply(self, keep").unwrap() + "apply(self, keep".len();
+    let list = view
+        .queries()
+        .completion(file, cursor, None, Default::default(), &cancel)
+        .unwrap()
+        .unwrap();
+    let item = |label: &str| {
+        list.candidates
+            .iter()
+            .find(|item| item.label == label)
+            .unwrap_or_else(|| panic!("missing {label}"))
+    };
+    // The argument needs Allowed for fn(Self) -> Self; passing keep as a
+    // value rather than invoking it also needs the candidate's T: Reader.
+    assert_eq!(item("closure").detail.as_deref(), Some("fn(Self) -> Self"));
+    assert_eq!(item("keep").choice, Insertion::Plain);
+    let diagnostics = view.diagnostics(file, &cancel).unwrap();
+    assert!(diagnostics.is_empty(), "{diagnostics:?}");
+}
+
+#[test]
+fn trait_default_imports_check_each_call_in_its_own_body() {
+    let source = include_str!("../../../../tests/fixtures/lsp/trait-default-imports.kgr");
+    let cancel = Default::default();
+    let (original, checked) = analyze(source);
+    let diagnostics = checked.diagnostics(original, &cancel).unwrap();
+    assert!(diagnostics.is_empty(), "{diagnostics:?}");
+
+    let risky = source.replace("extra::Safe as _", "extra::Risky as _");
+    let (file, view) = analyze(&risky);
+    let errors = view.diagnostics(file, &cancel).unwrap();
+    assert!(
+        matches!(errors.as_slice(), [error] if error.kind.code() == "E0112"
+            && error.span.unwrap().start == risky.find("self.read()").unwrap()),
+        "{errors:?}"
+    );
+
+    let draft = source.strip_prefix("use crate::extra::Safe as _;").unwrap();
+    let routes = |text: &str| {
+        let cursor = text.find("value.extend").unwrap() + "value.ext".len();
+        let (file, view) = analyze(text);
+        let list = view
+            .queries()
+            .completion(file, cursor, None, Default::default(), &cancel)
+            .unwrap()
+            .unwrap();
+        let mut paths = list
+            .candidates
+            .iter()
+            .filter(|item| item.label == "extend")
+            .map(|item| item.trait_import.as_ref().unwrap().0.path.clone())
+            .collect::<Vec<_>>();
+        paths.sort();
+        paths
+    };
+    // Both blankets apply to T. In existing(), Self: Reader makes Risky::read
+    // ambiguous, but suggest()'s extra Self: Special must not rule out Safe.
+    assert_eq!(
+        routes(&draft.replace("self.read()", "0")),
+        ["crate::extra::Risky", "crate::extra::Safe"]
+    );
+    assert_eq!(routes(draft), ["crate::extra::Safe"]);
+    let constrained = draft.replace(
+        "existing(self) -> i32",
+        "existing(self) -> i32 where Self: Special",
+    );
+    assert!(routes(&constrained).is_empty());
+}
+
+#[test]
 fn projection_members_follow_the_enclosing_binder() {
     let cancel = Default::default();
     let (original, control) = analyze(PROJECTIONS);

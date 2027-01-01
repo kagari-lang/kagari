@@ -3,13 +3,18 @@
 //! invalid operands produce diagnostics without inventing executable operations.
 
 use crate::{
-    aggregates::{CatalogView, implementations::search::ProofOutcome},
+    aggregates::{
+        CatalogView,
+        implementations::{ImplementationSearchLimits, search::ProofOutcome},
+    },
     builtin::surface,
     language::{semantics as traits, semantics::callable_signature},
     semantic::body::ModuleFacts,
     typeck::{
-        BodyTypeEnv, body::BodyChecker, queries::SemaQueries, table::CallTarget,
-        trait_solver::BODY_SEARCH_LIMITS,
+        BodyTypeEnv,
+        body::{BodyChecker, Operand},
+        queries::SemaQueries,
+        table::CallTarget,
     },
     types::{TyExt, TypeSubstitution},
 };
@@ -38,6 +43,17 @@ fn arithmetic_protocol(op: BinaryOp) -> Option<Protocol> {
         BinaryOp::Div => Some(Protocol::Div),
         BinaryOp::Rem => Some(Protocol::Rem),
         _ => None,
+    }
+}
+
+pub(super) fn binary_protocol(op: BinaryOp) -> Option<Protocol> {
+    match op {
+        BinaryOp::BitAnd => Some(Protocol::BitAnd),
+        BinaryOp::BitOr => Some(Protocol::BitOr),
+        BinaryOp::BitXor => Some(Protocol::BitXor),
+        BinaryOp::Shl => Some(Protocol::Shl),
+        BinaryOp::Shr => Some(Protocol::Shr),
+        _ => arithmetic_protocol(op),
     }
 }
 
@@ -159,25 +175,13 @@ impl BodyChecker<'_> {
     pub(super) fn infer_binary_operator(
         &mut self,
         expr_id: ExprId,
-        lhs: &ExprId,
-        op: &BinaryOp,
-        rhs: &ExprId,
+        lhs: Operand,
+        op: BinaryOp,
+        rhs: ExprId,
         env: &mut BodyTypeEnv,
-        expected: Option<&Ty>,
-    ) -> Ty {
-        let arithmetic = match op {
-            BinaryOp::BitAnd => Some(Protocol::BitAnd),
-            BinaryOp::BitOr => Some(Protocol::BitOr),
-            BinaryOp::BitXor => Some(Protocol::BitXor),
-            BinaryOp::Shl => Some(Protocol::Shl),
-            BinaryOp::Shr => Some(Protocol::Shr),
-            _ => arithmetic_protocol(*op),
-        };
-        let numeric_context =
-            expected.filter(|ty| arithmetic.is_some() && matches!((ty).kind(), TyKind::Builtin(_)));
-        let lhs_ty = self.infer_expr_type_expected(*lhs, env, numeric_context);
-        let lhs_completes = self.operand_completes(*lhs, &lhs_ty);
-        let lhs_ty = lhs_completes.then_some(lhs_ty);
+    ) -> (Ty, bool) {
+        let arithmetic = binary_protocol(op);
+        let lhs_ty = lhs.normal.then_some(lhs.ty);
         let rhs_context = if let Some(protocol) = arithmetic {
             lhs_ty.as_ref().and_then(|left| {
                 if matches!(op, BinaryOp::Shl | BinaryOp::Shr)
@@ -203,15 +207,17 @@ impl BodyChecker<'_> {
                 _ => lhs_ty.clone(),
             }
         };
-        let rhs_ty = self.infer_expr_type_expected(*rhs, env, rhs_context.as_ref());
-        let rhs_completes = self.operand_completes(*rhs, &rhs_ty);
+        let rhs_ty = self.infer_expr_type_expected(rhs, env, rhs_context.as_ref());
+        let rhs_completes = self.operand_completes(rhs, &rhs_ty);
+        let normal =
+            lhs.normal && (rhs_completes || matches!(op, BinaryOp::AndAnd | BinaryOp::OrOr));
         if let (Some(protocol), Some(left)) = (arithmetic, lhs_ty.as_ref())
             && rhs_completes
             && let Some(mut requested) = self.aggregates.language_trait(protocol)
         {
             requested.arguments.push(rhs_ty.clone());
-            if let Some(result) = self.record_operator(expr_id, *lhs, left, requested) {
-                return result;
+            if let Some(result) = self.record_operator(expr_id, lhs.id, left, requested) {
+                return (result, normal);
             }
         }
         if matches!(
@@ -223,25 +229,28 @@ impl BodyChecker<'_> {
             && !self.conflicts(left, &rhs_ty)
             && let Some(requested) = self.aggregates.language_trait(Protocol::PartialOrd)
             && self
-                .record_operator(expr_id, *lhs, left, requested)
+                .record_operator(expr_id, lhs.id, left, requested)
                 .is_some()
         {
-            Ty::builtin(BuiltinType::Bool)
+            (Ty::builtin(BuiltinType::Bool), normal)
         } else {
-            self.infer_binary_type(*op, *rhs, lhs_ty, rhs_completes.then_some(rhs_ty))
+            (
+                self.infer_binary_type(op, rhs, lhs_ty, rhs_completes.then_some(rhs_ty)),
+                normal,
+            )
         }
     }
 
     pub(super) fn infer_index_operator(
         &mut self,
         expr_id: ExprId,
-        receiver: &ExprId,
-        index: &ExprId,
+        receiver: Operand,
+        index: ExprId,
         env: &mut BodyTypeEnv,
     ) -> Ty {
-        let receiver_ty = self.infer_expr_type(*receiver, env);
-        let (index_ty, _) = self.infer_subscript(&receiver_ty, *index, env);
-        if self.operand_completes(*receiver, &receiver_ty) {
+        let receiver_ty = receiver.ty;
+        let (index_ty, _) = self.infer_subscript(&receiver_ty, index, env);
+        if receiver.normal {
             // A u64 subscript reads the same fixed storage that
             // assignment writes. Keep protocol selection for other key types
             // and for elements that may be Never. Those have no result slot
@@ -256,12 +265,12 @@ impl BodyChecker<'_> {
             if let Some(mut requested) = self.aggregates.language_trait(Protocol::Index) {
                 requested.arguments.push(index_ty.clone());
                 if let Some(result) =
-                    self.record_operator(expr_id, *receiver, &receiver_ty, requested)
+                    self.record_operator(expr_id, receiver.id, &receiver_ty, requested)
                 {
                     return result;
                 }
             }
-            self.checked_index_type(*index, &receiver_ty, &index_ty, expr_id)
+            self.checked_index_type(index, &receiver_ty, &index_ty, expr_id)
                 .unwrap_or(Ty::error())
         } else {
             Ty::unknown()
@@ -297,7 +306,7 @@ impl BodyChecker<'_> {
                 .index_for_inference(
                     receiver,
                     self.scope.assumptions(),
-                    BODY_SEARCH_LIMITS,
+                    ImplementationSearchLimits::PROOF,
                     self.cancel,
                 )
                 .unzip()
@@ -522,7 +531,12 @@ impl<'a> BodyChecker<'a> {
                         .filter(|ty| !matches!(ty.kind(), TyKind::Unknown | TyKind::Error))
                         .map(|ty| {
                             self.trait_solver
-                                .standard(Protocol::PartialEq, ty, &self.scope, BODY_SEARCH_LIMITS)
+                                .standard(
+                                    Protocol::PartialEq,
+                                    ty,
+                                    &self.scope,
+                                    ImplementationSearchLimits::PROOF,
+                                )
                                 .unwrap_or(ProofOutcome::Unsatisfied)
                         })
                         .find(|outcome| *outcome != ProofOutcome::Proven)

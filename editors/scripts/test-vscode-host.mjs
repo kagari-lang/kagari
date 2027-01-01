@@ -187,6 +187,7 @@ async function runMode(mode, executable, cli, vsix, analyzer, kg, timeoutMs) {
   await mkdir(path.join(userData, 'User'), { recursive: true });
   await mkdir(extensions);
   await copyFile(path.join(fixtures, 'standalone.kgr'), sample);
+  await copyFile(path.join(fixtures, '../../fixtures/postfix.kgr'), path.join(directory, 'postfix.kgr'));
   await copyFile(formattingFixture, path.join(directory, 'formatting-draft.kgr'));
   const workspace = await createWorkspace(directory);
   if (kg) {
@@ -304,7 +305,11 @@ async function runMode(mode, executable, cli, vsix, analyzer, kg, timeoutMs) {
   assert.deepEqual(result.workspaceDefinitions, ['first', 'second']);
   assert.equal(result.incrementalDefinition, true);
   assert.equal(result.codeLens, true);
+  assert.equal(result.runnableLenses, true);
   assert.equal(result.callableCompletion, true);
+  assert.equal(result.postfixCompletion, true);
+  assert.equal(result.syntaxEditing, true);
+  assert.equal(result.onTypeFormatting, true);
   assert.equal(result.indentation, true);
   assert.equal(result.formatting, true);
   assert.equal(result.themes.length, 2);

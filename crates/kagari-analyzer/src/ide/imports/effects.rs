@@ -153,8 +153,11 @@ fn preserves_receiver(
     headers: &[Selector<'_>],
     cancel: &CancellationToken,
 ) -> Result<bool, AnalysisError> {
+    let HirOwner::Body(owner) = receiver.owner() else {
+        return Ok(false);
+    };
     let offset = module.lowered().module.expr_span(receiver).start;
-    let Some(body) = SelectedBody::at(module, offset, cancel)? else {
+    let Some(body) = SelectedBody::for_owner(module, owner, offset, cancel)? else {
         return Ok(false);
     };
     let file = body.queries(cancel);
@@ -191,18 +194,17 @@ fn preserves_receiver(
             return Ok(false);
         };
         if scope.is_none() {
-            let catalog = file.facts().aggregates.scope(cancel)?;
-            let lookup = file
-                .method_bounds(&catalog, offset, cancel)
-                .and_then(|bounds| {
-                    MemberQuery {
-                        aggregates: &catalog,
-                        receiver: &ty,
-                        assumptions: &bounds,
-                        cancel,
-                    }
-                    .method_trait_scope(&module.names().imports)
-                });
+            let catalog = facts.aggregates.scope(cancel)?;
+            let Some(bounds) = file.body_assumptions(owner, &catalog, cancel)? else {
+                return Ok(false);
+            };
+            let lookup = MemberQuery {
+                aggregates: &catalog,
+                receiver: &ty,
+                assumptions: &bounds,
+                cancel,
+            }
+            .method_trait_scope(&module.names().imports);
             scope = match lookup {
                 Ok(scope) => Some(scope),
                 Err(ImplementationSearchError::LimitExceeded) => return Ok(false),
@@ -490,8 +492,11 @@ impl<'a> Effects<'a> {
             }
             for &(call, receiver) in uses.calls.get(name).into_iter().flatten() {
                 cancel.check()?;
+                let HirOwner::Body(owner) = receiver.owner() else {
+                    return Ok(false);
+                };
                 let offset = module.lowered().module.expr_span(receiver).start;
-                let Some(body) = SelectedBody::at(module, offset, cancel)? else {
+                let Some(body) = SelectedBody::for_owner(module, owner, offset, cancel)? else {
                     return Ok(false);
                 };
                 let query = body.queries(cancel);
@@ -507,7 +512,7 @@ impl<'a> Effects<'a> {
                 let Some(ty) = table.expr_type(receiver) else {
                     return Ok(false);
                 };
-                if query.trait_may_apply(catalog, &ty, target, offset, cancel)? {
+                if query.trait_may_apply(catalog, &ty, target, owner, cancel)? {
                     return Ok(false);
                 }
             }

@@ -3,19 +3,20 @@
 //! operation separately from the original HIR member spelling.
 
 use crate::{
-    aggregates::implementations::ImplementationSearchError,
+    aggregates::implementations::{ImplementationSearchError, ImplementationSearchLimits},
     callable::AppliedCallSignature,
     typeck::{
         BodyTypeEnv, GenericBounds, applications,
         associated_consts::{self, SelectionError},
-        body::{BodyChecker, bounds::CallOrigin, calls::SelectedParameter},
+        body::{
+            BodyChecker, bounds::CallOrigin, calls::SelectedParameter, trait_calls::TraitCallSite,
+        },
         members,
         queries::SemaQueries,
         table::{
             CallTarget, ResolvedAssociatedConst, ResolvedInterfaceCoercion,
             ResolvedInterfaceImplementation,
         },
-        trait_solver::BODY_SEARCH_LIMITS,
     },
     typed_imports::types::aliases::resolved_alias,
     types::{NominalTyExt, TyExt, TypeSubstitution},
@@ -137,7 +138,7 @@ impl<'a> BodyChecker<'a> {
                     self.diagnostics.push(
                         Diagnostic::error(DiagnosticKind::CompileLimitExceeded {
                             resource: "interface bound construction",
-                            limit: 4096,
+                            limit: ImplementationSearchLimits::PROOF.max_checks,
                         })
                         .with_span(self.lowered.module.expr_span(expr_id)),
                     );
@@ -176,7 +177,7 @@ impl<'a> BodyChecker<'a> {
             interface,
             &source,
             &self.scope,
-            BODY_SEARCH_LIMITS,
+            ImplementationSearchLimits::PROOF,
         ) {
             Ok(Some((implementation, arguments))) => {
                 self.type_table.insert_interface_coercion(
@@ -218,7 +219,7 @@ impl<'a> BodyChecker<'a> {
                 self.diagnostics.push(
                     Diagnostic::error(DiagnosticKind::CompileLimitExceeded {
                         resource: "interface implementation search",
-                        limit: 4096,
+                        limit: ImplementationSearchLimits::PROOF.max_checks,
                     })
                     .with_span(self.lowered.module.expr_span(expr_id)),
                 );
@@ -231,6 +232,7 @@ impl<'a> BodyChecker<'a> {
         &mut self,
         call_expr: ExprId,
         callee: ExprId,
+        receiver_ty: Ty,
         args: ExprList<'_>,
         env: &mut BodyTypeEnv,
         expected: Option<&Ty>,
@@ -238,7 +240,6 @@ impl<'a> BodyChecker<'a> {
         let ExprKind::Field { receiver, name } = self.lowered.module.expr(callee).kind else {
             return None;
         };
-        let receiver_ty = self.infer_expr_type(receiver, env);
         if self.mode.is_solving() {
             self.inference.pending_receiver(&receiver_ty);
         }
@@ -642,11 +643,11 @@ impl<'a> BodyChecker<'a> {
         &mut self,
         call_expr: ExprId,
         callee: ExprId,
+        mut site: TraitCallSite,
         args: ExprList<'_>,
         env: &mut BodyTypeEnv,
         expected: Option<&Ty>,
     ) -> Option<Ty> {
-        let mut site = self.trait_call_site(callee, env)?;
         let contextual =
             site.receiver.is_none() && matches!((site.receiver_type).kind(), TyKind::Trait(_));
         if let TyKind::Trait(interface) = site.receiver_type.kind()

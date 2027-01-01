@@ -1,0 +1,9 @@
+trait Reader: base::Read<i32> {
+    fn existing(self) {
+        self.read();
+    }
+}
+
+fn run() {
+    extension::fetch();
+}

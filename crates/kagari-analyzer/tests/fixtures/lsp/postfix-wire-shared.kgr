@@ -1,0 +1,13 @@
+use backend::answer as source;
+
+trait Branch {
+    fn ifx(self);
+}
+
+impl Branch for bool {
+    fn ifx(self) {}
+}
+
+fn run(check: fn(i32) -> bool) {
+    check(source()).ifx();
+}

@@ -289,7 +289,7 @@ fn append(
     Ok(())
 }
 
-fn declaration_range(node: NodeRef<'_>) -> Span {
+pub(super) fn declaration_range(node: NodeRef<'_>) -> Span {
     let text = node.source().text();
     let mut range = node.body_span();
     let leading_start = node.full_span().start;

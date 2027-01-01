@@ -97,10 +97,7 @@ fn matching_local_slots_from_other_modules_never_match_trait_contracts() {
     let cancel = Default::default();
     let search = ImplementationSearchContext {
         assumptions: &assumptions,
-        limits: ImplementationSearchLimits {
-            max_checks: 4096,
-            max_depth: 64,
-        },
+        limits: ImplementationSearchLimits::PROOF,
         cancel: &cancel,
     };
     for (facts, own_trait, own_method, point, foreign_trait, foreign_method) in
@@ -232,10 +229,7 @@ fn declaration_reordering_preserves_trait_and_method_identities() {
     let cancel = Default::default();
     let search = ImplementationSearchContext {
         assumptions: &assumptions,
-        limits: ImplementationSearchLimits {
-            max_checks: 4096,
-            max_depth: 64,
-        },
+        limits: ImplementationSearchLimits::PROOF,
         cancel: &cancel,
     };
     let previous_impl = before

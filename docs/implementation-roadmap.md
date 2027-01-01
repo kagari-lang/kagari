@@ -285,30 +285,15 @@ state snapshots/schema migration, UP04 actor state replacement and UP05.
 
 ## Open review and documentation work
 
-### Expression editing and generic help
+### Reproduce and challenge findings
 
-[LSP architecture](architecture/lsp.md) ships progressive editing, generic
-signature help (LSP26), missing-arm completion (LSP29), operand extraction
-(LSP30) and single-read inline (LSP31). **Source coverage is not packaged editor
-acceptance**—verify bundled server/adapters before claiming delivery.
-
-#### Postfix client gate
-
-**Blocked:** LSP27 `.if`, LSP28 `.val`/`.var`/`.return` and LSP29 `.for`/`.match`.
-Keep client parity without postfix; neither wide nor split completion edits
-reliably protect newly typed text across editors. Do not retry without a
-changed client signal/policy or separate authorization for a VS Code-only `.if`
-pilot (which must prove race-free committed bytes on `ready.ifx`/`ifx.ifx`,
-reopen, restart and cancellation).
-
-#### Reproduce and challenge findings
-
-Pin checkout, executable, package, capabilities and original edits; replay
+For [editor review](architecture/lsp.md#7-testing-and-verification), pin
+checkout, executable, package, capabilities and original edits; replay
 requests in memory, apply negotiated edits to original bytes, edit backwards
 and check stale/cancelled atomicity. No GUI/package refresh by default (at most
 one bounded isolated host session led by the lead for unanswerable key/Tab
 questions, Zed first). Audit open editor items (incomplete pattern fields,
-inaccessible re-exports, trait-member rename, Zed startup/indexing, Run lens).
+inaccessible re-exports, trait-member rename and Zed startup/indexing).
 
 ## Review follow-up order
 
@@ -397,11 +382,9 @@ full workspace tests and platform/feature/backend matrices belong to CI:
   run `custom-list-receiver.kgr` with its real `test::probe` provider.
 - **Numeric stdlib:** wire representative float/integer checks into Windows and
   WASM jobs.
-- **Strongly typed syntax (current failure):**
-  `cargo test -p kagari-syntax --lib -- binding_patterns_preserve_direct_children_and_whole_initializer`
-  currently fails because the parser rejects explicit pattern type arguments in
-  `Option::<i32>::Some(item)`; reconcile the stale positive test while keeping
-  direct-child and initializer coverage. Replay recovery/trivia fuzz seeds under
+- **Strongly typed syntax:** `binding_patterns_preserve_direct_children_and_whole_initializer`
+  is reconciled (`4489a7468`) while keeping explicit pattern type arguments
+  rejected. Replay recovery/trivia fuzz seeds under
   Linux sanitizers in CI.
 
 ### Continuous verification and automated testing

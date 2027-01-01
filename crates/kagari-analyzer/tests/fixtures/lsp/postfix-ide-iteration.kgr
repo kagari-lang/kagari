@@ -1,0 +1,31 @@
+pub struct Cursor {}
+
+impl Iterator for Cursor {
+    type Item = i32;
+
+    fn next(self) -> Option<i32> {
+        None
+    }
+}
+
+pub struct Rows {}
+
+impl Iterable for Rows {
+    type Item = i32;
+    type Iter = Cursor;
+
+    fn iter(self) -> Cursor {
+        Cursor {}
+    }
+}
+
+fn probe<T>(
+    v: Vec<i32>,
+    rows: Rows,
+    cursor: Cursor,
+    open: Vec<T>,
+    boxed: Iterator<Item = i32>,
+    n: i32,
+) {
+    v.len();
+}

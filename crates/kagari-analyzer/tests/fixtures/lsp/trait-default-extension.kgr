@@ -1,0 +1,5 @@
+pub fn fetch() {}
+
+pub struct Handle {}
+
+impl base::Marker for Handle {}

@@ -28,6 +28,21 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, to_value};
 use std::collections::HashSet;
 
+pub(crate) struct ActionResolve {
+    data: ResolveData,
+    action: CodeAction,
+}
+
+impl ActionResolve {
+    pub(super) fn uri(&self) -> &Uri {
+        &self.data.uri
+    }
+
+    pub(super) fn needs_owner_versions(&self) -> bool {
+        self.data.selector.needs_owner_versions()
+    }
+}
+
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct ResolveData {
@@ -51,6 +66,9 @@ struct ActionQuery {
 #[derive(Default)]
 struct Refactors {
     annotation: bool,
+    generate_impl: bool,
+    invert_if: bool,
+    if_val_to_match: bool,
     extract: bool,
     inline: bool,
 }
@@ -59,15 +77,19 @@ impl Refactors {
     fn matching(Range { start, end }: Range, only: &[CodeActionKind]) -> Self {
         let all = only.is_empty() || only.contains(&CodeActionKind::REFACTOR);
         let wants = |kind| all || only.contains(&kind);
+        let rewrite = wants(CodeActionKind::REFACTOR_REWRITE);
         Self {
-            annotation: wants(CodeActionKind::REFACTOR_REWRITE),
+            annotation: rewrite,
+            generate_impl: rewrite,
+            invert_if: rewrite,
+            if_val_to_match: rewrite,
             extract: start < end && wants(CodeActionKind::REFACTOR_EXTRACT),
             inline: start.line == end.line && wants(CodeActionKind::REFACTOR_INLINE),
         }
     }
 
     fn has_local(&self) -> bool {
-        self.extract || self.inline
+        self.extract || self.inline || self.generate_impl || self.invert_if || self.if_val_to_match
     }
 }
 
@@ -77,10 +99,6 @@ pub(super) fn wants_local(params: &CodeActionParams) -> bool {
         params.context.only.as_deref().unwrap_or_default(),
     )
     .has_local()
-}
-
-pub(super) fn local_kind(kind: &CodeActionKind) -> bool {
-    *kind == CodeActionKind::REFACTOR_EXTRACT || *kind == CodeActionKind::REFACTOR_INLINE
 }
 
 // Every offer replays only its own evidence. Copying the complete request
@@ -117,16 +135,33 @@ enum Selector {
     },
     Lint(Trigger),
     Annotation(Range),
+    GenerateImpl(Range),
+    InvertIf(Range),
+    IfValToMatch(Range),
     Extract(Range),
     Inline(Range),
     Organize,
 }
 
 impl Selector {
+    fn needs_owner_versions(&self) -> bool {
+        matches!(
+            self,
+            Self::Extract(_)
+                | Self::Inline(_)
+                | Self::GenerateImpl(_)
+                | Self::InvertIf(_)
+                | Self::IfValToMatch(_)
+        )
+    }
+
     fn kind(&self) -> CodeActionKind {
         match self {
             Self::Compiler(_) | Self::MatchArms { .. } | Self::Lint(_) => CodeActionKind::QUICKFIX,
-            Self::Annotation(_) => CodeActionKind::REFACTOR_REWRITE,
+            Self::Annotation(_)
+            | Self::GenerateImpl(_)
+            | Self::InvertIf(_)
+            | Self::IfValToMatch(_) => CodeActionKind::REFACTOR_REWRITE,
             Self::Extract(_) => CodeActionKind::REFACTOR_EXTRACT,
             Self::Inline(_) => CodeActionKind::REFACTOR_INLINE,
             Self::Organize => CodeActionKind::SOURCE_ORGANIZE_IMPORTS,
@@ -155,9 +190,21 @@ impl Selector {
                 query.range = trigger.range;
                 query.lints.insert(trigger.clone());
             }
-            Self::Annotation(range) | Self::Extract(range) | Self::Inline(range) => {
+            Self::Annotation(range)
+            | Self::Extract(range)
+            | Self::Inline(range)
+            | Self::GenerateImpl(range)
+            | Self::InvertIf(range)
+            | Self::IfValToMatch(range) => {
                 query.range = *range;
-                query.refactors = Refactors::matching(*range, &[self.kind()]);
+                query.refactors = Refactors {
+                    annotation: matches!(self, Self::Annotation(_)),
+                    generate_impl: matches!(self, Self::GenerateImpl(_)),
+                    invert_if: matches!(self, Self::InvertIf(_)),
+                    if_val_to_match: matches!(self, Self::IfValToMatch(_)),
+                    extract: matches!(self, Self::Extract(_)) && range.start < range.end,
+                    inline: matches!(self, Self::Inline(_)) && range.start.line == range.end.line,
+                };
             }
             Self::Organize => query.organize = true,
         }
@@ -230,24 +277,26 @@ pub(crate) fn run(
     to_value(actions).map_err(|error| error.to_string())
 }
 
-pub(crate) fn resolve_uri(action: &CodeAction) -> Result<Uri, String> {
-    Ok(decode(action)?.uri)
+pub(super) fn resolve_request(action: CodeAction) -> Result<ActionResolve, String> {
+    Ok(ActionResolve {
+        data: decode(&action)?,
+        action,
+    })
 }
 
 pub(crate) fn resolve(
     input: &SourceFile,
     request: &RequestInput<'_>,
-    action: CodeAction,
+    ActionResolve { data, action }: ActionResolve,
     cancel: &CancellationToken,
 ) -> Result<Value, String> {
-    let data = decode(&action)?;
     if data.file != input.id()
         || data.revision != input.revision()
         || source_name(&data.uri)? != input.name()
     {
         return Err("code action input no longer matches the current document".into());
     }
-    if local_kind(&data.selector.kind())
+    if data.selector.needs_owner_versions()
         && (!request.client.code_action_edit || action.edit.is_some() || action.command.is_some())
     {
         return Err("expected a deferred local refactor".into());
@@ -322,6 +371,27 @@ fn collect(
             refactor(
                 Selector::Annotation(query.range),
                 code_actions::annotation(view, input, selection, cancel)
+                    .map_err(|e| e.to_string())?,
+            );
+        }
+        if local && query.refactors.generate_impl {
+            refactor(
+                Selector::GenerateImpl(query.range),
+                code_actions::generate_impl(view, input, selection, cancel)
+                    .map_err(|e| e.to_string())?,
+            );
+        }
+        if local && query.refactors.invert_if {
+            refactor(
+                Selector::InvertIf(query.range),
+                code_actions::invert_if(view, input, selection, cancel)
+                    .map_err(|e| e.to_string())?,
+            );
+        }
+        if local && query.refactors.if_val_to_match {
+            refactor(
+                Selector::IfValToMatch(query.range),
+                code_actions::if_val_to_match(view, input, selection, cancel)
                     .map_err(|e| e.to_string())?,
             );
         }

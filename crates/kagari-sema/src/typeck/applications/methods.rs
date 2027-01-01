@@ -4,14 +4,13 @@ use crate::{
     DiagnosticBuffer,
     aggregates::{
         CatalogView,
-        implementations::{ImplementationSearchContext, ImplementationSearchError},
+        implementations::{
+            ImplementationSearchContext, ImplementationSearchError, ImplementationSearchLimits,
+        },
         traits::MethodSignature,
     },
     semantic::signatures::TypedFunction,
-    typeck::{
-        GenericBounds,
-        trait_solver::{BODY_SEARCH_LIMITS, BoundScope},
-    },
+    typeck::{GenericBounds, trait_solver::BoundScope},
     types::{NominalTyExt, TyExt, TypeSubstitution},
 };
 use kagari_base::{
@@ -49,7 +48,7 @@ pub(super) fn compare(
         diagnostics.push(
             Diagnostic::error(DiagnosticKind::CompileLimitExceeded {
                 resource: "method contract normalization",
-                limit: BODY_SEARCH_LIMITS.max_checks,
+                limit: ImplementationSearchLimits::PROOF.max_checks,
             })
             .with_span(comparison.span),
         );
@@ -127,7 +126,7 @@ fn compare_checked(
     };
     let search = ImplementationSearchContext {
         assumptions: scope.assumptions(),
-        limits: BODY_SEARCH_LIMITS,
+        limits: ImplementationSearchLimits::PROOF,
         cancel: comparison.cancel,
     };
     let normalize = |ty: Ty| comparison.catalog.normalize_application(&ty, search);

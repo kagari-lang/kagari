@@ -1,7 +1,10 @@
-//! Exact source anchors and checked scalar operations for local edits.
+//! Exact anchors and independent expression proofs for local edits.
 
+pub(super) mod evaluation;
 mod inline;
+pub(super) mod semantic;
 
+use self::evaluation::Edge;
 use super::{EditPlan, EditTarget, LocalEvidence};
 use crate::{
     file::{FileFacts, FileQueries},
@@ -27,7 +30,9 @@ use kagari_hir::hir::{
     stmt::StmtKind,
 };
 use kagari_sema::{
-    aggregates::CatalogView, db::ModuleView, resolver::resolved::ResolvedName,
+    aggregates::CatalogView,
+    db::{ModuleView, ProjectView},
+    resolver::resolved::ResolvedName,
     typeck::table::CallTarget,
 };
 use kagari_source::{identity::FileSpan, literal::numeric_literal_parts, source::SourceFile};
@@ -51,12 +56,12 @@ use kagari_types::{
 use std::{
     collections::HashSet,
     hash::{Hash, Hasher},
-    iter,
+    iter, mem,
     ops::Range,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) struct Origin(FileSpan);
+pub(super) struct Origin(pub(super) FileSpan);
 
 impl Hash for Origin {
     fn hash<H: Hasher>(&self, state: &mut H) {
@@ -71,11 +76,7 @@ impl Hash for Origin {
 pub(super) enum Step {
     Parameter(Range<usize>, Origin, BuiltinType),
     Literal(Range<usize>, BuiltinType),
-    Inline {
-        binding: Origin,
-        read: Range<usize>,
-        ty: BuiltinType,
-    },
+    Hole(BuiltinType),
     /// Direct arithmetic has a single scalar type for its operands and result.
     Direct(Range<usize>, Protocol, BuiltinType),
     Intrinsic {
@@ -87,6 +88,38 @@ pub(super) enum Step {
         argument: Option<BuiltinType>,
         output: BuiltinType,
     },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub(super) enum Semantics {
+    Scalar {
+        expression: Vec<Step>,
+        destination: Vec<Step>,
+    },
+    Checked(Box<semantic::Evidence>),
+}
+
+struct Change<'a> {
+    path: evaluation::Path<'a>,
+    value: (ExprView<'a>, ExprId),
+    limits: ParseLimits,
+    binding: Option<(Origin, Range<usize>, Ty)>,
+    edits: Vec<SourceEdit>,
+}
+
+fn binding_type(
+    facts: FileFacts<'_>,
+    local: LocalId,
+    initializer: ExprId,
+    read: ExprId,
+) -> Option<Ty> {
+    let table = facts.typed.type_table();
+    let ty = table.local_type(local)?;
+    (table.expr_type(read)? == ty
+        && table.expr_type(initializer)? == ty
+        && table.interface_coercion(read).is_none()
+        && table.callable_coercion(read).is_none())
+    .then_some(ty)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -192,7 +225,11 @@ fn anchor<'a>(
         }
         match stmt {
             StmtView::BindingStmt(binding) if binding.is_val() => (),
-            StmtView::ExprStmt(expr) if matches!(expr.expr()?, ExprView::ReturnExpr(_)) => (),
+            StmtView::ExprStmt(expr)
+                if matches!(
+                    expr.expr()?,
+                    ExprView::ReturnExpr(_) | ExprView::CallExpr(_)
+                ) => {}
             _ => return None,
         }
         break (Some(index), NodeRef::from(stmt));
@@ -343,6 +380,7 @@ impl<'a> Site<'a> {
 
     pub(super) fn plan(
         &self,
+        view: &ProjectView,
         file: &FileQueries<'_>,
         source: &SourceFile,
         selection: Span,
@@ -355,36 +393,57 @@ impl<'a> Site<'a> {
         if !facts.typed.body(owner)?.is_valid() {
             return None;
         }
-        let (expr, id) = self.operand(facts, owner)?;
-        let mut proof = Proof {
-            facts,
-            catalog: facts.aggregates.scope(cancel).ok()?,
-            intrinsic: HashSet::new(),
-            cancel,
-            steps: Vec::new(),
-        };
-        if let Some(declaration) = &self.declaration {
-            return declaration.plan(self, proof, owner, (expr, id), source.span(selection)?);
-        }
-        let path = proof.first_operand(expr, id, self.selection, self.limits)?;
-        proof.independent(path.expr, path.id, self.limits, Operation::Extract)?;
-        let generics = &facts.typed.signatures().function(function)?.generic_params;
-        let name = self.fresh_name(
-            file.module,
-            generics.iter().map(|p| p.name.as_str()),
-            cancel,
-        )?;
+        let consumer = self.operand(facts, owner)?;
         let at = self.anchor.body_span();
+        let change = if let Some(declaration) = &self.declaration {
+            declaration.plan(self, facts, owner, consumer, cancel)?
+        } else {
+            let path = evaluation::path(
+                facts,
+                consumer,
+                self.selection,
+                Operation::Extract,
+                self.limits,
+                cancel,
+            )?;
+            let generics = &facts.typed.signatures().function(function)?.generic_params;
+            let name = self.fresh_name(
+                file.module,
+                generics.iter().map(|p| p.name.as_str()),
+                cancel,
+            )?;
+            Change {
+                value: (path.expr, path.id),
+                path,
+                limits: self.limits,
+                binding: None,
+                edits: edits(source.text(), at.start, self.selection, name)?,
+            }
+        };
+        let semantics = change
+            .scalar(facts, consumer, self.limits, cancel)
+            .or_else(|| {
+                semantic::checked(view, file, self, &change, cancel)
+                    .map(|e| Semantics::Checked(Box::new(e)))
+            })?;
+        let expression = change.value.0.body_span();
         let evidence = LocalEvidence {
             selection: Origin(source.span(selection)?),
-            expression: self.selection.start..self.selection.end,
+            expression: expression.start..expression.end,
             anchor: at.start..at.end,
-            steps: proof.steps,
+            path: change.path.edges,
+            binding: change.binding,
+            semantics,
         };
 
         Some(EditPlan {
-            title: "Extract variable".into(),
-            edits: edits(source.text(), at.start, self.selection, name)?,
+            title: if self.declaration.is_some() {
+                "Inline variable"
+            } else {
+                "Extract variable"
+            }
+            .into(),
+            edits: change.edits,
             target: Some(EditTarget::Local(Box::new(evidence))),
         })
     }
@@ -453,6 +512,39 @@ fn edits(text: &str, at: usize, span: Span, mut name: String) -> Option<Vec<Sour
     ])
 }
 
+impl Change<'_> {
+    // Keep the allocation-light proof for fixed-width arithmetic. Check the
+    // entire consumer, not just the ancestors: a sibling can select a different
+    // generic application in another owner even when the edit text agrees.
+    fn scalar(
+        &self,
+        facts: FileFacts<'_>,
+        consumer: (ExprView<'_>, ExprId),
+        limits: ParseLimits,
+        cancel: &CancellationToken,
+    ) -> Option<Semantics> {
+        if self.path.limits.max_tree_depth < 6
+            || self.path.edges.iter().any(|edge| *edge != Edge::Left)
+        {
+            return None;
+        }
+        let mut proof = Proof {
+            facts,
+            catalog: facts.aggregates.scope(cancel).ok()?,
+            intrinsic: HashSet::new(),
+            cancel,
+            steps: Vec::new(),
+        };
+        proof.independent(consumer.0, consumer.1, limits, Some(self.path.id))?;
+        let destination = mem::take(&mut proof.steps);
+        proof.independent(self.value.0, self.value.1, self.limits, None)?;
+        Some(Semantics::Scalar {
+            expression: proof.steps,
+            destination,
+        })
+    }
+}
+
 struct Proof<'a> {
     facts: FileFacts<'a>,
     catalog: CatalogView<'a>,
@@ -463,57 +555,13 @@ struct Proof<'a> {
     steps: Vec<Step>,
 }
 
-struct Operand<'a> {
-    expr: ExprView<'a>,
-    id: ExprId,
-    precedence: Option<u8>,
-    limits: ParseLimits,
-}
-
 impl Proof<'_> {
-    fn first_operand<'a>(
-        &mut self,
-        mut expr: ExprView<'a>,
-        mut id: ExprId,
-        selection: Span,
-        mut limits: ParseLimits,
-    ) -> Option<Operand<'a>> {
-        // A replacement path can be deeper than a literal. Account for the
-        // retained statement and return wrappers and every unselected parent.
-        limits.max_tree_depth = limits.max_tree_depth.checked_sub(4)?;
-        limits.max_nesting = limits.max_nesting.saturating_sub(3);
-        let mut precedence = None;
-        while expr.body_span() != selection {
-            self.cancel.check().ok()?;
-            limits = cursor::inside(limits, expr.into());
-            match expr {
-                ExprView::ParenExpr(paren) => {
-                    precedence = None;
-                    expr = paren.expr()?;
-                }
-                ExprView::BinaryExpr(binary) => {
-                    precedence = Some(binary.operator()?.precedence());
-                    let (lhs, _) = self.binary(id)?;
-                    expr = binary.lhs()?;
-                    id = lhs;
-                }
-                _ => return None,
-            }
-        }
-        (limits.max_tree_depth >= 6).then_some(Operand {
-            expr,
-            id,
-            precedence,
-            limits,
-        })
-    }
-
     fn independent(
         &mut self,
         expr: ExprView<'_>,
         id: ExprId,
         limits: ParseLimits,
-        operation: Operation,
+        hole: Option<ExprId>,
     ) -> Option<()> {
         // Extraction moves to block depth; inline must also fit inside the
         // retained parent path. Reserve enough space for a terminal name.
@@ -526,6 +574,10 @@ impl Proof<'_> {
             }
             if let ExprView::ParenExpr(paren) = expr {
                 pending.push((paren.expr()?, id, limits));
+                continue;
+            }
+            if Some(id) == hole {
+                self.steps.push(Step::Hole(self.scalar(id)?));
                 continue;
             }
             let hir = &self.facts.lowered.module;
@@ -546,7 +598,7 @@ impl Proof<'_> {
                         op: PrefixOp::Neg,
                         expr,
                     },
-                ) if operation == Operation::Inline => {
+                ) if hole.is_none() => {
                     self.operator(id, expr, None)?;
                     pending.push((prefix.expr()?, expr, limits));
                 }

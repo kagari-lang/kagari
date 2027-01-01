@@ -13,7 +13,7 @@ use kagari_base::{
     cancellation::{CancellationToken, Cancelled},
     identity::definition::DefinitionId,
 };
-use kagari_hir::hir::item::Item;
+use kagari_hir::hir::ids::BodyOwner;
 use kagari_sema::{
     aggregates::{
         CatalogView, InherentMethodSignature,
@@ -54,22 +54,31 @@ impl FileQueries<'_> {
         cancel: &CancellationToken,
     ) -> Result<Vec<CompletionCandidate>, Cancelled> {
         cancel.check()?;
-        let Some(receiver) = self.member_receiver_type(offset) else {
+        let Some((owner, receiver)) = self.member_receiver(offset) else {
             return Ok(Vec::new());
         };
         let catalog = self.facts().aggregates.scope(cancel)?;
-        self.methods_for(&catalog, &receiver, offset, None, cancel)
+        self.methods_for(&catalog, &receiver, owner, None, cancel)
     }
 
     pub(crate) fn methods_for(
         &self,
         catalog: &CatalogView<'_>,
         receiver: &Ty,
-        offset: usize,
+        owner: BodyOwner,
         import: Option<&mut MethodImports<'_>>,
         cancel: &CancellationToken,
     ) -> Result<Vec<CompletionCandidate>, Cancelled> {
-        match self.collect_methods(catalog, receiver, offset, import, cancel) {
+        let Some(bounds) = self.body_assumptions(owner, catalog, cancel)? else {
+            return Ok(Vec::new());
+        };
+        let query = MemberQuery {
+            aggregates: catalog,
+            receiver,
+            assumptions: &bounds,
+            cancel,
+        };
+        match self.collect_methods(query, import) {
             Ok(candidates) => {
                 cancel.check()?;
                 Ok(candidates)
@@ -84,57 +93,50 @@ impl FileQueries<'_> {
         catalog: &CatalogView<'_>,
         receiver: &Ty,
         target: &DefinitionId,
-        offset: usize,
+        owner: BodyOwner,
         cancel: &CancellationToken,
     ) -> Result<bool, Cancelled> {
         if receiver.is_unresolved() {
             return Ok(true);
         }
+        // The candidate catalog can span the project; caller assumptions cannot.
+        let scope = self.facts().aggregates.scope(cancel)?;
+        let Some(bounds) = self.body_assumptions(owner, &scope, cancel)? else {
+            return Ok(true);
+        };
         let mut pending = Vec::new();
-        match self
-            .method_bounds(catalog, offset, cancel)
-            .and_then(|bounds| {
-                members::interfaces(
-                    catalog,
-                    receiver,
-                    Some(target),
-                    &bounds,
-                    Some(&mut pending),
-                    cancel,
-                )
-            }) {
+        match members::interfaces(
+            catalog,
+            receiver,
+            Some(target),
+            &bounds,
+            Some(&mut pending),
+            cancel,
+        ) {
             Ok(hits) => Ok(!hits.is_empty() || !pending.is_empty()),
             Err(ImplementationSearchError::LimitExceeded) => Ok(true),
             Err(ImplementationSearchError::Cancelled) => Err(Cancelled),
         }
     }
 
-    pub(crate) fn method_bounds(
+    pub(crate) fn body_assumptions(
         &self,
+        owner: BodyOwner,
         catalog: &CatalogView<'_>,
-        offset: usize,
         cancel: &CancellationToken,
-    ) -> Result<GenericBounds, ImplementationSearchError> {
+    ) -> Result<Option<GenericBounds>, Cancelled> {
         let facts = self.facts();
-        let empty = GenericBounds::default();
-        let assumptions = facts
-            .typed
-            .signatures()
-            .functions()
-            .iter()
-            .filter_map(|function| {
-                let span = facts
-                    .lowered
-                    .module
-                    .item_site(Item::Function(function.id))
-                    .full;
-                (span.start <= offset && offset <= span.end)
-                    .then_some((span.end - span.start, &function.bounds))
-            })
-            .min_by_key(|(length, _)| *length)
-            .map(|(_, bounds)| bounds)
-            .unwrap_or(&empty);
-        catalog.expanded_bounds(assumptions, cancel)
+        match facts.typed.body_assumptions(
+            facts.lowered,
+            facts.declarations,
+            owner,
+            catalog,
+            cancel,
+        ) {
+            Ok(bounds) => Ok(bounds),
+            Err(ImplementationSearchError::Cancelled) => Err(Cancelled),
+            Err(ImplementationSearchError::LimitExceeded) => Ok(None),
+        }
     }
 
     // Debug may be satisfied by automatic formatting even when a conditional
@@ -143,14 +145,12 @@ impl FileQueries<'_> {
         &self,
         header: &ImplementationSignature,
         receiver: &Ty,
-        offset: usize,
+        owner: BodyOwner,
         cancel: &CancellationToken,
     ) -> Result<bool, Cancelled> {
         let catalog = self.facts().aggregates.scope(cancel)?;
-        let bounds = match self.method_bounds(&catalog, offset, cancel) {
-            Ok(bounds) => bounds,
-            Err(ImplementationSearchError::Cancelled) => return Err(Cancelled),
-            Err(ImplementationSearchError::LimitExceeded) => return Ok(false),
+        let Some(bounds) = self.body_assumptions(owner, &catalog, cancel)? else {
+            return Ok(false);
         };
         Ok(
             explicit_implementation(&catalog, &header.trait_type, receiver, &bounds, cancel)?
@@ -208,20 +208,16 @@ impl FileQueries<'_> {
 
     fn collect_methods(
         &self,
-        catalog: &CatalogView<'_>,
-        receiver: &Ty,
-        offset: usize,
+        original: MemberQuery<'_>,
         import: Option<&mut MethodImports<'_>>,
-        cancel: &CancellationToken,
     ) -> Result<Vec<CompletionCandidate>, ImplementationSearchError> {
         let facts = self.facts();
-        let expanded = self.method_bounds(catalog, offset, cancel)?;
-        let original = MemberQuery {
+        let MemberQuery {
             aggregates: catalog,
             receiver,
-            assumptions: &expanded,
+            assumptions,
             cancel,
-        };
+        } = original;
         let mut needs_call = Vec::new();
         let template;
         let (query, actual, interfaces) = if receiver.is_unresolved() {
@@ -244,7 +240,7 @@ impl FileQueries<'_> {
                 catalog,
                 receiver,
                 None,
-                &expanded,
+                assumptions,
                 Some(&mut needs_call),
                 cancel,
             )?;
@@ -482,10 +478,7 @@ pub(crate) fn explicit_implementation<'a>(
         interface,
         receiver,
         assumptions,
-        ImplementationSearchLimits {
-            max_checks: 4096,
-            max_depth: 64,
-        },
+        ImplementationSearchLimits::PROOF,
         cancel,
     ) {
         Ok(Some((id, _))) => Ok(catalog.implementation_signature(&id)),

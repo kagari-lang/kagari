@@ -46,10 +46,7 @@ impl InstancePlanner<'_> {
                     &receiver,
                     ImplementationSearchContext {
                         assumptions: &assumptions,
-                        limits: ImplementationSearchLimits {
-                            max_checks: 100_000,
-                            max_depth: 64,
-                        },
+                        limits: ImplementationSearchLimits::DISCOVERY,
                         cancel: &self.options.cancel,
                     },
                 )? != 1

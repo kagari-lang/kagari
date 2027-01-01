@@ -2,6 +2,8 @@ const { availableParallelism } = require('node:os');
 const vscode = require('vscode');
 const { LanguageClient, RevealOutputChannelOn } = require('vscode-languageclient/node');
 const { registerDebugger } = require('./debugger.cjs');
+const { runnableCommands } = require('./runnables.cjs');
+const { registerSyntaxCommands } = require('./syntax.cjs');
 const { serverOptions } = require('./transport.cjs');
 
 // vscode-languageclient advertises only the built-in modifiers. Include
@@ -31,6 +33,8 @@ class KagariLanguageClient extends LanguageClient {
   }
 }
 
+const lensCommands = { 'kagari.peekReferences': peekReferences, ...runnableCommands };
+
 let active;
 let restartListener;
 
@@ -43,6 +47,7 @@ function schedulerSettings(settings) {
     lintEnabled: settings.get('lint.enabled'),
     completion: {
       callableSnippets: settings.get('completion.callableSnippets', 'addParentheses'),
+      postfix: { enable: settings.get('completion.postfix.enable', true) },
     },
     format: {
       maxWidth: settings.get('format.maxWidth') ?? undefined,
@@ -56,6 +61,7 @@ function schedulerSettings(settings) {
     codeLens: {
       references: settings.get('codeLens.references'),
       implementations: settings.get('codeLens.implementations'),
+      runnables: settings.get('codeLens.runnables', false),
     },
     checkOnSave,
     maxCheckThreads: settings.get('checkOnSave.maxThreads') ?? Math.max(1, Math.floor(availableParallelism() / 2)),
@@ -66,7 +72,11 @@ function settingsFeature(client) {
   let listener;
   let retired = false;
   return {
-    fillClientCapabilities() {},
+    fillClientCapabilities(capabilities) {
+      const experimental = capabilities.experimental ??= {};
+      const kagari = experimental.kagari ??= {};
+      kagari.commands = Object.keys(lensCommands);
+    },
     getState: () => ({ kind: 'static' }),
 
     // In vscode-languageclient 9, Running precedes `initialized`. This hook
@@ -197,6 +207,7 @@ function peekReferences(uri, position, locations) {
 function activate(context) {
   if (!vscode.workspace.isTrusted) return;
   registerDebugger(context);
+  registerSyntaxCommands(context, () => active);
   const output = vscode.window.createOutputChannel('Kagari Language Server');
   const files = vscode.workspace.createFileSystemWatcher('**/{*.kgr,Kagari.toml,Kagari.lock}');
   const restart = async () => {
@@ -213,8 +224,10 @@ function activate(context) {
   });
   context.subscriptions.push(output, files, restartListener,
     vscode.commands.registerCommand('kagari.refreshDeclarations', () => request('kagari/refreshDeclarations')),
-    vscode.commands.registerCommand('kagari.runCheck', () => request('kagari/runCheck')),
-    vscode.commands.registerCommand('kagari.peekReferences', peekReferences));
+    vscode.commands.registerCommand('kagari.runCheck', () => request('kagari/runCheck')));
+  for (const [name, handler] of Object.entries(lensCommands)) {
+    context.subscriptions.push(vscode.commands.registerCommand(name, handler));
+  }
   return restart();
 }
 

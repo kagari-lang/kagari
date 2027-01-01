@@ -21,6 +21,22 @@ use lsp_types::{
 use serde_json::from_value;
 use std::sync::Arc;
 
+#[test]
+fn owner_versions_depend_on_the_rewrite_selector_not_the_wire_kind() {
+    let range = Range::default();
+    let annotation = Selector::Annotation(range);
+    assert!(!annotation.needs_owner_versions());
+    for selector in [
+        Selector::GenerateImpl(range),
+        Selector::InvertIf(range),
+        Selector::IfValToMatch(range),
+    ] {
+        assert_eq!(selector.kind(), annotation.kind());
+        assert!(selector.needs_owner_versions());
+        assert!(!selector.query().refactors.annotation);
+    }
+}
+
 struct Example {
     input: Arc<SourceFile>,
     primary: FileSpan,
@@ -317,9 +333,16 @@ fn nested_empty_list_owns_the_caret_even_when_no_safe_call_exists() {
             let [action] = candidates.as_slice() else {
                 panic!("expected one match action: {candidates:?}")
             };
-            let resolved: CodeAction =
-                from_value(resolve(&example.input, &request, action.clone(), &cancel).unwrap())
-                    .unwrap();
+            let resolved: CodeAction = from_value(
+                resolve(
+                    &example.input,
+                    &request,
+                    resolve_request(action.clone()).unwrap(),
+                    &cancel,
+                )
+                .unwrap(),
+            )
+            .unwrap();
             let Some(DocumentChanges::Edits(documents)) = resolved.edit.unwrap().document_changes
             else {
                 panic!("versioned edit required")

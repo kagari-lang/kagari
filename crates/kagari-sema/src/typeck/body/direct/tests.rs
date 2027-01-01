@@ -19,6 +19,8 @@ use kagari_types::{
 };
 use std::{cell::RefCell, sync::Arc};
 
+mod chains;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Route {
     Direct,
@@ -88,6 +90,14 @@ fn analyze(
 ) -> Result<AnalysisResult<AnalyzedModule>, AnalysisError> {
     let mut db = SemanticDb::default();
     db.set_max_semantic_diagnostics(limit);
+    analyze_with_db(&mut db, source, cancel)
+}
+
+fn analyze_with_db(
+    db: &mut SemanticDb,
+    source: &Arc<SourceFile>,
+    cancel: &CancellationToken,
+) -> Result<AnalysisResult<AnalyzedModule>, AnalysisError> {
     let captured =
         crate::tests::with_foundation_sources(SourceSnapshot::single_file(source.clone()));
     let project = db.snapshot(captured, cancel)?;

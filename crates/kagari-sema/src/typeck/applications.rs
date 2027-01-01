@@ -34,11 +34,6 @@ mod dependencies;
 mod methods;
 mod predicates;
 
-const REQUIREMENT_LIMITS: ImplementationSearchLimits = ImplementationSearchLimits {
-    max_checks: 4096,
-    max_depth: 64,
-};
-
 /// Checked declaration sources and their retained identity scope for application validation.
 pub(super) struct ApplicationContext<'a> {
     pub catalog: &'a CatalogView<'a>,
@@ -119,7 +114,7 @@ pub(super) fn validate_reporting(
         diagnostics.push(
             Diagnostic::error(DiagnosticKind::CompileLimitExceeded {
                 resource: "trait implementation search",
-                limit: 4096,
+                limit: ImplementationSearchLimits::PROOF.max_checks,
             })
             .with_span(span),
         );
@@ -264,7 +259,7 @@ pub(super) fn validate_requirements(
 ) -> Result<(), ImplementationSearchError> {
     let search = ImplementationSearchContext {
         assumptions: scope.assumptions(),
-        limits: REQUIREMENT_LIMITS,
+        limits: ImplementationSearchLimits::PROOF,
         cancel,
     };
     check_requirements(
@@ -413,10 +408,7 @@ fn validate_outputs(
     let self_type = Ty::self_type(instance.declaration.clone());
     let search = ImplementationSearchContext {
         assumptions: bounds,
-        limits: ImplementationSearchLimits {
-            max_checks: 4096,
-            max_depth: 64,
-        },
+        limits: ImplementationSearchLimits::PROOF,
         cancel,
     };
     let owner = receiver.unwrap_or(&self_type);
@@ -490,7 +482,7 @@ fn validate_inner(
     let bounds = scope.assumptions();
     let search = ImplementationSearchContext {
         assumptions: bounds,
-        limits: REQUIREMENT_LIMITS,
+        limits: ImplementationSearchLimits::PROOF,
         cancel,
     };
 

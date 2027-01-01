@@ -25,7 +25,7 @@ async function kgExecutable() {
     const info = await stat(candidate).catch(() => undefined);
     if (info?.isFile()) return candidate;
   }
-  throw new Error('No kg.exe on PATH. Set kagari.debug.kgPath to kg built with debug-server.');
+  throw new Error('No kg.exe on PATH. Set kagari.debug.kgPath to the kg executable.');
 }
 
 function registerDebugger(context) {
@@ -66,4 +66,10 @@ function registerDebugger(context) {
     vscode.debug.registerDebugAdapterDescriptorFactory('kagari', factory));
 }
 
-module.exports = { registerDebugger };
+function debugFile(folder, program) {
+  return vscode.debug.startDebugging(folder, {
+    type: 'kagari', request: 'launch', name: 'Kagari: Debug', program, stopOnEntry: false,
+  });
+}
+
+module.exports = { registerDebugger, kgExecutable, debugFile };

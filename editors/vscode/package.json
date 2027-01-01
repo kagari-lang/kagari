@@ -24,7 +24,7 @@
     "virtualWorkspaces": false
   },
   "scripts": {
-    "test": "node --test ../tests/vscode/*.test.mjs settings.test.cjs",
+    "test": "node --test ../tests/vscode/*.test.mjs settings.test.cjs runnables.test.cjs",
     "package": "node ../scripts/package-vscode.mjs"
   },
   "contributes": {
@@ -100,14 +100,17 @@
     ],
     "commands": [
       { "command": "kagari.refreshDeclarations", "title": "Refresh Host Declarations", "category": "Kagari" },
-      { "command": "kagari.runCheck", "title": "Check Workspace", "category": "Kagari" }
+      { "command": "kagari.runCheck", "title": "Check Workspace", "category": "Kagari" },
+      { "command": "kagari.joinLines", "title": "Join Lines", "category": "Kagari", "enablement": "editorLangId == kagari && !editorReadonly && !editorHasMultipleSelections" },
+      { "command": "kagari.moveItemUp", "title": "Move Item Up", "category": "Kagari", "enablement": "editorLangId == kagari && !editorReadonly && !editorHasMultipleSelections" },
+      { "command": "kagari.moveItemDown", "title": "Move Item Down", "category": "Kagari", "enablement": "editorLangId == kagari && !editorReadonly && !editorHasMultipleSelections" }
     ],
     "configuration": {
       "title": "Kagari",
       "properties": {
         "kagari.debug.kgPath": {
           "type": "string", "default": "", "scope": "machine",
-          "description": "Absolute path to kg built with debug-server for local debug launches. Leave empty to find kg on PATH."
+          "description": "Absolute path to kg for Run, Run Tests and local debug launches. Debug requires debug-server support. Leave empty to find kg on PATH."
         },
         "kagari.server.path": {
           "type": "string", "default": "", "scope": "machine",
@@ -128,6 +131,10 @@
         "kagari.completion.callableSnippets": {
           "type": "string", "enum": ["addParentheses", "fillArguments", "none"], "default": "addParentheses", "scope": "window",
           "description": "Choose a single argument tab stop, one tab stop per parameter, or name-only insertion for calls."
+        },
+        "kagari.completion.postfix.enable": {
+          "type": "boolean", "default": true, "scope": "window",
+          "description": "Offer postfix snippets such as .if on Boolean expressions, independently of callable snippets."
         },
         "kagari.format.maxWidth": {
           "type": ["integer", "null"], "minimum": 20, "maximum": 1000, "default": null, "scope": "window",
@@ -156,6 +163,10 @@
         "kagari.codeLens.implementations": {
           "type": "boolean", "default": false, "scope": "window",
           "description": "Show workspace implementation counts above traits."
+        },
+        "kagari.codeLens.runnables": {
+          "type": "boolean", "default": false, "scope": "window",
+          "description": "Show Run, standalone Debug and package Run Tests links for eligible Kagari sources in trusted workspaces."
         },
         "kagari.checkOnSave.mode": {
           "type": "string", "enum": ["inProcess", "external", "off"], "default": "inProcess", "scope": "window",

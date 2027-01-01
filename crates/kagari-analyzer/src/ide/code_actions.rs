@@ -12,11 +12,20 @@ mod local_tests;
 #[cfg(test)]
 mod match_arms_tests;
 mod missing;
+mod recheck;
+mod rewrite;
+#[cfg(test)]
+mod rewrite_tests;
 #[cfg(test)]
 mod tests;
 pub mod trait_members;
 
-use self::{local::Operation, missing::Request, trait_members::TraitFixes};
+use self::{
+    local::{Operation, evaluation::Edge},
+    missing::Request,
+    rewrite::Operation as Rewrite,
+    trait_members::TraitFixes,
+};
 use crate::{
     AnalyzerQueries,
     file::SelectedBody,
@@ -56,13 +65,29 @@ pub struct LocalEvidence {
     selection: local::Origin,
     expression: Range<usize>,
     anchor: Range<usize>,
-    steps: Vec<local::Step>,
+    path: Vec<Edge>,
+    binding: Option<(local::Origin, Range<usize>, Ty)>,
+    semantics: local::Semantics,
+}
+
+/// Physical gesture and checked, lowering-independent facts for replay across owners.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct RewriteEvidence {
+    selection: local::Origin,
+    site: Range<usize>,
+    operation: rewrite::Evidence,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum EditTarget {
     Declaration(DefinitionId, FileSpan),
     Local(Box<LocalEvidence>),
+    Rewrite(Box<RewriteEvidence>),
+    Fields {
+        constructor: (DefinitionId, FileSpan),
+        applied: Option<Ty>,
+        todo: Option<(DefinitionId, FileSpan)>,
+    },
     /// The same arm text can refer to different applications or aliases.
     MatchArms {
         applied: Ty,
@@ -86,7 +111,37 @@ pub struct EditPlan {
     pub target: Option<EditTarget>,
 }
 
-/// Extract one complete, independently typed first operand in this physical file.
+/// Generate an empty inherent implementation for a script type declaration.
+pub fn generate_impl(
+    view: &ProjectView,
+    source: &SourceFile,
+    selection: Span,
+    cancel: &CancellationToken,
+) -> Result<Option<EditPlan>, AnalysisError> {
+    rewrite::plan(view, source, selection, Rewrite::Generate, cancel)
+}
+
+/// Negate a boolean condition and exchange two independently rechecked blocks.
+pub fn invert_if(
+    view: &ProjectView,
+    source: &SourceFile,
+    selection: Span,
+    cancel: &CancellationToken,
+) -> Result<Option<EditPlan>, AnalysisError> {
+    rewrite::plan(view, source, selection, Rewrite::Invert, cancel)
+}
+
+/// Convert a single unguarded binding condition with an explicit fallback.
+pub fn if_val_to_match(
+    view: &ProjectView,
+    source: &SourceFile,
+    selection: Span,
+    cancel: &CancellationToken,
+) -> Result<Option<EditPlan>, AnalysisError> {
+    rewrite::plan(view, source, selection, Rewrite::Match, cancel)
+}
+
+/// Extract one complete, independently typed operand on an unconditional path.
 /// Missing syntax or semantic evidence withholds the edit; cancellation propagates.
 pub fn extract(
     view: &ProjectView,
@@ -139,7 +194,7 @@ fn local_plan(
     if !module.declarations_eligible(cancel)? {
         return Ok(None);
     }
-    let plan = site.plan(&file, input, selection, cancel);
+    let plan = site.plan(view, &file, input, selection, cancel);
     cancel.check()?;
     Ok(plan)
 }

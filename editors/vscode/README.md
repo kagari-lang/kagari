@@ -88,9 +88,12 @@ code settings.
 | `kagari.server.trace` | `off`, `stderr` in the **Kagari Language Server** output, or an absolute trace file path. |
 | `kagari.lint.enabled` | Toggle open-file lint diagnostics. |
 | `kagari.completion.callableSnippets` | `addParentheses` adds parentheses and one tab stop for a nonempty argument list. `fillArguments` inserts a tab stop per argument, using declared names where available. `none` inserts the name alone. |
+| `kagari.completion.postfix.enable` | On by default. Accept `.if` on a Boolean statement such as `ready.if;` to wrap `ready` in an `if` block with the cursor inside. Setting `callableSnippets` to `none` does not disable this snippet. |
 | `kagari.format.maxWidth` | Override the formatter's target line width from 20 to 1000 columns. Reset the setting to use the project's width. |
 | `kagari.inlayHints.*` | Independently toggle call argument names and the types of local bindings, closure parameters and chained expressions. |
-| `kagari.codeLens.*` | Enable reference or implementation counts, each off by default. |
+| `kagari.codeLens.references`, `kagari.codeLens.implementations` | Enable reference or implementation counts, each off by default. |
+| `kagari.codeLens.runnables` | Enable Run, Debug and Run Tests links. Off by default. |
+| `kagari.debug.kgPath` | Absolute path to the `kg` executable for these links and the debugger. Empty selects `kg` on PATH. |
 | `kagari.checkOnSave.*` | Choose the in-process checker, a configured external command, or disabled checks. |
 
 After a failed launch, check **Kagari Language Server** in Output and
@@ -112,6 +115,22 @@ server session.
 Use **Kagari: Refresh Host Declarations** after externally exporting declarations
 or **Kagari: Check Workspace** to start a check. Selecting a CodeLens count opens
 the editor's location peek view.
+
+Runnable links require a separately installed `kg`. Save the active `.kgr`
+file before clicking. **Run** starts the standalone file or selects the root's
+package with `--manifest-path` and `-p`. **Run Tests** runs the entire selected
+package, not a substring match on one test. Package links require the manifest
+and source in the trusted workspace folder. Both actions use process tasks,
+not shell commands. **Debug** is for standalone files only and uses the Kagari
+debug adapter (`kg` built with `debug-server`), not the analyzer connection.
+
+With one cursor or selection, use **Kagari: Join Lines**, **Kagari: Move Item Up**
+or **Kagari: Move Item Down** from the Command Palette. Item moves exchange
+adjacent declarations, not arbitrary lines. Each accepted change is one undo
+step. A reply for an older document, selection or analyzer connection is ignored.
+
+With `editor.formatOnType` enabled, the analyzer can format complete fragments
+when you type `;` or `}`. Enter stays with VS Code's language configuration.
 
 **Format Document** and **Format Selection** use the analyzer. The project
 `[format]` section in `Kagari.tools.toml` supplies formatting defaults. VS Code

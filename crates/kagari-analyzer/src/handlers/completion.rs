@@ -46,6 +46,8 @@ struct CompletionResolveData {
     origin: Option<FileSpan>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     documentation_owners: Vec<ModuleIdentity>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    postfix: bool,
     stamp: String,
 }
 
@@ -91,7 +93,7 @@ pub(crate) fn run(
     {
         let uri = source_uri(input.name()).ok_or("completion input has no document URI")?;
         let edit_range = replacement_range(input, &completions)?;
-        let owner_stamp = owner_stamp(&contexts);
+        let owner_stamp = owner_stamp(&contexts, request);
         let mut newline = None;
         let modules;
         let visible =
@@ -139,8 +141,25 @@ pub(crate) fn run(
                 .then(|| first.detail.clone())
                 .flatten();
             let spelling = first.insertion.as_deref().unwrap_or(label);
+            let mut additional_text_edits = None;
             let snippet = match &first.choice {
                 Insertion::Plain => None,
+                Insertion::Postfix(plan) => {
+                    if !request.completion.postfix.enable || style == InsertionStyle::Plain {
+                        continue;
+                    }
+                    let Some((snippet, deletion)) = render::postfix(
+                        input,
+                        plan,
+                        completions.replacement,
+                        request.client.adjusts_indentation,
+                    ) else {
+                        continue;
+                    };
+                    data.postfix = true;
+                    additional_text_edits = Some(vec![deletion]);
+                    Some(snippet)
+                }
                 Insertion::Template(template) => {
                     let separator = newline.get_or_insert_with(|| {
                         render::line_break(
@@ -162,7 +181,6 @@ pub(crate) fn run(
             } else {
                 None
             };
-            let mut additional_text_edits = None;
             let import = route
                 .map(|route| (route.rank, &route.path, route.import.as_ref()))
                 .or_else(|| {
@@ -171,7 +189,10 @@ pub(crate) fn run(
                         .as_ref()
                         .map(|(route, rank)| (*rank, &route.path, Some(&route.edit)))
                 });
-            let sort_text = if let Some((rank, path, edit)) = import {
+            let sort_text = if data.postfix {
+                // Even a discoverable trait method (bucket 4) outranks a rewrite.
+                format!("5_{label}")
+            } else if let Some((rank, path, edit)) = import {
                 // The initial item must stand alone even if its revision expires before resolve.
                 if let Some(edit) = edit {
                     additional_text_edits = Some(vec![import_edit(input, edit.clone())?]);
@@ -311,7 +332,10 @@ impl ResolveRequest {
             );
         }
         let contexts = owner_contexts(request);
-        if contexts.is_empty() || data.stamp != data.signature(owner_stamp(&contexts), &item) {
+        if contexts.is_empty()
+            || (data.postfix && !request.completion.postfix.enable)
+            || data.stamp != data.signature(owner_stamp(&contexts, request), &item)
+        {
             return Err("completion item identity is invalid or stale".into());
         }
         item.documentation = match request.client.completion_docs {
@@ -341,8 +365,10 @@ fn owner_contexts<'a>(request: &RequestInput<'a>) -> Vec<Context<'a>> {
     contexts
 }
 
-fn owner_stamp(contexts: &[Context<'_>]) -> u64 {
+fn owner_stamp(contexts: &[Context<'_>], request: &RequestInput<'_>) -> u64 {
     let mut hasher = RESOLVE_STAMPS.build_hasher();
+    request.completion.open.hash(&mut hasher);
+
     contexts.len().hash(&mut hasher);
     for context in contexts {
         context.version.0.hash(&mut hasher);
@@ -364,6 +390,7 @@ impl CompletionResolveData {
             offset,
             origin: None,
             documentation_owners: Vec::new(),
+            postfix: false,
             stamp: String::new(),
         }
     }
@@ -391,6 +418,7 @@ impl CompletionResolveData {
             self.offset,
             origin,
             &self.documentation_owners,
+            self.postfix,
         )
             .hash(&mut hasher);
 

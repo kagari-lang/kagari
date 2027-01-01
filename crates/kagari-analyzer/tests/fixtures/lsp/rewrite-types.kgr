@@ -1,0 +1,42 @@
+use core::cmp::Eq;
+use core::hash::Hash;
+
+struct Cache<T: Hash> {
+    val key: T,
+}
+
+value struct Pair<T, U> where T: Hash, U: Eq {
+    val first: T,
+    val second: U,
+}
+
+enum Slot<T: Eq> where T: Hash {
+    Filled(T),
+    Empty,
+}
+
+struct Token;
+
+impl Token {
+    fn code(self) -> i32 {
+        1
+    }
+}
+
+struct Existing<T>;
+
+impl<A> Existing<A> {}
+
+struct AliasTarget;
+
+type Alias = AliasTarget;
+
+impl Alias {}
+
+trait Marker {}
+
+impl Marker for Token {}
+
+mod inner {
+    pub struct Nested;
+}

@@ -3,13 +3,15 @@
 use crate::{
     typeck::{
         BodyTypeEnv,
-        body::{BodyChecker, solving::inference_hint},
+        body::{
+            BodyChecker, Continuation, Expression, Operand, Step, Value, solving::inference_hint,
+        },
         completion,
     },
     types::TyExt,
 };
 use kagari_hir::hir::{
-    expr::{Condition, MatchArms},
+    expr::{Condition, ExprKind, MatchArms},
     ids::{BlockId, ExprId},
 };
 use kagari_source::diagnostic::{Diagnostic, DiagnosticKind};
@@ -20,81 +22,113 @@ mod exhaustiveness;
 #[cfg(test)]
 mod tests;
 
-impl BodyChecker<'_> {
-    pub(super) fn infer_if_type(
+pub(super) struct IfJoin {
+    condition_normal: bool,
+    then_branch: BlockId,
+    then_ty: Ty,
+    else_context: Option<Ty>,
+}
+
+impl<'a> BodyChecker<'a> {
+    pub(super) fn step_if(
         &mut self,
-        condition: &Condition,
+        condition: Condition,
         then_branch: BlockId,
         else_branch: Option<ExprId>,
         env: &mut BodyTypeEnv,
         expected: Option<&Ty>,
-    ) -> Ty {
-        let mut then_env = env.clone();
-        let Ok(condition_completes) =
-            self.check_branch_condition(*condition, "if", env, &mut then_env)
-        else {
-            return Ty::unknown();
+    ) -> Step<'a> {
+        // Only bindings are in scope across branches, not the growing set of
+        // expressions already visited in earlier conditions of an else-if chain.
+        let mut then_env = BodyTypeEnv {
+            self_type: env.self_type.clone(),
+            params: env.params.clone(),
+            locals: env.locals.clone(),
+            local_writeability: env.local_writeability.clone(),
+            exprs: Default::default(),
         };
-        let mut then_ty = self.infer_block_types_expected(then_branch, &mut then_env, expected);
-        match else_branch {
-            Some(else_expr) => {
-                let Ok(then_completes) = completion::block_can_complete(
-                    &self.lowered.module,
-                    self.names,
-                    self.type_table,
-                    then_branch,
-                    self.cancel,
-                ) else {
-                    return Ty::unknown();
-                };
-                let mut else_context = expected.cloned();
-                if condition_completes && then_completes {
-                    if let Some(context) = &mut else_context {
-                        context.recover_from(&inference_hint(&then_ty));
-                    } else {
-                        else_context = Some(inference_hint(&then_ty));
-                    }
-                }
-                let else_ty = self.infer_expr_with_coercion(else_expr, env, else_context.as_ref());
-                let Ok(else_completes) = completion::expr_can_complete(
-                    &self.lowered.module,
-                    self.names,
-                    self.type_table,
-                    else_expr,
-                    self.cancel,
-                ) else {
-                    return Ty::unknown();
-                };
-                if !condition_completes {
-                    Ty::unknown()
-                } else {
-                    if !then_completes {
-                        then_ty = else_ty;
-                    } else if else_completes && self.conflicts(&then_ty, &else_ty) {
-                        self.diagnostics.push(
-                            Diagnostic::error(DiagnosticKind::IfBranchTypeMismatch {
-                                expected: self.declarations.display_type(&then_ty),
-                                found: self.declarations.display_type(&else_ty),
-                            })
-                            .with_span(self.value_span(else_expr))
-                            .with_related(self.block_value_span(then_branch)),
-                        );
-                    } else if else_completes {
-                        // Unify unresolved constructor payloads without converting values.
-                        self.constrain_types(&then_ty, &else_ty);
-                        then_ty.recover_from(&else_ty);
-                        if !then_ty.is_unresolved()
-                            && let Some(tail) = self.lowered.module.block(then_branch).tail_expr()
-                        {
-                            self.refine_standard_tail(tail, &then_ty, &mut then_env);
-                        }
-                    }
-                    then_ty
-                }
+        let Ok(condition_normal) = self.check_branch_condition(condition, "if", env, &mut then_env)
+        else {
+            self.stopped = true;
+            return Step::Done(Value::Checked(Ty::unknown()));
+        };
+        let then_ty = self.infer_block_types_expected(then_branch, &mut then_env, expected);
+        let Some(id) = else_branch else {
+            return Step::Done(Value::Composed(
+                Ty::builtin(BuiltinType::Unit),
+                condition_normal,
+            ));
+        };
+        let mut else_context = expected.cloned();
+        if condition_normal && !then_ty.is_never() {
+            let hint = inference_hint(&then_ty);
+            if let Some(context) = &mut else_context {
+                context.recover_from(&hint);
+            } else {
+                else_context = Some(hint);
             }
-            None if condition_completes => Ty::builtin(BuiltinType::Unit),
-            None => Ty::unknown(),
         }
+        let join = IfJoin {
+            condition_normal,
+            then_branch,
+            then_ty,
+            else_context,
+        };
+        if matches!(self.lowered.module.expr(id).kind, ExprKind::If { .. }) {
+            return Step::Descend(
+                Expression {
+                    id,
+                    expected: join.else_context.clone(),
+                },
+                Continuation::Else(join),
+            );
+        }
+        let ty = self.infer_expr_type_expected(id, env, join.else_context.as_ref());
+        let normal = self.operand_completes(id, &ty);
+        let (ty, normal) = self.finish_if(join, Operand { id, ty, normal }, env);
+        Step::Done(Value::Composed(ty, normal))
+    }
+
+    pub(super) fn finish_if(
+        &mut self,
+        join: IfJoin,
+        otherwise: Operand,
+        env: &BodyTypeEnv,
+    ) -> (Ty, bool) {
+        let IfJoin {
+            condition_normal,
+            then_branch,
+            mut then_ty,
+            else_context,
+        } = join;
+        let else_ty =
+            self.apply_interface_coercion(otherwise.id, otherwise.ty, else_context.as_ref(), env);
+        if !condition_normal {
+            return (Ty::unknown(), false);
+        }
+        if then_ty.is_never() {
+            return (else_ty, otherwise.normal);
+        }
+        if otherwise.normal && self.conflicts(&then_ty, &else_ty) {
+            self.diagnostics.push(
+                Diagnostic::error(DiagnosticKind::IfBranchTypeMismatch {
+                    expected: self.declarations.display_type(&then_ty),
+                    found: self.declarations.display_type(&else_ty),
+                })
+                .with_span(self.value_span(otherwise.id))
+                .with_related(self.block_value_span(then_branch)),
+            );
+        } else if otherwise.normal {
+            // Unify unresolved constructor payloads without converting values.
+            self.constrain_types(&then_ty, &else_ty);
+            then_ty.recover_from(&else_ty);
+            if !then_ty.is_unresolved()
+                && let Some(tail) = self.lowered.module.block(then_branch).tail_expr()
+            {
+                self.refine_standard_tail(tail, &then_ty);
+            }
+        }
+        (then_ty, true)
     }
 
     pub(super) fn infer_match_type(
@@ -122,7 +156,7 @@ impl BodyChecker<'_> {
             }
             let sibling = hint.as_ref().filter(|_| reachable).map(inference_hint);
             let context = expected.or(sibling.as_ref());
-            let (found, arm_env) =
+            let found =
                 self.infer_match_arm_type(&arm, &scrutinee_ty, env, context, expected.is_some());
             if !reachable {
                 continue;
@@ -156,7 +190,7 @@ impl BodyChecker<'_> {
             } else {
                 hint = Some(found.clone());
             }
-            completing.push((arm.expr, found, arm_env));
+            completing.push((arm.expr, found));
         }
         if !self.mode.is_solving() && self.diagnostics.len() == before_arms {
             self.check_enum_coverage(expression, scrutinee, &scrutinee_ty, arms);
@@ -166,7 +200,7 @@ impl BodyChecker<'_> {
         };
 
         let mut established = None;
-        for (expr, found, mut arm_env) in completing {
+        for (expr, found) in completing {
             if self.conflicts(&found, &result) {
                 let mut diagnostic = Diagnostic::error(DiagnosticKind::MatchArmTypeMismatch {
                     expected: self.declarations.display_type(&result),
@@ -185,7 +219,7 @@ impl BodyChecker<'_> {
                 }
                 self.constrain_types(&found, &result);
                 if !result.is_unresolved() {
-                    self.refine_standard_tail(expr, &result, &mut arm_env);
+                    self.refine_standard_tail(expr, &result);
                 }
             }
         }

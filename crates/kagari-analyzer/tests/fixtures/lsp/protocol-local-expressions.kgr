@@ -1,0 +1,57 @@
+use core::fmt::Display;
+
+struct Reading {
+    val value: i32,
+}
+
+impl Reading {
+    fn next(self) -> Reading {
+        Reading { value: self.value + 1i32 }
+    }
+
+    fn get(self) -> i32 {
+        self.value
+    }
+}
+
+fn identity<T>(value: T) -> T {
+    value
+}
+
+fn make(n: i32) -> Reading {
+    Reading { value: n }
+}
+
+fn nested(n: i32) -> Reading {
+    return identity(make(n));
+}
+
+fn chain(n: i32) -> i32 {
+    return make(n).next().get();
+}
+
+fn record(n: i32) -> Reading {
+    return Reading { value: identity(n) };
+}
+
+fn label() -> String {
+    return r"😀$0}\n";
+}
+
+fn describe(n: i32) -> String {
+    return "value {n}";
+}
+
+fn total(n: i32) -> i32 {
+    return make(n).get() + identity(n) * 2i32;
+}
+
+mod names {
+    struct extracted;
+
+    fn compute(extracted1: i32) -> i32 {
+        return crate::identity(extracted1) + extracted1;
+    }
+}
+
+fn witness(sentinel: bool) {}

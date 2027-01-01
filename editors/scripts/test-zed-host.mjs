@@ -14,6 +14,8 @@ const windows = process.platform === 'win32';
 const tests = fileURLToPath(new URL('../tests/zed/', import.meta.url));
 const repository = fileURLToPath(new URL('../../', import.meta.url));
 const server = 'kagari-analyzer';
+const postfixModes = ['postfix', 'ifx', 'postfix-off'];
+const completionModes = ['addParentheses', 'fillArguments', 'none', ...postfixModes];
 const fixturePosition = { line: 3, character: 20 };
 const expectedRange = {
   start: { line: 1, character: 7 }, end: { line: 1, character: 13 },
@@ -35,7 +37,7 @@ function parseOptions(args) {
   assert.ok(!(args.includes('--index-only') && option('build-json')), '--index-only cannot consume a WASM build');
   const indent = args.includes('--indent');
   const completion = option('completion');
-  assert.ok(completion === undefined || ['addParentheses', 'fillArguments', 'none'].includes(completion), 'Expected --completion=addParentheses, fillArguments or none');
+  assert.ok(completion === undefined || completionModes.includes(completion), `Expected --completion=${completionModes.join('|')}`);
   assert.ok(!(args.includes('--index-only') && (completion || indent)), '--completion and --indent require the WASM build');
   assert.ok(!(completion && indent), 'Choose either --completion or --indent');
   return { option, durationMs, indexOnly: args.includes('--index-only'),
@@ -60,6 +62,21 @@ function shellQuote(value) {
 
 async function prepareCompletion(source, mode) {
   if (!mode) return undefined;
+  if (postfixModes.includes(mode)) {
+    const fixture = (await readFile(path.join(tests, '../fixtures/postfix.kgr'), 'utf8')).replaceAll('\r\n', '\n');
+    const draft = fixture.replace('ifx.ifx()', 'ifx.if');
+    const line = draft.split('\n').indexOf('    ifx.if;');
+    assert.ok(line >= 0, 'Expected the postfix probe statement');
+    await writeFile(source, draft);
+    const position = { line, character: 10 };
+    return {
+      postfix: mode, position,
+      settings: { callableSnippets: mode === 'postfix' ? 'none' : 'addParentheses', postfix: { enable: mode !== 'postfix-off' } },
+      instructions: mode === 'postfix' ? 'Select if, type // ok at the body caret' :
+        mode === 'ifx' ? 'Type x with the menu open, accept ifx()' : 'Accept ifx() without typing x',
+      expected: mode === 'postfix' ? draft.replace('ifx.if', 'if ifx {\n        // ok\n    }') : fixture,
+    };
+  }
   const original = await readFile(source, 'utf8');
   const call = 'answer()';
   const mark = original.lastIndexOf(call);
@@ -74,7 +91,8 @@ async function prepareCompletion(source, mode) {
   const range = { start: { line, character: start }, end: position };
   await writeFile(source, endOfPrefix + after);
   const snippets = mode !== 'none';
-  return { position, range, snippets, expected: before + (snippets ? call : 'answer') + after };
+  return { position, range, snippets, settings: { callableSnippets: mode }, instructions: 'Accept answer',
+    expected: before + (snippets ? call : 'answer') + after };
 }
 
 async function prepareIndentation(project, source) {
@@ -88,14 +106,18 @@ async function prepareIndentation(project, source) {
   return { position, expected: original.replace(array, '[\n        1, 2\n    ]') };
 }
 
-async function prepareWorkspace(directory, analyzerPath, useBinarySetting, mode, checkIndentation) {
+export async function prepareWorkspace(directory, analyzerPath, useBinarySetting, mode, checkIndentation) {
   await access(analyzerPath);
   const project = path.join(directory, 'zed-kagari-lsp-smoke');
   await cp(path.join(tests, 'fixtures', 'lsp'), project, { recursive: true });
   const source = path.join(project, 'src', 'main.kgr');
   const completion = await prepareCompletion(source, mode);
   const indentation = checkIndentation ? await prepareIndentation(project, source) : undefined;
-  const settings = { checkOnSave: { mode: 'off' }, ...(mode && { completion: { callableSnippets: mode } }) };
+  const settings = {
+    checkOnSave: { mode: 'off' },
+    codeLens: { references: true, implementations: true, runnables: true },
+    ...(completion && { completion: completion.settings }),
+  };
   const expected = { uri: pathToFileURL(path.join(project, 'src', 'helper.kgr')).href, range: expectedRange };
   const transcript = path.join(directory, 'lsp.jsonl');
   const relayArguments = [path.join(tests, 'relay.mjs'), analyzerPath, transcript];
@@ -140,31 +162,47 @@ function fileUriKey(uri) {
   return windows ? uri?.replace(/^file:\/\/\/([A-Z]):/, (_, drive) => `file:///${drive.toLowerCase()}:`) : uri;
 }
 
-function completionEvidence(frames, client, respond, sourceUri, position) {
+function completionEvidence(frames, client, respond, sourceUri, { position, postfix }) {
   const requests = client.filter(({ method, params }) => method === 'textDocument/completion'
     && fileUriKey(params.textDocument.uri) === sourceUri && params.position.line === position.line
     && params.position.character === position.character);
   for (const request of requests) {
     const reply = respond(request);
     const items = Array.isArray(reply?.result) ? reply.result : reply?.result?.items;
-    const item = items?.find(({ label }) => label === 'answer');
+    const item = items?.find(({ label }) => label === (postfix ? 'ifx' : 'answer'));
     if (!item) continue;
+    const changes = frames.slice(frames.findIndex(({ message }) => message === reply) + 1)
+      .filter(({ direction, message }) => direction === 'client' && message.method === 'textDocument/didChange'
+        && fileUriKey(message.params.textDocument.uri) === sourceUri);
+    if (postfix) {
+      const edits = changes.flatMap(({ message }) => message.params.contentChanges);
+      const typedX = edits.slice(0, -1).some(({ range, text }) => range
+        ? text === 'x' && range.start.line === position.line && range.start.character === position.character
+        : text.split('\n')[position.line]?.trim() === 'ifx.ifx;');
+      const postfixItem = items.find(candidate => candidate.filterText === 'if' || candidate.label === 'if');
+      return { completionItem: item, postfixItem, typedX, completionChanged: changes.length > 0 };
+    }
     const resolve = client.find(({ method, params }) => method === 'completionItem/resolve'
       && params.data?.stamp === item.data?.stamp);
-    const changed = frames.slice(frames.findIndex(({ message }) => message === reply) + 1)
-      .some(({ direction, message }) => direction === 'client' && message.method === 'textDocument/didChange'
-        && fileUriKey(message.params.textDocument.uri) === sourceUri);
-    return { completionItem: item, completionResolve: respond(resolve), completionChanged: changed };
+    return { completionItem: item, completionResolve: respond(resolve), completionChanged: changes.length > 0 };
   }
   return {};
 }
 
-function requestEvidence(frames, workspace) {
+export async function requestEvidence(frames, workspace) {
   const fromZed = frames.filter(({ direction }) => direction === 'client').map(({ message }) => message);
   const fromAnalyzer = frames.filter(({ direction }) => direction === 'server').map(({ message }) => message);
   const responseTo = request => request && fromAnalyzer.find(({ id, method }) => method === undefined && id === request.id);
   const sourceUri = fileUriKey(pathToFileURL(workspace.source).href);
   const initializeRequest = fromZed.find(({ method }) => method === 'initialize');
+  const kagariCommands = initializeRequest?.params.capabilities?.experimental?.kagari?.commands;
+  assert.deepEqual(kagariCommands ?? [], [], 'Zed must not advertise unsupported Kagari CodeLens commands');
+  // Zed need not request lenses. Count only replies we actually observed.
+  const lensReplies = fromZed.filter(({ method }) => method === 'textDocument/codeLens')
+    .map(responseTo).filter(reply => reply && !reply.error);
+  for (const reply of lensReplies) {
+    assert.deepEqual(reply.result ?? [], [], 'Zed received lenses without Kagari command support');
+  }
   const open = (uri) => fromZed.find(({ method, params }) => method === 'textDocument/didOpen'
     && fileUriKey(params.textDocument.uri) === fileUriKey(uri) && params.textDocument.languageId === 'kagari');
   const definitionRequest = fromZed.find(({ method, params }) => method === 'textDocument/definition'
@@ -172,14 +210,42 @@ function requestEvidence(frames, workspace) {
   const definition = responseTo(definitionRequest);
   const targetOpen = open(workspace.expected.uri);
   const settings = fromZed.find(({ method }) => method === 'workspace/didChangeConfiguration')?.params.settings;
+  const completion = workspace.completion && completionEvidence(frames, fromZed, responseTo, sourceUri, workspace.completion);
+  if (completion?.completionChanged && (workspace.completion.postfix || completion.completionResolve?.result)) {
+    completion.completionApplied = await readOptional(workspace.source) === workspace.completion.expected;
+  }
   return {
     clientInfo: initializeRequest?.params.clientInfo, initialize: responseTo(initializeRequest), settings,
+    codeLensReplies: lensReplies.length,
     snippetSupport: initializeRequest?.params.capabilities?.textDocument?.completion?.completionItem?.snippetSupport,
     didOpen: Boolean(open(sourceUri)), definitionRequest, definition,
     targetOpened: Boolean(definition && targetOpen && frames.findIndex(({ message }) => message === targetOpen)
       > frames.findIndex(({ message }) => message === definition)),
-    ...(workspace.completion && completionEvidence(frames, fromZed, responseTo, sourceUri, workspace.completion.position)),
+    ...completion,
   };
+}
+
+export function assertPostfix(completion, evidence) {
+  const { postfix, position } = completion;
+  const { completionItem: member, postfixItem: snippet } = evidence;
+  assert.equal(member?.label, 'ifx');
+  if (postfix === 'postfix-off') {
+    assert.equal(snippet, undefined, 'Postfix disabled but if was still offered');
+  } else {
+    assert.equal(snippet?.filterText, 'if');
+    assert.equal(snippet.kind, 15);
+    assert.equal(snippet.insertTextFormat, 2);
+    assert.ok(!snippet.preselect && !snippet.commitCharacters?.length);
+    assert.ok(member.sortText < snippet.sortText, 'Real methods must sort ahead of postfix snippets');
+    const start = { line: position.line, character: 8 };
+    assert.deepEqual(snippet.textEdit.range, { start, end: position });
+    assert.match(snippet.textEdit.newText, /^if ifx \{\n[ \t]+\$0\n[ \t]*\\?\}$/);
+    assert.deepEqual(snippet.additionalTextEdits, [{
+      range: { start: { line: position.line, character: 4 }, end: start }, newText: '',
+    }]);
+  }
+  if (postfix === 'ifx') assert.ok(evidence.typedX, 'Expected x after the initial completion response');
+  assert.ok(evidence.completionApplied, 'Expected the selected completion and exact saved buffer');
 }
 
 async function terminateOwnedTree(child, nativePid) {
@@ -225,13 +291,9 @@ async function runHost({ executable, launchArgs, directory, temporary, workspace
       if (workspace) {
         const transcript = await readOptional(workspace.transcript);
         const frames = transcript.split('\n').slice(0, -1).map(line => JSON.parse(line));
-        evidence = requestEvidence(frames, workspace);
+        evidence = await requestEvidence(frames, workspace);
         if (workspace.completion) {
-          if (evidence.completionChanged && evidence.completionResolve?.result
-            && await readOptional(workspace.source) === workspace.completion.expected) {
-            evidence.completionApplied = true;
-            break;
-          }
+          if (evidence.completionApplied) break;
         } else if (workspace.indentation) {
           if (evidence.didOpen && frames.some(({ direction, message }) => direction === 'client'
             && message.method === 'textDocument/didChange'
@@ -243,7 +305,7 @@ async function runHost({ executable, launchArgs, directory, temporary, workspace
         } else if (evidence.targetOpened || evidence.definition?.result === null || evidence.definition?.error) break;
         if (evidence.initialize?.result && evidence.didOpen && nativePid > 1 && !inputSent) {
           inputSent = true;
-          if (workspace.completion) console.log('[zed-host] Show completions at the probe cursor, accept answer, then save the isolated file.');
+          if (workspace.completion) console.log(`[zed-host] Show completions at the probe cursor. ${workspace.completion.instructions}, then save the isolated file.`);
           else if (workspace.indentation) console.log('[zed-host] Press Enter at the probe cursor, move to the end of the line and left twice, then press Enter and save.');
           else if (manual) console.log('[zed-host] Press F12 on the answer() call in the isolated Zed window.');
           else {
@@ -272,7 +334,7 @@ async function main() {
   if (args.includes('--help')) {
     console.log('node scripts/test-zed-host.mjs [--index-only | --build-json=<build.json>] '
       + '[--sdk=<SDK host root>] [--wsl=<installed distribution>] [--download-sdk] [--cli=<Zed CLI>] '
-      + '[--analyzer=<binary>] [--binary-setting] [--manual] [--completion=addParentheses|fillArguments|none | --indent] [--duration-ms=30000]');
+      + `[--analyzer=<binary>] [--binary-setting] [--manual] [--completion=${completionModes.join('|')} | --indent] [--duration-ms=30000]`);
     return;
   }
   const { option, durationMs, indexOnly, download, manual, useBinarySetting, completion, indent } = parseOptions(args);
@@ -323,6 +385,7 @@ async function main() {
   assert.ok(evidence.clientInfo?.name === 'Zed' && evidence.initialize?.result?.serverInfo?.name === server
     && evidence.initialize.result.capabilities.definitionProvider && evidence.didOpen,
     `Actual Zed did not initialize Kagari and open the fixture; inspect ${directory}`);
+
   assert.deepEqual(evidence.settings, workspace.settings,
     `Actual Zed did not forward the Kagari settings; inspect ${directory}`);
   if (workspace.indentation) {
@@ -335,6 +398,11 @@ async function main() {
     const item = evidence.completionItem;
     assert.equal(evidence.snippetSupport, true);
     assert.equal(evidence.initialize.result.capabilities.completionProvider?.resolveProvider, true);
+    if (workspace.completion.postfix) {
+      assertPostfix(workspace.completion, evidence);
+      console.log(`[zed-host] Actual Zed filtered and committed ${completion} at ifx.if`);
+      return;
+    }
     assert.equal(item?.insertTextFormat ?? 1, snippets ? 2 : 1);
     assert.deepEqual(item?.textEdit, { range, newText: snippets ? 'answer()$0' : 'answer' });
     assert.match(item.detail, /fn.*i32/);
@@ -355,4 +423,6 @@ async function main() {
   console.log(`[zed-host] Actual Zed initialized Kagari and jumped to ${JSON.stringify(workspace.expected)}`);
 }
 
-main().catch((error) => { console.error(error); process.exitCode = 1; });
+if (process.argv[1] && pathToFileURL(path.resolve(process.argv[1])).href === import.meta.url) {
+  main().catch((error) => { console.error(error); process.exitCode = 1; });
+}

@@ -5,18 +5,18 @@
 use crate::{
     aggregates::{
         InherentMethodSignature,
-        implementations::{ImplementationSearchError, search::ProofOutcome},
+        implementations::{
+            ImplementationSearchError, ImplementationSearchLimits, search::ProofOutcome,
+        },
     },
     callable::{AppliedCallSignature, CallableSignature},
     language::semantics as traits,
     resolver::resolved::ResolvedName,
     typeck::{
         BodyTypeEnv, GenericBounds,
-        body::{BodyChecker, bounds::CallOrigin},
-        completion,
+        body::{BodyChecker, Operand, bounds::CallOrigin},
         queries::SemaQueries,
         table::CallTarget,
-        trait_solver::BODY_SEARCH_LIMITS,
         ty::{TypeContext, resolve_path_reference},
     },
     typed_imports::{functions::SourceFunction, types::aliases::resolved_alias},
@@ -42,14 +42,14 @@ pub(super) struct SelectedParameter<'a> {
 }
 
 impl<'a> BodyChecker<'a> {
-    pub(super) fn infer_function_call_type(
+    pub(super) fn infer_named_call(
         &mut self,
         call_expr: ExprId,
         callee: ExprId,
         args: ExprList<'_>,
         env: &mut BodyTypeEnv,
         expected: Option<&Ty>,
-    ) -> Ty {
+    ) -> Option<Ty> {
         if let Some(imported) = self
             .names
             .expr_resolution(callee)
@@ -72,98 +72,17 @@ impl<'a> BodyChecker<'a> {
                 },
                 None,
             );
-            return self.infer_checked_function_call(
+            return Some(self.infer_checked_function_call(
                 imported.signature,
                 call_expr,
                 callee,
                 args,
                 env,
                 expected,
-            );
+            ));
         }
         let Some(ResolvedName::Function(id)) = self.names.expr_resolution(callee) else {
-            let callee_ty = self.infer_expr_type(callee, env);
-            if let TyKind::Function { params, result } = callee_ty.kind() {
-                let arguments = self.infer_typed_args(args.iter(), params.iter().cloned(), env);
-                self.type_table
-                    .insert_call(call_expr, CallTarget::Value, Some(callee));
-                self.record_applied_signature(
-                    call_expr,
-                    AppliedCallSignature {
-                        params: params.clone(),
-                        return_type: result.as_ref().clone(),
-                    },
-                );
-                self.check_call_arity("closure", params.len(), args.len(), callee);
-                for (index, ty) in params.iter().enumerate() {
-                    self.check_arg_type(
-                        "closure",
-                        &format!("arg{index}"),
-                        ty,
-                        arguments.get(index),
-                        None,
-                    );
-                }
-                return result.as_ref().clone();
-            }
-            if let Some((interface, signature)) = self.callable_contract(&callee_ty)
-                && let TyKind::Function { params, result } = signature.kind()
-            {
-                let arguments = self.infer_typed_args(args.iter(), params.iter().cloned(), env);
-                let Some(output) = self.record_selection(
-                    call_expr,
-                    callee,
-                    &callee_ty,
-                    interface,
-                    result.as_ref().clone(),
-                ) else {
-                    return Ty::error();
-                };
-                if !params.is_empty()
-                    && let Some(diagnostic) = self.unit_call_diagnostic(call_expr, callee, args)
-                {
-                    self.diagnostics.push(diagnostic);
-                } else {
-                    self.check_call_arity("callable", params.len(), args.len(), callee);
-                }
-                for (index, ty) in params.iter().enumerate() {
-                    self.check_arg_type(
-                        "callable",
-                        &format!("arg{index}"),
-                        ty,
-                        arguments.get(index),
-                        None,
-                    );
-                }
-                return output;
-            }
-            self.infer_call_args(args.iter(), env);
-            let Ok(completes) = completion::expr_can_complete(
-                &self.lowered.module,
-                self.names,
-                self.type_table,
-                callee,
-                self.cancel,
-            ) else {
-                return Ty::unknown();
-            };
-            if !completes {
-                self.type_table
-                    .insert_call(call_expr, CallTarget::TerminatingCallee, Some(callee));
-                return Ty::unknown();
-            }
-            if !callee_ty.is_unresolved() {
-                let diagnostic = self
-                    .unit_call_diagnostic(call_expr, callee, args)
-                    .unwrap_or_else(|| {
-                        Diagnostic::error(DiagnosticKind::InvalidCallTarget {
-                            type_name: self.declarations.display_type(&callee_ty),
-                        })
-                        .with_span(self.lowered.module.expr_span(callee))
-                    });
-                self.diagnostics.push(diagnostic);
-            }
-            return Ty::error();
+            return None;
         };
         let Some(function) = self
             .declarations
@@ -171,11 +90,94 @@ impl<'a> BodyChecker<'a> {
             .and_then(|definition| self.queries().fn_signature(definition))
         else {
             self.infer_call_args(args.iter(), env);
-            return self.infer_expr_type(callee, env);
+            return Some(self.infer_expr_type(callee, env));
         };
         self.type_table
             .insert_call(call_expr, CallTarget::Function(id), None);
-        self.infer_checked_function_call(function, call_expr, callee, args, env, expected)
+        Some(self.infer_checked_function_call(function, call_expr, callee, args, env, expected))
+    }
+
+    pub(super) fn infer_value_call(
+        &mut self,
+        call_expr: ExprId,
+        operand: Operand,
+        args: ExprList<'_>,
+        env: &mut BodyTypeEnv,
+    ) -> Ty {
+        let callee = operand.id;
+        let callee_ty = operand.ty;
+        if let TyKind::Function { params, result } = callee_ty.kind() {
+            let arguments = self.infer_typed_args(args.iter(), params.iter().cloned(), env);
+            self.type_table
+                .insert_call(call_expr, CallTarget::Value, Some(callee));
+            self.record_applied_signature(
+                call_expr,
+                AppliedCallSignature {
+                    params: params.clone(),
+                    return_type: result.as_ref().clone(),
+                },
+            );
+            self.check_call_arity("closure", params.len(), args.len(), callee);
+            for (index, ty) in params.iter().enumerate() {
+                self.check_arg_type(
+                    "closure",
+                    &format!("arg{index}"),
+                    ty,
+                    arguments.get(index),
+                    None,
+                );
+            }
+            return result.as_ref().clone();
+        }
+        if let Some((interface, signature)) = self.callable_contract(&callee_ty)
+            && let TyKind::Function { params, result } = signature.kind()
+        {
+            let arguments = self.infer_typed_args(args.iter(), params.iter().cloned(), env);
+            let Some(output) = self.record_selection(
+                call_expr,
+                callee,
+                &callee_ty,
+                interface,
+                result.as_ref().clone(),
+            ) else {
+                return Ty::error();
+            };
+            if !params.is_empty()
+                && let Some(diagnostic) = self.unit_call_diagnostic(call_expr, callee, args)
+            {
+                self.diagnostics.push(diagnostic);
+            } else {
+                self.check_call_arity("callable", params.len(), args.len(), callee);
+            }
+            for (index, ty) in params.iter().enumerate() {
+                self.check_arg_type(
+                    "callable",
+                    &format!("arg{index}"),
+                    ty,
+                    arguments.get(index),
+                    None,
+                );
+            }
+            return output;
+        }
+        self.infer_call_args(args.iter(), env);
+        if !operand.normal {
+            self.type_table
+                .insert_call(call_expr, CallTarget::TerminatingCallee, Some(callee));
+            return Ty::unknown();
+        }
+        if !callee_ty.is_unresolved() {
+            let diagnostic = self
+                .unit_call_diagnostic(call_expr, callee, args)
+                .unwrap_or_else(|| {
+                    Diagnostic::error(DiagnosticKind::InvalidCallTarget {
+                        type_name: self.declarations.display_type(&callee_ty),
+                    })
+                    .with_span(self.lowered.module.expr_span(callee))
+                });
+            self.diagnostics.push(diagnostic);
+        }
+        Ty::error()
     }
 
     fn unit_call_diagnostic(
@@ -487,7 +489,7 @@ impl<'a> BodyChecker<'a> {
                     &trait_type,
                     &receiver,
                     Some(&self.scope),
-                    BODY_SEARCH_LIMITS,
+                    ImplementationSearchLimits::PROOF,
                 ) {
                     Ok(ProofOutcome::Deferred) if self.mode.is_solving() => continue,
                     Ok(result) => result,
@@ -496,7 +498,7 @@ impl<'a> BodyChecker<'a> {
                         self.diagnostics.push(
                             Diagnostic::error(DiagnosticKind::CompileLimitExceeded {
                                 resource: "trait implementation search",
-                                limit: 4096,
+                                limit: ImplementationSearchLimits::PROOF.max_checks,
                             })
                             .with_span(self.lowered.module.expr_span(callee)),
                         );
@@ -594,16 +596,9 @@ impl<'a> BodyChecker<'a> {
         let Some(arg @ (arg_expr, _)) = argument else {
             return;
         };
-        let Ok(completes) = completion::expr_can_complete(
-            &self.lowered.module,
-            self.names,
-            self.type_table,
-            *arg_expr,
-            self.cancel,
-        ) else {
-            return;
-        };
-        if !completes {
+        // This also checks the implicit receiver of inherent methods. Walking
+        // it again here would revisit every prefix of a fluent call chain.
+        if !self.checked_operand_normal(*arg_expr) {
             return;
         }
         self.check_completed_argument(function_name, parameter_name, expected, arg, parameter);
@@ -823,15 +818,7 @@ impl<'a> BodyChecker<'a> {
             } else {
                 self.infer_expr_with_coercion(argument, env, expected.as_ref())
             };
-            let Ok(completes) = completion::expr_can_complete(
-                &self.lowered.module,
-                self.names,
-                self.type_table,
-                argument,
-                self.cancel,
-            ) else {
-                break;
-            };
+            let completes = self.checked_operand_normal(argument);
             terminates |= !completes;
             if completes && let Some(parameter) = parameter.as_ref() {
                 let context = parameter.argument_context(substitution, generics);

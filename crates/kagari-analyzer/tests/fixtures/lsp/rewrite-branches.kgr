@@ -1,0 +1,102 @@
+use core::cmp::{Ordering, PartialEq, PartialOrd};
+use core::ops::Fn;
+use core::option::{Option, Some};
+
+fn choose(flag: bool) -> i32 {
+    if flag {
+        1
+    } else {
+        2
+    }
+}
+
+fn compare(a: i32, b: i32) -> i32 {
+    if a < b {
+        val x = a;
+        x
+    } else {
+        val x = b;
+        x
+    }
+}
+
+struct Unordered;
+
+impl PartialEq for Unordered {
+    fn eq(self, other: Self) -> bool {
+        false
+    }
+}
+
+impl PartialOrd for Unordered {
+    fn partial_cmp(self, other: Self) -> Option<Ordering> {
+        Option::None
+    }
+}
+
+fn custom(left: Unordered, right: Unordered) -> i32 {
+    if left >= right {
+        1
+    } else {
+        0
+    }
+}
+
+fn floating(x: f64, y: f64) -> i32 {
+    if x <= y {
+        1
+    } else {
+        0
+    }
+}
+
+fn get(input: Option<i32>) -> Option<i32> {
+    input
+}
+
+fn shadow(input: Option<i32>, fallback: i32) -> i32 {
+    if val Some(fallback) = get(input) {
+        fallback + 1
+    } else {
+        fallback
+    }
+}
+
+fn alternatives(input: Option<i32>) -> bool {
+    if val Some(1 | 2) = input {
+        true
+    } else {
+        false
+    }
+}
+
+fn chain(a: bool, b: bool) -> i32 {
+    if a {
+        1
+    } else if b {
+        2
+    } else {
+        3
+    }
+}
+
+fn asymmetric<F: Fn (i32) -> i32>(pick: bool, callback: fn(i32) -> i32, object: F) -> i32 {
+    val selected = if pick {
+        callback
+    } else {
+        object
+    };
+    selected(1)
+}
+
+fn missing(flag: bool) {
+    if flag {}
+}
+
+fn inferred_width(flag: bool, wide: i64) {
+    val inferred = if flag {
+        wide
+    } else {
+        1
+    };
+}

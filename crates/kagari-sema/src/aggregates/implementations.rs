@@ -50,6 +50,32 @@ pub struct ImplementationSearchLimits {
     pub max_depth: usize,
 }
 
+impl ImplementationSearchLimits {
+    /// Ordinary trait proofs and checked normalization.
+    pub const PROOF: Self = Self {
+        max_checks: 4096,
+        max_depth: 64,
+    };
+
+    /// Wider implementation discovery during selection and lowering.
+    pub const DISCOVERY: Self = Self {
+        max_checks: 100_000,
+        max_depth: 64,
+    };
+
+    /// Header-only normalization has its own traversal bounds and spends no proof budget.
+    const HEADER: Self = Self {
+        max_checks: 0,
+        max_depth: 0,
+    };
+
+    /// Candidate traversal for inference hints, independent of the subsequent proof.
+    pub(crate) const INFERENCE: Self = Self {
+        max_checks: 4096,
+        max_depth: 64,
+    };
+}
+
 /// Caller-owned assumptions, resource limits and cancellation for one implementation search.
 #[derive(Clone, Copy)]
 pub struct ImplementationSearchContext<'a> {
@@ -308,7 +334,7 @@ pub(crate) fn standard_override_error(
 }
 
 impl<'a> CatalogView<'a> {
-    /// Checks a standard protocol with 4,096 candidate checks and depth 64; an exhausted search returns false.
+    /// Checks a standard protocol with [`ImplementationSearchLimits::PROOF`]; exhaustion returns false.
     pub fn standard_protocol_holds(
         &self,
 
@@ -319,10 +345,7 @@ impl<'a> CatalogView<'a> {
     ) -> bool {
         let context = ImplementationSearchContext {
             assumptions,
-            limits: ImplementationSearchLimits {
-                max_checks: 4096,
-                max_depth: 64,
-            },
+            limits: ImplementationSearchLimits::PROOF,
             cancel,
         };
         matches!(
@@ -527,11 +550,7 @@ impl<'a> CatalogView<'a> {
         }
         let context = ImplementationSearchContext {
             assumptions: &GenericBounds::default(),
-            // HeaderOnly uses the legacy fixed traversal limits, not these counters.
-            limits: ImplementationSearchLimits {
-                max_checks: 0,
-                max_depth: 0,
-            },
+            limits: ImplementationSearchLimits::HEADER,
             cancel: &CancellationToken::default(),
         };
         RootSearch::new(self, context)

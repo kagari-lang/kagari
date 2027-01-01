@@ -3,12 +3,15 @@
 mod external_edits;
 pub(super) mod file_rename;
 pub(super) mod semantic_tokens;
+mod text_edits;
 
 use crate::{
     coordinator::ContextOutcome,
     handlers::{
-        DocumentRequest, REFRESH_DECLARATIONS, RUN_CHECK, RequestInput, SemanticRequest, decode,
-        formatting, inlay_hints,
+        CompletionInput, DocumentRequest, REFRESH_DECLARATIONS, RUN_CHECK, RequestInput,
+        SemanticRequest,
+        code_lens::Capture as LensCapture,
+        decode, formatting, inlay_hints,
         lifecycle::{self, ClientFeatures, Lifecycle},
         refactoring::{self, EditTarget, WorkspaceInputs},
     },
@@ -58,7 +61,9 @@ struct Active {
     edit_generation: Option<u64>,
     external_paths: Vec<String>,
     owners: Option<OwnerInput>,
-    format_revision: Option<FormatInput>,
+    text_edit: Option<text_edits::Input>,
+    completion: Option<(FileId, CompletionInput)>,
+    lens: Option<LensCapture>,
 }
 
 struct RequestTrace {
@@ -103,12 +108,6 @@ struct OwnerInput {
     file: FileId,
     revision: Revision,
     owners: BTreeMap<ContextKey, ContextVersion>,
-}
-
-struct FormatInput {
-    file: FileId,
-    revision: Revision,
-    open_epoch: Option<u64>,
 }
 
 #[derive(Default)]
@@ -174,7 +173,9 @@ impl MainLoop<'_> {
                 edit_generation: None,
                 external_paths: Vec::new(),
                 owners: None,
-                format_revision: None,
+                text_edit: None,
+                completion: None,
+                lens: None,
             },
         );
         let method = self.requests.active[&id].trace.method.clone();
@@ -326,15 +327,48 @@ impl MainLoop<'_> {
             self.respond(Response::new_ok(id.clone(), Value::Null));
             return Ok(());
         }
-        if request.is_text_only() {
+        let text_edit =
+            if request.is_formatting() || matches!(request, DocumentRequest::SyntaxEdit(_)) {
+                let Some(input) = self.text_edit_input(&request, &file) else {
+                    self.respond(Response::new_ok(id.clone(), Value::Null));
+                    return Ok(());
+                };
+                Some(input)
+            } else {
+                None
+            };
+        let active = self.requests.active.get_mut(id).expect("active request");
+        active.text_edit = text_edit;
+        if matches!(
+            request,
+            DocumentRequest::CodeLens(_) | DocumentRequest::ResolveLens(_)
+        ) {
+            active.lens = Some(LensCapture::new(
+                file.id(),
+                self.text.open.get(&file.id()),
+                self.client.commands,
+                self.config.code_lens,
+            ));
+        }
+        if request.is_text_only() && !active.lens.is_some_and(|lens| lens.needs_target(&file)) {
             self.dispatch(id.clone(), request, file, DocumentInputs::default(), None);
             return Ok(());
         }
-        self.requests
-            .active
-            .get_mut(id)
-            .expect("active request")
-            .pending = Some(Pending::Document(WaitingDocument {
+        if request.needs_completion_owners() {
+            let open = self
+                .text
+                .open
+                .get(&file.id())
+                .map(|doc| (doc.epoch, doc.version));
+            active.completion = Some((
+                file.id(),
+                CompletionInput {
+                    config: self.config.completion,
+                    open,
+                },
+            ));
+        }
+        active.pending = Some(Pending::Document(WaitingDocument {
             request,
             file,
             discovery: None,
@@ -551,7 +585,7 @@ impl MainLoop<'_> {
             self.roots.entries.keys().copied().collect()
         } else {
             let mut relevant = self.roots.dependencies(document.file.name());
-            if owners.contains(&ContextKey::Rootless) {
+            if owners.contains(&ContextKey::Rootless) || document.request.is_text_only() {
                 relevant.extend(self.roots.provisional_roots(document.file.name()));
             }
             relevant
@@ -584,6 +618,15 @@ impl MainLoop<'_> {
             Ok(ready) => ready,
             Err((code, error)) => return Admission::Error(code, error),
         };
+        // Runnable lenses use committed module bindings, never semantic views.
+        if document.request.is_text_only() {
+            return if discovered {
+                Admission::Document(DocumentInputs::default())
+            } else {
+                document.waited = true;
+                Admission::Wait
+            };
+        }
         // Pin already-known package contexts even while a different owning root
         // is discovering. A loose context is provisional until all owners are known.
         if document
@@ -841,31 +884,21 @@ impl MainLoop<'_> {
         let root_check = matches!(request, DocumentRequest::CheckRoot(_));
         // Definitions borrow the client's URI spelling, but only their own
         // contexts determine freshness. A sibling may finish independently.
-        active.edit_generation = (workspace.is_some()
-            && !matches!(
-                request,
-                DocumentRequest::Semantic(SemanticRequest::Definition, _)
-            ))
+        active.edit_generation = (active.lens.is_some()
+            || workspace.is_some()
+                && !matches!(
+                    request,
+                    DocumentRequest::Semantic(SemanticRequest::Definition, _)
+                ))
         .then_some(self.world.generation);
         let open_files: Vec<_> = if root_check {
             self.text.open.keys().copied().collect()
         } else {
             Vec::new()
         };
-        let format = request.is_formatting().then(|| {
-            active.format_revision = Some(FormatInput {
-                file: file.id(),
-                revision: file.revision(),
-                open_epoch: self
-                    .text
-                    .open
-                    .get(&file.id())
-                    .map(|document| document.epoch),
-            });
-            formatting::Settings {
-                projects: self.roots.format_options(file.name()),
-                max_width: self.config.format_width.clone(),
-            }
+        let format = request.is_formatting().then(|| formatting::Settings {
+            projects: self.roots.format_options(file.name()),
+            max_width: self.config.format_width.clone(),
         });
         let serial = active.serial;
         let tracing = active.trace.started.is_some();
@@ -874,8 +907,22 @@ impl MainLoop<'_> {
         let reply_id = id.clone();
         let client = self.client;
         let inlay_hints = self.config.inlay_hints;
-        let code_lens = self.config.code_lens;
-        let completion = self.config.completion;
+        let code_lens = active
+            .lens
+            .map(|lens| {
+                lens.input(
+                    &file,
+                    self.roots
+                        .entries
+                        .values()
+                        .filter_map(|root| root.graph.as_deref()),
+                )
+            })
+            .unwrap_or_default();
+        let completion = active
+            .completion
+            .map(|(_, input)| input)
+            .unwrap_or_default();
         let generation = self.world.generation;
         let lexical = request
             .uses_lexical_index()
@@ -1076,18 +1123,22 @@ impl MainLoop<'_> {
         else {
             return;
         };
-        let format_changed = active.format_revision.take().is_some_and(|input| {
-            self.text
-                .snapshot()
-                .file(input.file)
-                .is_none_or(|file| file.revision() != input.revision)
-                || self
-                    .text
-                    .open
-                    .get(&input.file)
-                    .map(|document| document.epoch)
-                    != input.open_epoch
+        let lens_changed = active.lens.is_some_and(|lens| {
+            !lens.current(
+                self.text.open.get(&lens.file),
+                self.client.commands,
+                self.config.code_lens,
+            )
         });
+        let completion_changed = active.completion.is_some_and(|(file, input)| {
+            self.text
+                .open
+                .get(&file)
+                .map(|doc| (doc.epoch, doc.version))
+                != input.open
+                || self.config.completion.postfix.enable != input.postfix.enable
+        });
+        let text_edit = active.text_edit.take();
         // The generation covers discovery, ownership and semantic inputs.
         // A same-text version advance alone doesn't move that generation.
         let workspace_changed = active
@@ -1117,13 +1168,13 @@ impl MainLoop<'_> {
             .owners
             .take()
             .is_some_and(|input| !self.owners_current(&input));
-        let response = if format_changed {
+        let response = if text_edit.is_some_and(|input| !self.text_edit_current(&input)) {
             Response::new_err(
                 response.id,
                 ErrorCode::ContentModified as i32,
-                "document changed during formatting".into(),
+                "document changed during the edit request".into(),
             )
-        } else if workspace_changed || owner_changed {
+        } else if workspace_changed || owner_changed || completion_changed || lens_changed {
             Response::new_err(
                 response.id,
                 ErrorCode::ContentModified as i32,

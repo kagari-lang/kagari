@@ -325,7 +325,7 @@ test('runnable binding patterns retain lexical scopes without guessing types or 
       ['reader', variable], ['wide', variable], [':', separator], ['Read', variable], ['i64', variable],
     ]],
     ['val _ =', [ ['val', storage], ['_', variable], ['=', operator] ]],
-    ['val (None, LIMIT)', [ ['None', variable], ['LIMIT', variable] ]],
+    ['val (offset, LIMIT)', [ ['offset', variable], ['LIMIT', variable] ]],
   ];
   for (const [binding, expected] of bindings) regionsIn(text, spans, binding, expected);
 });
@@ -516,7 +516,9 @@ test('selected repository examples are read directly and have meaningful capture
     ['generic-associated-types.kgr', [ ['Family', 'code', 'entity.name.type.kagari'],
       ['Item', 'code', 'entity.name.type.kagari'], ['make', 'code', 'entity.name.function.kagari'] ]],
     ['bitwise.kgr', [ ['<<=', 'code', 'keyword.operator.kagari'], ['>>=', 'code', 'keyword.operator.kagari'] ]],
-    ['attributes.kgr', [ ['meta', 'code', 'entity.other.attribute-name.kagari', 2], ['answer', 'string'],
+    ['result-option.kgr', [ ['None', 'code', 'variable.other.kagari', 2] ]],
+    ['grammar-witnesses.kgr', [ ['allow', 'code', 'entity.other.attribute-name.kagari'] ]],
+    ['attributes.kgr', [ ['demo::tag', 'code', 'entity.other.attribute-name.kagari'], ['answer', 'string'],
       ['Tagged', 'code', 'entity.name.type.kagari'] ]],
     ['async.kgr', [ ['async', 'code', 'keyword.control.kagari'], ['read', 'code', 'entity.name.function.kagari'],
       ['await', 'code', 'keyword.control.kagari'] ]],

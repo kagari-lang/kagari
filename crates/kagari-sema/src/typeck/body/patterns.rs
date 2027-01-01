@@ -88,7 +88,7 @@ impl<'a> BodyChecker<'a> {
         env: &mut BodyTypeEnv,
         expected: Option<&Ty>,
         coerce: bool,
-    ) -> (Ty, BodyTypeEnv) {
+    ) -> Ty {
         let mut arm_env = env.clone();
         self.check_pattern(arm.pattern, scrutinee_ty, &mut arm_env);
         if let Some(guard) = arm.guard
@@ -96,14 +96,13 @@ impl<'a> BodyChecker<'a> {
                 .check_condition_type(guard, "match guard", &mut arm_env)
                 .is_err()
         {
-            return (Ty::unknown(), arm_env);
+            return Ty::unknown();
         }
-        let found = if coerce {
+        if coerce {
             self.infer_expr_with_coercion(arm.expr, &mut arm_env, expected)
         } else {
             self.infer_expr_type_expected(arm.expr, &mut arm_env, expected)
-        };
-        (found, arm_env)
+        }
     }
 
     pub(super) fn check_pattern(

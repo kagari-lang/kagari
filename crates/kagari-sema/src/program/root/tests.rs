@@ -315,6 +315,91 @@ fn adding_and_removing_a_candidate_rechecks_only_matching_receiver_reads() {
 }
 
 #[test]
+fn nested_bound_inference_invalidates_exact_blanket_and_open_receiver_reads() {
+    let cancel = CancellationToken::default();
+    let mut sources = SourceDatabase::default();
+    let mut db = SemanticDb::default();
+    let root = insert_import_test_source(
+        &mut sources,
+        "app",
+        "use pkg::fixed as _; use pkg::open as _;",
+    );
+    let [fixed, open] = [("fixed", "", "Sink"), ("open", "<C>", "C")].map(|(name, params, ty)| {
+        let text = format!(
+            "use pkg::api::{{choose, Sink, Wrap}};
+             fn probe{params}(x: Wrap<{ty}>) {{ val key = choose(true, x); }}"
+        );
+        insert_import_test_source(&mut sources, name, &text)
+    });
+    let base = include_str!("../../../tests/fixtures/analysis/incremental/declared_bound_api.kgr");
+    let mut previous: Option<ProjectView> = None;
+    // Only the nested obligation reads Accept. An unknown inner receiver
+    // must observe every addition, even one disjoint from the fixed Sink.
+    for (added, affected, valid) in [
+        ("", &[][..], [false, false]),
+        (
+            "impl<T> Accept<bool, T> for Sink {}",
+            &[fixed, open],
+            [true, false],
+        ),
+        ("", &[fixed, open], [false, false]),
+        (
+            "impl<T, C> Accept<bool, T> for C {}",
+            &[fixed, open],
+            [true, true],
+        ),
+        ("", &[fixed, open], [false, false]),
+        (
+            "impl<T> Accept<bool, T> for Other {}",
+            &[open],
+            [false, false],
+        ),
+    ] {
+        let api = insert_import_test_source(&mut sources, "api", &format!("{base}{added}"));
+        let snapshot = sources.snapshot();
+        let view = if let Some(old) = &previous {
+            let edit = old
+                .physical_sources()
+                .with_projected_edits(snapshot.revision(), [snapshot.file(api).unwrap()])
+                .unwrap();
+            let next = db.snapshot_edit(old, edit, api, &cancel).unwrap();
+            let (_, pending) = next.root_check().pending.as_ref().expect("impl edit");
+            assert!(pending.contains(&api));
+            for file in [fixed, open] {
+                assert_eq!(
+                    pending.contains(&file),
+                    affected.contains(&file),
+                    "{added}: {file:?}"
+                );
+            }
+            next
+        } else {
+            db.snapshot(snapshot.clone(), &cancel).unwrap()
+        };
+        let cold = SemanticDb::default().snapshot(snapshot, &cancel).unwrap();
+        let verdict = view.check_root(root, &cancel).unwrap();
+        assert_eq!(verdict, cold.check_root(root, &cancel).unwrap());
+        assert!(view.diagnostics(api, &cancel).unwrap().is_empty());
+        for (file, valid) in [fixed, open].into_iter().zip(valid) {
+            let actual = view.diagnostics(file, &cancel).unwrap();
+            assert_eq!(actual, cold.diagnostics(file, &cancel).unwrap());
+            assert_eq!(actual.is_empty(), valid, "{added}: {actual:?}");
+            if !valid {
+                assert!(
+                    actual.iter().any(|d| matches!(
+                        &d.kind,
+                        DiagnosticKind::CannotInferGenericArgument { function_name, parameter }
+                            if function_name == "choose" && parameter == "K"
+                    )),
+                    "{actual:?}"
+                );
+            }
+        }
+        previous = Some(view);
+    }
+}
+
+#[test]
 fn removing_an_impl_cannot_hide_a_glob_target_inside_a_comment() {
     let cancel = CancellationToken::default();
     let mut sources = SourceDatabase::default();

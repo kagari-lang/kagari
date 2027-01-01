@@ -2,6 +2,10 @@
 
 mod completion;
 mod extract;
+mod on_type_formatting;
+mod refactor;
+mod rewrite;
+mod syntax_edit;
 
 use super::harness::{Scratch, TestLspClient, file_uri};
 use crate::{language::offset, main_loop::Hooks, protocol::local_file_path};
@@ -438,6 +442,32 @@ fn missing_labels_replay_one_trigger_for_the_entire_literal() {
         .unwrap();
     let repaired = apply(&broken, vec![versioned_edit(&file, 1, resolved)]);
     assert_eq!(repaired, with_other_error);
+
+    let missing = broken.replace("fn pack(amount:", "fn pack(value:");
+    client.change(&file, 2, &missing);
+    let trigger = client
+        .wait_diagnostics(&file, 2)
+        .diagnostics
+        .into_iter()
+        .find(|item| code_of(item, "E0222"))
+        .unwrap();
+    let action = quickfix(
+        &mut client,
+        &file,
+        trigger,
+        "Fill missing fields with TODOs",
+    );
+    assert_eq!(action.is_preferred, Some(false));
+    let resolved = client
+        .roundtrip::<CodeActionResolveRequest>(action)
+        .unwrap();
+    let repaired = apply(&missing, vec![versioned_edit(&file, 2, resolved)]);
+    assert_eq!(
+        repaired,
+        with_other_error
+            .replace("fn pack(amount:", "fn pack(value:")
+            .replace("        amount,\n", "        amount: todo(),\n")
+    );
     client.shutdown();
 }
 
@@ -966,7 +996,12 @@ fn apply(text: &str, edits: Vec<TextEdit>) -> String {
         })
         .collect();
     edits.sort_by_key(|(range, _)| range.start);
-    assert!(edits.windows(2).all(|pair| pair[0].0.end < pair[1].0.start));
+    // Half-open split edits may touch, but cannot overlap or share an insertion point.
+    assert!(
+        edits
+            .windows(2)
+            .all(|pair| { pair[0].0.start < pair[1].0.start && pair[0].0.end <= pair[1].0.start })
+    );
     let mut updated = text.to_owned();
     for (range, text) in edits.into_iter().rev() {
         updated.replace_range(range, &text);

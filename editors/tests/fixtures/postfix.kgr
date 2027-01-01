@@ -1,0 +1,12 @@
+fn main() {
+    val ifx = true;
+    ifx.ifx();
+}
+
+trait Probe {
+    fn ifx(self);
+}
+
+impl Probe for bool {
+    fn ifx(self) {}
+}

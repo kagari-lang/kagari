@@ -1,0 +1,51 @@
+struct Counter {
+    var value: i32,
+}
+
+impl Counter {
+    fn take(self) -> i32 {
+        self.value += 1;
+        self.value
+    }
+}
+
+fn pair(a: i32, b: i32) -> i32 {
+    a - b
+}
+
+fn index() -> u64 {
+    0u64
+}
+
+fn identity<T>(value: T) -> T {
+    value
+}
+
+fn paths(c: Counter, n: i32, enabled: bool) {
+    val ordered = pair(c.take(), c.take());
+    val trap = 1i32 / n + c.take();
+    val snapshot = c.value + c.take();
+    val skipped = enabled && c.take() > 0;
+    var bag = [n];
+    bag[index()] += c.take();
+    val wide: i64 = identity(7);
+    val narrow: f32 = 16777217.0;
+}
+
+fn uses(c: Counter, enabled: bool) {
+    val annotated: i32 = c.take();
+    val copy = annotated;
+    val duplicate = c.take();
+    val both = duplicate + duplicate;
+    val delayed = c.take();
+    val intervening = c.take();
+    val later = delayed;
+    val reordered = c.take();
+    val after = pair(c.take(), reordered);
+    val conditional = c.take();
+    val result = enabled && conditional > 0;
+    val contextual = 16777217.0;
+    val rounded = contextual == 16777216.0f32;
+}
+
+fn witness(sentinel: bool) {}

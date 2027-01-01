@@ -1,0 +1,20 @@
+pub struct Rows {}
+
+pub struct Cursor {}
+
+impl Iterator for Cursor {
+    type Item = i32;
+
+    fn next(self) -> Option<i32> {
+        None
+    }
+}
+
+impl Iterable for Rows {
+    type Item = i32;
+    type Iter = Cursor;
+
+    fn iter(self) -> Cursor {
+        Cursor {}
+    }
+}

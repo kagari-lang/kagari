@@ -3,10 +3,11 @@
 
 use super::BodyChecker;
 use crate::{
-    aggregates::implementations::{ImplementationSearchError, search::BoundCheck},
+    aggregates::implementations::{
+        ImplementationSearchError, ImplementationSearchLimits, search::BoundCheck,
+    },
     typeck::{
         applications, generic_match, interfaces,
-        trait_solver::BODY_SEARCH_LIMITS,
         ty::{display_type, needs_type_diagnostic, resolve_type_in},
     },
     types::{NamedGenericParam, TyExt, TypeSubstitution, recovery_shape},
@@ -157,7 +158,7 @@ impl BodyChecker<'_> {
             ty,
             BoundCheck::VerifyBounds,
             Some(&self.scope),
-            BODY_SEARCH_LIMITS,
+            ImplementationSearchLimits::PROOF,
         ))
         .unwrap_or_else(|_| Ty::error())
     }
