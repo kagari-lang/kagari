@@ -90,6 +90,8 @@ fn main() {
 
 `Rng` 是共享对象：把同一个 `Rng` 传给辅助函数会共同推进这条随机流。
 
+`std::random::choose_weighted(rng, [("blue", 3u64), ("red", 1u64)])` 有四分之三的概率返回 `Some("blue")`。零权重的项永远不会被选中。输入为空或权重全为零时返回 `None`，总和超过 `u64::MAX` 时触发陷阱。这些情况都不会消耗随机数。
+
 <LibraryExamples owner="Rng" path="library/std/std/random.kgr" methods={['from_seed', 'range_i64']} />
 
 ## 延伸阅读

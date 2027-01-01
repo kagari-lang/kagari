@@ -1,6 +1,6 @@
 use std::math::FloatMath;
 
-use std::random::Rng;
+use std::random::{Rng, choose_weighted};
 
 fn floats32() -> bool {
     val one = 1.0f32;
@@ -75,8 +75,38 @@ fn draws() -> bool {
         retry.next_u64() == 0xd87343e6464bc959u64
 }
 
+fn weighted() -> bool {
+    val rng = Rng::from_seed(0u64);
+    val empty: [(i32, u64)] = [];
+    assert(choose_weighted(rng, empty).is_none());
+    assert(choose_weighted(rng, [(7, 0u64), (8, 0u64)]).is_none());
+    // First seed-zero word equals the first interval's exclusive end.
+    val end = 0x53175d61490b23dfu64;
+    val chosen = [2];
+    val choices = [([1], end), ([0], 0u64), (chosen, !0u64 - end)];
+    assert(choose_weighted(rng, choices).unwrap() === chosen);
+    assert_eq(rng.next_u64(), 0x61da6f3dc380d507u64);
+    val single = Rng::from_seed(0u64);
+    assert_eq(choose_weighted(single, [(42, 1u64)]), Some(42));
+    assert_eq(single.next_u64(), 0x61da6f3dc380d507u64);
+    val reference = Rng::from_seed(42u64);
+    val actual = Rng::from_seed(42u64);
+    val pairs = [(10, 2u64), (20, 0u64), (30, 3u64), (40, 1u64)];
+    val expanded = [10, 10, 30, 30, 30, 40];
+    for _ in 0..64 {
+        val expected = expanded[reference.range_u64(0u64, 6u64)];
+        assert_eq(choose_weighted(actual, pairs), Some(expected));
+    }
+    pairs == [(10, 2u64), (20, 0u64), (30, 3u64), (40, 1u64)] &&
+        reference.next_u64() == actual.next_u64()
+}
+
 pub fn check() -> bool {
-    floats32() && floats64() && draws()
+    floats32() && floats64() && draws() && weighted()
+}
+
+pub fn overflow_weights() {
+    choose_weighted(STREAM, [(1, !0u64), (2, 1u64)]);
 }
 
 pub fn bad_assertion() {

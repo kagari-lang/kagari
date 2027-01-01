@@ -1257,6 +1257,7 @@ Rng {
     range_u64(self, min: u64, max: u64) -> u64
     choose<T>(self, values: Vec<T>) -> Option<T>
 }
+choose_weighted<T>(rng: Rng, entries: [(T, u64)]) -> Option<T>
 shuffle<T>(rng: Rng, values: Vec<T>) -> ()
 ```
 

@@ -87,6 +87,57 @@ fn vec_nc06_owned_park_keeps_the_cursor_and_observes_alias_edits() {
 }
 
 #[test]
+fn weighted_choice_commits_only_after_an_accepted_draw() {
+    let cancel = CancellationToken::default();
+    let program = linked_compact(
+        "shuffle-cancellation.kgr",
+        include_str!("../../../../tests/fixtures/collections/shuffle-cancellation.kgr"),
+        &cancel,
+    );
+    let weighted = program.bind_async::<(), i32>("weighted").unwrap();
+    let next = program.bind::<(), u64>("next_word").unwrap();
+    // Two sum edges, then the first selection edge skips the zero-weight entry.
+    for (name, stop, committed) in [
+        ("choose_weighted", 1, false),
+        ("draw", 2, false),
+        ("choose_weighted", 3, true),
+    ] {
+        let mut actor = program.runtime(RuntimeLimits::default());
+        let task = actor.submit(weighted, ()).unwrap();
+        let mut edges = 0;
+        let status = actor
+            .drive_observed(&mut |point| {
+                if matches!(point.opcode(), Opcode::JumpBack | Opcode::JumpBackLong)
+                    && point.site(0).unwrap().function.declaration.name() == Some(name)
+                {
+                    edges += 1;
+                    if edges == stop {
+                        task.cancel();
+                    }
+                }
+            })
+            .unwrap();
+        assert_eq!(status, DriveStatus::Idle);
+        assert!(edges >= stop, "{name} edge {stop}");
+        assert_eq!(
+            task.outcome().unwrap().result().unwrap_err().kind(),
+            RuntimeErrorKind::Cancelled
+        );
+        actor.collect_idle().unwrap();
+        let expected = if committed || !EXECUTION_CANCELLATION {
+            0xd873_43e6_464b_c959
+        } else {
+            0x5317_5d61_490b_23df
+        };
+        assert_eq!(
+            actor.call(next, ()).unwrap(),
+            expected,
+            "{name} edge {stop}"
+        );
+    }
+}
+
+#[test]
 fn shuffle_preserves_committed_swaps_and_draws_across_cancellation_modes() {
     let cancel = CancellationToken::default();
     let program = linked_compact(

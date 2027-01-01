@@ -166,6 +166,11 @@ fn numeric_failures_distinguish_assertions_panics_and_rejected_draws() {
             ),
             ("bad_abs", RuntimeErrorKind::ScriptPanic, tolerance),
             ("bad_rel", RuntimeErrorKind::ScriptPanic, tolerance),
+            (
+                "overflow_weights",
+                RuntimeErrorKind::ScriptPanic,
+                "script panic: weight sum overflow",
+            ),
             ("negative_delta", RuntimeErrorKind::ScriptPanic, delta),
             ("nan_delta", RuntimeErrorKind::ScriptPanic, delta),
         ] {
@@ -177,6 +182,10 @@ fn numeric_failures_distinguish_assertions_panics_and_rejected_draws() {
 
         let sample = program.bind::<(u64, u64), u64>("sample").unwrap();
         let next_word = program.bind::<(), u64>("next_word").unwrap();
+        assert_eq!(
+            call(actor, jit, next_word, ()).unwrap(),
+            0x5317_5d61_490b_23df
+        );
         for bounds in [(7, 7), (u64::MAX, 0)] {
             let mut fresh = program.runtime(Default::default());
             let error = call(&mut fresh, jit, sample, bounds).unwrap_err();

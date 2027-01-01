@@ -13,7 +13,9 @@
 
 use crate::collections::Vec;
 
-use core::option::{Option, None};
+use core::array as _;
+
+use core::option::{Option, Some, None};
 
 native fn range_span(min: i64, max: i64) -> u64;
 
@@ -159,6 +161,45 @@ impl Rng {
                 return word;
             }
         }
+    }
+}
+
+/// Sample one item in proportion to its integer weight, without editing `entries`.
+/// Empty or all-zero inputs return `None`; a sum exceeding `u64` traps before drawing.
+///
+/// ```kgr
+/// use std::random::{Rng, choose_weighted};
+///
+/// fn main() {
+///     val choices = [("closed", 0u64), ("open", 2u64)];
+///     assert_eq(choose_weighted(Rng::from_seed(7), choices), Some("open"));
+/// }
+/// ```
+pub fn choose_weighted<T>(rng: Rng, entries: [(T, u64)]) -> Option<T> {
+    val count = entries.len();
+    var index = 0u64;
+    var total = 0u64;
+    while index < count {
+        val (_, weight) = entries[index];
+        if weight > !0u64 - total {
+            core::panic::panic("weight sum overflow");
+        }
+        total += weight;
+        index += 1u64;
+    }
+    if total == 0u64 {
+        return None;
+    }
+    // A single accepted draw chooses a point in the concatenated intervals.
+    var ticket = rng.sample_below(total);
+    index = 0u64;
+    loop {
+        val (item, weight) = entries[index];
+        if ticket < weight {
+            return Some(item);
+        }
+        ticket -= weight;
+        index += 1u64;
     }
 }
 

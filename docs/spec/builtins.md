@@ -49,7 +49,7 @@ identities, including associated members, constructors, documentation and naviga
 | `alloc::string` | String scalar declaration, default, text operations, UTF-8 errors, cursors and StringBuilder |
 | `std::collections` | List/MutableList, Map/MutableMap and Set/MutableSet interfaces; Vec, VecDeque, HashMap, HashSet, IndexMap, OrderedSet, BinaryHeap, BitSet, their cursors and CollectExt |
 | `std::math` | `FloatMath` for `f32` and `f64`, width-specific constants, `gcd` and `lcm` |
-| `std::random` | Explicitly seeded `Rng` and in-place `shuffle` |
+| `std::random` | Explicitly seeded `Rng`, `choose_weighted` and in-place `shuffle` |
 | `std::time` | [Nonnegative durations](#durations); no clock or scheduler |
 | `std::digest` | [CRC-32 and SHA-256](#byte-digests) |
 | `std::bytes`, `std::binary`, `std::hex`, `std::base64` | [In-memory byte codecs](#in-memory-byte-codecs) |
@@ -868,6 +868,16 @@ word. For a positive unsigned bound `n`, the sampler discards words below
 narrowing the offset to `i64`. Each sample commits the stream only once,
 including any rejected draws. Cancellation observed during a retry leaves the
 stream unchanged; a request alone does not undo an accepted draw.
+
+`std::random::choose_weighted<T>(rng: Rng, entries: [(T, u64)]) -> Option<T>`
+uses integer weights in encounter order, without modifying the array. Empty
+input and a zero total return `None`. A sum above `u64::MAX` raises
+`ScriptPanic` with `weight sum overflow` even when overflow checks are off.
+None of these cases draws a word. Otherwise sample once below the total,
+even for one positive weight. Return `Some` of the first item whose cumulative
+weight strictly exceeds the sample. Zero weights cannot win. Cancellation
+during summation or rejection leaves the stream untouched; after acceptance,
+selection or result-construction failure does not undo the draw.
 
 `std::random::shuffle<T>(rng: Rng, values: Vec<T>)` returns unit and runs
 Fisher–Yates in place. Each step samples below the unsigned remaining length,
