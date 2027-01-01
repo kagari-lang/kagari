@@ -228,6 +228,9 @@ fn interleaved_queries_reuse_exact_lowering_but_not_source_units() {
     let old_source = sources.snapshot();
     let mut db = SemanticDb::default();
     let old = analyze(&mut db, &sources);
+    // Keep an independent session with the same resident source. The live
+    // session replaces its single document slot when it sees the overlay.
+    let mut independent = db.clone();
     let old_arena = old
         .module(id)
         .unwrap()
@@ -248,8 +251,39 @@ fn interleaved_queries_reuse_exact_lowering_but_not_source_units() {
     let newest_declarations = db
         .snapshot(sources.snapshot(), &Default::default())
         .unwrap();
-    // An exact retained source may share HIR, but the catalog is request-owned.
-    let reconstructed = db.snapshot(old_source, &Default::default()).unwrap();
+    // Explicit reuse may share the unchanged unit as well as the HIR.
+    let retained = old
+        .source_reuse()
+        .snapshot(&mut db, old_source.clone(), &Default::default())
+        .unwrap();
+    // Without an explicit prior, revisiting the evicted revision in this
+    // session must not bind either version's catalog to the rebuilt HIR.
+    let rebuilt = db
+        .snapshot(old_source.clone(), &Default::default())
+        .unwrap();
+    let rebuilt_file = rebuilt.module(id).unwrap();
+    let rebuilt_arena = rebuilt_file.lowered().module.nodes.arena();
+    assert_ne!(rebuilt_arena, old_arena);
+    assert_ne!(
+        rebuilt_arena,
+        newest_declarations
+            .module(id)
+            .unwrap()
+            .lowered()
+            .module
+            .nodes
+            .arena()
+    );
+    assert!(
+        rebuilt_file
+            .analyze(&Default::default())
+            .unwrap()
+            .diagnostics()
+            .is_empty()
+    );
+    let reconstructed = independent
+        .snapshot(old_source, &Default::default())
+        .unwrap();
     let file = reconstructed.module(id).unwrap();
     let arena = file
         .analyze(&Default::default())
@@ -265,6 +299,11 @@ fn interleaved_queries_reuse_exact_lowering_but_not_source_units() {
     let old_unit = old_catalog.source_unit(file.identity()).unwrap();
     let current_unit = current_catalog.source_unit(file.identity()).unwrap();
     assert!(old_unit.matches(file.lowered(), old_catalog));
+    assert!(!old_unit.matches(rebuilt_file.lowered(), &rebuilt.module_graph().catalog));
+    assert!(old_unit.matches(
+        retained.module(id).unwrap().lowered(),
+        &retained.module_graph().catalog
+    ));
     assert!(current_unit.matches(file.lowered(), current_catalog));
     assert!(!old_unit.matches(file.lowered(), current_catalog));
     assert!(
