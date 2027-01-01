@@ -43,3 +43,13 @@ Times are inclusive milliseconds, not additive.
 Both reject 33 proofs; general text is identical in size. Exclusive stage
 sums reconcile to installation, and byte counters reconcile to the image.
 This isolates avoidable emission, not general application throughput.
+
+## Closure allocation limits
+
+Inspect Eager graph decisions at link time, not execution time. In Havlak,
+`chase_predecessors` needs at least 504 growth units with 218 remaining.
+In CD, four of six sites already sink their allocation. One remaining path
+has a `Write(Ref)` runtime transfer and the other needs at least 169 units
+with 153 remaining. Neither a larger growth allowance nor inlining across
+that transfer follows from a static Host-free capture. Keep dynamic capture
+checks on paths without a proven admission; do not cache parkability.
