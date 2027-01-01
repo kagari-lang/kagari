@@ -1260,6 +1260,29 @@ boundaries. The SDK `vec` and `hash` checks use 64 elements and discard timing.
 Standalone runtime and stdlib probes save `metadata.json` and `stdout.log`
 under `target/bench/runs/`; they do not produce paired gate reports.
 
+### Storage baseline
+
+Build [storage_baseline](examples/storage_baseline/main.rs) with
+`cargo build --locked --release -p kagari-bench --example storage_baseline`.
+Freeze the executable under `target/` before rebuilding with each of
+`--features kagari/cancellation`, `--features jit-dump` and
+`--features jit-dump,kagari/cancellation`. Keep the diagnostic pair out of
+wall-clock comparisons. Run each timing binary in seven serial processes on
+one logical CPU, alternating cancellation order and passing `--reverse` on
+rounds 3, 4 and 7. For changes, alternate frozen and candidate binaries within
+rounds and compare within-pair ratios, not historical medians.
+
+The example checks direct preparation and stripped export against Rust sums,
+Product layouts and backend entries. Each case uses a fresh actor. Only the
+stripped path supplies warm measurements (three warmups including the entry
+check, eleven calls, median ns). `export_ns` includes session setup, checking
+and encoding; `load_ns` includes decoding, layout checks and linking, not
+provider installation. Both are separate from warm timing. After the common
+`cancellation,backend,host,case` columns, `entries` reports interpreted and
+JIT counts, `time` reports ns, and `work` reports retention visits, Runtime
+call replays, other effects, general Native invocations, allocations, charged
+bytes and collections on one warm call. See [collection evidence](../docs/performance/collections.md).
+
 ## Frontend
 
 ```sh

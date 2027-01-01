@@ -971,6 +971,13 @@ usable. A shared allocation releases its charge with its last owner.
 
 ## Test ownership
 
+The [storage probe](../../benchmarks/README.md#storage-baseline) uses
+`jit-dump` invocation counters, never timing builds, to count distinct
+non-null objects per Host retention walk and original calls handed from
+machine code to `call_from_jit`. The latter includes ordinary bridges and
+misses, not just failed Host guards. Other effect callbacks account for the
+remaining helper sites. Interpreter Native calls do not count as JIT replays.
+
 Wire limits, typed operands, and proof rejection belong to Bytecode. Runtime owns
 native admission and payload/Host loans, actor roots, GC, publication and task
 lifetimes. SDK, CLI and Web cover their actual public routes: default artifact

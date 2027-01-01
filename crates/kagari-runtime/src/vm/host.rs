@@ -9,6 +9,8 @@ use kagari_types::ty::{Ty, TyKind};
 
 #[cfg(feature = "debugger")]
 use crate::debugger::DebugController;
+#[cfg(feature = "jit-dump")]
+use crate::jit_metrics;
 use crate::{
     heap::{GcError, GcHeap, GcSlot},
     host::{HostFault, HostHandle, HostRefKind, HostRefValue, HostSchema},
@@ -306,6 +308,8 @@ impl Execution<'_> {
             }
             seen.try_reserve(1).map_err(|_| Fault::AllocationFailure)?;
             seen.insert(slot);
+            #[cfg(feature = "jit-dump")]
+            jit_metrics::record(|c| c.retention_visits += 1);
             #[cfg(test)]
             RETENTION_VISITS.with_borrow_mut(|visits| {
                 if let Some(visits) = visits {

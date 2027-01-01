@@ -2,6 +2,48 @@
 
 [Evidence index](../performance-baseline.md) · [Library protocol](../../benchmarks/README.md#standard-library)
 
+## Storage foundation controls
+
+[Storage baseline protocol](../../benchmarks/README.md#storage-baseline) on
+`c87abf94a` with the diagnostic probes, before changing Host or Buffer behavior.
+Windows 11 Pro 26300, i9-12900K (16C/24T), 64 GiB, MSVC x64 Rust/Cargo 1.101.0
+(`4fe83d837`, LLVM 23.1.8). Locked workspace Release, fat LTO, default build
+jobs, standard `kagari-bench` example features (source, Std, derive, JIT and
+Windows AOT build support). Fresh Release target then warm dependencies; no
+cache flush or compilation cache. Serial processes inherited a launcher mask
+of 64. Seven process medians per cell, 3 warmups and 11 calls, order reversed
+in rounds 3, 4 and 7. Each call processes 1,000 elements. Product cases reserve,
+push and sum all i32 fields. Map inserts and looks up keys `17*i+1`.
+
+Warm **µs per invocation**, median of medians. Each triple is **no Host /
+installed but unused / issued then revoked**. Both direct and stripped results
+and backend entry were checked; only stripped calls timed. Export including
+source preparation took 161.12/176.55 ms (cancellation off/on); stripped load
+and link without Host took 2.70/2.68 ms VM and 93.61/106.98 ms eager Cranelift,
+with Host 2.74/2.73 and 90.14/106.36 ms respectively.
+
+| Case | VM off | JIT off | VM on | JIT on |
+| --- | --- | --- | --- | --- |
+| Scalar | 3.9/3.9/3.9 | 0.8/0.8/0.8 | 4/4/4 | 0.9/0.9/0.9 |
+| Fixed array | 19.6/19.8/19.4 | 1.5/1.5/1.5 | 19.9/19.8/20.3 | 2.1/2/2.2 |
+| Growing Vec | 256.7/260.6/259.7 | 6.6/6.6/6.6 | 277.5/278.9/279.1 | 7.9/7.8/7.9 |
+| Repeated reference Vec | 147/146.2/224.3 | 1.8/1.7/229.6 | 151.8/151.3/221.1 | 2.6/2.5/236.4 |
+| HashMap | 1402/1426.9/1669.2 | 134.3/132.6/762.5 | 1489.9/1462.6/1747.4 | 130.3/141.9/776.2 |
+| Product 2 | 388.4/392.7/389.1 | 6.9/7.1/7.1 | 418.1/412.4/418.1 | 161.5/160/160.5 |
+| Product 3 | 415.3/417.6/416 | 7.7/7.9/8 | 442.6/438/440.8 | 169.6/168.7/168.3 |
+| Product 4 | 466.4/464.9/469.4 | 379.2/383.1/384.9 | 488.1/479.5/487.7 | 388.4/388.2/392.3 |
+| Product 16 | 602.7/599.8/601.8 | 433.9/433.2/431.7 | 612.3/608.7/629 | 457/447.6/442.4 |
+| Product 17 | 608.2/617.6/617.1 | 434/438.6/448.5 | 633.6/621.2/636.1 | 443.8/448.8/460.5 |
+
+Separate `jit-dump` warm calls: VM has zero JIT replays. On both backends
+and cancellation policies, only revoked repeated references and maps incur
+retention visits (1,000 and 2,530). Their JIT call replays rise from 1 to
+1,001 and 6 to 2,536 respectively; no script operand is a Host handle.
+All Host states have 0/0/4 replays for scalar/fixed/growing. Product 2 and 3
+have 1 with cancellation off but 1,001 on; 4/16/17 stay at 2,001 either way.
+Thus the grouped read penalty is independent of issuance. These are controls
+for paired comparisons, not claims about candidate improvements.
+
 ## Script collections
 
 **Local paired comparison, not a speedup or a CI result.** Frozen `88e7a6dff`

@@ -1,0 +1,77 @@
+use std::collections::HashMap;
+
+struct Item {
+    val number: i32,
+}
+
+pub fn scalar(n: i32) -> i32 {
+    var sum = 0;
+    var i = 0;
+    while i < n {
+        sum += i % 97;
+        i += 1;
+    }
+    sum
+}
+
+pub fn fixed(n: i32) -> i32 {
+    val values = [0; n as u64];
+    var i = 0;
+    while i < n {
+        values[i as u64] = i % 97;
+        i += 1;
+    }
+    var sum = 0;
+    i = 0;
+    while i < n {
+        sum += values[i as u64];
+        i += 1;
+    }
+    sum
+}
+
+pub fn growing(n: i32) -> i32 {
+    val values: Vec<i32> = Vec::new();
+    var i = 0;
+    while i < n {
+        values.push(i % 97);
+        i += 1;
+    }
+    var sum = 0;
+    i = 0;
+    while i < n {
+        sum += values[i as u64];
+        i += 1;
+    }
+    sum
+}
+
+pub fn repeated(n: i32) -> i32 {
+    val values: Vec<Item> = Vec::[Item { number: 7 }; n as u64];
+    var sum = 0;
+    var i = 0;
+    while i < n {
+        sum += values[i as u64].number;
+        i += 1;
+    }
+    sum
+}
+
+pub fn mapping(n: i32) -> i32 {
+    val values: HashMap<i32, i32> = HashMap::new();
+    var i = 0;
+    while i < n {
+        values.insert(17 * i + 1, i % 97);
+        i += 1;
+    }
+    var sum = 0;
+    i = 0;
+    while i < n {
+        sum += match values.get(17 * i + 1) {
+            Some(value) => value,
+            None => -1,
+        };
+        i += 1;
+    }
+    sum
+}
