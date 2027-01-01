@@ -11,10 +11,7 @@ use super::{
 use crate::diagnostic::BackendCompileError;
 use kagari_base::cancellation::CancellationToken;
 use kagari_exec::{
-    abi::{
-        native_call::EXECUTION_CANCELLATION,
-        representation::{SlotType, ValueType, builtin_representation},
-    },
+    abi::representation::{SlotType, ValueType, builtin_representation},
     declarations::native::is_buffer_declaration,
     heap::ArrayKind,
     jit::{
@@ -185,9 +182,7 @@ fn installed(body: &JitBody, kind: &InstalledOp, args: CallArgs, result: JitSlot
         return Err(owner());
     }
     let ids = match (kind, &result) {
-        (InstalledOp::ReadProduct { .. }, JitSlot::Group(ids, None))
-            if !EXECUTION_CANCELLATION && suffix.is_empty() =>
-        {
+        (InstalledOp::ReadProduct { .. }, JitSlot::Group(ids, None)) if suffix.is_empty() => {
             ids.as_slice()
         }
         (InstalledOp::WriteProduct { .. }, JitSlot::Empty) => suffix,

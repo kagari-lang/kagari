@@ -65,6 +65,25 @@ the revoked actor. Their managed allocations and charged bytes remain
 walk has no counter in the candidate. These controls isolate the cost of
 issuance history, not the cost of accessing a live Rust payload.
 
+### Grouped Buffer reads with cancellation
+
+Against frozen `6db49a2c6` under the same seven-pair Release protocol and
+machine above (warm build dependencies), installed reads cut Cranelift
+replays from 1,001 to 1 in all six cancellation-on Product 2/3 cases.
+Warm times fell from 160.7–161.9 to 8.1–8.2 µs and 168.2–169.2 to 8.7–8.9 µs
+respectively. Native calls, allocations, bytes and collections did not change.
+All 114 controls had identical work, including the wider Products.
+
+116/120 paired medians met 1.05. Four cancellation-off JIT controls exceeded
+it: repeated absent/revoked 1.0625/1.0714 (1.4–1.7 µs at typical single-call
+resolution), mapping unused/revoked 1.0639/1.1044. Treat these as placement
+and sampling noise, not measured wins. Separate stripped JIT dumps with and
+without Host matched VCode and code sizes across both direct call graphs;
+only one relative displacement per graph differed. In the timing binaries,
+Runtime callbacks moved by `0x850` with matching non-relocation instructions,
+including the effect and linked Native dispatch paths. This isolates no extra
+hot work; it cannot determine the contribution of placement versus jitter.
+
 ## Script collections
 
 **Local paired comparison, not a speedup or a CI result.** Frozen `88e7a6dff`

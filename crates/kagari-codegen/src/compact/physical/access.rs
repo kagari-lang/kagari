@@ -3,7 +3,8 @@
 use super::{
     Bin, Math, enumeration,
     memory::{
-        Area, Effect, Load, Memory, Receiver, Recovery, add, bin, bits, cmp, scalar_arg, write,
+        Area, Effect, Load, Memory, Receiver, Recovery, add, bin, bits, cmp, decode, scalar_arg,
+        write,
     },
 };
 use crate::{
@@ -11,7 +12,7 @@ use crate::{
     diagnostic::BackendCompileError,
 };
 use kagari_exec::{
-    abi::representation::builtin_representation,
+    abi::representation::{ValueType, builtin_representation},
     heap::{self, ArrayKind},
     jit::{
         CallArgs, FieldLayout, FieldShape, InstalledOp, JitBody, JitSlot, JitTrap, ProductTransfer,
@@ -255,15 +256,16 @@ pub fn buffer<B: Memory>(
     op: &InstalledOp,
     args: CallArgs,
     result: JitSlot,
+    poll_exit: impl FnOnce(&mut B, usize) -> Result<(), BackendCompileError>,
 ) -> Result<(), BackendCompileError> {
     let arg = |b: &B, index| scalar_arg(args.scalars, b.body(), index);
     let position = arg(b, 0)?;
     let (kind, packed, action) = match (op, result) {
         (InstalledOp::ReadProduct { layout, .. }, JitSlot::Group(ids, None)) => {
-            return buffer_product(b, pc, args, position, layout, Some(ids));
+            return buffer_product(b, pc, args, position, layout, Some(ids), poll_exit);
         }
         (InstalledOp::WriteProduct { layout, .. }, JitSlot::Empty) => {
-            return buffer_product(b, pc, args, position, layout, None);
+            return buffer_product(b, pc, args, position, layout, None, poll_exit);
         }
         (InstalledOp::Read(kind @ ArrayKind::Wide), JitSlot::Group(ScalarGroup::Two(_), None))
         | (InstalledOp::Read(kind @ ArrayKind::Ref), JitSlot::Root(_)) => {
@@ -417,7 +419,11 @@ pub fn product<B: Memory>(
         checked_index(b, pc, Receiver::Local(receiver), index)?;
     let base = b.address(pc, ptr, heap::PRODUCT_DATA, position, layout.stride());
     if read {
-        load_product(b, base, layout, ids)
+        for (field, &id) in product_fields(layout, ids.len())?.zip(ids) {
+            let (ty, value) = load_field(b, base, field, id)?;
+            b.define(id, ty, value)?;
+        }
+        Ok(())
     } else {
         store_product(b, base, layout, ids.len(), |_, i| Ok(ids[i]))
     }
@@ -431,6 +437,7 @@ fn buffer_product<B: Memory>(
     index: u32,
     layout: &Product,
     result: Option<ScalarGroup<u32>>,
+    poll_exit: impl FnOnce(&mut B, usize) -> Result<(), BackendCompileError>,
 ) -> Result<(), BackendCompileError> {
     let CheckedIndex {
         ptr,
@@ -461,7 +468,7 @@ fn buffer_product<B: Memory>(
         let zero = b.int(8, 0);
         let empty = b.cmp(Comparison::Eq, false, bit, zero);
         b.trap_if(empty, pc, JitTrap::Trap)?;
-        load_product(b, base, layout, ids.as_slice())
+        load_product(b, base, layout, ids, |b| poll_exit(b, pc))
     } else {
         let occupied = b.bin(Bin::Or, old, mask);
         // Operand zero supplied the index. The rest are evaluated SSA
@@ -489,25 +496,44 @@ fn load_product<B: Memory>(
     b: &mut B,
     base: B::V,
     layout: &Product,
-    ids: &[u32],
+    ids: ScalarGroup<u32>,
+    poll_exit: impl FnOnce(&mut B) -> Result<(), BackendCompileError>,
 ) -> Result<(), BackendCompileError> {
-    for ((offset, kind), &id) in product_fields(layout, ids.len())?.zip(ids) {
-        let width = kind.width() as u32 * 8;
-        let raw = if width == 0 {
-            b.int(1, 0)
-        } else {
-            b.load(
-                base,
-                Load {
-                    area: Area::Elements,
-                    bits: width,
-                    offset: i32::try_from(offset).map_err(|_| invalid("product field offset"))?,
-                },
-            )
-        };
-        write(b, id, raw, kind.signed())?;
+    // Only decoded SSA values cross the poll. A destination may reuse the
+    // index home, which still belongs to the original call on failure.
+    let fields = product_fields(layout, ids.width())?;
+    let mut staged = ids.map(|_| None);
+    for ((field, &id), slot) in fields.zip(ids.as_slice()).zip(staged.as_mut_slice()) {
+        *slot = Some(load_field(b, base, field, id)?);
+    }
+    poll_exit(b)?;
+    for (&id, slot) in ids.as_slice().iter().zip(staged.as_slice()) {
+        let (ty, value) = slot.expect("one decoded field per group component");
+        b.define(id, ty, value)?;
     }
     Ok(())
+}
+
+fn load_field<B: Memory>(
+    b: &mut B,
+    base: B::V,
+    (offset, kind): (usize, ArrayKind),
+    id: u32,
+) -> Result<(ValueType, B::V), BackendCompileError> {
+    let width = kind.width() as u32 * 8;
+    let raw = if width == 0 {
+        b.int(1, 0)
+    } else {
+        b.load(
+            base,
+            Load {
+                area: Area::Elements,
+                bits: width,
+                offset: i32::try_from(offset).map_err(|_| invalid("product field offset"))?,
+            },
+        )
+    };
+    decode(b, id, raw, kind.signed())
 }
 
 fn store_product<B: Memory>(

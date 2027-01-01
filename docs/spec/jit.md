@@ -630,9 +630,17 @@ can omit the comparison, not the capacity needed to locate the occupancy
 bitmap after the payload. Test occupancy before a read, including when
 stride is zero. Commit all fields before setting the corresponding bit,
 preserving neighboring bits. No miss, poll or collection can split this
-write. A direct read must preserve any required pre-publication check;
-otherwise use the checked grouped call. The general entry still uses the
-original banked Native operation and its fault location.
+write.
+
+A direct grouped Buffer read checks cancellation on entry, then checks the
+full `u64` index (`IndexOutOfBounds`) before occupancy (`ScriptTrap`). Load
+and decode every field into bounded scalar temporaries before the inline
+exit cancellation check at the original Native word PC. Neither failure nor
+cancellation may publish any destination, including one sharing the index's
+home. Publish the complete group before retiring the argument window. Both
+polls disappear when execution cancellation is disabled. Fixed array reads
+have no Native exit check. The general entry still uses the original banked
+Native operation and its fault location.
 
 A fixed-width Buffer constructor can pass the linked physical kind and
 original u64 count to a noncollecting reservation. It must produce

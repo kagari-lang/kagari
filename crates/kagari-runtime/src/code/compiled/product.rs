@@ -5,7 +5,6 @@ use crate::native::{
 };
 use kagari_bytecode::verify::groups::Action;
 use kagari_exec::{
-    abi::native_call::EXECUTION_CANCELLATION,
     declarations::native::BufferMethod,
     jit::{CallSite, Home, InstalledOp, JitSlot, NativeSsa},
     layout::{storage::StorageLayouts, transport::GroupLayout},
@@ -43,7 +42,7 @@ pub(super) fn bind(
                 encoding: PreparedRefResult::Direct(element),
                 vtable: None,
             },
-        ) if !EXECUTION_CANCELLATION => element,
+        ) => element,
         (BufferMethod::Write, PreparedNativeResult::Unit) => linked.signature.params.last()?,
         _ => return None,
     };
@@ -237,16 +236,11 @@ mod tests {
             base: None,
             result: Some(home),
         };
-        let op = select(&linked, site, read);
-        if EXECUTION_CANCELLATION {
-            assert_eq!(op, None);
-        } else {
-            let op = op.unwrap();
-            assert!(op.indexed());
-            assert_eq!(op.effect(), NativeEffect::Local);
-            assert!(matches!(op, InstalledOp::ReadProduct { element: ty, .. } if ty == element));
-            linked.result = reply(Some(0));
-            assert_eq!(select(&linked, site, read), None);
-        }
+        let op = select(&linked, site, read).unwrap();
+        assert!(op.indexed());
+        assert_eq!(op.effect(), NativeEffect::Local);
+        assert!(matches!(op, InstalledOp::ReadProduct { element: ty, .. } if ty == element));
+        linked.result = reply(Some(0));
+        assert_eq!(select(&linked, site, read), None);
     }
 }

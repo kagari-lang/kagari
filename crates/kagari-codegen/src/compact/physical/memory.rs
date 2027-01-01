@@ -155,12 +155,22 @@ pub(super) fn write<B: Memory>(
     value: B::V,
     signed: bool,
 ) -> Result<(), BackendCompileError> {
+    let (ty, value) = decode(b, dst, value, signed)?;
+    b.define(dst, ty, value)
+}
+
+pub(super) fn decode<B: Memory>(
+    b: &mut B,
+    dst: u32,
+    value: B::V,
+    signed: bool,
+) -> Result<(ValueType, B::V), BackendCompileError> {
     let ty = b
         .body()
         .value_type(dst)
         .ok_or_else(|| invalid("missing scalar destination"))?;
     let value = b.resize(value, width(ty)?, signed);
-    b.define_bits(dst, ty, value)
+    Ok((ty, b.decode_bits(ty, value)?))
 }
 
 pub(super) fn bin<B: Emit>(b: &mut B, op: Bin, x: B::V, y: i64) -> B::V {

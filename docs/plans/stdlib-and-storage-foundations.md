@@ -67,13 +67,6 @@ library (`S1`–`S3`) plus reloadable ordinary domain packages (`S4`).
 
 ## Key decisions and invariants
 
-### Cancellation-safe `ReadProduct` (`B2b`)
-- **`ReadProduct` under `EXECUTION_CANCELLATION`:** update **both** gates
-  (`compiled/product.rs` and `graph/check.rs`). Exact order: entry poll →
-  bounds (`IndexOutOfBounds`) → occupancy (`ScriptTrap`) → load & decode all
-  fields into bounded temporary backend values → inline exit cancel check at
-  original PC (preserving original destination including aliased index) →
-  publish destinations → retire window. Zero extra code when disabled.
 
 ### Collection contracts & data-structure invariants (`C2`/`C3`/`C4`, `S1`–`S4`)
 
@@ -112,8 +105,6 @@ Core/Std sources change; never bump format/ABI versions).
 
 | Step | Scope | Key deliverables & exit criteria |
 | :-: | :--- | :--- |
-
-| **4** | **`B2b` `ReadProduct` cancel** | Stage decoded fields before original-PC cancel check; open both `compiled/product.rs` and `graph/check.rs`; add deterministic second-checkpoint cancel test verifying aliased-index preservation and bounds/vacancy precedence. |
 | **5** | **Refresh `S0` baseline** | Pair the [initial controls](../performance/collections.md#storage-foundation-controls) with `B-Full` + `B2` before collection edits. Validate fixed millisecond-scale batches with a same-binary B/B control before freezing the Steps 6–11 baseline. |
 | **6** | **`C4` `reserve` / `reserve_exact`** | Land geometric `reserve` + exact `reserve_exact` on `Vec`/`VecDeque`; test `reserve(1)` non-quadratic scaling, `u32::MAX` clamp, tight-quota distinction, wrapped deque failure and cursor survival; close quadratic reserve item in [review.md](../review.md). |
 | **7** | **`C2` uniform fused cursors** | Update specs + all 4 concrete Std cursors (fuse only after `None`); update `hash-cursor-edits.kgr`, `hash_tables.rs` and `async_cursor.rs`. |
@@ -131,7 +122,7 @@ Core/Std sources change; never bump format/ABI versions).
    2/3/4/16/17-field Product VM+JIT; standalone minimal vs opted-in binary size
    (`scripts/check_features.py --std-modules-only`); source vs stripped `.kbc`
    parity; `EXECUTION_CANCELLATION` off & on; paired Release VM+JIT workloads
-   with negative controls. For Steps 4–11, allow no increase in negative-control
+   with negative controls. For Steps 5–11, allow no increase in negative-control
    replays, Native calls, allocations, charged bytes or collections. Document
    small timing drift instead of blocking only when work and hot instructions
    match and the difference is attributable to code placement.

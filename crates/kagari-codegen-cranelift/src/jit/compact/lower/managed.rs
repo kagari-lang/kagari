@@ -426,7 +426,7 @@ impl BodyLowering<'_> {
             (InstalledOp::UnitLeaf(slot), JitSlot::Empty) => {
                 self.unit_leaf(*slot, args, miss.expect("leaf can miss"))?;
             }
-            _ => access::buffer(self, pc, kind, args, result)?,
+            _ => access::buffer(self, pc, kind, args, result, Self::poll_call)?,
         }
         self.retire_staged()?;
         if let Some(miss) = miss {
