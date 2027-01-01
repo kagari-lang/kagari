@@ -11,8 +11,9 @@ use std::{
     time::{Duration, Instant},
 };
 
-use kagari_source::source_database::normalize_source_name;
-use lsp_server::{Message, Notification, Request, Response};
+use kagari_base::identity::ModuleIdentity;
+use kagari_source::{declaration_tree::profile, source_database::normalize_source_name};
+use lsp_server::{ErrorCode, Message, Notification, Request, Response};
 use rstest::rstest;
 use serde_json::{Value, from_str, json};
 
@@ -802,6 +803,112 @@ fn launch_rejects_invalid_options_before_opening_transport(
         !stderr.contains("listening on"),
         "unexpected listen announcement: {stderr}"
     );
+}
+
+#[test]
+fn stdio_refreshes_rootless_sdk_declarations_without_reopening_the_overlay() {
+    let scratch = tempfile::tempdir().unwrap();
+    #[cfg(unix)]
+    let root = scratch.path().canonicalize().unwrap();
+    #[cfg(not(unix))]
+    let root = scratch.path();
+    let declarations = root.join(".kagari-host/declarations");
+    let publish = |text: &str| {
+        let app = ModuleIdentity::new("app", Vec::<String>::new()).unwrap();
+        profile::publish(&declarations, vec![(app, text.to_owned())], &[], None).unwrap();
+    };
+    let app = include_str!("fixtures/lsp/standalone-app.kgr");
+    publish(app);
+    let provider = declarations.join("app.kgr");
+    let normalized = normalize_source_name(provider.to_str().unwrap()).unwrap();
+    let target = check_file_uri(Path::new(&normalized));
+    let plugins = root.join("plugins");
+    fs::create_dir(&plugins).unwrap();
+    let plugin = plugins.join("plugin.kgr");
+    fs::write(&plugin, "").unwrap();
+    let uri = check_file_uri(&plugin);
+
+    let mut server = Server::spawn();
+    server.initialize(1);
+    server.notify(
+        "textDocument/didOpen",
+        json!({"textDocument": {
+            "uri": uri, "languageId": "kagari", "version": 1,
+            "text": include_str!("fixtures/lsp/standalone-plugin.kgr")
+        }}),
+    );
+    let diagnostics = |message: Value| {
+        assert_eq!(message["method"], "textDocument/publishDiagnostics");
+        assert_eq!(message["params"]["uri"], uri);
+        assert_eq!(message["params"]["version"], 1);
+        message["params"]["diagnostics"].clone()
+    };
+    assert_eq!(diagnostics(server.output().unwrap()), json!([]));
+    let check_call = |server: &mut Server, id: i32, label: &str, line: u32| {
+        let at = |character: u32| json!({"textDocument": {"uri": uri}, "position": {"line": 3, "character": character}});
+        server.request(id, "textDocument/hover", at(5));
+        let hover = server.result(id);
+        assert!(
+            hover["contents"]["value"].as_str().unwrap().contains(label),
+            "{hover}"
+        );
+        server.request(id + 1, "textDocument/definition", at(5));
+        let definition = server.result(id + 1);
+        assert_eq!(definition["uri"], target);
+        assert_eq!(
+            definition["range"]["start"],
+            json!({"line": line, "character": 14})
+        );
+        server.request(id + 2, "textDocument/signatureHelp", at(9));
+        let help = server.result(id + 2);
+        assert_eq!(help["signatures"][0]["label"], label);
+    };
+    check_call(&mut server, 2, "fn read(index: i32) -> i32", 4);
+
+    // Refresh replies and diagnostic changes travel independently.
+    let refresh = |server: &mut Server, id| {
+        server.request(id, "kagari/refreshDeclarations", Value::Null);
+        let mut reply = None;
+        let mut items = None;
+        while reply.is_none() || items.is_none() {
+            let message = server.output().expect("refresh response or diagnostics");
+            match message.get("method").and_then(Value::as_str) {
+                Some("window/showMessage") => {
+                    assert_eq!(message["params"]["type"], 1);
+                    assert!(
+                        message["params"]["message"]
+                            .as_str()
+                            .unwrap()
+                            .contains("do not match the SDK profile")
+                    );
+                }
+                Some(_) => assert!(items.replace(diagnostics(message)).is_none()),
+                None => assert!(reply.replace(message).is_none()),
+            }
+        }
+        (reply.unwrap(), items.unwrap())
+    };
+    let changed = format!("// Updated SDK\n{}", app.replace("index:", "offset:"));
+    fs::write(&provider, &changed).unwrap();
+    let (error, items) = refresh(&mut server, 5);
+    server.assert_error(error, 5, ErrorCode::RequestFailed as i32);
+    assert_eq!(items[0]["source"], "kagari-host");
+    assert!(
+        items[0]["message"]
+            .as_str()
+            .unwrap()
+            .contains("do not match the SDK profile")
+    );
+
+    publish(&changed);
+    let (reply, items) = refresh(&mut server, 6);
+    assert_eq!(assert_result(reply, 6), Value::Null);
+    assert_eq!(items, json!([]));
+    check_call(&mut server, 7, "fn read(offset: i32) -> i32", 5);
+    assert_eq!(fs::read_to_string(plugin).unwrap(), "");
+    server.shutdown(10);
+    server.notify("exit", Value::Null);
+    server.finish(Some(0));
 }
 
 #[test]

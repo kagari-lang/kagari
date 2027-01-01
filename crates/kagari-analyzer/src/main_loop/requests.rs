@@ -48,6 +48,44 @@ pub(super) struct Requests {
     next: u64,
 }
 
+impl Requests {
+    // A folder scan can bind or detach an external overlay. Only requests
+    // waiting on that exact scan can follow its resulting discovery scopes.
+    // Never retarget a dispatched request or replace a pinned attempt.
+    pub(super) fn resolve_parent(
+        &mut self,
+        owner: (u64, u64),
+        parent: u64,
+        attempt: u64,
+        added: bool,
+    ) {
+        for request in self.active.values_mut() {
+            let roots = match &mut request.pending {
+                Some(Pending::Document(document)) if !added && document.contexts.is_empty() => {
+                    let Some(roots) = &mut document.discovery else {
+                        continue;
+                    };
+                    roots
+                }
+                Some(
+                    Pending::WorkspaceSymbols(_, roots)
+                    | Pending::FileRename(_, roots)
+                    | Pending::Refresh(roots),
+                ) => roots,
+                _ => continue,
+            };
+            if roots.get(&owner.0) != Some(&owner.1) {
+                continue;
+            }
+            if added {
+                roots.entry(parent).or_insert(attempt);
+            } else if roots.get(&parent) == Some(&attempt) {
+                roots.remove(&parent);
+            }
+        }
+    }
+}
+
 struct Active {
     serial: u64,
     trace: RequestTrace,
@@ -322,7 +360,9 @@ impl MainLoop<'_> {
             self.respond(Response::new_ok(id.clone(), Value::Null));
             return Ok(());
         };
-        if library::reserved(file.name()) && request.needs_editable_document() {
+        if (library::reserved(file.name()) || self.roots.standalone_readonly(file.name()))
+            && request.needs_editable_document()
+        {
             self.respond(Response::new_ok(id.clone(), Value::Null));
             return Ok(());
         }
@@ -551,7 +591,10 @@ impl MainLoop<'_> {
             self.roots.entries.keys().copied().collect()
         } else {
             let mut relevant = self.roots.dependencies(document.file.name());
-            if owners.contains(&ContextKey::Rootless) {
+            if owners
+                .iter()
+                .any(|key| !matches!(key, ContextKey::Package(..)))
+            {
                 relevant.extend(self.roots.provisional_roots(document.file.name()));
             }
             relevant
@@ -746,6 +789,17 @@ impl MainLoop<'_> {
                     && let Err(ProjectionError::StaleHost { message, .. }) = &slot.input
                 {
                     return Err((ErrorCode::RequestFailed, message.clone()));
+                }
+            }
+            // Without a physical source there is no projected context to inspect.
+            // Use only the committed selection of this refresh, never client text.
+            for name in self.text.missing_declarations() {
+                if let Some(id) = self.roots.local(name)
+                    && roots.contains_key(&id)
+                    && let Some(graph) = &self.roots.entries[&id].graph
+                    && let Some(message) = graph.standalone_failure(name)
+                {
+                    return Err((ErrorCode::RequestFailed, message));
                 }
             }
         }

@@ -122,7 +122,10 @@ impl TestProject {
     pub(super) fn new() -> Self {
         static NEXT: AtomicU64 = AtomicU64::new(0);
         loop {
-            let directory = env::temp_dir().join(format!(
+            let temp = env::temp_dir();
+            #[cfg(unix)]
+            let temp = temp.canonicalize().expect("physical temp directory");
+            let directory = temp.join(format!(
                 "kagari-analyzer-{}-{}",
                 process::id(),
                 NEXT.fetch_add(1, Ordering::Relaxed)
@@ -326,5 +329,225 @@ fn discovery_binds_an_open_overlay_and_refresh_keeps_it_until_close() {
             .diagnostics()
             .iter()
             .any(|diagnostic| diagnostic.to_string().contains("game::api::number"))
+    );
+}
+
+#[test]
+fn standalone_publications_preserve_overlays_and_isolate_queries() {
+    use crate::ide::{hover::hover_at, signature::signature_help_at};
+    const PLUGIN: &str = include_str!("../../tests/fixtures/lsp/standalone-plugin.kgr");
+    const APP: &str = include_str!("../../tests/fixtures/lsp/standalone-app.kgr");
+    let project = TestProject::new();
+    let cancel = CancellationToken::default();
+    let export = |name: &str, result: &str| {
+        let dir = project.0.join(name).join(".kagari-host/declarations");
+        let owner = ModuleIdentity::new("app", Vec::<String>::new()).unwrap();
+        profile::publish(
+            &dir,
+            vec![(
+                owner,
+                APP.replace("-> i32", &format!("-> {result}"))
+                    .replace("value: i32", &format!("value: {result}")),
+            )],
+            &[],
+            None,
+        )
+        .unwrap();
+        dir
+    };
+    let a = export("a", "i32");
+    let b = export("b", "bool");
+    let mut editor = EditorWorkspace::from_disk(&project.0, &cancel).unwrap();
+    let left = editor.open("a/plugin.kgr", PLUGIN.into()).unwrap();
+    let right = editor
+        .open("b/plugin.kgr", PLUGIN.replace("i32", "bool"))
+        .unwrap();
+    let contexts = editor.analyze_files([left, right], &cancel).unwrap();
+    assert_eq!(contexts.len(), 2);
+    assert!(editor.analyze(&cancel).is_err());
+    for (id, dir, ty) in [(left, &a, "i32"), (right, &b, "bool")] {
+        let view = &contexts
+            .iter()
+            .find(|c| c.files.contains(&id))
+            .unwrap()
+            .snapshot;
+        view.check_program(id, &cancel).unwrap();
+        let snapshot = view.physical_sources();
+        let scope = snapshot
+            .packages()
+            .scope(snapshot.file(id).unwrap().module_identity().package())
+            .unwrap();
+        assert_eq!(scope.dependency_aliases["app"].as_str(), "app");
+        assert!(scope.prelude.is_none() && !scope.dependency_aliases.contains_key("std"));
+        let text = view.source(id).unwrap().text();
+        let call = text.find("read(42)").unwrap();
+        let target = ContextAnalysis::common_definition(&contexts, id, call, &cancel)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            view.source(target.file).unwrap().name(),
+            normalize_source_name(dir.join("app.kgr").to_str().unwrap()).unwrap()
+        );
+        let hover = hover_at(view, id, call, &cancel).unwrap().unwrap();
+        assert!(hover.markdown.contains(&format!("-> {ty}")));
+        let help = signature_help_at(view, id, call + 5, &cancel)
+            .unwrap()
+            .unwrap();
+        assert_eq!(help.label, format!("fn read(index: i32) -> {ty}"));
+        let list = view
+            .queries()
+            .completion(id, 11, None, Default::default(), &cancel)
+            .unwrap()
+            .unwrap();
+        assert!(
+            list.candidates.iter().any(|item| item.label == "read"
+                && item.origin.is_some_and(|site| site.file == target.file))
+        );
+    }
+    assert!(
+        editor
+            .open(a.join("app.kgr").to_str().unwrap(), "forged".into())
+            .is_err()
+    );
+    fs::remove_file(profile::path(&a)).unwrap();
+    assert!(editor.refresh_declarations(&cancel).unwrap());
+    assert!(
+        editor
+            .analyze_files([left], &cancel)
+            .err()
+            .unwrap()
+            .contains("std-profile.toml")
+    );
+    editor.analyze_files([right], &cancel).unwrap()[0]
+        .snapshot
+        .check_program(right, &cancel)
+        .unwrap();
+    export("a", "bool");
+    editor.refresh_watched_declarations(&cancel).unwrap();
+    let now = editor.analyze_files([left], &cancel).unwrap();
+    assert_eq!(now[0].snapshot.source(left).unwrap().text(), PLUGIN);
+    assert!(now[0].snapshot.check_program(left, &cancel).is_err());
+    contexts
+        .iter()
+        .find(|c| c.files.contains(&left))
+        .unwrap()
+        .snapshot
+        .check_program(left, &cancel)
+        .unwrap();
+}
+
+#[test]
+fn standalone_search_stops_at_folder_or_manifest_and_limits_depth() {
+    let project = TestProject::new();
+    let dir = project.0.join(".kagari-host/declarations");
+    profile::publish(&dir, Vec::new(), &[], None).unwrap();
+    let inner = project.0.join("inner");
+    fs::create_dir(&inner).unwrap();
+    let cancel = CancellationToken::default();
+    let mut workspace = EditorWorkspace::from_disk(&inner, &cancel).unwrap();
+    let file = workspace.open("draft.kgr", String::new()).unwrap();
+    let standard = |editor: &mut EditorWorkspace, id| {
+        let view = editor.analyze_files([id], &cancel).unwrap();
+        let physical = view[0].snapshot.physical_sources();
+        let owner = physical.file(id).unwrap().module_identity().package();
+        physical
+            .packages()
+            .scope(owner)
+            .is_some_and(|scope| scope.dependency_aliases.contains_key("std"))
+    };
+    assert!(standard(&mut workspace, file));
+    let mut workspace = EditorWorkspace::from_disk(&project.0, &cancel).unwrap();
+    let file = workspace.open("inner/draft.kgr", String::new()).unwrap();
+    assert!(!standard(&mut workspace, file));
+    assert!(workspace.contains_declaration_path(".kagari-host/declarations/app.kgr"));
+    assert!(workspace.contains_declaration_path("inner/.kagari-host/std-profile.toml"));
+    assert!(!workspace.contains_declaration_path("inner/Kagari.toml"));
+    let remote = workspace
+        .open("remote://editor/inner/draft.kgr", String::new())
+        .unwrap();
+    assert!(standard(&mut workspace, remote));
+    let host = inner.join(".kagari-host");
+    fs::write(&host, "not a publication").unwrap();
+    assert!(workspace.refresh_declarations(&cancel).unwrap());
+    assert!(workspace.analyze_files([file], &cancel).is_err());
+    assert!(standard(&mut workspace, remote));
+    fs::write(inner.join("Kagari.toml"), "[invalid").unwrap();
+    assert!(workspace.refresh_declarations(&cancel).unwrap());
+    assert!(standard(&mut workspace, file));
+    let deep = workspace
+        .open(&format!("{}draft.kgr", "d/".repeat(64)), String::new())
+        .unwrap();
+    let error = workspace.analyze_files([deep], &cancel).err().unwrap();
+    assert!(error.contains("exceeds 64 ancestors"), "{error}");
+    let last = workspace
+        .open(&format!("{}draft.kgr", "d/".repeat(63)), String::new())
+        .unwrap();
+    assert!(!standard(&mut workspace, last));
+}
+
+#[cfg(any(unix, windows))]
+#[test]
+fn standalone_rejects_linked_publications_and_source_ancestors() {
+    let project = TestProject::new();
+    let cancel = CancellationToken::default();
+    let outside = project.0.join("outside");
+    profile::publish(&outside.join("declarations"), Vec::new(), &[], None).unwrap();
+    for name in [".kagari-host", "redirect"] {
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&outside, project.0.join(name)).unwrap();
+        #[cfg(windows)]
+        {
+            let link = process::Command::new("cmd.exe")
+                .args(["/D", "/C", "mklink", "/J", name, "outside"])
+                .current_dir(&project.0)
+                .output()
+                .unwrap();
+            assert!(link.status.success(), "{link:?}");
+        }
+    }
+    let mut workspace = EditorWorkspace::from_disk(&project.0, &cancel).unwrap();
+    let file = workspace.open("draft.kgr", String::new()).unwrap();
+    let error = workspace.analyze_files([file], &cancel).err().unwrap();
+    assert!(error.contains("links and reparse points"), "{error}");
+    let error = workspace
+        .open("redirect/draft.kgr", String::new())
+        .unwrap_err();
+    assert!(error.contains("links and reparse points"), "{error}");
+}
+
+#[test]
+fn explicit_manifest_export_at_standalone_path_accepts_editor_overlays() {
+    let root = TestProject::new();
+    fs::write(
+        root.0.join("Kagari.toml"),
+        format!("declarations_dir = '.kagari-host/declarations'\n{PROJECT_MANIFEST}"),
+    )
+    .unwrap();
+    fs::write(root.0.join("main.kgr"), DISK).unwrap();
+    let directory = root.0.join(".kagari-host/declarations");
+    publish(&directory, vec![(provider_module(), NUMBER.into())]).unwrap();
+    let cancel = CancellationToken::default();
+    let mut workspace = EditorWorkspace::from_disk(&root.0, &cancel).unwrap();
+    let name = ".kagari-host/declarations/simulation/api.kgr";
+    let id = workspace.open(name, UPDATED.into()).unwrap();
+    workspace.refresh_declarations(&cancel).unwrap();
+    assert_eq!(
+        workspace
+            .analyze(&cancel)
+            .unwrap()
+            .source(id)
+            .unwrap()
+            .text(),
+        UPDATED
+    );
+    workspace.close(name).unwrap();
+    assert_eq!(
+        workspace
+            .analyze(&cancel)
+            .unwrap()
+            .source(id)
+            .unwrap()
+            .text(),
+        NUMBER
     );
 }

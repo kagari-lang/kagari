@@ -34,36 +34,7 @@ and hot-reload semantics intact.
 
 ## Key decisions and invariants
 
-### 4. Standalone `.kagari-host` discovery in Analyzer and live LSP
-
-- Reuse `Engine::export_declarations(dir.join(".kagari-host/declarations"))`
-  whose sibling `profile::path` writes `.kagari-host/std-profile.toml` inside
-  the same self-contained directory.
-- Implement one shared standalone discovery helper used by **both**
-  `EditorWorkspace` and the live LSP pipeline (`main_loop/discovery.rs`,
-  `workspace/discovery.rs`, `main_loop/contexts.rs`). Never probe disk on the
-  semantic coordinator or request handlers.
-- Discovery rules for local loose `.kgr` files (no `Kagari.toml`):
-  - Walk ancestors from the file's physical parent directory (bounded depth,
-    stopping at any `Kagari.toml` boundary or workspace/filesystem root; ignore
-    virtual/remote URIs; reject symlinks and Windows reparse points via
-    `declaration_tree/filesystem.rs`; enforce bounded profile reads).
-  - Require a complete SDK publication (`declarations/` + valid `std-profile.toml`);
-    preserve an explicit empty Std selection; on malformed/stale profiles report
-    a diagnostic on that context instead of silently falling back to default Std,
-    while keeping syntax editing and unrelated contexts functional.
-  - **Consumer import aliases:** supply exported host package aliases
-    (`use app::...`) and provider import edges to loose consumer `PackageScope`s
-    so resolution and `host_checks` match `Engine::compile_file`.
-  - **Profile-scoped rootless isolation:** key loose/rootless analysis contexts
-    by their selected declaration publication so two independent apps exporting
-    different `app::Buffer` definitions never collide in one global `Rootless`
-    context.
-  - **Watch coverage:** watch creation/removal of `.kagari-host`, declaration
-    tree/profile changes, appearance of a nearer `.kagari-host`, and creation or
-    removal of `Kagari.toml` boundaries. Keep generated declarations read-only.
-
-### 5. Reference host (`examples/plugin_host`) and 50-plugin workload
+### Reference host (`examples/plugin_host`) and 50-plugin workload
 
 - Organize `crates/kagari/examples/plugin_host/` with fixed `.kgr` sample
   fixtures (`init.kgr` using `..default_config()`, single-file plugins, and a
@@ -84,8 +55,6 @@ and hot-reload semantics intact.
 
 | Phase | Scope | Acceptance gate |
 | --- | --- | --- |
-
-| **Phase 6 · Standalone `.kagari-host` LSP discovery** | Shared ancestor discovery for `EditorWorkspace` and live LSP; loose consumer aliases; profile-scoped rootless contexts; full watch/refresh & error isolation. | Workspace & LSP tests: `use app::...` completion/hover/goto/signature help; explicit empty Std; malformed/partial recovery; two conflicting rootless apps isolated; nearer export & `Kagari.toml` boundary rules; symlink/reparse rejection; unsaved overlays preserved on refresh. |
 | **Phase 7 · `examples/plugin_host` & 50-plugin check** | Reference host with fixed `.kgr` fixtures (`init.kgr`, loose & package plugins), both reload policies, queued cross-plugin commands, unload, and 50-plugin startup/memory measurement. | Example compiles & passes end-to-end assertions; 50-plugin cold/warm/idle/`collect_idle`/reload/unload measurements recorded under `docs/performance/` (raw dumps under `target/`). |
 
 ### Local verification gates

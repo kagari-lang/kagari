@@ -430,3 +430,37 @@ fn check_editor_update(
     previous.check_program(file, cancel).unwrap();
     Ok(())
 }
+
+#[test]
+fn standalone_publication_preserves_provider_edges_for_the_editor() -> kagari::Result<()> {
+    let cancel = CancellationToken::default();
+    let engine = Engine::builder()
+        .module("orders", ModuleBuilder::value_type::<Order>)?
+        .module("app", |m| m.func("echo", |order: Order| order))?
+        .build()?;
+    let root = Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("standalone-imports-{}", process::id()));
+    let source = include_str!("../fixtures/sdk/values/standalone-imports.kgr");
+    fs::create_dir_all(&root)?;
+    let script = root.join("plugin.kgr");
+    fs::write(&script, source)?;
+    engine.compile_file(&script)?;
+    engine.export_declarations(root.join(".kagari-host/declarations"))?;
+    let mut editor = EditorWorkspace::from_disk(&root, &cancel).unwrap();
+    let id = editor.open("plugin.kgr", source.into()).unwrap();
+    let view = editor.analyze(&cancel).unwrap();
+    view.check_program(id, &cancel).unwrap();
+    let sources = view.physical_sources();
+    let consumer = sources.file(id).unwrap().module_identity().package();
+    let aliases = &sources
+        .packages()
+        .scope(consumer)
+        .unwrap()
+        .dependency_aliases;
+    let app = sources.packages().scope(&aliases["app"]).unwrap();
+    assert_eq!(app.dependency_aliases["orders"], aliases["orders"]);
+    let orders = sources.packages().scope(&aliases["orders"]).unwrap();
+    assert!(!orders.dependency_aliases.contains_key("app"));
+    assert!(app.prelude.is_none() && orders.prelude.is_none());
+    Ok(())
+}

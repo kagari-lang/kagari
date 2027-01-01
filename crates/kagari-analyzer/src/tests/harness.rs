@@ -56,6 +56,7 @@ pub(super) struct TestLspClient {
     pub(super) messages: Vec<ShowMessageParams>,
     progress: Vec<ProgressParams>,
     diagnostic_cursor: HashMap<(Uri, i32), usize>,
+    registrations: Vec<Value>,
 }
 
 impl TestLspClient {
@@ -91,6 +92,7 @@ impl TestLspClient {
             messages: Vec::new(),
             progress: Vec::new(),
             diagnostic_cursor: HashMap::new(),
+            registrations: Vec::new(),
         };
         let initialized = client
             .roundtrip::<Initialize>(InitializeParams {
@@ -213,6 +215,19 @@ impl TestLspClient {
                 return publication.clone();
             }
             self.receive(deadline, "workspace diagnostic publication");
+        }
+    }
+
+    pub(super) fn wait_registration(&mut self, pattern: &str, count: usize) {
+        let deadline = Instant::now() + TIMEOUT;
+        while self
+            .registrations
+            .iter()
+            .filter(|params| params.to_string().contains(pattern))
+            .count()
+            < count
+        {
+            self.receive(deadline, "dynamic watch registration");
         }
     }
 
@@ -351,6 +366,13 @@ impl TestLspClient {
             }
             Message::Notification(_) => {}
             Message::Request(request) if request.method == WorkDoneProgressCreate::METHOD => {
+                self.send(Response::new_ok(request.id, ()).into());
+            }
+            Message::Request(request) if request.method == "client/registerCapability" => {
+                self.registrations.push(request.params);
+                self.send(Response::new_ok(request.id, ()).into());
+            }
+            Message::Request(request) if request.method == "client/unregisterCapability" => {
                 self.send(Response::new_ok(request.id, ()).into());
             }
             Message::Request(request) => panic!("unexpected server request: {request:?}"),

@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeMap,
     fs::{self, File},
-    io::{Error, Write},
+    io::{Error, Read, Write},
     path::{Path, PathBuf},
 };
 use toml::{from_str, to_string};
@@ -36,6 +36,9 @@ pub fn path(directory: &Path) -> PathBuf {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PackageProjection {
+    /// Native-only exports provide importer edges, not a Host source selection.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub native_only: bool,
     pub hosts: BTreeMap<String, PackageId>,
     pub imports: BTreeMap<PackageId, BTreeMap<String, PackageId>>,
 }
@@ -47,21 +50,23 @@ struct Metadata<'a> {
 
 impl PackageProjection {
     fn encode(&self, file: &Path) -> Result<String, DeclarationTreeError> {
-        if self.hosts.iter().any(|(key, target)| {
-            key.is_empty()
-                || !target
-                    .as_str()
-                    .strip_prefix("source-package:")
-                    .is_some_and(|id| {
-                        id.len() == 64
-                            && id
-                                .bytes()
-                                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-                    })
-        }) || self
-            .imports
-            .values()
-            .any(|aliases| aliases.keys().any(|alias| !is_package_alias(alias)))
+        if (self.native_only && !self.hosts.is_empty())
+            || self.hosts.iter().any(|(key, target)| {
+                key.is_empty()
+                    || !target
+                        .as_str()
+                        .strip_prefix("source-package:")
+                        .is_some_and(|id| {
+                            id.len() == 64
+                                && id
+                                    .bytes()
+                                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+                        })
+            })
+            || self
+                .imports
+                .values()
+                .any(|aliases| aliases.keys().any(|alias| !is_package_alias(alias)))
         {
             return Err(invalid(file, "invalid package projection"));
         }
@@ -94,12 +99,21 @@ struct Profile {
     packages: Option<PackageProjection>,
 }
 
+const MAX_PROFILE_BYTES: u64 = 1024 * 1024;
+
 fn read(file: &Path) -> Result<Option<String>, DeclarationTreeError> {
     match entry_kind(file)? {
         None => Ok(None),
-        Some(kind) if kind.is_file() => fs::read_to_string(file)
-            .map(Some)
-            .map_err(|e| failure("read Std profile", file, e)),
+        Some(kind) if kind.is_file() => {
+            let mut text = String::new();
+            File::open(file)
+                .and_then(|input| input.take(MAX_PROFILE_BYTES + 1).read_to_string(&mut text))
+                .map_err(|e| failure("read Std profile", file, e))?;
+            if text.len() as u64 > MAX_PROFILE_BYTES {
+                return Err(invalid(file, "Std profile exceeds 1 MiB"));
+            }
+            Ok(Some(text))
+        }
         _ => Err(invalid(file, "expected a regular Std profile file")),
     }
 }
@@ -114,6 +128,19 @@ pub struct Publication {
 
 /// Reject malformed settings and partial SDK publications before changing a view.
 pub fn capture(directory: &Path, required: bool) -> Result<Publication, DeclarationTreeError> {
+    capture_inner(directory, required, false)
+}
+
+/// Capture both halves of an SDK publication, even for an empty provider set.
+pub fn capture_standalone(directory: &Path) -> Result<Publication, DeclarationTreeError> {
+    capture_inner(directory, true, true)
+}
+
+fn capture_inner(
+    directory: &Path,
+    required: bool,
+    standalone: bool,
+) -> Result<Publication, DeclarationTreeError> {
     let root = root_path(directory)?;
     let file = path(&root);
     let before = read(&file)?;
@@ -136,6 +163,17 @@ pub fn capture(directory: &Path, required: bool) -> Result<Publication, Declarat
     let expected = profile
         .as_ref()
         .filter(|profile| profile.declarations.is_some());
+    if standalone
+        && (expected.is_none()
+            || !before
+                .as_deref()
+                .is_some_and(|text| text.starts_with(MARKER)))
+    {
+        return Err(invalid(
+            &file,
+            "expected a complete SDK profile, export declarations again",
+        ));
+    }
     let documents = load_resolved(&root, directory, required || expected.is_some())?;
     if read(&file)? != before {
         return Err(invalid(
@@ -215,6 +253,9 @@ pub(super) fn write(
     );
     if let Some(metadata) = metadata {
         text.push_str(&metadata);
+    }
+    if text.len() as u64 > MAX_PROFILE_BYTES {
+        return Err(invalid(&file, "Std profile exceeds 1 MiB"));
     }
     if let Some(old) = read(&file)? {
         if old == text {

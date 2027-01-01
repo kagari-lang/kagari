@@ -285,9 +285,10 @@ and associated types remain eligible.
 ### 5.8 Built-in Standard Library Sources & Optional Host Declaration Export
 
 The [group inventory](../../library/std-profile/src/lib.rs) supplies editor
-defaults without a Runtime dependency. An absent profile selects all authored
-groups, not the SDK feature default. `modules = []` leaves Core and Alloc;
-`["json"]` includes Collections but not Math or Log. Preserve explicit
+defaults without a Runtime dependency. Outside a standalone publication,
+an absent profile selects all authored groups, not the SDK feature default.
+`modules = []` leaves Core and Alloc; `["json"]` includes Collections but
+not Math or Log. Preserve explicit
 bindings and provider scopes. [Host export](../spec/packages.md#editor-declaration-exports)
 is an optional input, not installation authority. Capture the profile on both
 sides of the tree scan and verify the publication digest separately from Host
@@ -300,7 +301,25 @@ never treat the copy as authority. Reopen against the original ID and view,
 even after closing the caller. Refuse edits, formatting, discovery and save
 checks on the copy. References can still find uses in editable files. Old
 cache entries are disposable but not automatically pruned. Contrast ordinary
-editable exported Host files; editing their overlay does not install code.
+editable manifest-exported Host files; editing their overlay does not install code.
+
+#### Standalone Host discovery
+
+[Standalone editor publications](../spec/packages.md#standalone-editor-publications)
+use one [scanner](../../crates/kagari-analyzer/src/workspace/standalone.rs)
+for synchronous workspaces and discovery workers. Unfoldered parents own
+cancellable discovery and watch lifetimes, not package acquisition, formatting
+options or external checks. Snapshots select a physical publication within
+that lifetime. Two copies of `app::Buffer` can share a package spelling but
+not a binding or semantic cache. Commit neutral physical bases before
+projecting only the selected provider modules and consumer scopes.
+
+Record missing candidates and failures as repair routes. A failed projection
+publishes a stamped error on its open consumers without a ready semantic
+view. Reacquire on save, explicit refresh, watcher handoff or a relevant
+notification. A text-only edit reuses established selection facts; a profile
+change can replace the semantic version without a client edit. Reject old
+workers and requests using the same discovery and context checks as packages.
 
 ## 6. From keystroke to saved text
 
