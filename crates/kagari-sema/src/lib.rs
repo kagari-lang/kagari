@@ -29,6 +29,9 @@
 //! The [repository reading guide](https://github.com/kagari-lang/kagari/blob/HEAD/docs/architecture/hir.md)
 //! links the local and cross-module example traces to their implementation owners.
 
+// Proving Sync for parallel checks traverses the project's nested signature storage.
+#![recursion_limit = "256"]
+
 use crate::{
     analysis::error::AnalysisError,
     db::{SemanticDb, recovery::recover_invalid_identity},
