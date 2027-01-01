@@ -85,3 +85,26 @@ operations after compilation, not arena totals or machine instructions.
 Only two Buffer length loads disappeared. Compilation cost more in this
 sample. Invocation probes included first use and zero-duration readings;
 they establish neither a warm speedup nor a net benefit.
+
+## Release e-graph verification
+
+Use the [same controls](#cranelift-alias-regions) without region tags. Keep
+Kagari graph optimization enabled in all modes. All 23 definitions per mode
+start with the same combined 341 loads and 211 stores. Machine time includes
+Speed's implicit optimization but excludes the explicit pass and its input
+or output checks.
+
+| Mode | Explicit passes | Explicit pass (µs) | Final loads / stores | Bytes | Compile and define (µs) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| None | 0 | 0 | 341 / 211 | 12,637 | 5,688.8 |
+| None, selective | 5 | 1,029.1 | 341 / 211 | 12,702 | 6,336.1 |
+| Speed | 0 | 0 | 337 / 210 | 12,612 | 5,912.6 |
+
+Release JIT `abi::emit` explicitly verifies CLIF **after** selective
+optimization and **before** definition. With Speed the internal e-graph
+runs later, inside `Context::compile`. Cranelift's conditional verification
+is off here (`enable_verifier=false`). The experiment also verified retained
+CLIF after compilation, before publication, in all four controls. Both checks
+passed, but the extra check occurs after lowering and does not validate
+machine bytes. Keep selective optimization: this single observation does not
+justify changing the verification boundary or the production default.
