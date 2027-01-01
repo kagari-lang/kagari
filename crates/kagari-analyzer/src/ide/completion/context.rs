@@ -411,15 +411,18 @@ fn classify<'a>(
             return Ok(None);
         };
         let span = path.body_span();
+        // In `#[tool::]` the attribute owns the trailing separator, not its path.
+        let trailing_separator = replacement.start == replacement.end
+            && cursor.following == Some(TokenKind::RBracket)
+            && qualifier.is_some_and(|name| name.span().end == span.end);
+        let in_path = span.start <= replacement.start && replacement.end <= span.end;
         return Ok(
-            (span.start <= replacement.start && replacement.end <= span.end).then(|| {
-                SiteKind::Attribute {
-                    segments: path
-                        .segments()
-                        .take_while(|part| part.body_span().end <= replacement.start)
-                        .map(|part| part.source_text())
-                        .collect(),
-                }
+            (in_path || trailing_separator).then(|| SiteKind::Attribute {
+                segments: path
+                    .segments()
+                    .take_while(|part| part.body_span().end <= replacement.start)
+                    .map(|part| part.source_text())
+                    .collect(),
             }),
         );
     }
