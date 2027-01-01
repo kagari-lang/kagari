@@ -38,7 +38,7 @@ kagari-runtime.workspace = true
 
 [features]
 default = ["jit"]
-full-stdlib = ["kagari/std-log", "kagari/std-time", "kagari/std-bytes"]
+full-stdlib = ["kagari/std-log", "kagari/std-time", "kagari/std-bytes", "kagari/std-digest"]
 cancellation = ["kagari/cancellation", "kagari-runtime/cancellation", "kagari-stdlib/cancellation"]
 aot = ["kagari/aot-build"]
 jit = ["kagari/jit"]

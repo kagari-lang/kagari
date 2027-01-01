@@ -99,6 +99,8 @@ pub const LIBRARY: LibrarySource = LibrarySource {
             #[cfg(feature = "debug")]
             module!("std", "debug"),
             module!("std", "default"),
+            #[cfg(feature = "digest")]
+            module!("std", "digest"),
             module!("std", "fmt"),
             module!("std", "future"),
             module!("std", "hash"),

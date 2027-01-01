@@ -39,7 +39,10 @@ mod ergonomics;
 #[path = "compact_composition/enum_storage.rs"]
 mod enum_storage;
 
-#[cfg(all(feature = "stdlib", any(feature = "std-time", feature = "std-bytes")))]
+#[cfg(all(
+    feature = "stdlib",
+    any(feature = "std-time", feature = "std-bytes", feature = "std-digest")
+))]
 #[path = "compact_composition/utilities.rs"]
 mod utilities;
 

@@ -211,7 +211,7 @@ core-only step first so Cargo embeds the refreshed pair before generating std:
 
 ```sh
 cargo run --locked -p kagari --no-default-features --features source --example generate_standard_image
-cargo run --locked -p kagari --features stdlib,std-log,std-time,std-bytes --example generate_standard_image
+cargo run --locked -p kagari --features stdlib,std-log,std-time,std-bytes,std-digest --example generate_standard_image
 ```
 
 The first command requires only `source` and leaves all Std products unchanged. Add
@@ -220,5 +220,5 @@ the full command alone is sufficient. To
 check all generated image/map pairs without writing them, run:
 
 ```sh
-cargo run --locked -p kagari --features stdlib,std-log,std-time,std-bytes --example generate_standard_image -- --check
+cargo run --locked -p kagari --features stdlib,std-log,std-time,std-bytes,std-digest --example generate_standard_image -- --check
 ```

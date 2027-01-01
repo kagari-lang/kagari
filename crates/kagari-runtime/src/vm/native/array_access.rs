@@ -33,11 +33,8 @@ impl<'call> NativeCtx<'call, '_> {
         Ok(unsafe { self.execution.heap.array_len(slot) }? as u64)
     }
 
-    /// A borrowed contiguous tail, valid only until the next mutable call.
-    pub(crate) fn bytes(
-        &self,
-        array: &NativeRef<'call, NativeArray<u8>>,
-    ) -> Result<&[u8], NativeFault> {
+    /// Borrow an exact byte array until the next mutable context operation.
+    pub fn bytes(&self, array: &NativeRef<'call, NativeArray<u8>>) -> Result<&[u8], NativeFault> {
         let slot = self.execution.scratch.refs[array.index()];
         // SAFETY: the exact argument remains rooted and the shared context
         // borrow excludes all mutation, reentry and collection.

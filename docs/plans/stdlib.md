@@ -99,7 +99,7 @@ meet the embedding goal.
 `source` and `native`. Neither activates Std. The [provider](../../crates/kagari-stdlib/Cargo.toml)
 and [authored sources](../../library/std/Cargo.toml) also default to no groups.
 Use `default-features = false` for a source-free host. The six-group
-`stdlib` profile includes JSON and its dependencies. Log, Time and Bytes are
+`stdlib` profile includes JSON and its dependencies. Log, Time, Bytes and Digest are
 [independent groups](../spec/embedding-api.md#build-features-and-installation).
 
 #### Rules for library owners
@@ -164,7 +164,7 @@ the installed bindings. Explicit services such as logging require their
 own provider even when Cargo enabled the code through another dependency.
 
 The [CLI](../../crates/kagari-cli/Cargo.toml) includes the six groups and
-adds Time, Bytes and a stderr log sink under `full-stdlib`. Extend that aggregate with each
+adds Time, Bytes, Digest and a stderr log sink under `full-stdlib`. Extend that aggregate with each
 delivered group and the official adapters for the release target.
 
 ```text

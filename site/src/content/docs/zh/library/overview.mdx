@@ -37,6 +37,10 @@ fn main() {
 
 `std::bytes::Buffer` 随追加自动扩容。`to_array()` 与 `Writer.finish()` 返回独立副本。读取失败不会推进游标。`std::base64` 要求显式选择字母表和填充策略；解码遇到非法字符会报告 UTF-8 字节偏移，不会跳过。
 
+### 校验和与摘要
+
+`std-digest` 与 `StdModule::Digest` 不依赖 `std-bytes`。可用 `std::digest::crc32(bytes)` 检测数据意外损坏。计算 SHA-256 时，可调用 `sha256(bytes)`，或用 `Sha256::new()` 创建实例并逐段调用 `update(chunk)`。每次 `finish()` 都返回独立的 32 字节快照，之后仍可继续追加。两者都不能验证发送者身份。
+
 ## 默认 Prelude 包含什么？
 
 启用标准 Prelude 后，最常用的类型与 Trait 无需显式 `use` 即可使用：

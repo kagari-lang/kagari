@@ -52,7 +52,7 @@ pub(crate) fn script_groups() -> Selection {
     #[cfg(feature = "full-stdlib")]
     let groups = groups
         .iter()
-        .chain([StdModule::Time, StdModule::Bytes])
+        .chain([StdModule::Time, StdModule::Bytes, StdModule::Digest])
         .collect();
     groups
 }

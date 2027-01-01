@@ -83,6 +83,7 @@ under their respective features.
 | `stdlib` | `with_stdlib()` | All six groups above |
 | `std-log` | `with_log_sink(sink)` | Selects Log and supplies the destination |
 | `std-time` | `StdModule::Time` | Pure duration arithmetic |
+| `std-digest` | `StdModule::Digest` | CRC-32 and SHA-256 without the Bytes group |
 | `std-bytes` | `StdModule::Bytes` | Includes binary, hex and base64; no Collections dependency |
 
 A host implements [`kagari::log::Sink`](../../crates/kagari-stdlib/src/log.rs).

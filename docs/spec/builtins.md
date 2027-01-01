@@ -51,6 +51,7 @@ identities, including associated members, constructors, documentation and naviga
 | `std::math` | `FloatMath` for `f32` and `f64`, width-specific constants, `gcd` and `lcm` |
 | `std::random` | Explicitly seeded `Rng` and in-place `shuffle` |
 | `std::time` | [Nonnegative durations](#durations); no clock or scheduler |
+| `std::digest` | [CRC-32 and SHA-256](#byte-digests) |
 | `std::bytes`, `std::binary`, `std::hex`, `std::base64` | [In-memory byte codecs](#in-memory-byte-codecs) |
 | [`std::debug`](error-reporting.md#explicit-script-backtraces) | `Backtrace::capture()` saves the current script stack as text; import `Backtrace` explicitly |
 | [`std::json`](json.md) | Bounded JSON DOM, parser, formatter and explicit conversion traits |
@@ -349,6 +350,22 @@ exact padding and zero unused tail bits. Neither decoder skips whitespace,
 accepts another alphabet or replaces malformed input. Both return a fresh
 `Ok([u8])` or `Err(DecodeError)` with a zero-based UTF-8 byte `offset`;
 missing bytes point one past the input. Empty input round-trips.
+
+## Byte digests
+
+The independent `std::digest` group hashes bytes, not the process-local
+`Hash` representation. `crc32(bytes)` returns an IEEE CRC-32 (`u32`, check
+value `0xcbf43926` for `123456789`), suitable only for accidental corruption.
+`sha256(bytes)` returns a fresh 32-byte SHA-256 digest in standard byte order.
+Neither operation authenticates its input.
+
+`Sha256::new()` starts an empty shared stream. `update(chunk)` consumes the
+current bytes in order, retaining no input reference. A failed update leaves
+the previous state intact. Reject a cumulative input exceeding the SHA-256
+length domain (`2^61 - 1` bytes) before committing. `finish()` returns a
+fresh snapshot without resetting or closing the stream. Repeated calls are
+independent and a later update continues from the same prefix. The private
+state is not a portable serialization format.
 
 ## Backing storage and guards
 

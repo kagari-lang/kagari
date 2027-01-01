@@ -43,4 +43,9 @@ pub static IMAGES: &[(&str, &[u8])] = &[
         "bytes",
         include_bytes!("../../kagari-stdlib/image/bytes.kbc"),
     ),
+    #[cfg(feature = "digest")]
+    (
+        "digest",
+        include_bytes!("../../kagari-stdlib/image/digest.kbc"),
+    ),
 ];

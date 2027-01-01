@@ -16,6 +16,7 @@ macro_rules! std_groups {
             Log => "log",
             Time => "time",
             Bytes => "bytes",
+            Digest => "digest",
         }
     };
 }

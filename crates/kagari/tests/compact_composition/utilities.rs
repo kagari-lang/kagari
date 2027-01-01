@@ -6,13 +6,13 @@ use kagari_bytecode::word::Opcode;
 #[cfg(feature = "std-bytes")]
 use kagari_exec::abi::native_call::EXECUTION_CANCELLATION;
 #[cfg(feature = "std-bytes")]
-use kagari_runtime::{
-    compact::{DriveStatus, Program, RuntimeLimits},
-    error::RuntimeErrorKind,
-};
+use kagari_runtime::compact::DriveStatus;
+use kagari_runtime::compact::Program;
+#[cfg(any(feature = "std-bytes", feature = "std-digest"))]
+use kagari_runtime::{compact::RuntimeLimits, error::RuntimeErrorKind};
 use kagari_stdlib::{portable, selection::StdModule};
 
-fn exercise(group: StdModule, name: &str, source: &str) {
+fn exercise(group: StdModule, name: &str, source: &str, extra: fn(&Program)) {
     let cancel = CancellationToken::default();
     let session = SourceSession::with_std_modules(None, [group], &cancel).unwrap();
 
@@ -32,10 +32,7 @@ fn exercise(group: StdModule, name: &str, source: &str) {
             let counts = actor.take_backend_observation().unwrap();
             assert_eq!(counts.jit > 0, jit, "{counts:?}");
             assert_eq!(counts.interpreted > 0, !jit, "{counts:?}");
-            #[cfg(feature = "std-bytes")]
-            if name == "memory:///binary.kgr" {
-                check_failed_copies(&program);
-            }
+            extra(&program);
         }
     }
 }
@@ -91,6 +88,35 @@ fn check_failed_copies(program: &Program) {
     }
 }
 
+#[cfg(feature = "std-digest")]
+fn check_failed_update(program: &Program) {
+    let seed = program.bind::<(), ()>("seed").unwrap();
+    let attempt = program.bind::<(), ()>("attempt").unwrap();
+    let recover = program.bind::<(), ()>("recover").unwrap();
+    // Admit the chunk but not the replacement state while both inputs are live.
+    let mut actor = program.runtime(RuntimeLimits {
+        max_heap_bytes: 4096 + 256,
+        ..Default::default()
+    });
+    actor.call(seed, ()).unwrap();
+    actor.collect_idle().unwrap();
+    let error = actor.call(attempt, ()).unwrap_err();
+    assert_eq!(error.kind(), RuntimeErrorKind::ResourceLimitExceeded);
+    actor.collect_idle().unwrap();
+    actor.call(recover, ()).unwrap();
+}
+
+#[cfg(feature = "std-digest")]
+#[test]
+fn digest_vectors_and_independent_snapshots() {
+    exercise(
+        StdModule::Digest,
+        "memory:///digest.kgr",
+        include_str!("../fixtures/sdk/digest.kgr"),
+        check_failed_update,
+    );
+}
+
 #[cfg(feature = "std-time")]
 #[test]
 fn duration_normalizes_only_arithmetic() {
@@ -98,6 +124,7 @@ fn duration_normalizes_only_arithmetic() {
         StdModule::Time,
         "memory:///duration.kgr",
         include_str!("../fixtures/sdk/duration.kgr"),
+        |_| {},
     );
 }
 
@@ -108,6 +135,7 @@ fn binary_readers_and_writers_commit_complete_items() {
         StdModule::Bytes,
         "memory:///binary.kgr",
         include_str!("../fixtures/sdk/binary.kgr"),
+        check_failed_copies,
     );
 }
 
@@ -118,5 +146,6 @@ fn encodings_require_canonical_alphabets_and_tails() {
         StdModule::Bytes,
         "memory:///encodings.kgr",
         include_str!("../fixtures/sdk/encodings.kgr"),
+        |_| {},
     );
 }

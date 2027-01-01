@@ -13,7 +13,7 @@ These sketches identify the smallest useful unit for each owner.
 | --- | --- | --- |
 | `std::compress` | `encode(input, codec, level)`, `decode(input, codec, output_limit)`, `Decoder.read(max)`, `Encoder.finish()` | Start with gzip and zlib, then optional zstd. Preserve partial IO errors. Check expanded bytes while decoding. Report incomplete streams and trailer errors. |
 | `std::archive` | `Reader::open(source)`, `next_entry()`, `Entry.reader()`, `Writer.add(path, reader)`, `finish()`, `extract_into(dir, policy)` | ZIP and TAR. Reading metadata grants no disk writes. Reject escaping destinations, unsafe links and overwrite conflicts. Count expanded data across entries. |
-| `std::digest` | `sha256(bytes)`, `Sha256::new()`, `update(chunk)`, `finish()`, `crc32(bytes)` | Use established implementations and published vectors. Stable output bytes differ from in-memory lookup Hash. CRC is only for accidental corruption. |
+
 | `std::secrets` | `Entropy.bytes(count)`, `token_urlsafe(count)` | Same installed entropy source as UUID generation. Requests can fail. No deterministic fallback or automatic logging. |
 | `std::decimal` | `Decimal::parse(text)`, `from_scaled(i64, scale)`, `checked_add`, `checked_mul`, `div(other, scale, rounding)`, `quantize(scale, rounding)` | Require explicit rounding on precision loss. Freeze precision and exponent bounds with accounting fixtures. No implicit float bridge. |
 | `std::statistics` | `mean(values)`, `variance(values, mode)`, `median(values)`, `quantile(values, q, method)` | Specify sample versus population, empty input, nonfinite handling and interpolation. Single-pass mean and variance. Report materialization for order statistics. |

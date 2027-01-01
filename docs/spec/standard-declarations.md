@@ -31,8 +31,10 @@ foundation. Script owns traversal state and the private `[u8]` in StringBuilder.
 Array literals construct builtin fixed-length arrays independently of Std.
 [Std](../../library/std/) owns the prelude, collection interfaces, concrete
 Script collections and cursors, math, random streams, JSON, debugging and
-separately selected text output. [Structured logging](builtins.md#structured-logs)
-is an independent group, not part of the six-group `stdlib` profile.
+separately selected text output. [Structured logging](builtins.md#structured-logs),
+[durations](builtins.md#durations), [byte codecs](builtins.md#in-memory-byte-codecs)
+and [digests](builtins.md#byte-digests) are independent groups outside the
+six-group `stdlib` profile.
 
 CLI source analysis keeps the full authorized declaration set. When running
 source, a project or an artifact, select runtime providers from the entire

@@ -717,6 +717,12 @@ text; [split_once](../../crates/kagari/examples/typed_native.rs) copies the two
 fields before encoding their owned pair. A managed result needs a checked root
 through allocation and return. `return_reference` forwards an existing admitted
 reference; it does not authorize reconstruction from a private layout.
+`NativeCtx::bytes` lends the packed slice of an exact `[u8]` under a shared
+context borrow. The [digest adapter](../../crates/kagari-stdlib/src/digest.rs)
+consumes it synchronously and returns only bounded, owned data. The Script
+stream retains the library's fixed-size state in a private managed array;
+updates publish a new state only after its allocation succeeds. No actor
+handle table, retained input or raw Rust layout crosses the call.
 
 Two bundled outputs can cross argument cleanup without a managed reference.
 For example, `"aé".slice(1, 3)` validates the byte range, polls allocation

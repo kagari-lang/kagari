@@ -80,6 +80,7 @@ pub fn type_owner(name: &str) -> ModuleIdentity {
         | "SkipIterator" | "EnumerateIterator" | "ZipIterator" | "ChainIterator" => {
             module("core", "iter")
         }
+        "Sha256" => module("std", "digest"),
         "Duration" | "TimeError" => module("std", "time"),
         "Buffer" | "BoundsError" => module("std", "bytes"),
         "Reader" | "Writer" | "Endian" | "BinaryError" => module("std", "binary"),

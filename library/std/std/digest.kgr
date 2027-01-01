@@ -1,0 +1,45 @@
+//! Standard byte digests. Neither a checksum nor an unkeyed hash authenticates data.
+
+use core::array as _;
+
+/// IEEE CRC-32 for detecting accidental corruption.
+pub native fn crc32(bytes: [u8]) -> u32;
+
+/// Hash a complete byte sequence and return a fresh 32-byte digest.
+pub native fn sha256(bytes: [u8]) -> [u8];
+
+native fn initial() -> [u8];
+
+native fn append(state: [u8], chunk: [u8]) -> [u8];
+
+native fn snapshot(state: [u8]) -> [u8];
+
+/// A shared incremental stream. Only a fixed-size state survives each update.
+pub struct Sha256 {
+    var state: [u8],
+    var length: u64,
+}
+
+impl Sha256 {
+    /// Start an independent empty stream.
+    pub fn new() -> Self {
+        Sha256 { state: initial(), length: 0u64 }
+    }
+
+    /// Consume the current bytes without retaining the array.
+    pub fn update(self, chunk: [u8]) {
+        val length = self.length + chunk.len();
+        // SHA-256 represents the bit length in an unsigned 64-bit field.
+        if length > 0x1fffffffffffffffu64 {
+            core::panic::panic("SHA-256 input too long");
+        }
+        val next = append(self.state, chunk);
+        self.state = next;
+        self.length = length;
+    }
+
+    /// Snapshot the current digest. Further updates continue the same stream.
+    pub fn finish(self) -> [u8] {
+        snapshot(self.state)
+    }
+}

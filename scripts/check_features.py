@@ -648,6 +648,7 @@ std-math = ["kagari/std-math"]
 std-log = ["kagari/std-log"]
 std-time = ["kagari/std-time"]
 std-bytes = ["kagari/std-bytes"]
+std-digest = ["kagari/std-digest"]
 stdlib = ["kagari/stdlib"]
 
 [dependencies]
@@ -680,6 +681,8 @@ fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
     let engine = Engine::builder().with_std_modules([StdModule::Time]).build()?;
     #[cfg(feature = "std-bytes")]
     let engine = Engine::builder().with_std_modules([StdModule::Bytes]).build()?;
+    #[cfg(feature = "std-digest")]
+    let engine = Engine::builder().with_std_modules([StdModule::Digest]).build()?;
     let artifact = env::args_os().nth(1).unwrap();
     #[cfg(feature = "source")]
     fs::write(&artifact, engine.export_bytes(&fs::read_to_string(env::args_os().nth(2).unwrap())?)?)?;
@@ -687,7 +690,7 @@ fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
     {
         let program = engine.load_bytes(&fs::read(artifact)?)?;
         let mut actor = program.actor();
-        #[cfg(any(feature = "std-time", feature = "std-bytes"))]
+        #[cfg(any(feature = "std-time", feature = "std-bytes", feature = "std-digest"))]
         actor.call(program.bind::<(), ()>("check")?, ())?;
         #[cfg(feature = "std-log")]
         assert!(actor.call(program.bind::<(), bool>("report")?, ())?);
@@ -700,7 +703,7 @@ fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
 }
 """)
     standard = {"collections", "math", "json", "random", "debug", "io"}
-    groups = standard | {"log", "time", "bytes"}
+    groups = standard | {"log", "time", "bytes", "digest"}
     image_dir = ROOT / "crates/kagari-stdlib/image"
     binary = ROOT / "target/debug" / ("kagari-std-consumer.exe" if os.name == "nt" else "kagari-std-consumer")
     args = ["--offline", "--manifest-path", str(manifest)]
@@ -710,6 +713,7 @@ fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
         ("std-log", "sdk/structured-log.kgr", {"log"}),
         ("std-time", "sdk/duration.kgr", {"time"}),
         ("std-bytes", "sdk/binary.kgr", {"bytes"}),
+        ("std-digest", "sdk/digest.kgr", {"digest"}),
         ("stdlib", "standard_methods.kgr", standard),
     ]:
         graph = subprocess.check_output(
@@ -722,6 +726,7 @@ fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
                      "kagari-sema", "kagari-hir", "kagari-syntax", "kagari-package"}
         assert not packages & forbidden, (feature, packages & forbidden)
         assert "kagari-stdlib" in packages and ("serde_json" in packages) == ("json" in expected), feature
+        assert ("sha2" in packages) == ("digest" in expected), feature
         artifact = output / f"{feature}.kbc"
         artifact.unlink(missing_ok=True)
         source = ROOT / "crates/kagari/tests/fixtures" / fixture

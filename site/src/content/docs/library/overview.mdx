@@ -46,6 +46,14 @@ return independent copies. A failed read leaves the cursor unchanged.
 `std::base64` requires an explicit alphabet and padding policy; decoding
 reports a UTF-8 byte offset instead of skipping invalid characters.
 
+### Checksums and digests
+
+`std-digest` and `StdModule::Digest` work without `std-bytes`. Use
+`std::digest::crc32(bytes)` to check for accidental corruption. For SHA-256,
+use `sha256(bytes)` or call `update(chunk)` on `Sha256::new()`. Each
+`finish()` returns an independent 32-byte snapshot. You can keep updating
+the stream. Neither function authenticates a sender.
+
 ## What is in the prelude?
 
 With the standard prelude active, everyday types and traits are available
