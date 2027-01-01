@@ -1,11 +1,15 @@
-//! Managed memory optimization on the checked SSA graph. Reuse scalar
-//! components, never the address of a heap object. Every read is dominated
-//! by its replacement and every path from that value is checked for writes.
+//! Reuse dominating field values on the checked SSA graph. References also
+//! require an uninterrupted physical home on every path to the second read.
 mod effects;
 mod loops;
+#[cfg(test)]
+mod tests;
 
 use self::effects::{Effects, Words};
-use super::{Binding, Budget, Dominance, EditCost, Graph, check_cancel, footprint};
+use super::{
+    Binding, Budget, Dominance, EditCost, Graph, check_cancel, footprint,
+    values::{Bank, Values},
+};
 use crate::diagnostic::BackendCompileError as Error;
 use kagari_base::cancellation::CancellationToken;
 use kagari_exec::{
@@ -17,21 +21,36 @@ use kagari_exec::{
 };
 use std::{
     collections::{BTreeMap, BTreeSet},
-    mem,
+    mem, slice,
 };
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Value {
+    Scalars(ScalarGroup<u32>),
+    Root(u32),
+}
+
+impl Value {
+    fn as_slice(&self) -> &[u32] {
+        match self {
+            Self::Scalars(ids) => ids.as_slice(),
+            Self::Root(id) => slice::from_ref(id),
+        }
+    }
+}
 
 #[derive(Clone, Copy)]
 struct Field {
     root: u32,
     layout: FieldLayout,
     words: Words,
-    values: ScalarGroup<u32>,
+    values: Value,
     store: bool,
 }
 
 #[derive(Default)]
 struct Changes {
-    copies: BTreeMap<(usize, usize), ScalarGroup<u32>>,
+    copies: BTreeMap<(usize, usize), Value>,
     moves: Vec<loops::Move>,
     bound: Vec<usize>,
     growth: usize,
@@ -80,7 +99,13 @@ impl Search<'_> {
         Ok(())
     }
 
+    // Loop motion remains scalar-only, even for an immutable reference.
     fn field(&self, op: &Op) -> Option<Field> {
+        self.access(op)
+            .filter(|field| matches!(field.values, Value::Scalars(_)))
+    }
+
+    fn access(&self, op: &Op) -> Option<Field> {
         let Op::Field {
             receiver,
             layout,
@@ -95,10 +120,15 @@ impl Search<'_> {
         }
         layout.word(transfer)?;
         let (values, store) = match transfer {
-            Transfer::ReadScalar(dst) => (ScalarGroup::One([dst]), false),
-            Transfer::ReadGroup(group) => (group, false),
-            Transfer::WriteScalar(src) => (ScalarGroup::One([src]), true),
-            Transfer::WriteGroup(group) => (group, true),
+            Transfer::ReadScalar(dst) => (Value::Scalars(ScalarGroup::One([dst])), false),
+            Transfer::ReadGroup(group) => (Value::Scalars(group), false),
+            Transfer::WriteScalar(src) => (Value::Scalars(ScalarGroup::One([src])), true),
+            Transfer::WriteGroup(group) => (Value::Scalars(group), true),
+            // A hidden input belongs to the selected inline scope, not just
+            // the physical offset of its receiver or capture prefix.
+            Transfer::ReadRoot(dst) if layout.shape != FieldShape::Prefix => {
+                (Value::Root(dst), false)
+            }
             _ => return None,
         };
         Some(Field {
@@ -137,7 +167,9 @@ impl Search<'_> {
         at: (usize, usize),
         field: Field,
         edits: &mut Changes,
-    ) -> Result<Option<ScalarGroup<u32>>, Error> {
+    ) -> Result<Option<Value>, Error> {
+        let reference = matches!(field.values, Value::Root(_));
+        let mut overwritten = Vec::new();
         let mut pending = vec![at];
         let mut seen = BTreeSet::new();
         let mut source = None;
@@ -154,10 +186,11 @@ impl Search<'_> {
                 self.budget.spend(1, 0)?;
                 if dominates
                     && (at.0 != block || i < at.1)
-                    && let Some(prev) = self.field(op)
+                    && let Some(prev) = self.access(op)
                     && prev.root == field.root
                     && prev.layout == field.layout
-                    && prev.values.width() == field.values.width()
+                    && matches!(prev.values, Value::Root(_)) == reference
+                    && prev.values.as_slice().len() == field.values.as_slice().len()
                 {
                     if source.is_some_and(|s| s != prev.values) {
                         return Ok(None);
@@ -165,9 +198,28 @@ impl Search<'_> {
                     source = Some(prev.values);
                     continue 'walk;
                 }
+                if reference {
+                    if effects::root_barrier(op) {
+                        return Ok(None);
+                    }
+                    let writes = Values::instruction(op, self.body, self.budget)?.writes;
+                    for (id, bank) in writes {
+                        if bank == Bank::Root {
+                            self.budget.spend(1, 16)?;
+                            overwritten.push(self.body.ssa.homes[id as usize]);
+                        }
+                    }
+                }
                 if self.kills(op, field, &mut bound)? {
                     return Ok(None);
                 }
+            }
+            if reference
+                && let Some(join) = self.body.blocks[block].parameters.get(&self.body.ssa.joins)
+            {
+                self.budget
+                    .spend(join.columns().len(), join.columns().len() * 16)?;
+                overwritten.extend(join.parameters().map(|id| self.body.ssa.homes[id as usize]));
             }
             for &pred in &self.dom.predecessors[block] {
                 self.budget.spend(1, 64)?;
@@ -179,6 +231,14 @@ impl Search<'_> {
                     pending.push((pred, self.body.blocks[pred].instructions.len()));
                 }
             }
+        }
+        // CopyRoot reads the current home, not a saved SSA machine value.
+        // Check only the interval: the destination itself may reuse that home.
+        if let (Some(Value::Root(src)), Value::Root(dst)) = (source, field.values)
+            && (self.body.root_type(src) != self.body.root_type(dst)
+                || overwritten.contains(&self.body.ssa.homes[src as usize]))
+        {
+            return Ok(None);
         }
         if source.is_some() {
             edits.bound.append(&mut bound);
@@ -192,13 +252,13 @@ impl Search<'_> {
         for &block in &self.dom.order {
             for (i, op) in self.body.blocks[block].instructions.iter().enumerate() {
                 check_cancel(self.cancel)?;
-                if let Some(field) = self.field(op)
+                if let Some(field) = self.access(op)
                     && !field.store
                     && let Some(values) = self.reaching((block, i), field, &mut edits)?
                 {
                     self.budget.spend(1, 96)?;
                     edits.copies.insert((block, i), values);
-                    edits.growth += values.width() - 1;
+                    edits.growth += values.as_slice().len() - 1;
                 }
             }
         }
@@ -217,6 +277,10 @@ impl Changes {
             let Op::Field { transfer, .. } = ops[pos] else {
                 unreachable!()
             };
+            if let (Transfer::ReadRoot(dst), Value::Root(src)) = (transfer, values) {
+                ops[pos] = Op::CopyRoot { dst, src };
+                continue;
+            }
             let dest = match transfer {
                 Transfer::ReadScalar(dst) => ScalarGroup::One([dst]),
                 Transfer::ReadGroup(words) => words,

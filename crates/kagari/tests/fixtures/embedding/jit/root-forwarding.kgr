@@ -1,0 +1,66 @@
+struct Child {
+    var number: i32,
+}
+
+struct Holder {
+    var child: Child,
+}
+
+trait Replace {
+    fn replace(self, next: Child);
+}
+
+impl Replace for Holder {
+    fn replace(self, next: Child) {
+        self.child = next;
+    }
+}
+
+fn through_aliases(read: Holder, write: Holder, next: Child, change: bool) -> i32 {
+    val before = read.child.number;
+    if change {
+        write.child = next;
+    }
+    before * 10 + read.child.number
+}
+
+pub fn alias_join(alias: bool, change: bool) -> i32 {
+    val first = Child { number: 3 };
+    val read = Holder { child: first };
+    val write = if alias {
+        read
+    } else {
+        Holder { child: first }
+    };
+    through_aliases(read, write, Child { number: 7 }, change)
+}
+
+pub fn hidden_write(alias: bool) -> i32 {
+    val first = Child { number: 3 };
+    val read = Holder { child: first };
+    val target = if alias {
+        read
+    } else {
+        Holder { child: first }
+    };
+    val write: Replace = target;
+    val next = Child { number: 7 };
+    val before = read.child.number;
+    write.replace(next);
+    before * 10 + read.child.number
+}
+
+fn sample(child: Child) -> i32 {
+    child.number
+}
+
+fn collect_after_read(holder: Holder, count: u64) -> i32 {
+    val before = sample(holder.child);
+    val saved = holder.child;
+    val pressure = [before; count];
+    saved.number + pressure[0]
+}
+
+pub fn read_twice(number: i32, count: u64) -> i32 {
+    collect_after_read(Holder { child: Child { number } }, count)
+}

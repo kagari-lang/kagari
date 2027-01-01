@@ -4,7 +4,7 @@
 use super::{Binding, Budget, Error, check_cancel};
 use kagari_base::cancellation::CancellationToken;
 use kagari_exec::jit::{
-    CallTarget, FieldLayout, InstalledOp, JitBody, JitInstruction as Op, Transfer,
+    CallTarget, FieldLayout, InstalledOp, JitBody, JitInstruction as Op, NativeEffect, Transfer,
 };
 use std::collections::BTreeSet;
 
@@ -32,6 +32,12 @@ impl Words {
     pub(super) fn overlaps(self, other: Self) -> bool {
         self.0 & other.0 != 0
     }
+}
+
+/// A write summary says nothing about bank relocation. Even an installed
+/// primitive may replay its original call in a general entry.
+pub(super) fn root_barrier(op: &Op) -> bool {
+    op.effect() == NativeEffect::Runtime || matches!(op, Op::Primitive { .. } | Op::Probe { .. })
 }
 
 enum Effect {
