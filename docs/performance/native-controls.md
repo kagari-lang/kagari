@@ -4,7 +4,8 @@ Revision-specific controls and negative counterexamples for the
 [Native plan](../plans/native-execution.md). For W6 and the current Windows
 wrapping AWFY score see [workload evidence](native-workloads.md). Full
 historical per-case tables, build hashes and command transcripts are retained
-in Git history at commit `3fa074480`.
+in Git history at commit `3fa074480`. See [compiler optimization controls](compiler-optimization.md)
+for Reloadable AOT peak memory and JIT attribution.
 
 ## JV00 and JV07
 

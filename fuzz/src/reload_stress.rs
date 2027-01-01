@@ -7,10 +7,13 @@
 
 use std::{collections::HashSet, time::Instant};
 
-use kagari::engine::{
-    core_engine,
-    source::{ArtifactOptions, SourceSession, prepare},
-    with_jit,
+use kagari::{
+    JitMode,
+    engine::{
+        core_engine,
+        source::{ArtifactOptions, SourceSession, prepare},
+        with_jit,
+    },
 };
 use kagari_base::{cancellation::CancellationToken, identity::ModuleIdentity};
 use kagari_bytecode::verify::VerifiedCompactProgram;
@@ -296,7 +299,7 @@ fn build_shared_program(
 ) -> SharedProgram {
     let base = core_engine(cancel).expect("core engine");
     let engine = if use_jit {
-        with_jit(base).expect("cranelift jit")
+        with_jit(base, JitMode::Eager).expect("cranelift jit")
     } else {
         base
     };

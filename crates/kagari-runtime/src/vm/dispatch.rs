@@ -34,11 +34,15 @@ use super::{
     futures::PendingAwait,
     interfaces::{InterfaceDispatch, InterfaceMode},
     roots::RootSite,
+    scratch::Registers,
     strings::string_equal,
 };
-use crate::code::{ExecPc, PreparedFunc};
 #[cfg(feature = "jit-dump")]
 use crate::jit_metrics;
+use crate::{
+    code::{ExecPc, PreparedFunc},
+    heap::{GcError, GcHeap},
+};
 
 pub(super) enum FrameEffect {
     Continue,
@@ -49,6 +53,23 @@ pub(super) enum FrameEffect {
 enum ReturnBoundary<'a> {
     Complete(Reply),
     Resume(Option<&'a PreparedFunc>),
+}
+
+impl Registers<'_> {
+    // Keep the attachment flag in a stack slot, not a loop-carried dispatch value.
+    // Inlining here can force even scalar opcodes through a shared loop tail.
+    #[inline(never)]
+    fn load_literal(
+        &mut self,
+        body: &PreparedFunc,
+        heap: &mut GcHeap,
+        instruction: &PreparedInstruction,
+        attached: &mut bool,
+    ) -> Result<(), GcError> {
+        let (slot, _) = body.load_literal_cached(heap, instruction.index(), attached)?;
+        self.refs[instruction.a() as usize] = slot;
+        Ok(())
+    }
 }
 
 impl<'image> Execution<'image> {
@@ -186,6 +207,7 @@ impl<'image> Execution<'image> {
                 None => image.code.resolved(frame.body).function(),
             });
             let mut suffix = body.suffix(frame.pc);
+            let mut literals_attached = false;
 
             macro_rules! current {
                 () => {
@@ -209,6 +231,7 @@ impl<'image> Execution<'image> {
                     macro_rules! resume {
                         ($at:expr, $body:expr) => {{
                             body = $body;
+                            literals_attached = false;
                             suffix = body.suffix($at);
                             continue 'dispatch;
                         }};
@@ -344,12 +367,14 @@ impl<'image> Execution<'image> {
                                 .expect("verified scalar constant");
                         }
                         keys::LOAD_STRING | keys::LOAD_STRING_WIDE => {
-                            match body.load_literal(self.heap, instruction.index()) {
-                                Ok((slot, _)) => registers.refs[instruction.a() as usize] = slot,
-                                Err(error) => {
-                                    self.publish_pc(pc!());
-                                    return Err(error.into());
-                                }
+                            if let Err(error) = registers.load_literal(
+                                body,
+                                self.heap,
+                                instruction,
+                                &mut literals_attached,
+                            ) {
+                                self.publish_pc(pc!());
+                                return Err(error.into());
                             }
                         }
                         keys::MOVE_SCALAR | keys::MOVE_TO_OUT_SCALAR => {
@@ -504,6 +529,7 @@ impl<'image> Execution<'image> {
                                     false,
                                 )
                             {
+                                literals_attached = false;
                                 suffix = body.suffix(entry);
                                 continue 'dispatch;
                             }

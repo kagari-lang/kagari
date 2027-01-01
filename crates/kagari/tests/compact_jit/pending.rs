@@ -8,11 +8,12 @@ use kagari::engine::source::SourceSession;
 use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::{
     native::jit,
+    program::CompactFunction,
     verify::VerifiedCompactProgram,
     wire,
     word::{Opcode, Operands, encode},
 };
-use kagari_exec::jit::JitInstruction;
+use kagari_exec::{jit::JitInstruction, roots::Point};
 use kagari_runtime::{
     compact::{ArrayRoot, ExecutionError, RuntimeLimits, gc_stress::Schedule},
     error::RuntimeErrorKind,
@@ -75,6 +76,165 @@ fn aliased_preflight(cancel: &CancellationToken) -> VerifiedCompactProgram {
         body.ssa.homes[site.dst as usize]
     );
     product
+}
+
+const SCALAR_REPEAT: &str = include_str!("../fixtures/embedding/jit/scalar-repeat.kgr");
+
+#[test]
+fn scalar_repeat_preserves_every_kind_across_traced_and_unselected_claims() {
+    let cancel = CancellationToken::default();
+    let product = compile("memory:///scalar-repeat.kgr", SCALAR_REPEAT, &cancel);
+    let program = link_jit(product, &cancel);
+    let mut actor = program.runtime(RuntimeLimits::default());
+    let every = Schedule::Every(NonZeroU64::MIN);
+    let alternate = Schedule::Every(NonZeroU64::new(2).unwrap());
+    let ints = program
+        .bind::<(i32, u64), ArrayRoot<i32>>("repeat_i32")
+        .unwrap();
+    // Keep Mark open: closing a Major would freeze even a live warm page.
+    let anchors = (0..48)
+        .map(|_| actor.call(ints, (11, 1)).unwrap())
+        .collect::<Vec<_>>();
+    for count in 0..=17 {
+        // Keep a live array of this class across the trace. The new claim
+        // must be fresh, not an alias of the retained warmup allocation.
+        let held = actor.call(ints, (19, count)).unwrap();
+        actor.set_gc_stress(alternate);
+        for seed in [-23, i32::MIN] {
+            let result = actor.call(ints, (seed, count)).unwrap();
+            assert_eq!(actor.borrow(&result).unwrap(), vec![seed; count as usize]);
+            assert_eq!(actor.borrow(&held).unwrap(), vec![19; count as usize]);
+        }
+        let stats = actor.gc_stress_statistics().unwrap();
+        assert_eq!((stats.opportunities, stats.completed), (2, 1));
+        assert_eq!(
+            (
+                stats.hits,
+                stats.post_trace_hits,
+                stats.fallback,
+                stats.uncovered
+            ),
+            (2, 1, 0, 0),
+            "{count}: {stats:?}"
+        );
+    }
+
+    // Each scalar uses the element layout, not its widened register carrier.
+    macro_rules! check {
+        ($ty:ty, $seed:expr) => {{
+            let make = program
+                .bind::<($ty, u64), ArrayRoot<$ty>>(concat!("repeat_", stringify!($ty)))
+                .unwrap();
+            let seed: $ty = $seed;
+            let held = actor.call(make, (seed, 17)).unwrap();
+            actor.set_gc_stress(every);
+            let result = actor.call(make, (seed, 17)).unwrap();
+            for array in [&held, &result] {
+                let data = actor.borrow(array).unwrap();
+                assert_eq!(data.len(), 17);
+                assert!(
+                    data.iter()
+                        .all(|value| value.to_ne_bytes() == seed.to_ne_bytes())
+                );
+            }
+            let stats = actor.gc_stress_statistics().unwrap();
+            assert_eq!(
+                (stats.opportunities, stats.post_trace_hits),
+                (1, 1),
+                "{stats:?}"
+            );
+        }};
+    }
+    check!(i8, i8::MIN);
+    check!(i16, -12345);
+    check!(i64, i64::MIN);
+    check!(u8, u8::MAX);
+    check!(u16, u16::MAX);
+    check!(u32, u32::MAX);
+    check!(u64, u64::MAX);
+    check!(f32, f32::from_bits(0xffc1_2345));
+    check!(f64, -0.0);
+
+    let flag = program.bind::<(bool, u64), bool>("last_bool").unwrap();
+    let letter = program.bind::<(char, u64), char>("last_char").unwrap();
+    let units = program.bind::<(u64,), u64>("units").unwrap();
+    actor.set_gc_stress(every);
+    for _ in 0..2 {
+        assert!(actor.call(flag, (true, 16)).unwrap());
+        assert_eq!(actor.call(letter, ('🦀', 15)).unwrap(), '🦀');
+        assert_eq!(
+            actor.call(units, (u64::from(u32::MAX),)).unwrap(),
+            u64::from(u32::MAX)
+        );
+    }
+    let stats = actor.gc_stress_statistics().unwrap();
+    assert_eq!((stats.opportunities, stats.completed), (6, 6));
+    assert_eq!(stats.hits + stats.fallback, 6);
+    assert!(stats.post_trace_hits >= 3, "{stats:?}");
+
+    for anchor in anchors {
+        assert_eq!(actor.borrow(&anchor).unwrap(), &[11]);
+    }
+}
+
+#[test]
+fn scalar_repeat_misses_complete_once_and_length_faults_precede_polling() {
+    let cancel = CancellationToken::default();
+    let product = compile("memory:///scalar-repeat.kgr", SCALAR_REPEAT, &cancel);
+    let pc = opcode_pc(&product, "repeat_i32", Opcode::ArrayRepeatScalar);
+    let program = link_jit(product, &cancel);
+    let ints = program
+        .bind::<(i32, u64), ArrayRoot<i32>>("repeat_i32")
+        .unwrap();
+    for interval in [1, 3] {
+        let mut cold = program.runtime(RuntimeLimits::default());
+        cold.set_gc_stress(Schedule::Every(NonZeroU64::new(interval).unwrap()));
+        for count in [16, 1024] {
+            let result = cold.call(ints, (-9, count)).unwrap();
+            assert_eq!(cold.borrow(&result).unwrap(), vec![-9; count as usize]);
+        }
+        let stats = cold.gc_stress_statistics().unwrap();
+        assert_eq!((stats.page_misses, stats.fallback), (1, 2));
+        assert_eq!(
+            (stats.opportunities, stats.completed, stats.uncovered),
+            (2, 2 / interval, 0)
+        );
+        for count in [(1u64 << 32) + 16, u64::MAX] {
+            let Err(error) = cold.call(ints, (-1, count)) else {
+                panic!("wide count was truncated: {count}");
+            };
+            assert_eq!(error.kind(), RuntimeErrorKind::ResourceLimitExceeded);
+            assert_eq!(error.location().unwrap().word_pc(), pc);
+        }
+        let stats = cold.gc_stress_statistics().unwrap();
+        assert_eq!(
+            (stats.opportunities, stats.completed, stats.uncovered),
+            (2, 2 / interval, 2)
+        );
+    }
+}
+
+#[test]
+fn queens_repeats_keep_one_opportunity_per_array_in_private_calls() {
+    let cancel = CancellationToken::default();
+    let source = concat!(
+        "use core::cmp::PartialOrd;
+",
+        include_str!("../../../../benchmarks/suites/awfy/micro/queens.kgr"),
+    );
+    let product = compile("memory:///queens.kgr", source, &cancel);
+    let program = link_jit(product, &cancel);
+    let run = program.bind::<(i32,), i32>("run").unwrap();
+    let mut actor = program.runtime(RuntimeLimits::default());
+    assert_eq!(actor.call(run, (1,)).unwrap(), 1);
+    actor.set_gc_stress(Schedule::Every(NonZeroU64::MIN));
+    assert_eq!(actor.call(run, (1,)).unwrap(), 1);
+    let stats = actor.gc_stress_statistics().unwrap();
+    // Four empty arrays and one Queens, then ten rounds of four repeats.
+    assert_eq!((stats.opportunities, stats.completed), (45, 45));
+    assert!(stats.hits + stats.fallback >= 40, "{stats:?}");
+    assert!(stats.post_trace_hits > 0, "{stats:?}");
+    assert_eq!(stats.uncovered, 0);
 }
 
 #[test]
@@ -439,6 +599,89 @@ fn a_returning_constructor_preserves_the_outer_write_on_both_routes() {
     }
 }
 
+fn stage_word_before(body: &mut CompactFunction, first: usize, last: usize) {
+    body.words[first..=last].rotate_right(1);
+    for origin in &mut body.debug.origins {
+        if (first..last).contains(&(origin.pc as usize)) {
+            origin.pc += 1;
+        } else if origin.pc as usize == last {
+            origin.pc = first as u32;
+        }
+    }
+    body.debug.origins.sort_unstable_by_key(|o| o.pc);
+}
+
+#[test]
+fn scalar_repeat_traces_the_only_staged_root_on_hit_and_polled_miss() {
+    let cancel = CancellationToken::default();
+    let product = compile("memory:///scalar-repeat.kgr", SCALAR_REPEAT, &cancel);
+    let name = "repeat_with_spare";
+    let id = function_ref(&product, name);
+    let effect = opcode_pc(&product, name, Opcode::ArrayRepeatScalar);
+    let spare = instructions(&product, name)
+        .iter()
+        .rfind(|op| op.opcode == Opcode::MoveToOutRef)
+        .unwrap();
+    assert!(effect < spare.start_pc);
+    assert_eq!(spare.start_pc + 1, spare.next_pc);
+    let mut draft = product.program().clone();
+    stage_word_before(&mut draft.functions[id.index()], effect, spare.start_pc);
+    let product = VerifiedCompactProgram::new(draft, &cancel).unwrap();
+
+    // No host or caller alias: the script creates spare here, and its
+    // local dies when the second argument moves into the outgoing bank.
+    let pc = opcode_pc(&product, name, Opcode::ArrayRepeatScalar);
+    let body = jit::project(&product, id, &cancel).unwrap();
+    let roots = &body.ssa.local_roots.as_ref().unwrap().map;
+    assert!(roots.masks(Point::before(pc as u32)).all(|mask| mask == 0));
+    let mut ops = body
+        .blocks
+        .iter()
+        .flat_map(|block| &block.instructions)
+        .filter(|op| {
+            matches!(
+                op,
+                JitInstruction::StageRoot { .. } | JitInstruction::ArrayRepeat { .. }
+            )
+        });
+    assert!(matches!(ops.next(), Some(JitInstruction::StageRoot { .. })));
+    assert!(matches!(ops.next(), Some(JitInstruction::ArrayRepeat { pc: at, .. }) if *at == pc));
+
+    let program = link_jit(product, &cancel);
+    let call = program
+        .bind::<(i32, i32, u64), i32>("staged_scalar")
+        .unwrap();
+    for (count, hits, fallback) in [(1, 1, 0), (2048, 0, 1)] {
+        let mut actor = program.runtime(RuntimeLimits::default());
+        // Keep Mark open so the small page opened by the literal isn't
+        // frozen. These unrelated roots cannot reach either array.
+        let _anchors = (0..6)
+            .map(|_| {
+                actor
+                    .root_string_with_cancel("mark anchor", &cancel)
+                    .unwrap()
+            })
+            .collect::<Vec<_>>();
+        // Only the repeat is selected, after spare has been staged.
+        actor.set_gc_stress(Schedule::Every(NonZeroU64::new(2).unwrap()));
+        let before = actor.jit_entries();
+        assert_eq!(actor.call(call, (37, -19, count)).unwrap(), 56);
+        assert_eq!(actor.jit_entries() - before, counted_entries(1, 3));
+        let stats = actor.gc_stress_statistics().unwrap();
+        assert_eq!(stats.opportunities, 2, "{stats:?}");
+        assert_eq!((stats.requested, stats.completed, stats.minors), (1, 1, 1));
+        assert_eq!(
+            (stats.deferred, stats.uncovered, stats.page_misses),
+            (0, 0, 0)
+        );
+        assert_eq!(
+            (stats.post_trace_hits, stats.fallback),
+            (hits, fallback),
+            "{stats:?}"
+        );
+    }
+}
+
 #[test]
 fn private_root_and_scalar_arguments_survive_a_collecting_effect() {
     let cancel = CancellationToken::default();
@@ -477,17 +720,8 @@ fn private_root_and_scalar_arguments_survive_a_collecting_effect() {
         let moved = encode(op.opcode, op.operands).unwrap();
         body.words[op.start_pc..op.next_pc].copy_from_slice(moved.as_words());
     }
-    for (first, last) in [(effect, spare), (effect + 1, bump)] {
-        body.words[first..=last].rotate_right(1);
-        for origin in &mut body.debug.origins {
-            if (first..last).contains(&(origin.pc as usize)) {
-                origin.pc += 1;
-            } else if origin.pc as usize == last {
-                origin.pc = first as u32;
-            }
-        }
-    }
-    body.debug.origins.sort_unstable_by_key(|o| o.pc);
+    stage_word_before(body, effect, spare);
+    stage_word_before(body, effect + 1, bump);
     let product = VerifiedCompactProgram::new(draft, &cancel).unwrap();
     let program = link_jit(product, &cancel);
     let make = program.bind::<(i32,), ArrayRoot<i32>>("make").unwrap();
@@ -501,6 +735,9 @@ fn private_root_and_scalar_arguments_survive_a_collecting_effect() {
     });
     let spare = actor.call_with_cancel(make, (2,), &cancel).unwrap();
     for (i, bump) in [3, -51, 29, 107].into_iter().enumerate() {
+        if i == 2 {
+            actor.set_gc_stress(Schedule::Every(NonZeroU64::MIN));
+        }
         let before = actor.jit_entries();
         let result = actor
             .call_with_cancel(call, (&spare, bump, 2048), &cancel)
@@ -520,6 +757,13 @@ fn private_root_and_scalar_arguments_survive_a_collecting_effect() {
             2 + 20 * (i as i32 + 1)
         );
     }
+    // The large repeat misses after each rooted poll. Completion must keep
+    // both staged arguments without scheduling another opportunity.
+    let stats = actor.gc_stress_statistics().unwrap();
+    assert_eq!(
+        (stats.opportunities, stats.completed, stats.fallback),
+        (2, 2, 2)
+    );
 }
 
 #[test]

@@ -63,9 +63,9 @@
         "style": "secondary",
         "message": "parameter `self` expects `Vec<_>`",
         "span": {
-          "end": 1934,
+          "end": 5953,
           "path": "kagari-std:///std/collections/sequence/vec.kgr",
-          "start": 1930
+          "start": 5949
         }
       }
     ],

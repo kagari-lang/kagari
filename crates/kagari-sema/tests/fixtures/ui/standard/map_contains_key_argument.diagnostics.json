@@ -15,9 +15,9 @@
         "style": "secondary",
         "message": "parameter `key` expects `String`",
         "span": {
-          "end": 2464,
+          "end": 5952,
           "path": "kagari-std:///std/collections/hash/map.kgr",
-          "start": 2458
+          "start": 5946
         }
       }
     ],

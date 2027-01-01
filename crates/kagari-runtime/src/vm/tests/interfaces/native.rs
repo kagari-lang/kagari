@@ -39,7 +39,7 @@ use crate::{
         Bindings, LinkError, Published,
         tests::{patch, projection::ProjectionOnly, with_operands},
     },
-    compact::jit::JitPreparationConfig,
+    compact::jit::{JitMode, JitPreparationConfig},
     heap::{
         GcHeap, InterfaceReceiver,
         storage::native::{NativeEdges, NativePayload},
@@ -689,7 +689,8 @@ fn native_method_commits_a_complete_tuple_for_vm_and_machine_callers() {
         .find(|op| op.opcode == Opcode::CallInterface)
         .unwrap()
         .start_pc;
-    let config = JitPreparationConfig::eager(Arc::new(ProjectionOnly::default()), false);
+    let config =
+        JitPreparationConfig::new(JitMode::Eager, Arc::new(ProjectionOnly::default()), false);
     let staged = Published::link_initial(product, bindings(true), &config, &cancel).unwrap();
     let caller = staged.function_ref(&caller).unwrap();
     let make = staged.bind_named(&make).unwrap();
@@ -837,7 +838,8 @@ pub fn call_lock(locker: Locker) {
         )),
         ..Bindings::default()
     };
-    let config = JitPreparationConfig::eager(Arc::new(ProjectionOnly::default()), false);
+    let config =
+        JitPreparationConfig::new(JitMode::Eager, Arc::new(ProjectionOnly::default()), false);
     let staged = Published::link_initial(product, bindings, &config, &cancel).unwrap();
     let caller = staged.function_ref(&caller).unwrap();
     let make = staged.bind_named(&make).unwrap();

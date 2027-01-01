@@ -25,18 +25,20 @@ impl Projection<'_> {
             *implementation = self.implementation(index, ancestor, method);
             return JitInstruction::Call(call);
         }
-        let candidate = match call.target {
-            CallTarget::Closure(_) => match self.receiver_origin(index) {
-                Some(Operands::MakeClosure { target, .. }) => Some(target),
-                _ => None,
-            },
-            _ => None,
+        // Only a verified constructor bypasses guarded prediction. A singleton
+        // incoming set is not exact: another caller can supply a different tag.
+        let exact = if matches!(call.target, CallTarget::Closure(_))
+            && let Some(Operands::MakeClosure { target, .. }) = self.receiver_origin(index)
+        {
+            Some(target)
+        } else {
+            None
         };
         match direct_call(
             self.program,
             [self.function.refs.len(), self.slots.len()],
             call,
-            candidate,
+            exact,
         ) {
             Some(direct) => JitInstruction::Direct(Box::new(direct)),
             None => JitInstruction::Call(call),

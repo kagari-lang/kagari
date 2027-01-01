@@ -340,7 +340,7 @@ fn check_moving(level: OptLevel) {
                     Some(reader(2, locals)),
                     Some(collector()),
                 ],
-                3,
+                JitTargets::Eager(3),
                 &CancellationToken::default(),
             )
             .unwrap();
@@ -434,7 +434,7 @@ fn framed_hit_without_a_stop_keeps_the_entry_bank_untouched() {
                 Some(reader(2, LOCALS)),
                 Some(child),
             ],
-            3,
+            JitTargets::Eager(3),
             &CancellationToken::default(),
         )
         .unwrap();

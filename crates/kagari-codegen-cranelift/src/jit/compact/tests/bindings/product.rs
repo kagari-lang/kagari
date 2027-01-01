@@ -145,7 +145,7 @@ fn installed_product_checks_permission_and_replays_the_remapped_window() {
     }
     let image = CraneliftBackend::for_host()
         .unwrap()
-        .compile_jit(&[Some(body)], 1, &cancel)
+        .compile_jit(&[Some(body)], JitTargets::Eager(1), &cancel)
         .unwrap();
     let entry = image.entry(0).unwrap();
     let signed = (-128i64) as u64;
@@ -231,7 +231,11 @@ fn zero_stride_product_commits_one_bit_before_a_later_hole_fault() {
     let body = body([BuiltinType::Unit; 2], 1);
     let image = CraneliftBackend::for_host()
         .unwrap()
-        .compile_jit(&[Some(body)], 1, &CancellationToken::default())
+        .compile_jit(
+            &[Some(body)],
+            JitTargets::Eager(1),
+            &CancellationToken::default(),
+        )
         .unwrap();
     let entry = image.entry(0).unwrap().select(true);
     let header = (13 << 32) | ((ArrayKind::Product as u64) << 16) | (u64::from(heap::ARRAY) << 8);

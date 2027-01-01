@@ -1,8 +1,9 @@
 use super::*;
 use kagari_exec::{
+    abi::representation::{SlotType, ValueType},
     heap::ArrayKind,
     jit::{
-        BlockParams, CallArgs, InstalledOp, Intrinsic, JitBlock, JitSlot, Join, JumpKind,
+        BlockParams, CallArgs, Home, InstalledOp, Intrinsic, JitBlock, JitSlot, Join, JumpKind,
         NativeSsa, ScalarCondition, ScalarSnapshot, TagStorage, Transfer,
     },
     layout::storage::{ArrayStorage, PackedEnum},
@@ -14,7 +15,8 @@ use kagari_types::{
         IntegerBinaryOp::{Add, Mul, Sub},
         OverflowPolicy,
     },
-    scalar::IntegerType,
+    scalar::{BuiltinType, IntegerType},
+    ty::Ty,
 };
 
 fn block(instructions: Vec<JitInstruction>, terminator: ScalarTerminator) -> JitBlock {
@@ -44,6 +46,80 @@ fn fragment(joins: Vec<Join>, blocks: Vec<JitBlock>) -> JitBody {
         },
         blocks,
     }
+}
+
+#[test]
+fn array_length_join_requires_the_same_evaluated_count_on_both_arms() {
+    let mut joins = Vec::new();
+    let mut exit = block(
+        vec![],
+        ScalarTerminator::Return {
+            pc: 4,
+            value: JitSlot::Root(6),
+        },
+    );
+    exit.parameters.push(&mut joins, &[1, 2], 6, [3, 5]);
+    let arm = |dst, count| {
+        block(
+            vec![JitInstruction::ArrayRepeat {
+                pc: dst as usize,
+                storage: ArrayStorage::plain(ArrayKind::I32),
+                requires_host_check: false,
+                dst,
+                value: JitSlot::Scalar(2),
+                count,
+            }],
+            ScalarTerminator::Jump {
+                target: 3,
+                kind: JumpKind::Fallthrough,
+            },
+        )
+    };
+    let mut body = fragment(
+        joins,
+        vec![
+            block(
+                vec![],
+                ScalarTerminator::Branch {
+                    condition: ScalarCondition::Truthy(1),
+                    yes: 1,
+                    no: 2,
+                },
+            ),
+            arm(3, 0),
+            arm(5, 4),
+            exit,
+        ],
+    );
+    body.slots = vec![ValueType::U64, ValueType::Bool, ValueType::I32];
+    body.param_count = 3;
+    body.refs = Box::new([SlotType::Value(Ty::array(Box::new(Ty::builtin(
+        BuiltinType::I32,
+    ))))]);
+    body.ssa.homes = Box::new([
+        Home::Scalar(0),
+        Home::Scalar(1),
+        Home::Scalar(2),
+        Home::Root(0),
+        Home::Scalar(0),
+        Home::Root(0),
+        Home::Root(0),
+    ]);
+    let cancel = CancellationToken::default();
+    body.blocks[2]
+        .instructions
+        .insert(0, JitInstruction::Copy { dst: 4, src: 0 });
+    let proofs = Guards::derive(&body, &cancel).unwrap();
+    assert_eq!(proofs.array_length(6), Some(ScalarOperand::Slot(0)));
+    // Same physical count and root slots, different values. The right
+    // arm's count does not dominate the join and must not be truncated.
+    body.blocks[2].instructions[0] = JitInstruction::Constant {
+        dst: 4,
+        bits: (1u64 << 32) + 8,
+    };
+    let proofs = Guards::derive(&body, &cancel).unwrap();
+    assert_eq!(proofs.array_length(5), Some(ScalarOperand::Slot(4)));
+    assert_eq!(proofs.array_length(6), None);
 }
 
 fn guarded_loop() -> JitBody {

@@ -1,13 +1,13 @@
 //! Mega-scale package benchmark runner for `scripts/mega_scale.py`.
 //! Measures compile, cold/warm execution, KAPP emit/verify/link, and live hot-reload patches.
 
-#[cfg(feature = "jit")]
-use kagari::engine::with_jit;
 use kagari::{
     Engine, Error, Program, Runtime, RuntimeLimits, TypedFunc,
     engine::source::{SourceSession, export},
     error::EmbeddingError,
 };
+#[cfg(feature = "jit")]
+use kagari::{JitMode, engine::with_jit};
 use kagari_base::{cancellation::CancellationToken, observe};
 use kagari_bytecode::artifact::{AdmissionMode, admit};
 use kagari_package::{
@@ -323,7 +323,7 @@ fn run_package(manifest: &Path, opts: &Options) -> Value {
         });
     #[cfg(feature = "jit")]
     let builder = if opts.jit {
-        builder.with_jit()
+        builder.with_jit(JitMode::Eager)
     } else {
         builder
     };
@@ -418,7 +418,7 @@ fn run_artifact(path: &Path, opts: &Options) -> Value {
         .into_engine();
     #[cfg(feature = "jit")]
     let engine = if opts.jit {
-        with_jit(engine).expect("initialize JIT")
+        with_jit(engine, JitMode::Eager).expect("initialize JIT")
     } else {
         engine
     };

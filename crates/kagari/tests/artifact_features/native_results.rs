@@ -3,12 +3,12 @@
 #[path = "native_results/members.rs"]
 mod members;
 use crate::patch::replacement;
-#[cfg(all(feature = "jit", not(target_family = "wasm")))]
-use kagari::engine::with_jit;
 use kagari::{
     CompileResult,
     engine::source::{CheckedModule, SourceSession, export},
 };
+#[cfg(all(feature = "jit", not(target_family = "wasm")))]
+use kagari::{JitMode, engine::with_jit};
 use kagari_base::{
     cancellation::CancellationToken,
     identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId},
@@ -650,7 +650,7 @@ fn native_scalar_result_enters_a_script_interface_method() {
     let decoded = product(ANSWER, &provider, &cancel);
     let engine = install::<Flag>(&provider, &cancel).unwrap();
     #[cfg(all(feature = "jit", not(target_family = "wasm")))]
-    let engine = with_jit(engine).unwrap();
+    let engine = with_jit(engine, JitMode::Eager).unwrap();
     let program = engine.link(decoded, &cancel).unwrap();
     let run = program.bind::<(), i32>("run").unwrap();
     // Only the interface box is charged. A scalar has no separate
@@ -823,7 +823,7 @@ fn native_iteration_returns_its_declared_cursor_across_a_dynamic_parent() {
         assert!(import.result_adapter.is_none());
     }
     #[cfg(all(feature = "jit", not(target_family = "wasm")))]
-    let engine = with_jit(engine).unwrap();
+    let engine = with_jit(engine, JitMode::Eager).unwrap();
     let program = engine.link(image, &cancel).unwrap();
     let run = program.bind::<(), i32>("run").unwrap();
     let mut actor = program.runtime(RuntimeLimits::default());

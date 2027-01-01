@@ -1,6 +1,6 @@
 //! Actor-level GC controls. Keep compilation, setup, warmup, verification
 //! and reload preparation outside the recorded execution intervals.
-use kagari::{Engine, Program, Runtime, RuntimeLimits, advanced::CancellationToken};
+use kagari::{Engine, JitMode, Program, Runtime, RuntimeLimits, advanced::CancellationToken};
 use std::{collections::VecDeque, fs, hint::black_box, path::Path, time::Instant};
 
 const GRAPH: &str = include_str!("../suites/gc/graph.kgr");
@@ -274,8 +274,8 @@ pub(super) fn run(args: &[String]) {
     };
     let builder = Engine::builder().with_overflow_checks(true);
     let engine = match backend.as_str() {
-        "jit" => builder.with_jit(),
-        "tiered" => builder.with_tiered_jit(),
+        "jit" => builder.with_jit(JitMode::Eager),
+        "tiered" => builder.with_jit(JitMode::Tiered),
         "vm" => builder,
         _ => panic!("unknown GC backend"),
     }

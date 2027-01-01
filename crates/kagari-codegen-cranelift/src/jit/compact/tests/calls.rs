@@ -172,7 +172,7 @@ fn wide_mixed_arguments_cross_the_adapter_and_private_call_without_scalar_stagin
         .unwrap()
         .compile_jit(
             &[Some(leaf), Some(caller)],
-            2,
+            JitTargets::Eager(2),
             &CancellationToken::default(),
         )
         .unwrap();
@@ -698,7 +698,7 @@ fn private_effects(child: JitBody, args: [u64; 2], result: u64, expected: &[(usi
         .unwrap()
         .compile_jit(
             &[Some(child), Some(caller)],
-            2,
+            JitTargets::Eager(2),
             &CancellationToken::default(),
         )
         .unwrap();
@@ -1017,7 +1017,7 @@ fn compact_jit_banked_calls_signal_runtime_staging_and_do_not_restart() {
         .unwrap()
         .compile_jit(
             &[Some(native), Some(missing), None],
-            3,
+            JitTargets::Eager(3),
             &CancellationToken::default(),
         )
         .unwrap();

@@ -140,7 +140,7 @@ mod tests {
             compiled::CompiledCode,
             tests::{authored, projection::ProjectionOnly, verify},
         },
-        compact::jit::JitPreparationConfig,
+        compact::jit::{JitMode, JitPreparationConfig},
         vm::{Fault, RuntimeLimits, Value, Vm},
     };
 
@@ -171,8 +171,8 @@ mod tests {
     fn reserve_failure_leaves_the_actor_unadopted_and_retry_commits_only_its_snapshot() {
         let cancel = CancellationToken::default();
         let (initial, _) = SOURCE.split_once("// Introduced in B.").unwrap();
-        let mut config = JitPreparationConfig::eager(Arc::new(ProjectionOnly::default()), false);
-        config.enable_tiering().unwrap();
+        let config =
+            JitPreparationConfig::new(JitMode::Tiered, Arc::new(ProjectionOnly::default()), false);
         let a = Published::link_initial(
             verify(authored(URI, initial, &cancel)),
             Default::default(),

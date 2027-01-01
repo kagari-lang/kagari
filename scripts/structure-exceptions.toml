@@ -189,6 +189,13 @@ evidence = "docs/spec/embedding-api.md"
 [[exceptions]]
 path = "crates/kagari/src/lib.rs"
 rule = "reexport-whitelist"
+declaration = "pub use kagari_runtime::compact::jit::JitMode;"
+reason = "SDK hosts select the Runtime preparation mode through EngineBuilder without a direct Runtime dependency."
+evidence = "docs/spec/jit.md"
+
+[[exceptions]]
+path = "crates/kagari/src/lib.rs"
+rule = "reexport-whitelist"
 declaration = "pub use failure::{Error, Result};"
 reason = "Hosts import the SDK installation, result and handle types or derive macros from their one kagari dependency."
 evidence = "docs/spec/embedding-api.md"

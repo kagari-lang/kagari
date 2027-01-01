@@ -158,14 +158,9 @@ fn linked_groups(
     cancel: &CancellationToken,
 ) -> (VerifiedCompactParts, Vec<Option<JitBody>>) {
     verified
-        .prepare_for_link::<_, Cancelled>(
-            false,
-            &Default::default(),
-            true,
-            &Default::default(),
-            cancel,
-            |linked| Ok(project_image(linked, cancel).unwrap()),
-        )
+        .prepare_for_link::<_, Cancelled>(false, true, &Default::default(), cancel, |linked| {
+            Ok(project_image(linked, cancel).unwrap())
+        })
         .unwrap()
 }
 

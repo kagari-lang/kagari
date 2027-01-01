@@ -648,8 +648,8 @@ mod native_return {
         },
         ids::FunctionRef,
         jit::{
-            Home::Scalar, JitBlock, JitBody, JitEntry, JitImage, JitInstruction, JitSlot, JitVmCtx,
-            NativeSsa, ScalarTerminator,
+            Home::Scalar, JitBlock, JitBody, JitEntry, JitImage, JitInstruction, JitSlot,
+            JitTargets, JitVmCtx, NativeSsa, ScalarTerminator,
         },
     };
     use kagari_types::{scalar::BuiltinType, ty::Ty};
@@ -659,7 +659,7 @@ mod native_return {
             Published,
             tests::{add_body, emit, empty_product, verify},
         },
-        compact::jit::{JitPreparation, JitPreparationConfig, JitPreparationError},
+        compact::jit::{JitMode, JitPreparation, JitPreparationConfig, JitPreparationError},
         vm::{Fault, InstructionObserver, RuntimeLimits, Value, Vm, driver::SliceOutcome},
     };
 
@@ -676,7 +676,7 @@ mod native_return {
         fn prepare(
             &self,
             bodies: &[Option<JitBody>],
-            _target_end: usize,
+            _targets: JitTargets,
             _cancel: &CancellationToken,
         ) -> Result<JitImage, JitPreparationError> {
             let projected = bodies[0].as_ref();
@@ -736,7 +736,7 @@ mod native_return {
             .push(SlotType::Value(Ty::builtin(BuiltinType::I32)));
         emit(body, Opcode::LoadImmI, Operands::Imm { dst: 0, imm: 7 });
         emit(body, Opcode::ReturnUnit, Operands::None);
-        let jit = JitPreparationConfig::eager(Arc::new(ReturnShim), true);
+        let jit = JitPreparationConfig::new(JitMode::Eager, Arc::new(ReturnShim), true);
         let staged =
             Published::link_initial(verify(draft), Default::default(), &jit, &cancel).unwrap();
         let mut vm = Vm::dedicated(staged.revision, RuntimeLimits::default());

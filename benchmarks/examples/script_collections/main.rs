@@ -7,7 +7,10 @@ use std::{
     time::Instant,
 };
 
-use kagari::engine::{source, with_jit};
+use kagari::{
+    JitMode,
+    engine::{source, with_jit},
+};
 use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::artifact::CompactArtifact;
 use kagari_runtime::compact::{Program, Runtime};
@@ -203,7 +206,10 @@ fn run_script(mut cases: Vec<Case>, reverse: bool, check: bool) {
     let vm = engine.link(verify(), &cancel).unwrap();
     let setup = start.elapsed();
     let start = Instant::now();
-    let jit = with_jit(engine).unwrap().link(verify(), &cancel).unwrap();
+    let jit = with_jit(engine, JitMode::Eager)
+        .unwrap()
+        .link(verify(), &cancel)
+        .unwrap();
     if !check {
         eprintln!(
             "SDK through VM link {setup:?}; JIT setup and link {:?}; native bytes {}",

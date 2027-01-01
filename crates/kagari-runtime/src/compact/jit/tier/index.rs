@@ -1,14 +1,18 @@
 //! One reverse index for final consumers. Only publication touches it.
 use super::{
-    Body, BodyId, CompileResult, Cursor, Exports, JitSnapshot, LOOP, MachineCode, RECOVERY_WORK,
-    Reset, State,
+    Body, BodyId, CompileResult, Cursor, Exports, JitSnapshot, LOOP, MachineCode, Reset, State,
 };
 use crate::code::{
     BodyIndex,
     patch::{ChangedFacts, Dependency},
 };
 use kagari_base::cancellation::CancellationToken;
-use kagari_exec::jit::{Assumption, JitLeafBinding, LeafExport};
+#[cfg(feature = "jit-call-controls")]
+use kagari_exec::jit::timing;
+use kagari_exec::jit::{
+    Assumption, JitLeafBinding, LeafExport,
+    proof::{self, Outcome},
+};
 use rpds::{HashTrieMapSync, HashTrieSetSync};
 use rustc_hash::FxBuildHasher;
 use std::{
@@ -353,67 +357,52 @@ impl JitSnapshot {
         code: &MachineCode,
         cancel: &CancellationToken,
     ) -> Result<Option<Box<[Dependency]>>, &'static str> {
-        if code.entry().assumptions().is_empty() {
-            return Ok(Some(Box::default()));
+        if !code.entry().has_current() {
+            return Ok(None);
         }
-        let mut pending = vec![code.local];
-        let mut seen = HashSet::new();
+        let image = &code.batch.image;
+        let direct = image
+            .assumptions(code.local)
+            .ok_or("missing implementation")?;
         let mut facts = HashSet::new();
-        // Bound expansion relative to this root's own emitted evidence.
-        // Unrelated components cannot affect admission. A private ring
-        // cannot amplify the evidence quadratically.
-        const PROOF_FANOUT: usize = 32;
-        let mut remaining = code
-            .entry()
-            .assumptions()
-            .len()
-            .saturating_mul(PROOF_FANOUT)
-            .min(RECOVERY_WORK);
-        while let Some(local) = pending.pop() {
-            if !seen.insert(local) {
-                continue;
-            }
-            let Some(entry) = code.batch.image.entry(local) else {
-                continue;
-            };
-            for &use_site in entry.assumptions() {
-                cancel.check().map_err(|_| "cancelled")?;
-                let Some(left) = remaining.checked_sub(1) else {
-                    return Ok(None);
-                };
-                remaining = left;
-                let input = use_site.input() as usize;
+        let outcome = proof::walk(
+            code.local,
+            direct,
+            |i| image.core(i).map(|core| core.assumptions.as_ref()),
+            |fact| {
+                let input = fact.input() as usize;
                 let source = if input == code.local {
                     root
                 } else {
                     let Some(source) = self.body(code.batch.origins[input]) else {
-                        return Ok(None);
+                        return false;
                     };
                     source
                 };
-                if let Assumption::Receivers { pc, .. } = use_site {
+                if let Assumption::Receivers { pc, .. } = fact {
                     let Some(view) = source.owner.upgrade().and_then(|unit| {
                         unit.body(BodyIndex::new(source.id.local))?
                             .receiver_view(pc)
                     }) else {
-                        return Ok(None);
+                        return false;
                     };
                     facts.insert(Dependency::Receivers(view));
-                } else {
-                    if let Some(slot) = source.slot {
-                        facts.insert(Dependency::Binding(slot));
-                    } else if source.id != root.id {
-                        // A predicted arm can belong to a different factory.
-                        // Its short dispatch tag can be recycled on retirement.
-                        facts.insert(Dependency::Definition(source.id));
-                    }
-                    if matches!(use_site, Assumption::Private(_)) {
-                        pending.push(input);
-                    }
+                } else if let Some(slot) = source.slot {
+                    facts.insert(Dependency::Binding(slot));
+                } else if source.id != root.id {
+                    // Short predicted dispatch tags can be recycled on retirement.
+                    facts.insert(Dependency::Definition(source.id));
                 }
-            }
+                true
+            },
+            cancel,
+        )
+        .map_err(|_| "cancelled")?;
+        match outcome {
+            Outcome::Complete => Ok(Some(facts.into_iter().collect())),
+            Outcome::MissingCore => Err("missing private evidence"),
+            Outcome::Rejected | Outcome::OverBudget => Ok(None),
         }
-        Ok(Some(facts.into_iter().collect()))
     }
 
     pub(super) fn install_rebound(
@@ -426,9 +415,11 @@ impl JitSnapshot {
             batch: batch.clone(),
             local: 0,
         };
-        let facts = self
-            .dependencies(root, &code, cancel)?
-            .ok_or("retained proof exceeds the work budget")?;
+        let Some(facts) = self.dependencies(root, &code, cancel)? else {
+            #[cfg(feature = "jit-call-controls")]
+            timing::count("proof_rejected", 1);
+            return Err("retained proof exceeds the work budget");
+        };
         let mut row = self
             .index
             .get(root.id)
@@ -586,6 +577,8 @@ impl JitSnapshot {
                 .expect("projected destination");
             let facts = self.dependencies(body, &installed, cancel)?;
             if facts.is_none() {
+                #[cfg(feature = "jit-call-controls")]
+                timing::count("proof_rejected", 1);
                 // A worker with no admissible proof would only pin text
                 // without reverse edges through which to release it.
                 if batch.generation != 0 {

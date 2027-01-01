@@ -7,8 +7,11 @@ pub mod directory;
 mod image;
 pub mod origins;
 pub mod preflight;
+pub mod proof;
 pub mod rename;
 pub mod text;
+#[cfg(feature = "jit-call-controls")]
+pub mod timing;
 pub mod working;
 
 use self::working::WorkingSet;
@@ -1669,6 +1672,9 @@ pub struct JitVmCtx {
     /// Copy a checked UTF-8 range into existing storage without collection.
     /// Null leaves the claim untouched. Root a hit before any transfer.
     pub copy_slice: Option<unsafe extern "C" fn(*mut c_void, *const u8, usize) -> *mut u8>,
+    /// Active JIT only. Repeat a canonical scalar word for the original u64
+    /// count without collection. Null consumes nothing. Root a hit immediately.
+    pub repeat_scalar: Option<unsafe extern "C" fn(*mut c_void, ArrayKind, u64, u64) -> *mut u8>,
 }
 
 /// Arguments and result pointers carry scalar bits only. Reference
@@ -1724,6 +1730,16 @@ pub struct JitLeafBinding {
     pub signature: u32,
 }
 
+/// Public target prefix and recovery obligations of a compilation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum JitTargets {
+    Eager(usize),
+    /// One sampled root with optional private context.
+    Worker,
+    /// One detached definition or a retained loop under zero credit.
+    Exact,
+}
+
 /// Evidence consumed by one final native implementation or its export.
 /// Indices refer to inputs of this compilation, never live runtime slots.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -1736,12 +1752,14 @@ pub enum Assumption {
     Receivers { input: u32, pc: u32 },
 }
 
-impl Assumption {
-    pub fn input(self) -> u32 {
-        match self {
-            Self::Binding(i) | Self::Private(i) | Self::Receivers { input: i, .. } => i,
-        }
-    }
+/// One privately callable implementation. `start` identifies the exact
+/// `Part::Core` in this image; it is not a C entry or a binding permission.
+#[derive(Debug)]
+pub struct JitCore {
+    pub body: usize,
+    pub start: usize,
+    pub stack_bytes: usize,
+    pub assumptions: Box<[Assumption]>,
 }
 
 /// One exact body. Only the current binding may assume that ordinary
@@ -1751,7 +1769,7 @@ pub struct JitEntry {
     #[cfg(feature = "jit-dump")]
     pub direct_decisions: Box<[diagnostics::DirectDecision]>,
     general: JitCode,
-    current: JitCode,
+    current: Option<JitCode>,
     retained_current: bool,
     assumptions: Box<[Assumption]>,
     local_roots: Option<Arc<roots::LocalRoots>>,
@@ -1832,6 +1850,7 @@ impl JitCode {
 pub struct JitImage {
     checked_stack_bytes: Option<usize>,
     entries: image::Entries,
+    cores: Box<[JitCore]>,
     functions: Box<[origins::Function]>,
     _owner: Arc<dyn NativeCodeOwner>,
 }

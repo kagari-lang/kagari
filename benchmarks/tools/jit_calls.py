@@ -58,6 +58,12 @@ def probe(worker, artifact, name, inline, *, n, total, observed, expected, limit
     label = f"{artifact.stem}/{name}({n}) inline={inline}"
     if limit is not None:
         label += f" limit={limit}"
+
+    def check_callbacks(*, comparisons=0, buffers=0):
+        row = f"JIT_CALLBACKS,compare_bytes={comparisons},new_buffer={buffers}"
+        if row not in warm.splitlines() or not re.search(r"^JIT_HEAP,.*leaf=0$", warm, re.MULTILINE):
+            raise SystemExit(f"{label} expected {row} and no unit leaf\n{warm}")
+
     call_helpers = [line for line in warm.splitlines() if line.startswith("JIT_HELPER,Call")]
     expected_helpers = []
     wide_array = name in ("readings", "intervals")
@@ -81,11 +87,15 @@ def probe(worker, artifact, name, inline, *, n, total, observed, expected, limit
                 raise SystemExit(f"{label} expected only the wide tail allocation\n{warm}")
         # These tails exceed the largest existing-slot class. Only the
         # constructor tries the noncollecting callback before its miss.
-        if wide_buffer and not re.search(r"^JIT_HEAP,.*leaf=1$", warm, re.MULTILINE):
-            raise SystemExit(f"{label} expected one Buffer leaf attempt\n{warm}")
+        if wide_buffer:
+            check_callbacks(buffers=1)
     if name in ("filtered", "push", "update"):
-        # The filtered receiver is private. Vec growth and Guard storage survive.
-        owners, helpers = {"filtered": (int(not inline), 0), "push": (18, 13), "update": (4, 2)}[name]
+        # Push tries capacity zero and powers of two through 16384. Only
+        # capacities 64..16384 exceed the 512-byte slot for this 9-byte layout.
+        owners, buffers, helpers = {
+            "filtered": (int(not inline), 0, 0), "push": (18, 16, 9), "update": (4, 1, 1),
+        }[name]
+        check_callbacks(buffers=buffers)
         if f"JIT_HEAP,objects={owners}," not in warm:
             raise SystemExit(f"{label} unexpected receiver or element allocation\n{warm}")
         if helpers:
@@ -109,8 +119,8 @@ def probe(worker, artifact, name, inline, *, n, total, observed, expected, limit
             raise SystemExit(f"{label} unexpected per-sample carrier or transfer\n{warm}")
     if name == "cursor":
         # Includes MAX, exhausts the cursor and checks a second empty result.
-        # Both modes forward the component result from the interface.
-        if ("JIT_HEAP,objects=5,bytes=112," not in warm
+        # The concrete RangeCursor no longer needs an iterator interface box.
+        if ("JIT_HEAP,objects=2,bytes=48," not in warm
                 or re.search(r"^JIT_HELPER,(Get|Set)StructField", warm, re.MULTILINE)):
             raise SystemExit(f"{label} rematerialized the cursor field\n{warm}")
     if name in ("running", "gaps"):
@@ -125,10 +135,13 @@ def probe(worker, artifact, name, inline, *, n, total, observed, expected, limit
                 or re.search(r"^JIT_HELPER,(?!MakeClosure,)", warm, re.MULTILINE)):
             raise SystemExit(f"{label} unexpected immutable capture storage\n{warm}")
     if name == "catalog":
-        # Each query visits the same ordered keys. Only the two arrays
-        # survive as heap objects. Every comparison still enters its leaf.
-        if not re.search(r"JIT_HEAP,objects=2,.*leaf=28750$", warm, re.MULTILINE):
-            raise SystemExit(f"{label} expected 28750 comparisons and two arrays\n{warm}")
+        # Binary search visits 4,3,3,3,3,3,1,3 nonempty pairs per query cycle.
+        # Observe actual memcmp calls separately from allocation and score.
+        visits = (4, 3, 3, 3, 3, 3, 1, 3)
+        cycles, tail = divmod(n, len(visits))
+        check_callbacks(comparisons=cycles * sum(visits) + sum(visits[:tail]))
+        if "JIT_HEAP,objects=2,bytes=256," not in warm or "JIT_HELPER," in warm:
+            raise SystemExit(f"{label} expected only two arrays and no helper\n{warm}")
     if name == "keys" and re.search(r"^JIT_HELPER,(?!MakeStruct,)", warm, re.MULTILINE):
         # Only surviving allocations can miss. Neither call should replay.
         raise SystemExit(f"{label} unexpected guarded transfer\n{warm}")
@@ -351,8 +364,9 @@ def main():
         for enabled in (True, False):
             probe(worker, nested, "niche", enabled,
                   n=10_000, total=20_000, observed=0, expected=0)
-            probe(worker, nested, "catalog", enabled,
-                  n=10_000, total=40_000, observed=0, expected=0)
+            for n, score in ((8, 32), (10_000, 40_000)):
+                probe(worker, nested, "catalog", enabled,
+                      n=n, total=score, observed=0, expected=0)
 
         readings = compile_source(worker, SOURCE.with_name("jit-readings.kgr"), base)
         for name in ("readings", "intervals", "buffered", "latency", "receipts"):
@@ -386,8 +400,9 @@ def main():
         for enabled in (True, False):
             probe(worker, history, "history", enabled, n=10_000,
                   total=49_995_000, observed=10_000, expected=0 if enabled else 10_000)
+            # Two setup calls, 10003 next calls and 10000 successors.
             probe(worker, history, "cursor", enabled, n=10_000,
-                  total=50_005_000, observed=20_007, expected=10_007 if enabled else 20_007)
+                  total=50_005_000, observed=20_005, expected=2 if enabled else 20_005)
         captures = compile_source(worker, SOURCE.with_name("jit-capture.kgr"), base)
         for enabled in (True, False):
             for name, calls in (("copied", 10_000), ("quotes", 20_000)):
@@ -409,7 +424,8 @@ def main():
 
         receiver = compile_source(worker, SOURCE.with_name("jit-receiver.kgr"), base)
         for name, observed, expanded in (
-            ("filtered", 10_000, 0), ("push", 50_032, 20_017), ("update", 50_002, 2),
+            # Vec::new now calls with_capacity. Push grows 15 times.
+            ("filtered", 10_000, 0), ("push", 50_033, 20_018), ("update", 50_002, 2),
         ):
             for enabled in (True, False):
                 probe(worker, receiver, name, enabled, n=10_000,

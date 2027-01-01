@@ -1,3 +1,4 @@
+mod length;
 mod moving;
 mod product;
 
@@ -445,7 +446,7 @@ fn compact_jit_direct_return_cannot_supply_a_faulting_callers_pc() {
                 Some(parent(true)),
                 None,
             ],
-            5,
+            JitTargets::Eager(5),
             &CancellationToken::default(),
         )
         .unwrap();
@@ -464,10 +465,7 @@ fn compact_jit_direct_return_cannot_supply_a_faulting_callers_pc() {
     let (text, stack, tables) = (image.code_bytes(), bounds(&image), image.table_bytes());
     let image = image.into_sparse();
     assert_eq!((image.body_count(), image.entry_count()), (5, 3));
-    assert_eq!(
-        image.entry(3).unwrap().assumptions(),
-        &[Assumption::Private(0)]
-    );
+    assert_eq!(image.assumptions(3).unwrap(), &[Assumption::Private(0)]);
     assert!(image.entry(2).is_none() && image.entry(4).is_none() && image.entry(5).is_none());
     assert!(image.table_bytes() < tables);
     assert_eq!((image.code_bytes(), bounds(&image)), (text, stack));
@@ -629,7 +627,11 @@ fn installed_read_uses_no_frame_and_only_retires_roots_after_success() {
     };
     let image = CraneliftBackend::for_host()
         .unwrap()
-        .compile_jit(&[Some(body)], 1, &CancellationToken::default())
+        .compile_jit(
+            &[Some(body)],
+            JitTargets::Eager(1),
+            &CancellationToken::default(),
+        )
         .unwrap();
     let entry = image.entry(0).unwrap();
     let header = (2u64 << 32) | ((ArrayKind::I16 as u64) << 16) | (u64::from(heap::ARRAY) << 8);
@@ -746,7 +748,11 @@ fn installed_packed_buffer_preserves_a_committed_write_on_later_read_fault() {
     };
     let image = CraneliftBackend::for_host()
         .unwrap()
-        .compile_jit(&[Some(body)], 1, &CancellationToken::default())
+        .compile_jit(
+            &[Some(body)],
+            JitTargets::Eager(1),
+            &CancellationToken::default(),
+        )
         .unwrap();
     let entry = image.entry(0).unwrap().select(true);
     let header = (4u64 << 32) | ((ArrayKind::U16 as u64) << 16) | (u64::from(heap::ARRAY) << 8);
@@ -876,7 +882,11 @@ fn wide_buffer_copy_replays_both_words_through_the_retained_entry() {
     };
     let image = CraneliftBackend::for_host()
         .unwrap()
-        .compile_jit(&[Some(body)], 1, &CancellationToken::default())
+        .compile_jit(
+            &[Some(body)],
+            JitTargets::Eager(1),
+            &CancellationToken::default(),
+        )
         .unwrap();
     let entry = image.entry(0).unwrap();
     for (current, from, status) in [

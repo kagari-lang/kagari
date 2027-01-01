@@ -4,7 +4,7 @@ use super::{
 };
 use crate::{
     code::Bindings,
-    compact::jit::{JitPreparation, JitPreparationConfig, JitPreparationError},
+    compact::jit::{JitMode, JitPreparation, JitPreparationConfig, JitPreparationError},
     vm::{Location, tests::core_native},
 };
 use kagari_exec::{
@@ -12,7 +12,7 @@ use kagari_exec::{
     jit::{
         Assumption, CallTarget, JitBanks, JitBody, JitEntry, JitEntryFn, JitImage,
         JitInstruction::{Copy, CopyRoot, Dispatch},
-        JitSlot, JitVmCtx, ScalarTerminator,
+        JitSlot, JitTargets, JitVmCtx, ScalarTerminator,
     },
 };
 use kagari_types::{scalar::BuiltinType, ty::Ty};
@@ -67,12 +67,12 @@ unsafe impl JitPreparation for Compiler {
     fn prepare(
         &self,
         bodies: &[Option<JitBody>],
-        target_end: usize,
+        targets: JitTargets,
         _: &CancellationToken,
     ) -> Result<JitImage, JitPreparationError> {
         let (notice, retired) = mpsc::channel();
         let mut entries = (0..bodies.len()).map(|_| None).collect::<Vec<_>>();
-        for (index, body) in bodies.iter().take(target_end).enumerate() {
+        for (index, body) in bodies.iter().take(targets.end()).enumerate() {
             let Some(body) = body else { continue };
             let [block] = body.blocks.as_slice() else {
                 continue;
@@ -178,11 +178,12 @@ fn setup(
     events: Option<mpsc::Sender<Batch>>,
     cancel: &CancellationToken,
 ) -> (Arc<SharedProgram>, Vm) {
-    let tiered = events.is_some();
-    let mut config = JitPreparationConfig::eager(Arc::new(Compiler(events)), false);
-    if tiered {
-        config.enable_tiering().unwrap();
-    }
+    let mode = if events.is_some() {
+        JitMode::Tiered
+    } else {
+        JitMode::Eager
+    };
+    let config = JitPreparationConfig::new(mode, Arc::new(Compiler(events)), false);
     let first = Published::link_initial(
         compile(URI, SOURCE, OptLevel::None, cancel),
         Bindings {

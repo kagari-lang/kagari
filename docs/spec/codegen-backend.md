@@ -49,6 +49,13 @@ receiver is already valid there. A successful enum projection can
 share a word with the input without sharing its validity as a pointer.
 An array's physical extent stays fixed independently of element writes.
 
+A dominating reference field read can supply a `CopyRoot` only if every
+incoming path preserves the physical field and source home, with no
+potential collection even for an immutable field. Scalar loop motion needs
+an invariant receiver available at entry, no conflicting loop write and a
+nontrapping read on the mandatory prefix. A matching first-iteration guard
+can establish that prefix only on the entered edge; respect earlier exits.
+
 A local identifies the exact value or cell payload through
 its function's typed bank. Runtime effect adapters publish scalar reads
 and recover scalar writes from these same roles.
@@ -61,7 +68,10 @@ immediately join. The working graph assigns each indexed use a dynamic extent, a
 length for comparison or a proof that the full index is in range.
 [Range analysis](../../crates/kagari-codegen/src/compact/guards.rs)
 follows the same local and block parameter definitions as lowering.
-The successful repeat length comes from its evaluated count.
+The successful repeat length comes from its evaluated count. Bind that
+count to the array definition, not its reusable home. Copies and inlined
+arguments preserve the binding. A join needs the same evaluated count on
+all contributing inputs.
 Concatenation defines an intermediate array with one element per
 part before defining its result. A late loop input may weaken a
 bound. Never use a partially solved interval as a proof. SSA edits
@@ -195,7 +205,7 @@ slots directly and preserve empty entries and wire indices. This
 replaces the earlier preparation interface without changing the KBC
 identifier. Rebuild native products against the current context layout.
 `CompactJitCompiler` compiles them into one immutable `JitImage`, leaving
-unsupported indices empty. Each body has a general entry. An optional
+unsupported indices empty. Each public entry has a general implementation. An optional
 current implementation may rely on the same adopted binding throughout
 the invocation. Pair each implementation with its own pre-entry stack
 bound. Include both in the image text charge. PCs are Compact word offsets. The trusted
@@ -211,8 +221,10 @@ for that retained invocation.
 Report final evidence with [JIT assumptions](../../crates/kagari-exec/src/jit.rs).
 `Binding` names a compilation input consumed by the emitted operations or
 their proofs. `Private` additionally follows the implementation within
-this artifact. For a private body without an entry record, include its
-evidence directly at the consumer. `Receivers` names the verified interface
+this artifact. Its destination must have a private core with an exact
+machine range, stack bound and its own assumptions. A public adapter
+or a separately installed implementation is not evidence of that core.
+The adapter and any leaf export share the core's evidence. `Receivers` names the verified interface
 input and word PC supporting a receiver-set proof. Report the selected
 binding as well. Include evidence from exported leaves, eliminated loads,
 inlining, frame admission and omitted root or effect checks. General
@@ -269,15 +281,22 @@ frame admission and helper ABI as JIT.
 
 ## Preparation, installation and execution
 
-`engine::with_jit` adds eager JIT preparation to normal SDK linking and both
-update preparation APIs. CLI JIT uses the same path. The optional
+`engine::with_jit(engine, JitMode::Eager)` selects eager preparation for
+ordinary links and both update APIs. Only this mode accepts `require_jit_entry`;
+reject incompatible configurations before worker startup, never by promoting
+them to Eager. AOT admission uses its own entry policy. CLI JIT uses the same
+Runtime modes and requires the entry only for `--jit=eager`. The optional
 [tiered mode](jit.md#optional-background-compilation) submits immutable
 subsets of the linked projection on a worker. The JIT request preserves
-local indices, including holes. Only bodies below `target_end` can be
-required, published or exported. Eager patches append unchanged imports
-after this prefix. All inputs can inform optimization. Emit private callees
+local indices, including holes. The request identifies the Eager target prefix or a
+single worker root, distinguishing exact recovery from ordinary sampling.
+Only this prefix can be required, published or exported. Apply the
+[structural proof budget](jit.md#optimization-dependencies-across-patches)
+to final private edges, not all projected calls. Eager patches append unchanged imports
+after this prefix. Imports have no public entries, adapters or leaf exports.
+All inputs can inform optimization. Emit private callees
 reachable from targets through the final call schedule, preserving their
-stack and ABI evidence. A private assumption requires a destination entry
+stack and ABI evidence. A private assumption requires a destination core
 in the same image. Binding and receiver proofs and source positions can
 name populated inputs without entries. Missing targets keep
 their original call edges. An entered body never
@@ -297,8 +316,11 @@ remainder uses an ABI leaf helper. The JIT can substitute [admitted calls](jit.m
 Eligible direct calls and checked generated callbacks can also link to a body in the same immutable
 JIT image, subject to [frame and root publication](../architecture/runtime/calls.md#same-image-machine-calls).
 Runtime specializes sealed primitives only after authenticating and
-relocating the installed adapter. Fixed allocation may use the
-[non-collecting reservation](jit.md#non-collecting-reservation).
+relocating the installed adapter. Fixed allocation and dynamic scalar array
+repeats may use the [non-collecting reservation](jit.md#non-collecting-reservation).
+For a scalar repeat the active JIT passes the physical scalar kind, not the
+wider register carrier, and preserves the seed and count as independent
+scalar inputs. Without the leaf, retain the original collecting effect.
 The in-process compiler receives the
 completed projection in wire body order, with gaps for unsupported bodies.
 Other Script, closure, interface and Native calls enter Runtime for

@@ -28,9 +28,11 @@ use kagari_codegen::{
     compact::{CompactJitCompiler, check_cancel},
     diagnostic::BackendCompileError,
 };
-use kagari_exec::jit::{JitBody, JitEntry, JitEntryFn, JitImage, JitInstruction, JitLeafFn};
 #[cfg(feature = "jit-call-controls")]
-use std::{env, time::Instant};
+use kagari_exec::jit::timing;
+use kagari_exec::jit::{
+    JitBody, JitCore, JitEntry, JitEntryFn, JitImage, JitInstruction, JitLeafFn, JitTargets,
+};
 use std::{
     mem,
     sync::{Arc, Mutex, atomic::Ordering},
@@ -44,20 +46,24 @@ unsafe impl CompactJitCompiler for CraneliftBackend {
     fn compile_jit(
         &self,
         bodies: &[Option<JitBody>],
-        target_end: usize,
+        targets: JitTargets,
         cancel: &CancellationToken,
     ) -> Result<JitImage, BackendCompileError> {
         check_cancel(cancel)?;
-        if target_end > bodies.len() {
+        if targets.end() > bodies.len() {
             return Err(internal_error("JIT target range exceeds input"));
         }
         #[cfg(feature = "jit-call-controls")]
-        let started = env::var_os("KAGARI_JIT_PLAN_TIMES").map(|_| Instant::now());
-        let config = OptConfig::default();
-        let graph = if self.optimize_jit {
-            Graph::optimized(bodies, config, Binding::Current, cancel)?
-        } else {
-            Graph::new(bodies, config, cancel)?
+        let _compile = timing::span("compile_jit");
+        let graph = {
+            #[cfg(feature = "jit-call-controls")]
+            let _graph = timing::span("graph");
+            let config = OptConfig::default();
+            if self.optimize_jit {
+                Graph::optimized(bodies, config, Binding::Current, cancel)?
+            } else {
+                Graph::new(bodies, config, cancel)?
+            }
         };
         #[cfg(feature = "jit-dump")]
         let projected = bodies;
@@ -78,18 +84,22 @@ unsafe impl CompactJitCompiler for CraneliftBackend {
         // SAFETY: TextMemory delegates publication to the readable system provider.
         let module = &mut unsafe { Recording::new(module) }
             .map_err(|e| internal_error(format!("open diagnostic image {e}")))?;
+        let compilation = {
+            #[cfg(feature = "jit-call-controls")]
+            let _scheduling = timing::span("scheduling");
+            plan::prepare(module, &graph, targets, self.optimize_jit, cancel)?
+        };
+        let Some(compilation) = compilation else {
+            check_cancel(cancel)?;
+            return Ok(JitImage::proof_skipped(bodies.len(), Arc::new(owner)));
+        };
         let mut entries = vec![None; bodies.len()];
-        #[cfg(feature = "jit-call-controls")]
-        let planning = started.map(|_| Instant::now());
-        let compilation = plan::prepare(module, &graph, target_end, self.optimize_jit, cancel)?;
-        #[cfg(feature = "jit-call-controls")]
-        let planned = planning.map(|clock| clock.elapsed());
         // Definitions are serial. Reset between bodies and adapters, then
         // release allocator storage before finalizing the image.
         let mut context = module.make_context();
         for (i, (body, plan)) in bodies.iter().zip(&compilation.plans).enumerate() {
             check_cancel(cancel)?;
-            if plan.emit
+            if (plan.emit || plan.general_only)
                 && let Some(body) = body
             {
                 #[cfg(feature = "jit-dump")]
@@ -106,23 +116,41 @@ unsafe impl CompactJitCompiler for CraneliftBackend {
                 // Capacity admits a frame, not the compiled target. A
                 // rebound entry must also drop checked private edges.
                 let fallback = graph.fallback(i);
-                let general = fallback.is_some() || plan.installed || !plan.calls.is_empty();
+                let general = plan.general_only
+                    || plan.public
+                        && (fallback.is_some() || plan.installed || !plan.calls.is_empty());
                 maps.body =
                     u32::try_from(i).map_err(|_| internal_error("JIT body index overflow"))?;
                 maps.runtime_body = u32::try_from(JitBody::runtime_origin(bodies, i))
                     .map_err(|_| internal_error("JIT runtime body index overflow"))?;
-                let current = lower::define_linked(
-                    module,
-                    Output::Image(&mut maps),
-                    body,
-                    cancel,
-                    plan,
-                    &mut context,
-                    &compilation,
-                )?;
+                let current = if plan.emit {
+                    // A linked core and its C adapter are two separate definitions,
+                    // not an additional standalone current entry.
+                    #[cfg(feature = "jit-call-controls")]
+                    let _current = plan.core.is_none().then(|| timing::span("current"));
+                    lower::define_linked(
+                        module,
+                        Output::Image(&mut maps),
+                        body,
+                        cancel,
+                        plan,
+                        &mut context,
+                        &compilation,
+                    )?
+                } else {
+                    None
+                };
+                #[cfg(feature = "jit-call-controls")]
+                if let Some(current) = current
+                    && plan.core.is_none()
+                {
+                    timing::count("current_bytes", current.code_bytes as usize);
+                }
                 let base = general
                     .then(|| {
                         check_cancel(cancel)?;
+                        #[cfg(feature = "jit-call-controls")]
+                        let _general = timing::span("general");
                         lower::define_linked(
                             module,
                             Output::Image(&mut maps),
@@ -141,15 +169,20 @@ unsafe impl CompactJitCompiler for CraneliftBackend {
                             },
                             &mut context,
                             &compilation,
-                        )
+                        )?
+                        .ok_or_else(|| internal_error("missing general C entry"))
                     })
                     .transpose()?;
+                #[cfg(feature = "jit-call-controls")]
+                if let Some(base) = base {
+                    timing::count("general_bytes", base.code_bytes as usize);
+                }
                 #[cfg(feature = "jit-dump")]
                 module
                     .body(
                         i,
                         core,
-                        current.id,
+                        current.map(|e| e.id),
                         base.as_ref().map(|e| e.id),
                         body,
                         format_args!("planned {routes:?}"),
@@ -159,6 +192,8 @@ unsafe impl CompactJitCompiler for CraneliftBackend {
             }
         }
         drop(context);
+        #[cfg(feature = "jit-call-controls")]
+        let _finalize = timing::span("finalize");
         let Compilation {
             plans, stack_table, ..
         } = compilation;
@@ -175,19 +210,29 @@ unsafe impl CompactJitCompiler for CraneliftBackend {
         unsafe { evidence.verify(|id| module.get_finalized_function(id), cancel)? };
         drop(evidence);
         let peak = |id: FuncId| peaks[id.as_u32() as usize] as usize;
+        let mut cores = Vec::new();
         let entries = entries
             .into_iter()
             .zip(bodies.iter().zip(plans))
             .enumerate()
-            .map(|(index, (entry, (body, plan)))| {
+            .map(|(index, (entry, (body, mut plan)))| {
                 let Some((current, general)) = entry else {
                     return Ok(None);
                 };
-                let assumptions = plan.assumptions(graph.assumptions(index), cancel)?;
+                check_cancel(cancel)?;
+                let mut assumptions = mem::take(&mut plan.assumptions);
+                if let Some(core) = plan.core {
+                    cores.push(JitCore {
+                        body: index,
+                        start: module.get_finalized_function(core.id).addr(),
+                        stack_bytes: peak(core.id),
+                        assumptions: mem::take(&mut assumptions),
+                    });
+                }
                 let body = body.as_ref().expect("compiled body");
                 let export = plan
                     .core
-                    .filter(|c| index < target_end && body.export_leaf.is_some() && !c.framed());
+                    .filter(|c| plan.public && body.export_leaf.is_some() && !c.framed());
                 let local_roots = body.ssa.local_roots.as_ref().map(|facts| facts.map.clone());
                 let resolve = |code: Definition| {
 
@@ -195,6 +240,14 @@ unsafe impl CompactJitCompiler for CraneliftBackend {
                     // SAFETY: both public entries have the JitEntryFn signature.
                     let function = unsafe { mem::transmute::<*const u8, JitEntryFn>(pointer) };
                     (function, peak(code.id), code.code_bytes as usize)
+                };
+                let Some(current) = current else {
+                    let Some(general) = general else { return Ok(None); };
+                    let (function, stack, bytes) = resolve(general);
+                    // SAFETY: the standalone general has no private routes or exports.
+                    return Ok(Some(unsafe {
+                        JitEntry::general_only(function, stack, bytes).with_linkage(local_roots, None)
+                    }));
                 };
                 let leaf = export.map(|core| {
                     let pointer = module.get_finalized_function(core.id);
@@ -248,18 +301,12 @@ unsafe impl CompactJitCompiler for CraneliftBackend {
             .collect::<Result<Vec<_>, BackendCompileError>>()?;
         check_cancel(cancel)?;
         let functions = maps.resolve(|id| module.get_finalized_function(id).addr());
-        #[cfg(feature = "jit-call-controls")]
-        if let Some((total, plan)) = started.zip(planned) {
-            eprintln!(
-                "JIT_PLAN_NS,{},{}",
-                plan.as_nanos(),
-                total.elapsed().as_nanos()
-            );
-        }
+
         // SAFETY: entries are in body order. Each range uses the finalized
         // address and exact text and return offsets of its own definition.
         Ok(unsafe {
             JitImage::new(entries, Arc::new(owner))
+                .with_cores(cores)
                 .with_functions(functions)
                 .with_stack_checks(stack_bytes)
         })

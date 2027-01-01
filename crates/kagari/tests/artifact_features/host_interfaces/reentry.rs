@@ -1,7 +1,7 @@
 use super::compact::{self, Counter, READER};
 use crate::patch::replacement;
 #[cfg(all(feature = "jit", not(target_family = "wasm")))]
-use kagari::engine::with_jit;
+use kagari::{JitMode, engine::with_jit};
 use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::artifact::PackageBytes;
 use kagari_runtime::{
@@ -128,7 +128,13 @@ fn rooted_host_interfaces_keep_live_loans_across_reentry_reload_and_trap_cleanup
     .unwrap();
     exercise(&engine, &schema, &first, &second, false);
     #[cfg(all(feature = "jit", not(target_family = "wasm")))]
-    exercise(&with_jit(engine).unwrap(), &schema, &first, &second, true);
+    exercise(
+        &with_jit(engine, JitMode::Eager).unwrap(),
+        &schema,
+        &first,
+        &second,
+        true,
+    );
 }
 
 fn exercise(

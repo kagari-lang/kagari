@@ -48,10 +48,7 @@ use kagari_types::{
     scalar::BuiltinType,
     ty::{Ty, TyKind},
 };
-use std::{
-    collections::{HashMap, VecDeque},
-    sync::Arc,
-};
+use std::{collections::VecDeque, sync::Arc};
 
 /// Policy for a single preparation. The observer borrows the sealed input
 /// only while the rejection is reported. Optional misses leave sparse slots.
@@ -129,15 +126,7 @@ impl ProjectionFacts {
     }
 }
 
-#[derive(Default)]
-struct Targets<'a> {
-    closures: HashMap<(&'a [Ty], &'a Ty), Vec<u32>>,
-}
-
-const DISPATCH_LIMIT: usize = 8;
-
-/// Temporary indexes for the exact image. Keep one extra entry per group
-/// so a truncated set can never prove a substitution.
+/// Project the exact image, then specialize its remaining dynamic calls.
 pub fn project_image(
     program: &VerifiedCompactProgram,
     cancel: &CancellationToken,
@@ -158,17 +147,7 @@ fn project_bodies(
 ) -> Result<Vec<Option<JitBody>>, ProjectionError> {
     check(cancel)?;
     let functions = &program.program().functions;
-    let mut targets = Targets::default();
-    for (id, f) in functions.iter().enumerate() {
-        check(cancel)?;
-        if f.role != BodyRole::Resume && program.closure_entry(FunctionRef::new(id)).is_some() {
-            let signature = (f.signature.params.as_slice(), &f.signature.result);
-            let group = targets.closures.entry(signature).or_default();
-            if group.len() <= DISPATCH_LIMIT {
-                group.push(id as u32);
-            }
-        }
-    }
+
     let mut image = Vec::new();
     image
         .try_reserve_exact(program.body_count())
@@ -194,9 +173,7 @@ fn project_bodies(
             Err(error) => return Err(error),
         });
     }
-    if !targets.closures.is_empty() {
-        dispatch::specialize(program, &mut image, &targets, cancel)?;
-    }
+    dispatch::specialize(program, &mut image, cancel)?;
     Ok(image)
 }
 

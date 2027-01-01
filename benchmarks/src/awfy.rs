@@ -1,7 +1,7 @@
 //! Share SDK setup across independent cases, never actors or timed samples.
 use std::{fs, hint::black_box, path::Path, time::Instant};
 
-use kagari::engine::with_jit;
+use kagari::{JitMode, engine::with_jit};
 use kagari_base::cancellation::CancellationToken;
 use kagari_runtime::compact::{Engine, Program, RuntimeLimits};
 use kagari_source::source::SourceFile;
@@ -225,7 +225,7 @@ pub(super) fn run(overflow_checks: bool, mut args: impl Iterator<Item = String>)
         let input = Input::new(&name, "full", 0);
         let (sdk, engine) = benchmark_sdk();
         let engine = if mode == "profile-jit" {
-            with_jit(engine).expect("JIT backend")
+            with_jit(engine, JitMode::Eager).expect("JIT backend")
         } else {
             engine
         };
@@ -255,7 +255,7 @@ pub(super) fn run(overflow_checks: bool, mut args: impl Iterator<Item = String>)
     let sdk = (mode != "lua").then(|| {
         let (source, engine) = benchmark_sdk();
         let engine = if mode == "jit" {
-            with_jit(engine).expect("JIT backend")
+            with_jit(engine, JitMode::Eager).expect("JIT backend")
         } else {
             engine
         };

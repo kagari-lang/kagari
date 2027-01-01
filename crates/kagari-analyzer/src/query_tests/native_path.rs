@@ -291,8 +291,8 @@ fn field_write_navigation_survives_neighbor_edits_and_immutable_field_diagnostic
 
 #[test]
 fn source_and_host_field_chains_navigate_each_declared_member() {
-    // Query abstract signatures without constructing a script heap object that
-    // contains a host handle (which execution deliberately rejects).
+    // A Script field cannot directly declare Host storage. Project the handle
+    // through a generic field without constructing or storing a value.
     let text = include_str!("../../tests/fixtures/host-field-chain-client.kgr");
     let mut sources = SourceDatabase::default();
     let root = insert_client(&mut sources, "chain.kgr", text);

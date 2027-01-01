@@ -1,5 +1,6 @@
 use crate::AnalyzerQueries;
 use crate::file::FileQueries;
+use kagari_base::span::Span;
 use kagari_hir::imports::scope::NameResolution;
 use kagari_sema::db::SemanticDb;
 use kagari_sema::{
@@ -62,7 +63,11 @@ fn duplicate_declarations_have_no_winner_in_any_semantic_consumer() {
                 .filter(|d| d.kind.code() == "E0108")
                 .collect::<Vec<_>>();
             assert_eq!(duplicates.len(), 1, "{text}");
-            assert_eq!(duplicates[0].span.unwrap().start, first.len() + 1);
+            let mut names = text
+                .match_indices("Clash")
+                .map(|(start, name)| Span::new(start, start + name.len()));
+            assert_eq!(duplicates[0].related(), names.next());
+            assert_eq!(duplicates[0].span, names.next());
             let retained = header
                 .declarations()
                 .iter()
@@ -218,6 +223,11 @@ fn introducing_and_removing_a_type_collision_updates_selected_body_types() {
         .unwrap()
         .unwrap();
     assert!(original.diagnostics().is_empty());
+    let constructor = text.find("Event::Ready").unwrap();
+    let original_ty = original_project
+        .queries()
+        .body_type_at(&original, constructor)
+        .expect("original enum constructor");
     sources
         .set(
             "edit.kgr",
@@ -234,10 +244,21 @@ fn introducing_and_removing_a_type_collision_updates_selected_body_types() {
         .body(owner, &Default::default())
         .unwrap()
         .unwrap();
+    let annotation = text.find("-> Event").unwrap() + 3;
+    let queries = broken_project.queries();
     assert_eq!(
-        broken_project
-            .queries()
-            .body_type_at(&broken, text.find("-> Event").unwrap() + 3),
+        queries
+            .signature_type_at(
+                broken_project.module(file).unwrap(),
+                annotation,
+                &Default::default(),
+            )
+            .unwrap(),
+        Some(Ty::error())
+    );
+    assert_eq!(queries.body_type_at(&broken, annotation), None);
+    assert_eq!(
+        queries.body_type_at(&broken, constructor),
         Some(Ty::error())
     );
     assert!(
@@ -270,10 +291,8 @@ fn introducing_and_removing_a_type_collision_updates_selected_body_types() {
     assert_eq!(
         repaired_project
             .queries()
-            .body_type_at(&repaired, text.find("Event::Ready").unwrap()),
-        original_project
-            .queries()
-            .body_type_at(&original, text.find("Event::Ready").unwrap())
+            .body_type_at(&repaired, constructor),
+        Some(original_ty)
     );
     assert!(
         FileQueries::new(analysis, &Default::default())

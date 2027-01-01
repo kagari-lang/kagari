@@ -10,6 +10,8 @@ use std::{
 use kagari_exec::abi::native_call::EXECUTION_CANCELLATION;
 use kagari_runtime::compact::gc_stress::Schedule;
 
+#[cfg(all(feature = "jit", not(target_family = "wasm")))]
+use crate::JitMode;
 use crate::{
     ArrayRoot, Engine, Error, NativeFault, Result, Root, RuntimeErrorKind,
     advanced::{BindError, CancellationToken, ConversionLimits},
@@ -156,7 +158,9 @@ fn stripped_calls_preserve_array_writes_and_release_loans_on_failure() -> Result
         (engine, cancel, false),
         #[cfg(all(feature = "jit", not(target_family = "wasm")))]
         (
-            install(jit_cancel.clone())?.with_jit().build()?,
+            install(jit_cancel.clone())?
+                .with_jit(JitMode::Eager)
+                .build()?,
             jit_cancel,
             true,
         ),

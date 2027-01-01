@@ -35,6 +35,8 @@ pub use engine::{
 };
 pub use failure::{Error, Result};
 pub use kagari_bytecode::artifact::{ArtifactKind, PackageBytes};
+#[cfg(all(feature = "jit", not(target_family = "wasm")))]
+pub use kagari_runtime::compact::jit::JitMode;
 pub use kagari_runtime::{
     compact::{
         ArrayElement, ArrayRoot, AsyncFunc, Completion, DriveStatus, ExecutionError, Func,

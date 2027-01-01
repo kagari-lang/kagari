@@ -3,6 +3,8 @@
 //! A field may need a loop-carried value. Distinct object identities never
 //! merge, and no temporary root can cross a collecting operation.
 mod sink;
+#[cfg(test)]
+mod tests;
 
 use super::{
     Analysis, Budget, check_cancel, exhausted, flow,
@@ -10,6 +12,8 @@ use super::{
 };
 use crate::diagnostic::BackendCompileError as Error;
 use kagari_base::cancellation::CancellationToken;
+#[cfg(feature = "jit-call-controls")]
+use kagari_exec::jit::timing;
 use kagari_exec::{
     abi::representation::builtin_representation,
     jit::{
@@ -25,12 +29,16 @@ use std::{
 
 type Point = (usize, usize);
 
+fn construction(op: &Op) -> Option<Constructor> {
+    match op {
+        Op::Construct(site) => Some(*site),
+        Op::Allocate(plan) => Some(plan.site),
+        _ => None,
+    }
+}
+
 pub(super) fn constructor(op: &Op) -> Option<Constructor> {
-    let site = match op {
-        Op::Construct(site) => *site,
-        Op::Allocate(plan) => plan.site,
-        _ => return None,
-    };
+    let site = construction(op)?;
     (!site.requires_host_check
         && (site.args.roots == 0 || site.args.deferred)
         && matches!(
@@ -38,6 +46,35 @@ pub(super) fn constructor(op: &Op) -> Option<Constructor> {
             ConstructorKind::Struct | ConstructorKind::Tuple | ConstructorKind::Closure(_)
         ))
     .then_some(site)
+}
+
+// Inspect the committed graph, not speculative retries. A body containing
+// only checked closures may never enter replace; a residual is a successful
+// sink, not a failed attempt to promote the original allocation.
+#[cfg(any(feature = "jit-dump", test))]
+pub(super) fn retained_closures(body: &JitBody, mut emit: impl FnMut(usize, usize, &'static str)) {
+    let working = &body.ssa.working;
+    for (b, block) in body.blocks.iter().enumerate() {
+        for (i, op) in block.instructions.iter().enumerate() {
+            let Some(site) = construction(op) else {
+                continue;
+            };
+            let ConstructorKind::Closure(target) = site.kind else {
+                continue;
+            };
+            if working.fragments.iter().any(|f| f.residual == b) {
+                continue;
+            }
+            let reason = if site.args.roots != 0 && !site.args.deferred {
+                "staged-captures"
+            } else if site.requires_host_check && Source::of(&block.instructions, i).is_none() {
+                "host-check-without-admission"
+            } else {
+                "retained"
+            };
+            emit(working.physical(site.pc as usize), target.index(), reason);
+        }
+    }
 }
 
 pub(super) fn has_candidates(body: &JitBody) -> bool {
@@ -457,6 +494,8 @@ pub(super) fn replace(
     budget: &mut Budget,
     cancel: &CancellationToken,
 ) -> Result<(bool, BTreeSet<usize>), Error> {
+    #[cfg(feature = "jit-call-controls")]
+    let _escape = timing::nested("escape");
     let mut sinks = BTreeSet::new();
     if !has_candidates(body) {
         return Ok((false, sinks));

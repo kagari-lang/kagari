@@ -27,6 +27,8 @@ use kagari_bytecode::{
         read::{Extension, Lanes, PreparedInstruction},
     },
 };
+#[cfg(feature = "jit-call-controls")]
+use kagari_exec::jit::timing;
 use kagari_exec::{
     abi::representation::{SlotBank, SlotType},
     declarations::collection::CollectionDemand,
@@ -504,6 +506,8 @@ impl Published {
         cancel: &CancellationToken,
     ) -> Result<Self, LinkError> {
         poll(cancel)?;
+        #[cfg(feature = "jit-call-controls")]
+        let _installation = timing::span("installation");
         let program = product.program();
         let overflow = program.overflow;
         let root = program.modules[program.root.index()].identity.clone();

@@ -1,9 +1,14 @@
 //! Cross-boundary checks for the supported embedding surface.
 #![cfg(feature = "source")]
 
+#[cfg(all(feature = "jit", not(target_family = "wasm")))]
+#[path = "sdk/jit.rs"]
+mod jit;
 #[path = "support/patch.rs"]
 mod patch;
 
+#[cfg(all(feature = "jit", not(target_family = "wasm")))]
+use kagari::JitMode;
 #[cfg(all(feature = "std-log", feature = "stdlib"))]
 use kagari::log;
 use kagari::{
@@ -23,8 +28,6 @@ use kagari_source::declaration_tree;
 use kagari_source::identity::{FileId, FileSpan, Revision};
 #[cfg(feature = "stdlib")]
 use std::sync::{Arc, Mutex};
-#[cfg(all(feature = "jit", not(target_family = "wasm")))]
-use std::time::{Duration, Instant};
 use std::{
     collections::BTreeSet,
     env, fs,
@@ -112,30 +115,6 @@ fn handles_are_reusable_within_one_installation() -> kagari::Result<()> {
     Ok(())
 }
 
-#[cfg(all(feature = "jit", not(target_family = "wasm")))]
-#[test]
-fn sdk_jit_enters_native_code() -> kagari::Result<()> {
-    let program = Engine::builder().with_jit().build()?.compile(ADD)?;
-    let mut actor = program.actor();
-    assert_eq!(
-        actor.call(program.bind::<(i32, i32), i32>("add")?, (1, 2))?,
-        3
-    );
-    assert!(actor.jit_entries() > 0);
-    let program = Engine::builder().with_tiered_jit().build()?.compile(ADD)?;
-    let mut actor = program.actor();
-    let add = program.bind::<(i32, i32), i32>("add")?;
-    assert_eq!(actor.call(add, (1, 2))?, 3);
-    assert_eq!(actor.jit_entries(), 0);
-    let start = Instant::now();
-    while actor.jit_entries() == 0 {
-        assert_eq!(actor.call(add, (2, 3))?, 5);
-        assert!(start.elapsed() < Duration::from_secs(20));
-        thread::yield_now();
-    }
-    Ok(())
-}
-
 #[test]
 fn static_compound_update_reads_after_rhs_and_keeps_its_effects_on_failure() -> kagari::Result<()> {
     let source = include_str!("fixtures/sdk/static-update.kgr");
@@ -175,7 +154,7 @@ fn static_compound_update_reads_after_rhs_and_keeps_its_effects_on_failure() -> 
     check(engine.compile(source)?, false)?;
     let bytes = engine.export_bytes(source)?;
     #[cfg(all(feature = "jit", not(target_family = "wasm")))]
-    let engine = Engine::builder().with_jit().build()?;
+    let engine = Engine::builder().with_jit(JitMode::Eager).build()?;
     check(
         engine.load_bytes(&bytes)?,
         cfg!(all(feature = "jit", not(target_family = "wasm"))),

@@ -9,7 +9,7 @@ use kagari_codegen::{
     },
     diagnostic::BackendCompileError,
 };
-use kagari_exec::jit::{CallArgs, JitBody, JitVmCtx};
+use kagari_exec::jit::{CallArgs, JitBody, JitVmCtx, ScalarOperand};
 use std::mem::offset_of;
 
 impl<'a> BodyLowering<'a> {
@@ -95,14 +95,27 @@ impl Memory for BodyLowering<'_> {
     }
 
     fn bound_length(&mut self, owner: Receiver) -> Result<Option<Self::V>, BackendCompileError> {
-        let home = match owner {
-            Receiver::Local(id) => self.flow.root(id)?,
-            Receiver::Window(args) => self.root_input_home(args, 0)?,
+        let root = match owner {
+            Receiver::Local(id) => id,
+            Receiver::Window(args) => {
+                let Some(&id) = args.root_values(&self.flow.body.ssa.operands).first() else {
+                    return Ok(None);
+                };
+                id
+            }
         };
-        Ok(self
-            .array_lengths
-            .get(&home)
-            .map(|&var| self.builder.use_var(var)))
+        let count = self
+            .plan
+            .guards
+            .array_length(root)
+            .or_else(|| self.explicit_lengths.get(&root).copied());
+        match count {
+            Some(ScalarOperand::Slot(id)) => self.read_bits(id).map(Some),
+            Some(ScalarOperand::Immediate(n)) => {
+                Ok(Some(self.builder.ins().iconst(types::I64, i64::from(n))))
+            }
+            None => Ok(None),
+        }
     }
 
     fn address(

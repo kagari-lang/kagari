@@ -1,7 +1,8 @@
 use super::{
-    compile, counted_entries, function_ref, link_jit, opcode_pc, scratch_for, warm_inline_call,
+    JitMode, compile, core_engine, counted_entries, function_ref, link_jit, opcode_pc, scratch_for,
+    warm_inline_call, with_jit,
 };
-use crate::{edit::editor, release_lowering};
+use crate::{edit::editor, patch::replacement, release_lowering};
 use kagari::engine::source::SourceSession;
 use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::{
@@ -19,7 +20,7 @@ use kagari_runtime::{
     error::RuntimeErrorKind,
 };
 use kagari_source::source::SourceFile;
-use std::num::NonZeroU64;
+use std::{num::NonZeroU64, thread, time::Instant};
 
 const SOURCE: &str = include_str!("../fixtures/embedding/jit/managed-inline.kgr");
 
@@ -714,6 +715,70 @@ fn expanded_meter_requires_private_field_uses_without_a_stateful_transfer() {
 }
 
 #[test]
+fn forwarded_root_survives_immediate_collection_and_respects_hidden_writes() {
+    let cancel = CancellationToken::default();
+    let product = compile(
+        "memory:///root-forwarding.kgr",
+        include_str!("../fixtures/embedding/jit/root-forwarding.kgr"),
+        &cancel,
+    );
+    let image = jit::project_image(&product, &cancel).unwrap();
+    let graph = Graph::optimized(&image, Default::default(), Binding::Current, &cancel).unwrap();
+    let id = function_ref(&product, "collect_after_read").index();
+    let original = image[id].as_ref().unwrap();
+    let reads: Vec<_> = original
+        .blocks
+        .iter()
+        .flat_map(|block| &block.instructions)
+        .filter_map(|op| match op {
+            JitInstruction::Field {
+                transfer: Transfer::ReadRoot(dst),
+                ..
+            } => Some(*dst),
+            _ => None,
+        })
+        .collect();
+    let [first, second] = reads[..] else {
+        panic!("expected two field reads: {reads:?}")
+    };
+    let active = graph.bodies()[id].as_ref().unwrap();
+    assert!(
+        active.blocks.iter().any(
+            |block| block.instructions.windows(2).any(|ops| matches!(ops,
+                [JitInstruction::CopyRoot { dst, src }, JitInstruction::ArrayRepeat { .. }]
+                    if (*dst, *src) == (second, first)
+            ))
+        )
+    );
+    assert_eq!(graph.fallback(id), Some(original));
+    let hidden = graph.bodies()[function_ref(&product, "hidden_write").index()]
+        .as_ref()
+        .unwrap();
+    assert!(hidden.ssa.working.scopes.iter().any(|s| s.inputs.is_some()));
+
+    let program = link_jit(product, &cancel);
+    let read = program.bind::<(i32, u64), i32>("read_twice").unwrap();
+    let join = program.bind::<(bool, bool), i32>("alias_join").unwrap();
+    let hidden = program.bind::<(bool,), i32>("hidden_write").unwrap();
+    let mut actor = program.runtime(Default::default());
+    actor.set_gc_stress(Schedule::Every(NonZeroU64::MIN));
+    actor.start_backend_observation();
+    for number in [17, 29] {
+        let before = actor.gc_stress_statistics().unwrap().completed;
+        assert_eq!(actor.call(read, (number, 64)).unwrap(), number * 2);
+        assert!(actor.gc_stress_statistics().unwrap().completed > before);
+    }
+    for (alias, expected) in [(false, 33), (true, 37)] {
+        assert_eq!(actor.call(join, (alias, false)).unwrap(), 33);
+        assert_eq!(actor.call(join, (alias, true)).unwrap(), expected);
+        assert_eq!(actor.call(hidden, (alias,)).unwrap(), expected);
+    }
+    let seen = actor.take_backend_observation().unwrap();
+    assert!(seen.jit > 0);
+    assert_eq!(seen.interpreted, 0);
+}
+
+#[test]
 fn field_reuse_requires_the_live_value_and_the_same_receiver() {
     const SOURCE: &str = include_str!("../fixtures/embedding/async/selected-effects.kgr");
     let cancel = CancellationToken::default();
@@ -940,26 +1005,26 @@ fn closure_factories(extra: usize) -> String {
 
 #[test]
 fn forwarded_closure_keeps_its_constructor_after_dispatch_budget() {
+    const URI: &str = "memory:///forwarded.kgr";
     let cancel = CancellationToken::default();
+    let tiered = with_jit(core_engine(&cancel).unwrap(), JitMode::Tiered).unwrap();
     for (count, earlier) in [(1, false), (8, false), (9, false), (8, true)] {
         // The fallthrough block is projected first. Both calls to the
         // same formal must retain the forwarded constructor.
-        let body = if earlier {
-            "if hot { return f(x); } f(x + 1)"
-        } else {
-            "f(x)"
-        };
+        let two_sites = "if hot { return f(x); } f(x + 1)";
+        let body = if earlier { two_sites } else { "f(x)" };
+        let fallthrough = if earlier { 13 } else { 12 };
         let source = format!(
-            "fn apply(f: fn(i32) -> i32, x: i32, hot: bool) -> i32 {{
-                 {body}
-             }}
+            "fn apply(f: fn(i32) -> i32, x: i32, hot: bool) -> i32 {{ {body} }}
              pub fn run(x: i32, bias: i32, hot: bool) -> i32 {{
                  apply(|n| n + bias, x, hot)
              }}
              {}",
             closure_factories(count - 1)
         );
-        let product = compile("memory:///forwarded.kgr", &source, &cancel);
+        let product = compile(URI, &source, &cancel);
+        let input = VerifiedCompactProgram::new(product.program().clone(), &cancel).unwrap();
+        let case = format!("candidates={count} earlier={earlier}");
         let program = link_jit(product, &cancel);
         let run = program.bind::<(i32, i32, bool), i32>("run").unwrap();
         let mut actor = program.runtime(Default::default());
@@ -967,19 +1032,45 @@ fn forwarded_closure_keeps_its_constructor_after_dispatch_budget() {
         actor.start_backend_observation();
         assert_eq!(actor.call(run, (5, 7, true)).unwrap(), 12);
         actor.set_public_jit_entries(false);
-        let seen = actor.take_backend_observation().unwrap();
-        assert_eq!((seen.jit, seen.interpreted), (3, 0));
+        assert_jit_ingresses(&mut actor, 3);
         let before = actor.jit_entries();
         assert_eq!(actor.call(run, (5, 8, true)).unwrap(), 13);
-        assert_eq!(
-            actor.jit_entries() - before,
-            1,
-            "candidates={count} earlier={earlier}"
-        );
-        assert_eq!(
-            actor.call(run, (5, 7, false)).unwrap(),
-            if earlier { 13 } else { 12 }
-        );
+        assert_eq!(actor.jit_entries() - before, 1, "{case}");
+        assert_eq!(actor.call(run, (5, 7, false)).unwrap(), fallthrough);
+
+        let live = tiered.link(input, &cancel).unwrap().into_shared();
+        let run = live.bind::<(i32, i32, bool), i32>("run").unwrap();
+        let mut actor = live.runtime(Default::default());
+        let mut probe = |bias, hot, expected| {
+            actor.start_backend_observation();
+            let before = actor.jit_entries();
+            assert_eq!(actor.call(run, (5, bias, hot)).unwrap(), expected, "{case}");
+            let seen = actor.take_backend_observation().unwrap();
+            assert_eq!(seen.aot, 0);
+            (seen.interpreted, seen.jit, actor.jit_entries() - before)
+        };
+        let mut warm = |offset| {
+            // Both run and apply start cold. The closure may already have its own entry.
+            assert!(probe(7, true, 12 + offset).0 >= 2, "{case}");
+            let start = Instant::now();
+            while probe(9, true, 14 + offset) != (0, 1, 1) {
+                assert!(start.elapsed().as_secs() < 20, "{case} offset={offset}");
+                thread::yield_now();
+            }
+            assert_eq!(probe(7, false, fallthrough + offset), (0, 1, 1), "{case}");
+            assert_eq!(live.tiered_stats().unwrap().first_error, None);
+        };
+        warm(0);
+        // Replace only the ordinary callee. Recovery must reuse run's lexical constructor.
+        let next = compile(URI, &source.replace("f(x", "f(x + 10"), &cancel);
+        let apply = function_ref(&next, "apply");
+        let (patch, owners) = replacement(next.program(), apply.index(), &cancel);
+        let base = live.patch_base();
+        let predecessor = base.directory().unwrap().predecessor();
+        let bytes = patch.encode(predecessor, &cancel).unwrap();
+        let update = base.prepare_bytes(&bytes, &owners, &cancel).unwrap();
+        live.publish(update).unwrap();
+        warm(10);
     }
 }
 

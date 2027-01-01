@@ -17,7 +17,7 @@ use kagari_types::{scalar::BuiltinType, ty::Ty};
 
 use crate::{
     code::{Bindings, NamedEntry, Published},
-    compact::jit::JitPreparationConfig,
+    compact::jit::{JitMode, JitPreparationConfig},
     task::Completion,
     vm::{
         Argument, Value, Vm,
@@ -49,7 +49,11 @@ pub(super) fn program() -> (Published, FunctionRef) {
     )
     .unwrap();
     let (identity, _) = function(&verified, "identity");
-    let jit = JitPreparationConfig::eager(Arc::new(BranchIdentityShim(identity)), false);
+    let jit = JitPreparationConfig::new(
+        JitMode::Eager,
+        Arc::new(BranchIdentityShim(identity)),
+        false,
+    );
     let staged = Published::link_initial(
         verified,
         Bindings {

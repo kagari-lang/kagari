@@ -143,16 +143,28 @@ fn rebind(result: &mut JitBody, program: &ProgramImage) {
     }
 }
 
+enum Edge {
+    Ordinary,
+    Dispatch,
+    Construction,
+}
+
 fn lexical_inputs(body: &JitBody) -> impl Iterator<Item = u32> + '_ {
-    let instructions = || body.blocks.iter().flat_map(|block| &block.instructions);
-    let dispatch = instructions()
+    closure_inputs(body).chain(dispatch_inputs(body))
+}
+
+fn dispatch_inputs(body: &JitBody) -> impl Iterator<Item = u32> + '_ {
+    body.blocks
+        .iter()
+        .flat_map(|block| &block.instructions)
         .filter_map(|op| match op {
-            JitInstruction::Dispatch(group) => {
-                Some(group.arms.iter().map(|site| site.target as u32))
-            }
+            JitInstruction::Dispatch(group) => Some(&group.arms),
             _ => None,
         })
-        .flatten();
+        .flat_map(|arms| arms.iter().map(|site| site.target as u32))
+}
+
+fn closure_inputs(body: &JitBody) -> impl Iterator<Item = u32> + '_ {
     body.blocks
         .iter()
         .flat_map(|block| &block.instructions)
@@ -167,7 +179,6 @@ fn lexical_inputs(body: &JitBody) -> impl Iterator<Item = u32> + '_ {
             },
             _ => None,
         })
-        .chain(dispatch)
 }
 
 fn direct_inputs(body: &JitBody) -> impl Iterator<Item = u32> + '_ {
@@ -367,7 +378,10 @@ impl Selection {
         let recover =
             snapshot.general(root).is_some() || root.sample.compiled.load(Ordering::Relaxed);
         let mut isolated = kind == Kind::Alone;
-        let mut pending = VecDeque::from([(root.address, true)]);
+        // Only construction weakens demand. Drain all call paths first so a
+        // speculative input cannot spend their budget or hide a retry edge.
+        let mut strong = VecDeque::from([(root.address, Edge::Ordinary)]);
+        let mut weak = VecDeque::new();
         let mut visited = HashSet::new();
         root.sample.count.store(SKIP, Ordering::Relaxed);
         let mut origins = Vec::new();
@@ -375,11 +389,31 @@ impl Selection {
         let mut locals = HashMap::new();
         let mut budget = RECOVERY_WORK;
         let mut omitted = Vec::new();
-        while let Some((i, demand)) = pending.pop_front() {
-            if (i == u32::MAX && i != root.address) || !visited.insert(i) {
+        loop {
+            let ((i, edge), demand) = if let Some(next) = strong.pop_front() {
+                (next, true)
+            } else if let Some(next) = weak.pop_front() {
+                (next, false)
+            } else {
+                break;
+            };
+            if i == u32::MAX && i != root.address {
                 continue;
             }
-            let Some(body) = snapshot.body(i) else {
+            let body = snapshot.body(i);
+            // Only the lexical hop needs independent retained-loop admission.
+            // A later ordinary call may still import this same definition.
+            if recover
+                && i != root.address
+                && matches!(edge, Edge::Dispatch | Edge::Construction)
+                && body.is_some_and(|body| body.hot.is_some())
+            {
+                continue;
+            }
+            if !visited.insert(i) {
+                continue;
+            }
+            let Some(body) = body else {
                 if demand
                     && let Some(target) = program.and_then(|p| p.native_target(BodyIndex::new(i)))
                 {
@@ -387,11 +421,7 @@ impl Selection {
                 }
                 continue;
             };
-            // A predicted loop from a lexical value may run as a saved
-            // closure under another generation. It has its own admission.
-            if recover && !demand && body.hot.is_some() {
-                continue;
-            }
+
             // Discover the graph from the current checked inputs. Neither
             // a previous artifact nor a recycled address is evidence here.
             let left = charge(&body.input, budget);
@@ -412,9 +442,10 @@ impl Selection {
                     .chain(lexical_inputs(&projected))
                     .any(|target| target != i && target != u32::MAX);
             } else {
-                pending.extend(direct_inputs(&projected).map(|i| (i, demand)));
-                // Constructing a closure does not sample its body.
-                pending.extend(lexical_inputs(&projected).map(|i| (i, false)));
+                let calls = if demand { &mut strong } else { &mut weak };
+                calls.extend(direct_inputs(&projected).map(|i| (i, Edge::Ordinary)));
+                calls.extend(dispatch_inputs(&projected).map(|i| (i, Edge::Dispatch)));
+                weak.extend(closure_inputs(&projected).map(|i| (i, Edge::Construction)));
             }
             locals.insert(body.address, bodies.len() as u32);
             origins.push(body.address);

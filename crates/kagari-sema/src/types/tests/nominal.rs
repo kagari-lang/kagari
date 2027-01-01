@@ -219,9 +219,11 @@ fn semantic_type_predicates_walk_deep_constructed_types_without_recursion() {
     assert!(resolved_name.starts_with("[["));
     assert!(resolved_name.ends_with("]]"));
     let comparable_name = comparable.display_name();
-    assert_eq!(comparable_name.len(), 20_003);
-    assert!(comparable_name.starts_with("((("));
-    assert!(comparable_name.ends_with(")))"));
+    assert_eq!(comparable_name.len(), 30_003);
+    assert_eq!(
+        comparable_name,
+        format!("{}i32{}", "(".repeat(10_000), ",)".repeat(10_000))
+    );
 
     for mut ty in [resolved, unresolved] {
         for _ in 0..10_000 {

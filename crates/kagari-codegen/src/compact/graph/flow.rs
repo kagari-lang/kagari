@@ -2,6 +2,8 @@
 use super::{Analysis, Budget, Poll, Values, check, check_cancel, invalid, origin};
 use crate::{compact::guards::Guards, diagnostic::BackendCompileError};
 use kagari_base::cancellation::CancellationToken;
+#[cfg(feature = "jit-call-controls")]
+use kagari_exec::jit::timing;
 use kagari_exec::jit::{
     BlockParams, Home, JitBody, JitInstruction as Op, JitTrap, NativeEffect, ScalarTerminator,
 };
@@ -230,11 +232,15 @@ impl Analysis {
         budget: &mut Budget,
         cancel: &CancellationToken,
     ) -> Result<Self, BackendCompileError> {
+        #[cfg(feature = "jit-call-controls")]
+        let _analysis = timing::nested("analysis");
         let dominance = Dominance::derive(body, budget, cancel)?;
         let values = operands(body, budget, cancel)?;
         if cfg!(debug_assertions)
             || !ptr::eq(body, input[index].as_ref().expect("present original"))
         {
+            #[cfg(feature = "jit-call-controls")]
+            let _verification = timing::nested("verification");
             check::verify(body, input, index, &dominance, &values, budget, cancel)?;
         }
         let mut has_polls = false;

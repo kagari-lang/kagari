@@ -709,6 +709,11 @@ impl Registers<'_> {
         let (expected, offset) = field_operand(instruction);
         let parent = self.refs[instruction.a() as usize];
         let slot = instruction.b() as usize;
+        if instruction.opcode() == Opcode::SetStructFieldScalar {
+            // SAFETY: the bank roots the receiver and verification proves
+            // the exact mutable scalar field and its representation.
+            return unsafe { heap.try_set_struct_scalar(parent, offset, self.scalars[slot]) };
+        }
         if instruction.opcode() == Opcode::GetEnumPayloadScalar {
             // SAFETY: the bank roots this exact enum. The ordinary reader
             // checks the active tag and bank offset before publication.
@@ -743,11 +748,6 @@ impl Registers<'_> {
                     return false;
                 };
                 self.scalars[slot] = bits;
-            }
-            Opcode::SetStructFieldScalar => {
-                // SAFETY: the verifier proved the exact mutable scalar
-                // field and representation. The read loans have ended.
-                return unsafe { heap.set_scalar(parent, offset, self.scalars[slot]) }.is_ok();
             }
             _ => unreachable!("verified field transfer"),
         }

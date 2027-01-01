@@ -141,13 +141,19 @@ impl Function {
     /// each wide record in site order so no site can point inside another.
     pub fn valid_stack_maps(&self) -> bool {
         let valid = |n: u32| n.is_multiple_of(WORD) && n < self.frame_span;
-        if !self.frame_span.is_multiple_of(WORD) || self.tail_slot.is_some_and(|n| !valid(n)) {
+        if (self.part == Part::Adapter && self.returns.is_empty())
+            || !self.frame_span.is_multiple_of(WORD)
+            || self.tail_slot.is_some_and(|n| !valid(n))
+        {
             return false;
         }
         let mut previous = 0;
         let mut cursor = 0;
         for site in &self.returns {
-            if site.offset <= previous || site.offset > self.bytes {
+            if (self.part == Part::Adapter) != (site.transition == Transition::Adapter)
+                || site.offset <= previous
+                || site.offset > self.bytes
+            {
                 return false;
             }
             previous = site.offset;

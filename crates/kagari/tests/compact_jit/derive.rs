@@ -1,10 +1,13 @@
 //! Retained closures select current derived methods and their member calls.
 
 use super::{edit::editor, release_lowering};
-use kagari::engine::{
-    core_engine,
-    source::{SourceSession, prepare},
-    with_jit,
+use kagari::{
+    JitMode,
+    engine::{
+        core_engine,
+        source::{SourceSession, prepare},
+        with_jit,
+    },
 };
 use kagari_base::cancellation::CancellationToken;
 use kagari_runtime::compact::{RuntimeLimits, StringRoot};
@@ -32,7 +35,7 @@ fn derived_generic_dispatch_survives_rejection_and_two_native_updates() {
         .collect::<Vec<_>>();
     assert_eq!(methods.iter().filter(|&&name| name == "debug").count(), 2);
     assert!(!methods.contains(&"hash"), "unused conditional method");
-    let program = with_jit(core_engine(&cancel).unwrap())
+    let program = with_jit(core_engine(&cancel).unwrap(), JitMode::Eager)
         .unwrap()
         .require_jit_entry()
         .link(product, &cancel)

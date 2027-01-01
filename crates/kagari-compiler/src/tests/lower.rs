@@ -1130,7 +1130,8 @@ fn collection_calls_select_script_bodies_with_exact_item_arguments() {
         assert_eq!(*inherent_impl.get_or_insert(parent), parent);
         assert_eq!(call.arguments, [Ty::builtin(BuiltinType::I32)]);
         if member == "push" {
-            assert_eq!(call.return_type, call.params[0], "Vec::push is fluent");
+            assert_eq!(call.params, [ValueType::HeapObject, ValueType::I32]);
+            assert_eq!(call.return_type, ValueType::Unit);
         }
     }
 }
@@ -1186,7 +1187,7 @@ fn main() -> () {
             .iter()
             .flat_map(|block| block.instructions.iter())
             .any(|instruction| matches!(instruction, Instruction::ReadAggregateIndex { dst, base, index }
-                if dst.ty == ValueType::I32 && base.ty == ValueType::HeapObject && index.ty == ValueType::I32))
+                if dst.ty == ValueType::I32 && base.ty == ValueType::HeapObject && index.ty == ValueType::U64))
     );
     assert!(!function.effects.calls);
     assert!(

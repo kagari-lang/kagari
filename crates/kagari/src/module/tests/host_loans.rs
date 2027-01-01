@@ -1,3 +1,5 @@
+#[cfg(all(feature = "jit", not(target_family = "wasm")))]
+use crate::JitMode;
 use crate::{
     Engine, EngineBuilder, Result, RuntimeErrorKind,
     advanced::{CancellationToken, ConversionLimits},
@@ -70,7 +72,7 @@ fn stripped_inferred_host_loans_validate_aliases_and_keep_completed_writes() -> 
     for (engine, jit) in [
         (engine, false),
         #[cfg(all(feature = "jit", not(target_family = "wasm")))]
-        (install()?.with_jit().build()?, true),
+        (install()?.with_jit(JitMode::Eager).build()?, true),
     ] {
         let program = engine.load_bytes(&bytes)?;
         let mut actor = program.actor();

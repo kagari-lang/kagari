@@ -3,7 +3,10 @@
 pub(super) mod prefix;
 pub(super) mod splice;
 
-use super::{Analysis, Binding, Budget, Graph, check_cancel, escape, footprint, values::snapshot};
+use super::{
+    Analysis, Binding, Budget, Candidate, Change, Graph, check_cancel, escape, footprint,
+    values::snapshot,
+};
 use crate::compact::guards::Guards;
 use crate::diagnostic::BackendCompileError as Error;
 use kagari_base::cancellation::CancellationToken;
@@ -11,7 +14,7 @@ use kagari_exec::jit::{
     CallTarget, ClosureInputs, ConstructorKind, DirectCall, JitBody, JitInstruction as Op, JitSlot,
     JitTrap, NativeEffect,
 };
-#[cfg(feature = "jit-call-controls")]
+#[cfg(any(feature = "jit-call-controls", feature = "jit-dump"))]
 use std::env;
 use std::{
     collections::{BTreeSet, VecDeque},
@@ -193,6 +196,26 @@ impl Expander<'_> {
             || site.args.roots != 0 && !site.args.deferred
             || child.overflow != body.overflow
         {
+            #[cfg(feature = "jit-dump")]
+            if site.captures.is_some() {
+                super::remark(
+                    self.input,
+                    self.index,
+                    "closure-inline",
+                    format_args!(
+                        "call={} target={} minimum={} remaining={} banked_cycle={} depth={}/{} staged={} overflow_mismatch={}",
+                        body.ssa.working.physical(site.pc),
+                        JitBody::runtime_origin(self.input, site.target),
+                        cost.minimum,
+                        growth,
+                        cost.reaches_cycle && body.banked(),
+                        depth,
+                        self.depth,
+                        site.args.roots != 0 && !site.args.deferred,
+                        child.overflow != body.overflow,
+                    ),
+                );
+            }
             return Ok(false);
         }
         self.budget
@@ -215,7 +238,23 @@ impl Expander<'_> {
                             && depth >= self.depth.min(2) => {}
                     Op::Call(_) | Op::Dispatch(_) | Op::Direct(_) => nested.push((b, i)),
                     _ if escape::constructor(op).is_some() => {}
-                    _ if guards.effect(op) == NativeEffect::Runtime => return Ok(false),
+                    _ if guards.effect(op) == NativeEffect::Runtime => {
+                        #[cfg(feature = "jit-dump")]
+                        if depth > 1 || site.captures.is_some() {
+                            super::remark(
+                                self.input,
+                                self.index,
+                                "nested-runtime",
+                                format_args!(
+                                    "call={} target={} pc={:?}",
+                                    body.ssa.working.physical(site.pc),
+                                    JitBody::runtime_origin(self.input, site.target),
+                                    super::origin(op),
+                                ),
+                            );
+                        }
+                        return Ok(false);
+                    }
                     _ => {}
                 }
             }
@@ -267,7 +306,7 @@ impl Expander<'_> {
         Ok(sites.into_iter().map(|(_, s)| s).collect())
     }
 
-    fn transform(&mut self) -> Result<Option<(JitBody, Analysis)>, Error> {
+    fn transform(&mut self) -> Result<Option<Candidate>, Error> {
         let original = self.input[self.index].as_ref().expect("present source");
         let cost = self.costs[self.index];
         let mut sites = if self.depth == 0 {
@@ -409,11 +448,12 @@ impl Expander<'_> {
                 continue;
             }
             if rejected.is_empty() {
-                if !facts.recoverable(&body, self.index) {
-                    return Ok(None);
-                }
-                self.budget.growth = remaining;
-                return Ok(Some((body, facts)));
+                return Ok(Some(Candidate {
+                    body,
+                    facts,
+                    remaining_growth: remaining,
+                    change: Change::ExpandScopes,
+                }));
             }
             // Giving a consuming call its physical frame can make an
             // earlier producer movable. Retry producers before giving up
@@ -508,7 +548,9 @@ impl Graph<'_> {
             .iter()
             .map(|f| f.as_ref().map(|f| Arc::clone(&f.guards)))
             .collect::<Vec<_>>();
-        for (index, budget) in self.budgets.iter_mut().enumerate() {
+        #[cfg(feature = "jit-dump")]
+        let metrics = env::var_os("KAGARI_JIT_METRICS").is_some();
+        for index in 0..self.bodies.len() {
             check_cancel(cancel)?;
             if self.bodies[index].is_none() {
                 continue;
@@ -520,13 +562,12 @@ impl Graph<'_> {
                 original_guards: &original_guards,
                 index,
                 depth,
-                budget,
+                budget: &mut self.budgets[index],
                 cancel,
             };
             match pass.transform() {
-                Ok(Some((body, facts))) => {
-                    self.bodies[index] = Some(body);
-                    self.facts[index] = Some(facts);
+                Ok(Some(candidate)) => {
+                    self.commit(index, candidate, cancel)?;
                 }
                 Ok(None) => {}
                 Err(e) if e.is_unsupported() => {
@@ -534,6 +575,18 @@ impl Graph<'_> {
                     super::remark(self.input, index, "optional-expansion", &e);
                 }
                 Err(e) => return Err(e),
+            }
+            #[cfg(feature = "jit-dump")]
+            if metrics && let Some(body) = &self.bodies[index] {
+                escape::retained_closures(body, |pc, target, reason| {
+                    let target = JitBody::runtime_origin(self.input, target);
+                    super::remark(
+                        self.input,
+                        index,
+                        "closure-sroa",
+                        format_args!("{reason} pc={pc} target={target}"),
+                    );
+                });
             }
         }
         Ok(())

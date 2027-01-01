@@ -14,7 +14,9 @@ use kagari_exec::{
         representation::{SlotType, ValueType},
     },
     ids::FunctionRef,
-    jit::{JIT_STATUS_TAIL, JitBody, JitEntry, JitEntryFn, JitImage, JitVmCtx, LeafExport},
+    jit::{
+        JIT_STATUS_TAIL, JitBody, JitEntry, JitEntryFn, JitImage, JitTargets, JitVmCtx, LeafExport,
+    },
 };
 use kagari_types::{scalar::BuiltinType, ty::Ty};
 
@@ -23,7 +25,7 @@ use crate::{
         Bindings, BodyIndex, Published, Selection,
         tests::{add_body, emit, empty_product, verify},
     },
-    compact::jit::{JitPreparation, JitPreparationConfig, JitPreparationError},
+    compact::jit::{JitMode, JitPreparation, JitPreparationConfig, JitPreparationError},
     heap::GcSlot,
     vm::{Argument, CallFrame, Fault, FaultOrigin, RuntimeLimits, SharedProgram, Value, Vm},
 };
@@ -108,7 +110,7 @@ unsafe impl JitPreparation for RetainedCallShim {
     fn prepare(
         &self,
         bodies: &[Option<JitBody>],
-        _target_end: usize,
+        _targets: JitTargets,
         _cancel: &CancellationToken,
     ) -> Result<JitImage, JitPreparationError> {
         let invalid = || JitPreparationError::Compile("unexpected retained-call fixture".into());
@@ -422,7 +424,7 @@ fn retained_native_calls_keep_exact_helper_current_self_and_transactional_admiss
         let staged = Published::link_initial(
             old,
             Bindings::default(),
-            &JitPreparationConfig::eager(Arc::new(backend), false),
+            &JitPreparationConfig::new(JitMode::Eager, Arc::new(backend), false),
             &cancel,
         )
         .unwrap();

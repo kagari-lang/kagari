@@ -94,6 +94,49 @@ impl BodyLowering<'_> {
         })
     }
 
+    pub(super) fn repeat_scalar(
+        &mut self,
+        pc: usize,
+        dst: u32,
+        kind: ArrayKind,
+        seed: u32,
+        count: u32,
+    ) -> Result<(), BackendCompileError> {
+        let miss = self.miss_block();
+        let callback = self.header_word(self.vmctx, offset_of!(JitVmCtx, repeat_scalar));
+        self.require(callback, miss);
+        let inputs = [Some(seed), Some(count)];
+        let length = self.read_bits(count)?;
+        let claim = self.preflight(
+            pc,
+            Inputs::Repeat(inputs),
+            (Shape::Array, kind, length),
+            miss,
+        )?;
+        // A collecting preflight may have relocated both operand homes.
+        let bits = self.read_bits(seed)?;
+        let length = if ENABLED {
+            self.read_bits(count)?
+        } else {
+            length
+        };
+        let kind = self.builder.ins().iconst(types::I16, kind as i64);
+        let sig = abi::import_callback(
+            self.module,
+            &mut self.builder,
+            [self.pointer, types::I16, types::I64, types::I64],
+            self.pointer,
+        );
+        let result = self.invoke(sig, callback, &[self.runtime, kind, bits, length]);
+        self.require(result, claim.miss);
+        self.store_root(dst, result)?;
+        self.finish_claim(claim)?;
+        self.recover(miss, |this| {
+            this.uncovered_claim();
+            this.effect(pc, inputs, None)
+        })
+    }
+
     pub(super) fn repeat_ref(
         &mut self,
         pc: usize,
@@ -111,7 +154,7 @@ impl BodyLowering<'_> {
         let length = self.read_bits(count)?;
         let claim = self.preflight(
             pc,
-            Inputs::Repeat(count),
+            Inputs::Repeat([Some(count), None]),
             (Shape::Array, ArrayKind::Ref, length),
             miss,
         )?;

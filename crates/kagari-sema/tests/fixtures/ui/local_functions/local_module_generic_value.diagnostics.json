@@ -1,49 +1,25 @@
 [
   {
-    "code": "E0107",
+    "code": "E0203",
     "labels": [
       {
         "style": "primary",
         "message": "",
         "span": {
-          "end": 64,
+          "end": 93,
           "path": "locals.kgr",
-          "start": 51
+          "start": 74
         }
       }
     ],
-    "message": "unknown type annotation `module<i32>`",
+    "message": "value of type `expected 1 type arguments, found 2` cannot be called",
     "notes": [],
     "helps": [],
     "suggestions": [],
     "primary": {
-      "end": 64,
+      "end": 93,
       "path": "locals.kgr",
-      "start": 51
-    },
-    "severity": "error"
-  },
-  {
-    "code": "E0205",
-    "labels": [
-      {
-        "style": "primary",
-        "message": "",
-        "span": {
-          "end": 64,
-          "path": "locals.kgr",
-          "start": 51
-        }
-      }
-    ],
-    "message": "`explicit enum constructor` is not a value expression",
-    "notes": [],
-    "helps": [],
-    "suggestions": [],
-    "primary": {
-      "end": 64,
-      "path": "locals.kgr",
-      "start": 51
+      "start": 74
     },
     "severity": "error"
   }

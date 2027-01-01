@@ -8,6 +8,7 @@ use kagari_sema::{compile_input::provider::project_provider_modules, db::Semanti
 use kagari_types::{
     callable::CallableKind,
     language::binding::option_declaration,
+    scalar::BuiltinType,
     ty::{Ty, TyKind},
 };
 use std::collections::BTreeSet;
@@ -55,10 +56,9 @@ fn core_default_inventory_has_owned_bindings_and_unbounded_elements() {
             let TyKind::Builtin(kind) = implementation.for_type.kind() else {
                 panic!("scalar default")
             };
-            let name = format!("{kind:?}");
-            let expected = match name.as_str() {
-                "String" => ModuleIdentity::new("kagari-alloc", ["string"]).unwrap(),
-                "Char" => ModuleIdentity::new("kagari-core", ["char"]).unwrap(),
+            let expected = match kind {
+                BuiltinType::String => ModuleIdentity::new("kagari-alloc", ["string"]).unwrap(),
+                BuiltinType::Char => ModuleIdentity::new("kagari-core", ["char"]).unwrap(),
                 _ => ModuleIdentity::new("kagari-core", ["num"]).unwrap(),
             };
             assert_eq!(provider.identity, expected);
@@ -70,15 +70,20 @@ fn core_default_inventory_has_owned_bindings_and_unbounded_elements() {
             assert!(method.signature.bounds.is_empty());
             assert!(method.signature.generic_params.is_empty());
             assert_eq!(method.signature.return_type, Ty::builtin(*kind));
-            assert_eq!(method.kind, CallableKind::Native);
             let id = owner.child(DefinitionKind::Method, "default", 0).unwrap();
             let declared = provider
                 .native_signatures
                 .iter()
                 .find(|(target, _)| target == &id)
                 .map(|(_, signature)| signature);
-            assert_eq!(declared, Some(method));
-            assert!(inventory.insert(name));
+            if *kind == BuiltinType::String {
+                assert_eq!(method.kind, CallableKind::Native);
+                assert_eq!(declared, Some(method));
+            } else {
+                assert_eq!(method.kind, CallableKind::Script);
+                assert_eq!(declared, None);
+            }
+            assert!(inventory.insert(format!("{kind:?}")));
         }
     }
     assert_eq!(

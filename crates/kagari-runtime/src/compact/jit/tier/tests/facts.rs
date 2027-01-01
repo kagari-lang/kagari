@@ -1,8 +1,17 @@
 use super::*;
-use crate::code::tests::{add_body, authored, emit, projection::link_projected};
+use crate::code::tests::{add_body, authored, emit, empty_product, projection::link_projected};
 use kagari_bytecode::word::{Opcode, Operands};
-use kagari_exec::jit::LeafExport;
+use kagari_exec::jit::{
+    JitCore, LeafExport,
+    origins::{Part, Transition},
+    proof::{self, Outcome},
+};
 use rpds::HashTrieSetSync;
+use std::{
+    cell::Cell,
+    thread,
+    time::{Duration, Instant},
+};
 
 #[test]
 fn a_receiver_set_proof_invalidates_only_the_unguarded_consumer() {
@@ -93,6 +102,44 @@ fn a_receiver_set_proof_invalidates_only_the_unguarded_consumer() {
     );
 }
 
+// Exercise the same validated machine evidence for public and private-only
+// consumers. Only the static Unit entries are callable in these fixtures.
+pub(super) fn machine_image(
+    entries: Vec<Option<JitEntry>>,
+    evidence: impl IntoIterator<Item = (usize, Box<[Assumption]>)>,
+) -> JitImage {
+    let mut cores = Vec::new();
+    let mut functions = Vec::new();
+    let n = entries.len();
+    for (body, assumptions) in evidence {
+        let start = 100 + body * 16;
+        let mut f = publication::machine_function(start, body as u32, Transition::Effect(0));
+        f.part = Part::Core;
+        functions.push(f);
+        cores.push(JitCore {
+            body,
+            start,
+            stack_bytes: 16384,
+            assumptions,
+        });
+    }
+    // SAFETY: metadata-only synthetic ranges. Never jump to a synthetic PC.
+    let image = unsafe {
+        JitImage::new(entries, Arc::new(Code))
+            .with_cores(cores)
+            .with_functions(functions)
+    };
+    crate::compact::jit::validate(
+        &image,
+        &vec![Some(empty()); n],
+        n,
+        n,
+        &CancellationToken::default(),
+    )
+    .unwrap();
+    image
+}
+
 #[test]
 fn private_ring_bounds_repeated_work_and_keeps_independent_roots() {
     let cancel = CancellationToken::default();
@@ -100,24 +147,24 @@ fn private_ring_bounds_repeated_work_and_keeps_independent_roots() {
     let chain = 11;
     for offset in [0, chain] {
         let independent = if offset == 0 { n } else { 0 };
-        let entries = || {
-            (0..n + chain)
-                .map(|i| {
-                    // SAFETY: identical Unit returns. One private ring and a
-                    // separate short chain in both artifact orders.
+        let ring = || {
+            let entries = (0..n + chain)
+                .map(|_| {
+                    // SAFETY: both static functions return Unit.
                     Some(unsafe {
-                        let row = JitEntry::new(unit, 16384, 4).with_current(unit, 16384, 4, false);
-                        if i == independent + chain - 1 {
-                            return Some(row);
-                        }
-                        let target = if i == offset + n - 1 { offset } else { i + 1 };
-                        row.with_assumptions(Box::new([Assumption::Private(target as u32)]))
+                        JitEntry::new(unit, 16384, 4).with_current(unit, 16384, 4, false)
                     })
                 })
-                .collect()
+                .collect();
+            let cores = (0..n + chain).map(|i| {
+                let target = if i == offset + n - 1 { offset } else { i + 1 };
+                let edge =
+                    (i != independent + chain - 1).then_some(Assumption::Private(target as u32));
+                (i, edge.into_iter().collect())
+            });
+            machine_image(entries, cores)
         };
-        // SAFETY: static code and exact wire order.
-        let image = unsafe { JitImage::new(entries(), Arc::new(Code)) };
+        let image = ring();
         let changes = Changes::prepare(
             n + chain,
             ChangedFacts::default(),
@@ -133,8 +180,7 @@ fn private_ring_bounds_repeated_work_and_keeps_independent_roots() {
         assert!(snapshot.current(independent as u32).is_some());
         assert_eq!(snapshot.index.count, chain);
         if offset == 0 {
-            // SAFETY: the same ordered Unit entries as the initial batch.
-            let image = unsafe { JitImage::new(entries(), Arc::new(Code)) };
+            let image = ring();
             let mut batch = CompileResult::new(image, (0..(n + chain) as u32).collect(), 1);
             batch.published = 1;
             let mut retry = (*snapshot).clone();
@@ -322,22 +368,62 @@ fn a_larger_sibling_cannot_supply_missing_stack_evidence() {
         body.export_leaf = Some(LeafExport::Slot(slot));
         Some(body)
     });
-    let check = |general, current, export| {
+    unsafe extern "C" fn sibling_leaf() {
+        std::hint::black_box(1);
+    }
+
+    let check = |general, current, export, include_core| {
         // SAFETY: metadata only. Neither the missing bounds nor the erased
         // leaf addresses are ever used for execution or publication.
         let image = unsafe {
-            let sibling = JitEntry::new(unit, 16384, 4).with_linkage(None, Some((leaf, 16384)));
+            let sibling =
+                JitEntry::new(unit, 16384, 4).with_linkage(None, Some((sibling_leaf, 16384)));
             let entry = JitEntry::new(unit, general, 4)
                 .with_current(unit, current, 4, false)
                 .with_linkage(None, Some((leaf, export)));
+            let mut cores = Vec::new();
+            let mut functions = Vec::new();
+            for (body, (address, stack_bytes)) in [
+                (sibling_leaf as *const (), 16384),
+                (leaf as *const (), 8192),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                if body == 1 && !include_core {
+                    break;
+                }
+                let start = address.addr();
+                let mut f =
+                    publication::machine_function(start, body as u32, Transition::Effect(0));
+                f.part = Part::Core;
+                functions.push(f);
+                cores.push(JitCore {
+                    body,
+                    start,
+                    stack_bytes,
+                    assumptions: Box::default(),
+                });
+            }
             JitImage::new(vec![Some(sibling), Some(entry)], Arc::new(Code))
+                .with_cores(cores)
+                .with_functions(functions)
         };
         crate::compact::jit::validate(&image, &bodies, 2, 2, &CancellationToken::default())
     };
-    assert_eq!(check(8192, 8192, 8192), Ok(()));
-    for (general, current, export) in [(8192, 8192, 0), (0, 8192, 8192), (8192, 0, 8192)] {
+    assert_eq!(check(8192, 8192, 8192, true), Ok(()));
+    assert_eq!(
+        check(8192, 8192, 8192, false),
+        Err(JitPreparationError::InvalidImage)
+    );
+    for (general, current, export) in [
+        (8192, 8192, 0),
+        (8192, 8192, 16384),
+        (0, 8192, 8192),
+        (8192, 0, 8192),
+    ] {
         assert_eq!(
-            check(general, current, export),
+            check(general, current, export, true),
             Err(JitPreparationError::InvalidImage)
         );
     }
@@ -362,11 +448,22 @@ fn only_private_edges_require_an_emitted_destination() {
             Err(JitPreparationError::InvalidImage)
         ));
     }
+    // SAFETY: a correctly typed public entry is still forbidden in the import suffix.
+    let suffix = unsafe {
+        JitImage::new(
+            vec![None, None, Some(JitEntry::new(unit, 16384, 4))],
+            Arc::new(Code),
+        )
+    };
+    assert_eq!(
+        crate::compact::jit::validate(&suffix, &bodies, 2, 3, &cancel),
+        Err(JitPreparationError::InvalidImage)
+    );
     let compiler = ProjectionOnly::default();
     for (target_end, required) in [(4, None), (2, Some(FunctionRef::new(2)))] {
         let input = CompileInput {
             bodies: &bodies,
-            target_end,
+            targets: JitTargets::Eager(target_end),
             slots: 3,
             required,
         };
@@ -392,21 +489,16 @@ fn public_and_private_consumers_use_only_their_own_final_proofs() {
             })
         };
         let entries = vec![
-            row(if publish_b {
-                vec![Assumption::Private(1)]
-            } else {
-                vec![Assumption::Binding(1), Assumption::Binding(2)]
-            }),
-            publish_b
-                .then(|| row(vec![Assumption::Binding(2)]))
-                .flatten(),
+            row(vec![Assumption::Private(1)]),
+            if publish_b { row(vec![]) } else { None },
             row(vec![]),
             row(vec![]),
             row(vec![Assumption::Binding(1)]),
         ];
-        // SAFETY: an omitted public row has no address. The private caller
-        // reports the consumed evidence directly in that case.
-        let image = unsafe { JitImage::new(entries, Arc::new(Code)) };
+        let image = machine_image(
+            entries,
+            [(1, vec![Assumption::Binding(2)].into_boxed_slice())],
+        );
         let change = Changes::prepare(
             5,
             ChangedFacts::default(),
@@ -450,4 +542,362 @@ fn public_and_private_consumers_use_only_their_own_final_proofs() {
                 .is_some()
         );
     }
+}
+
+// Model the final private transfers from the actual dense compiler input.
+// In particular a hole in place of the loop must not shorten the proof.
+fn private_chain(bodies: &[Option<JitBody>]) -> Vec<Box<[Assumption]>> {
+    assert_eq!(bodies.len(), 34);
+    assert!(bodies[2].as_ref().unwrap().has_loop());
+    let mut remaining = RECOVERY_WORK;
+    let mut evidence: Vec<Box<[Assumption]>> = Vec::new();
+    for (i, body) in bodies.iter().enumerate() {
+        let body = body.as_ref().expect("complete private chain");
+        remaining = charge(body, remaining).unwrap();
+        let target = match body.blocks[0].instructions.as_slice() {
+            [JitInstruction::Dispatch(group)] if i == 0 => {
+                assert_eq!(group.arms.len(), 1);
+                group.arms[0].target
+            }
+            [JitInstruction::Direct(site)] if i != 0 => site.target,
+
+            [] if i == 33 => {
+                evidence.push(Box::default());
+                continue;
+            }
+            _ => panic!("unexpected private input {i}"),
+        };
+        assert_eq!(target, i + 1);
+        evidence.push(Box::new([Assumption::Private(target as u32)]));
+    }
+    assert!(RECOVERY_WORK - remaining < RECOVERY_WORK / 100);
+    evidence
+}
+
+fn chain_proof(root: usize, evidence: &[Box<[Assumption]>], cancel: &CancellationToken) -> Outcome {
+    proof::walk(
+        root,
+        &evidence[root],
+        |i| evidence.get(i).map(AsRef::as_ref),
+        |_| true,
+        cancel,
+    )
+    .unwrap()
+}
+
+struct PrivateChain;
+
+// SAFETY: the worker returns no executable addresses.
+unsafe impl JitPreparation for PrivateChain {
+    fn prepare(
+        &self,
+        bodies: &[Option<JitBody>],
+        targets: JitTargets,
+        cancel: &CancellationToken,
+    ) -> Result<JitImage, JitPreparationError> {
+        assert_eq!(targets, JitTargets::Worker);
+        let mut evidence = private_chain(bodies);
+        assert_eq!(chain_proof(0, &evidence, cancel), Outcome::OverBudget);
+        // Leave the dense inputs intact, but use a checked last call.
+        assert_eq!(&*evidence[32], &[Assumption::Private(33)]);
+        evidence[32] = Box::default();
+        assert_eq!(chain_proof(0, &evidence, cancel), Outcome::Complete);
+        Ok(JitImage::proof_skipped(bodies.len(), Arc::new(Code)))
+    }
+}
+
+#[test]
+fn complete_recovery_graph_cannot_escape_the_proof_limit() {
+    let cancel = CancellationToken::default();
+    let mut bodies = vec![Some(empty()); 34];
+    for (i, body) in bodies.iter_mut().enumerate().take(33) {
+        let body = body.as_mut().unwrap();
+        if i == 2 {
+            *body = recovery::hot_loop(3);
+        } else {
+            body.blocks[0].instructions.push(if i == 0 {
+                recovery::dispatch(1)
+            } else {
+                recovery::ordinary(i + 1)
+            });
+        }
+    }
+    let mut slots = bindings(bodies.len());
+    slots[1] = None;
+    let evidence = private_chain(&bodies);
+    // The callback's own 32-edge proof fits. Only the root loses its
+    // current entry; the other foreground rows keep their private cores.
+    let entries = (0..bodies.len())
+        .map(|i| {
+            // SAFETY: metadata-only fixture; never invoke these synthetic rows.
+            Some(unsafe {
+                match chain_proof(i, &evidence, &cancel) {
+                    Outcome::OverBudget => JitEntry::general_only(unit, 16384, 4),
+                    Outcome::Complete => JitEntry::new(unit, 16384, 4),
+                    other => panic!("invalid foreground proof for {i}: {other:?}"),
+                }
+            })
+        })
+        .collect();
+    let image = machine_image(entries, evidence.into_iter().enumerate().skip(1));
+    let changes = Changes::prepare(
+        slots.len(),
+        ChangedFacts::default(),
+        bodies,
+        (1, &[], &slots),
+        Some((image, slots.len())),
+        &cancel,
+    )
+    .unwrap();
+    assert!(changes.pending_recovery);
+    let (queue, receiver) = Queue::channel(1);
+    let clock = queue.published.clone();
+    let tier = JitCache::initial(Some(queue), changes, &cancel).unwrap();
+    let view = tier.capture(tier.epoch());
+    let root = view.snapshot.body(0).unwrap();
+    assert!(view.snapshot.body(2).unwrap().hot.is_some());
+    let foreground = &view.snapshot.general(root).unwrap().batch;
+    assert!(view.snapshot.current(0).is_none());
+    assert_eq!(root.sample.count.load(Ordering::Relaxed), LOOP);
+    let sample = || {
+        for _ in 0..LOOP {
+            tier.sample_body(root, Some(&view), false);
+        }
+        receiver.try_recv()
+    };
+    let request = sample().unwrap();
+    assert_eq!(request.demand, Demand::Ordinary);
+    request.run(&PrivateChain, &clock);
+    assert_eq!(
+        tier.stats().first_error.as_deref(),
+        Some("no publishable optimized entry")
+    );
+    assert_eq!(root.sample.selection_kind(), Kind::Full);
+    assert!(root.sample.declined(&tier.state, view.cutoff()));
+    assert_eq!(root.sample.count.load(Ordering::Relaxed), LOOP);
+    assert!(matches!(sample(), Err(TryRecvError::Empty)));
+    let after = tier.state.read();
+    assert_eq!((tier.epoch(), after.cutoff), (0, 0));
+    assert!(Arc::ptr_eq(&view.snapshot, &after));
+    assert!(after.current(0).is_none());
+    assert!(Arc::ptr_eq(&after.general(root).unwrap().batch, foreground));
+    for i in 1..=33 {
+        let sibling = after.current(i).unwrap();
+        assert_eq!(sibling.local, i as usize);
+        assert!(Arc::ptr_eq(&sibling.batch, foreground));
+    }
+}
+
+struct Structural;
+
+// SAFETY: only static Unit entries or an empty structural skip are returned.
+unsafe impl JitPreparation for Structural {
+    fn prepare(
+        &self,
+        bodies: &[Option<JitBody>],
+        targets: JitTargets,
+        _: &CancellationToken,
+    ) -> Result<JitImage, JitPreparationError> {
+        if targets == JitTargets::Worker {
+            assert_eq!(bodies.len(), 2);
+            assert!(bodies[1].is_some());
+            return Ok(JitImage::proof_skipped(bodies.len(), Arc::new(Code)));
+        }
+        assert_eq!(bodies, [Some(empty()), Some(empty())]);
+        // SAFETY: both projections are exactly the static Unit body.
+        Ok(unsafe {
+            JitImage::new(
+                vec![
+                    Some(JitEntry::general_only(unit, 16384, 4)),
+                    Some(JitEntry::new(unit, 16384, 4)),
+                ],
+                Arc::new(Code),
+            )
+        })
+    }
+}
+
+#[test]
+fn required_general_can_resample_but_a_single_copy_is_current() {
+    let cancel = CancellationToken::default();
+    let bodies = vec![Some(empty()), Some(empty())];
+    let image = CompileInput {
+        bodies: &bodies,
+        targets: JitTargets::Eager(2),
+        slots: 2,
+        required: Some(FunctionRef::new(0)),
+    }
+    .compile(&Structural, &cancel)
+    .unwrap();
+    let changes = Changes::prepare(
+        2,
+        ChangedFacts::default(),
+        bodies,
+        (1, &[], &bindings(2)),
+        Some((image, 2)),
+        &cancel,
+    )
+    .unwrap();
+    assert!(changes.pending_recovery);
+    let (queue, receiver) = Queue::channel(1);
+    let tier = JitCache::initial(Some(queue), changes, &cancel).unwrap();
+    let view = tier.capture(tier.epoch());
+    let root = view.snapshot.body(0).unwrap();
+    assert!(view.snapshot.general(root).is_some());
+    assert!(view.snapshot.current(0).is_none());
+    assert!(view.snapshot.current(1).is_some());
+    assert_eq!(root.sample.count.load(Ordering::Relaxed), LOOP);
+    assert_eq!(
+        view.snapshot
+            .body(1)
+            .unwrap()
+            .sample
+            .count
+            .load(Ordering::Relaxed),
+        SKIP
+    );
+    for _ in 0..LOOP {
+        tier.sample_body(root, Some(&view), false);
+    }
+    assert!(receiver.try_recv().is_ok());
+}
+
+const WORKER_WAIT: Duration = Duration::from_secs(10);
+
+thread_local! {
+    static RECOVERED: Cell<bool> = const { Cell::new(false) };
+}
+
+unsafe extern "C" fn recovered_unit(ctx: *mut JitVmCtx, args: *const u64, out: *mut u64) -> i32 {
+    RECOVERED.set(true);
+    // SAFETY: the worker accepts exactly the same Unit return as the foreground.
+    unsafe { unit(ctx, args, out) }
+}
+
+struct InitialEager {
+    general_only: bool,
+    requests: mpsc::Sender<mpsc::Sender<()>>,
+}
+
+// SAFETY: all three static routes implement the checked no-argument Unit return.
+unsafe impl JitPreparation for InitialEager {
+    fn prepare(
+        &self,
+        bodies: &[Option<JitBody>],
+        targets: JitTargets,
+        _: &CancellationToken,
+    ) -> Result<JitImage, JitPreparationError> {
+        let [Some(body)] = bodies else {
+            panic!("expected only the linked entry")
+        };
+        assert_eq!((body.param_count, body.ref_count), (0, 0));
+        assert_eq!(body.blocks, empty().blocks);
+        // SAFETY: a single ReturnUnit at PC zero with no preceding effects.
+        let entry = match targets {
+            JitTargets::Eager(1) if self.general_only => unsafe {
+                JitEntry::general_only(unit, 16384, 4)
+            },
+            JitTargets::Eager(1) => unsafe { JitEntry::new(unit, 16384, 4) },
+            JitTargets::Worker => {
+                let (resume, gate) = mpsc::channel();
+                self.requests.send(resume).unwrap();
+                gate.recv_timeout(WORKER_WAIT).unwrap();
+                // SAFETY: the current route only adds a thread-local observation.
+                unsafe {
+                    JitEntry::new(unit, 16384, 4).with_current(recovered_unit, 16384, 4, false)
+                }
+            }
+            _ => panic!("unexpected compilation {targets:?}"),
+        };
+        // SAFETY: the static entry matches the sole linked projection.
+        Ok(unsafe { JitImage::new(vec![Some(entry)], Arc::new(Code)) })
+    }
+}
+
+#[test]
+fn initial_eager_general_only_can_recover_without_a_patch() {
+    let cancel = CancellationToken::default();
+    for general_only in [true, false] {
+        let mut program = empty_product("initial-eager");
+        let main = add_body(&mut program, "main", Ty::builtin(BuiltinType::Unit));
+        emit(
+            &mut program.functions[main],
+            Opcode::ReturnUnit,
+            Operands::None,
+        );
+        program.entry = Some(FunctionRef::new(main));
+        let (requests, worker) = mpsc::channel();
+        let backend = Arc::new(InitialEager {
+            general_only,
+            requests,
+        });
+        let config = JitPreparationConfig::new(JitMode::Eager, backend, true);
+        let linked =
+            Published::link_initial(verify(program), Bindings::default(), &config, &cancel)
+                .unwrap();
+        let shared = Arc::new(SharedProgram::new(linked));
+        let revision = shared.snapshot();
+        let tier = revision.compiled.backend().unwrap();
+        assert!(tier.eager());
+        assert_eq!(tier.sampling(), general_only);
+        let before = tier.state.read();
+        let root = before.body(0).unwrap();
+        assert!(before.general(root).is_some());
+        assert_eq!(before.current(0).is_none(), general_only);
+        let mut vm = Vm::actor(shared, RuntimeLimits::default());
+        for remaining in (1..=LOOP).rev() {
+            assert_eq!(
+                root.sample.count.load(Ordering::Relaxed),
+                if general_only { remaining } else { SKIP }
+            );
+            assert!(matches!(worker.try_recv(), Err(TryRecvError::Empty)));
+            assert!(matches!(vm.run_entry(&cancel).unwrap().1, Value::Unit));
+            assert!(!RECOVERED.take());
+        }
+        assert_eq!(vm.jit_entries(), u64::from(LOOP));
+        assert_eq!(tier.epoch(), 0);
+        if general_only {
+            let resume = worker.recv_timeout(WORKER_WAIT).unwrap();
+            assert!(tier.state.read().current(0).is_none());
+            resume.send(()).unwrap();
+            let deadline = Instant::now() + WORKER_WAIT;
+            while tier.epoch() == 0 {
+                assert!(
+                    Instant::now() < deadline,
+                    "worker did not publish: {:?}",
+                    tier.stats().first_error
+                );
+                thread::yield_now();
+            }
+            assert_eq!(tier.epoch(), 1);
+            assert_eq!(tier.state.read().current(0).unwrap().batch.generation, 1);
+            assert!(before.current(0).is_none());
+        }
+        assert!(matches!(vm.run_entry(&cancel).unwrap().1, Value::Unit));
+        assert_eq!(RECOVERED.take(), general_only);
+        assert_eq!(vm.jit_entries(), u64::from(LOOP) + 1);
+        assert!(matches!(worker.try_recv(), Err(TryRecvError::Empty)));
+        assert_eq!(tier.epoch(), u64::from(general_only));
+        assert_eq!(tier.stats().first_error, None);
+    }
+}
+
+#[test]
+fn structural_skip_does_not_split_or_publish() {
+    let (queue, receiver) = Queue::channel(1);
+    let clock = queue.published.clone();
+    let tier = JitCache::new(queue, vec![Some(caller_loop()), Some(empty())]);
+    let sample = || {
+        for _ in 0..COLD {
+            tier.sample(0);
+        }
+        receiver.try_recv().ok()
+    };
+    sample().unwrap().run(&Structural, &clock);
+    assert_eq!(
+        tier.stats().first_error.as_deref(),
+        Some("no publishable optimized entry")
+    );
+    assert_eq!((tier.epoch(), tier.stats().batches), (0, 0));
+    assert!(sample().is_none());
 }

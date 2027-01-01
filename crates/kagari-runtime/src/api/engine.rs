@@ -11,7 +11,7 @@ use kagari_exec::{jit::JitImage, native_bundle::UpdateMode};
 
 use crate::{
     code::{Bindings, LinkError, Published, aot::AotAdmissionError},
-    compact::jit::{JitPreparation, JitPreparationConfig, JitPreparationError},
+    compact::jit::{JitMode, JitPreparation, JitPreparationConfig},
 };
 
 use super::program::Program;
@@ -33,26 +33,16 @@ impl Engine {
         }
     }
 
-    /// Prepare supported synchronous bodies when linking or staging updates.
-    pub fn with_jit(mut self, backend: Arc<dyn JitPreparation>) -> Self {
-        self.jit = JitPreparationConfig::eager(backend, self.jit.require_entry);
+    /// Select preparation for ordinary links and updates. Tiered worker startup
+    /// is deferred to link, after validating the final configuration.
+    pub fn with_jit(mut self, mode: JitMode, backend: Arc<dyn JitPreparation>) -> Self {
+        self.jit = JitPreparationConfig::new(mode, backend, self.jit.require_entry);
         self
     }
 
-    /// Begin in the interpreter and compile frequently invoked bodies on
-    /// one shared worker. Returns an error if the worker cannot start.
-    /// Required-entry configurations always prepare eagerly.
-    pub fn with_tiered_jit(
-        mut self,
-        backend: Arc<dyn JitPreparation>,
-    ) -> Result<Self, JitPreparationError> {
-        self = self.with_jit(backend);
-        self.jit.enable_tiering()?;
-        Ok(self)
-    }
-
     /// Require native code for the normal artifact entry at link and update.
-    /// Other bodies need not have a native entry.
+    /// Ordinary linking rejects this setting unless the final mode is Eager.
+    /// Other bodies need not have a native entry. AOT uses its own policy.
     pub fn require_jit_entry(mut self) -> Self {
         self.jit.require_entry = true;
         self
@@ -79,6 +69,7 @@ impl Engine {
         product: VerifiedCompactProgram,
         cancel: &CancellationToken,
     ) -> Result<Published, LinkError> {
+        JitMode::validate(self.jit.mode(), self.jit.require_entry)?;
         let linked = Published::link_initial(product, self.linker.installed(), &self.jit, cancel)?;
         if self.require_patch {
             linked.directory()?;

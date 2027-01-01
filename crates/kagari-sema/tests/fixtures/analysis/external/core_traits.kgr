@@ -16,6 +16,7 @@ use core::ops::{
     Neg,
     Not,
     Index,
+    IndexSet,
     Fn,
     Try,
     FromResidual,

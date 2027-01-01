@@ -10,6 +10,8 @@ use kagari_bytecode::{
     program::contract::Row,
 };
 use kagari_exec::ids::FunctionRef;
+#[cfg(feature = "jit-call-controls")]
+use kagari_exec::jit::timing;
 
 use super::{
     AdmittedNatives, BodyId, BodyIndex, BodyRef, Catalog, ClosureTags, Descriptors, Draft,
@@ -133,6 +135,8 @@ impl Published {
         code: CodePreparation<'_>,
         cancel: &CancellationToken,
     ) -> Result<Draft, Error> {
+        #[cfg(feature = "jit-call-controls")]
+        let _patch = timing::span("patch");
         let VerifiedPatch {
             bodies,
             slots,
@@ -171,9 +175,13 @@ impl Published {
                 addresses.remove(&old.target.unit, changes.as_mut(), cancel)?;
             }
         }
-        let (mut parts, projection) = bodies
-            .prepare_for_link(jit.projection(entry), &named, cancel)
-            .map_err(LinkError::from)?;
+        let (mut parts, projection) = {
+            #[cfg(feature = "jit-call-controls")]
+            let _projection = timing::span("projection");
+            bodies
+                .prepare_for_link(jit.projection(entry), &named, cancel)
+                .map_err(LinkError::from)?
+        };
         let mut labels = Labels::collect(&mut parts.program, cancel)?;
         let mut directory = directory.clone();
         directory.commit(extension, cancel)?;

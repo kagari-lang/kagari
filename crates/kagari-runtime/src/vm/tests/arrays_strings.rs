@@ -12,9 +12,10 @@ use crate::{
 
 use super::{
     Argument, BuiltinType, CancellationToken, CompactProgram, Fault, FunctionRef, Opcode, Operands,
-    OptLevel, Published, RuntimeLimits, SharedProgram, SlotBank, SlotType, Ty, TypedRoot, Value,
-    VerifiedCompactProgram, Vm, add_body, assert_idle, compile, compile_with_level, emit,
-    empty_product, function, interpolation::root_string, parameter, verify, wire_draft,
+    OptLevel, Published, ResultSlot, RuntimeLimits, SharedProgram, SlotBank, SlotType, Ty,
+    TypedRoot, Value, VerifiedCompactProgram, Vm, add_body, assert_idle, compile,
+    compile_with_level, emit, empty_product, function, interpolation::root_string, parameter,
+    verify, wire_draft,
 };
 
 const ARRAYS: &str = include_str!("../../../tests/fixtures/compact-kernel-arrays.kgr");
@@ -291,6 +292,75 @@ fn escaped_literal_survives_publication_and_gc_without_retaining_its_image() {
 }
 
 #[test]
+fn literal_attachment_is_lazy_and_reused_only_until_frame_transfer() {
+    let mut program = empty_product("literal-attachment");
+    let string = Ty::builtin(BuiltinType::String);
+    program.modules[0].constants = ["", "caller", "x", "child"].map(string_constant).into();
+    let child = add_body(&mut program, "child", string.clone());
+    let caller = add_body(&mut program, "caller", string.clone());
+    for (id, ordinary) in [(child, 3), (caller, 1)] {
+        let body = &mut program.functions[id];
+        body.refs.push(SlotType::Value(string.clone()));
+        for index in [0, ordinary, 2, ordinary] {
+            emit(
+                body,
+                if index == ordinary {
+                    Opcode::LoadStringWide
+                } else {
+                    Opcode::LoadString
+                },
+                Operands::Index { reg: 0, index },
+            );
+        }
+        if id == caller {
+            emit(
+                body,
+                Opcode::CallDirect,
+                Operands::CallDirect {
+                    ref_base: 0,
+                    scalar_base: 0,
+                    result: ResultSlot::Ref(0),
+                    target: child as u32,
+                },
+            );
+            emit(
+                body,
+                Opcode::LoadString,
+                Operands::Index { reg: 0, index: 1 },
+            );
+        }
+        emit(body, Opcode::ReturnRef, Operands::A { a: 0 });
+    }
+
+    let cancel = CancellationToken::default();
+    let image = Published::link(verify(program), &cancel).unwrap();
+    let mut vm = Vm::dedicated(image.revision.clone(), RuntimeLimits::default());
+    let entry = FunctionRef::new(caller);
+    vm.heap.fail_literal_attachment = true;
+    let error = vm.run(entry, &[], &cancel).err().unwrap();
+    assert!(matches!(
+        error.fault,
+        Fault::Heap(GcError::AllocationFailure)
+    ));
+    assert_eq!(error.location.unwrap().pc, 1);
+    assert_idle(vm.dedicated.as_deref().unwrap());
+
+    let checks = |id| {
+        image
+            .revision
+            .function(FunctionRef::new(id))
+            .unwrap()
+            .literal_lease_checks()
+    };
+    assert_eq!([checks(caller), checks(child)], [1, 0]);
+    let result = rooted(vm.run(entry, &[], &cancel).unwrap());
+    assert_eq!(text(&vm, &result), "caller");
+    // One check per selection, including the caller resumed after the child.
+    assert_eq!([checks(caller), checks(child)], [3, 1]);
+    assert_idle(vm.dedicated.as_deref().unwrap());
+}
+
+#[test]
 fn literal_only_edits_release_retired_backing_without_a_script_allocation() {
     let cancel = CancellationToken::default();
     let draft = |text: &str| {
@@ -327,7 +397,6 @@ fn literal_only_edits_release_retired_backing_without_a_script_allocation() {
             ..Default::default()
         },
     );
-    actor.heap.set_young_budget(1);
     let fail = |actor: &mut Vm| {
         actor.heap.fail_literal_attachment = true;
         let error = actor.run_named(&read, &[], &cancel).err().unwrap();
@@ -339,7 +408,17 @@ fn literal_only_edits_release_retired_backing_without_a_script_allocation() {
     };
     fail(&mut actor);
     let held = rooted(actor.run_named(&read, &[], &cancel).unwrap());
-    for value in ["unused", "", "\0", "\x7f", "κ", "current"] {
+    // Literal growth has its own allowance, independent of young heap pacing.
+    let pressure = "p".repeat(2 * 1024 * 1024);
+    for value in [
+        "unused",
+        "",
+        "\0",
+        "\x7f",
+        "κ",
+        pressure.as_str(),
+        "current",
+    ] {
         let base = shared.committed();
         let change = patch::bodies(&base, wire_draft(draft(value)));
         shared
@@ -350,6 +429,9 @@ fn literal_only_edits_release_retired_backing_without_a_script_allocation() {
         }
         let current = rooted(actor.run_named(&read, &[], &cancel).unwrap());
         assert_eq!(text(&actor, &current), value);
+        if value == pressure {
+            assert!(actor.heap.literal_collection_due());
+        }
         assert_eq!(
             actor.view.revision.code.literals.contains(value),
             value.len() > 1

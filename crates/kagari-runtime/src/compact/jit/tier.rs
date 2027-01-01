@@ -15,7 +15,11 @@ use std::{
 use crate::code::{BodyId, Revision, patch::ChangedFacts, units::Unit};
 use kagari_base::cancellation::CancellationToken;
 use kagari_exec::ids::FunctionRef;
-use kagari_exec::jit::{JitBody, JitEntry, JitImage, JitInstruction, ScalarTerminator};
+#[cfg(feature = "jit-call-controls")]
+use kagari_exec::jit::timing;
+use kagari_exec::jit::{
+    JitBody, JitEntry, JitImage, JitInstruction, JitTargets, ScalarTerminator, proof::RECOVERY_WORK,
+};
 use rpds::{RedBlackTreeMapSync, VectorSync};
 
 use self::{
@@ -33,8 +37,6 @@ mod tests;
 
 const QUEUE: usize = 8;
 const WORK_LIMIT: usize = 8192;
-// Bound the full graph separately from the requested body.
-const RECOVERY_WORK: usize = 4 * WORK_LIMIT;
 const TEXT_LIMIT: usize = 8 << 20;
 const TABLE_LIMIT: usize = 8 << 20;
 
@@ -458,6 +460,7 @@ pub(crate) struct Changes {
     changes: ChangedFacts,
     added: Vec<Arc<Body>>,
     compiled: Option<Arc<CompileResult>>,
+    pub(crate) pending_recovery: bool,
 }
 
 impl Changes {
@@ -480,12 +483,16 @@ impl Changes {
             })
             .collect();
         let mut added = Vec::new();
+        let mut pending_recovery = false;
         let published = image.as_ref().map_or(bodies.len(), |(_, end)| *end);
         for (i, body) in bodies.iter_mut().take(published).enumerate() {
             cancel.check().map_err(|_| JitPreparationError::Cancelled)?;
             let Some(input) = body else { continue };
             let sample = match &image {
-                Some(_) => SKIP,
+                Some((image, _)) => {
+                    pending_recovery |= image.entry(i).is_some_and(|e| !e.has_current());
+                    SKIP
+                }
                 None if input.has_loop() => LOOP,
                 None => COLD,
             };
@@ -526,6 +533,7 @@ impl Changes {
             changes,
             added,
             compiled,
+            pending_recovery,
         })
     }
 
@@ -534,6 +542,8 @@ impl Changes {
         mut next: JitSnapshot,
         cancel: &CancellationToken,
     ) -> Result<(JitSnapshot, Reset), JitPreparationError> {
+        #[cfg(feature = "jit-call-controls")]
+        let _publication = timing::span("publication");
         let failure = |_| match cancel.check() {
             Ok(()) => JitPreparationError::InvalidImage,
             Err(_) => JitPreparationError::Cancelled,
@@ -878,6 +888,8 @@ impl CompileRequest {
     }
 
     fn run(self, backend: &dyn JitPreparation, clock: &AtomicU64) {
+        #[cfg(feature = "jit-call-controls")]
+        let _worker = timing::span("worker");
         self.waiting.fetch_sub(1, Ordering::Relaxed);
         let cancel = CancellationToken::default();
         let (destination, selection) = {
@@ -962,7 +974,11 @@ impl CompileRequest {
         let result = catch_unwind(AssertUnwindSafe(|| {
             CompileInput {
                 bodies: &selection.bodies,
-                target_end: 1,
+                targets: if selection.kind == Kind::Exact {
+                    JitTargets::Exact
+                } else {
+                    JitTargets::Worker
+                },
                 slots: selection.slots,
                 required: None,
             }
@@ -988,13 +1004,18 @@ impl CompileRequest {
         drop(bodies);
         let cancelled =
             cancel.check().is_err() || matches!(result, Ok(Err(JitPreparationError::Cancelled)));
-        let refused = matches!(&result, Ok(Ok(image)) if image.entry(0).is_none())
+        let refused = matches!(&result, Ok(Ok(image)) if image.entry(0).is_none() && !image.is_proof_skipped())
             || matches!(result, Ok(Err(JitPreparationError::Compile(_))));
         let result = match result {
             _ if cancelled => Err("tiered compilation cancelled".to_owned()),
             Err(_) => Err("tiered compiler panicked".to_owned()),
             Ok(Err(error)) => Err(error.to_string()),
             Ok(Ok(image)) if image.entry(0).is_some() => Ok(image),
+            Ok(Ok(image)) if image.is_proof_skipped() => {
+                #[cfg(feature = "jit-call-controls")]
+                timing::count("proof_rejected", 1);
+                Err("no publishable optimized entry".to_owned())
+            }
             Ok(Ok(_)) => Err("no native entry for selected body".to_owned()),
         };
         let Some(state) = destination.upgrade() else {
@@ -1113,6 +1134,8 @@ impl CompileRequest {
         {
             return postpone(reason, 0, current);
         }
+        #[cfg(feature = "jit-call-controls")]
+        let _publication = timing::span("publication");
         let mut next = (*previous).clone();
         let exact = if kind == Kind::Exact {
             let Some(root) = self.root.upgrade() else {

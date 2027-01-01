@@ -1,4 +1,5 @@
 mod arrays;
+mod closures;
 
 use super::{effect, project, project_image};
 use crate::{

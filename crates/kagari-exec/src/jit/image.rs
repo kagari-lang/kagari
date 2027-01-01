@@ -1,10 +1,13 @@
 //! Storage for one compiled unit. Compaction preserves the original body IDs.
-use super::{Assumption, JitCode, JitEntry, JitEntryFn, JitImage, JitLeafFn};
+use super::{
+    Assumption, JitCode, JitCore, JitEntry, JitEntryFn, JitImage, JitLeafFn, origins::Part,
+};
 use crate::{abi::native::NativeCodeOwner, roots};
 use std::{mem::size_of_val, sync::Arc};
 
 #[derive(Debug)]
 pub(super) enum Entries {
+    ProofSkipped(usize),
     Dense(Box<[Option<JitEntry>]>),
     Sparse {
         body_count: usize,
@@ -26,7 +29,7 @@ impl JitEntry {
     /// success. Include each unconditionally reserved child's peak in the
     /// caller's stack bound. No machine frame or raw address may escape the
     /// invocation.
-    /// `code_bytes` includes private implementations and entry adapters.
+    /// `code_bytes` charges only this C definition. Core text belongs to its range.
     /// The general entry must permit rebinding every ordinary call.
     pub unsafe fn new(function: JitEntryFn, stack_bytes: usize, code_bytes: usize) -> Self {
         let general = JitCode {
@@ -37,13 +40,32 @@ impl JitEntry {
             #[cfg(feature = "jit-dump")]
             direct_decisions: Box::default(),
             general,
-            current: general,
+            current: Some(general),
             retained_current: false,
             assumptions: Box::default(),
             local_roots: None,
             leaf: None,
             code_bytes,
         }
+    }
+
+    /// A fallback pending recovery, not an assumption-free current copy.
+    ///
+    /// # Safety
+    /// The general implementation must satisfy [Self::new].
+    pub unsafe fn general_only(
+        function: JitEntryFn,
+        stack_bytes: usize,
+        code_bytes: usize,
+    ) -> Self {
+        // SAFETY: the caller supplies the same general ABI and bound.
+        let mut entry = unsafe { Self::new(function, stack_bytes, code_bytes) };
+        entry.current = None;
+        entry
+    }
+
+    pub fn has_current(&self) -> bool {
+        self.current.is_some()
     }
 
     /// Install a distinct current implementation for the same body.
@@ -63,18 +85,18 @@ impl JitEntry {
         retained_current: bool,
     ) -> Self {
         self.retained_current = retained_current;
-        self.current = JitCode {
+        self.current = Some(JitCode {
             function,
             stack_bytes,
-        };
+        });
         self.code_bytes += code_bytes;
         self
     }
 
-    /// Attach the current implementation's dependencies before publication.
+    /// Attach dependencies for an implementation without a separate core.
     ///
     /// # Safety
-    /// The list must cover [Self::assumptions] for this entry and its export.
+    /// The list must cover all assumptions of the standalone implementation.
     pub unsafe fn with_assumptions(mut self, inputs: Box<[Assumption]>) -> Self {
         self.assumptions = inputs;
         self
@@ -85,7 +107,7 @@ impl JitEntry {
     /// a standalone entry. Follow linked dependencies in this same image
     /// through cycles, independent of each target's public eligibility.
     /// The general entry needs none of these bindings.
-    pub fn assumptions(&self) -> &[Assumption] {
+    pub fn standalone_assumptions(&self) -> &[Assumption] {
         &self.assumptions
     }
 
@@ -127,7 +149,11 @@ impl JitEntry {
 
     /// Select once for the invocation, before checking machine headroom.
     pub fn select(&self, active: bool) -> &JitCode {
-        if active { &self.current } else { &self.general }
+        if active {
+            self.current.as_ref().unwrap_or(&self.general)
+        } else {
+            &self.general
+        }
     }
 }
 
@@ -140,10 +166,58 @@ impl JitImage {
     pub unsafe fn new(entries: Vec<Option<JitEntry>>, owner: Arc<dyn NativeCodeOwner>) -> Self {
         Self {
             checked_stack_bytes: None,
+            cores: Box::default(),
             entries: Entries::Dense(entries.into_boxed_slice()),
             functions: Box::default(),
             _owner: owner,
         }
+    }
+
+    /// No machine product: an ordinary worker root exceeded the structural
+    /// budget. Unlike backend refusal this must not trigger a smaller retry.
+    pub fn proof_skipped(body_count: usize, owner: Arc<dyn NativeCodeOwner>) -> Self {
+        Self {
+            entries: Entries::ProofSkipped(body_count),
+            checked_stack_bytes: None,
+            cores: Box::default(),
+            functions: Box::default(),
+            _owner: owner,
+        }
+    }
+
+    pub fn is_proof_skipped(&self) -> bool {
+        matches!(self.entries, Entries::ProofSkipped(_))
+    }
+
+    /// Attach machine evidence in strictly increasing compilation-local order.
+    ///
+    /// # Safety
+    /// Each record must match a unique finalized core owned by this image.
+    /// Its bound includes unchecked descendants and its assumptions cover
+    /// every private transfer and absorbed proof, including any leaf export.
+    pub unsafe fn with_cores(mut self, cores: Vec<JitCore>) -> Self {
+        self.cores = cores.into_boxed_slice();
+        self
+    }
+
+    pub fn cores(&self) -> &[JitCore] {
+        &self.cores
+    }
+
+    pub fn core(&self, body: usize) -> Option<&JitCore> {
+        let i = self
+            .cores
+            .binary_search_by_key(&body, |core| core.body)
+            .ok()?;
+        Some(&self.cores[i])
+    }
+
+    /// A public adapter uses exactly the evidence of the core it enters.
+    pub fn assumptions(&self, body: usize) -> Option<&[Assumption]> {
+        if let Some(core) = self.core(body) {
+            return Some(&core.assumptions);
+        }
+        Some(self.entry(body)?.standalone_assumptions())
     }
 
     /// Keep only populated entries after checking a tiered compilation.
@@ -184,14 +258,16 @@ impl JitImage {
     /// Length of the compiler input, including holes and retained callers.
     pub fn body_count(&self) -> usize {
         match &self.entries {
+            Entries::ProofSkipped(n) => *n,
             Entries::Dense(entries) => entries.len(),
             Entries::Sparse { body_count, .. } => *body_count,
         }
     }
 
-    /// Number of function indices backed by machine code.
+    /// Number of public C entries, excluding private-only implementations.
     pub fn entry_count(&self) -> usize {
         match &self.entries {
+            Entries::ProofSkipped(_) => 0,
             Entries::Dense(entries) => entries.iter().flatten().count(),
             Entries::Sparse { by_body, .. } => by_body.len(),
         }
@@ -199,36 +275,51 @@ impl JitImage {
 
     /// Total emitted machine text, including prologues (not allocation size).
     pub fn code_bytes(&self) -> usize {
-        match &self.entries {
+        let private = self
+            .functions()
+            .iter()
+            .filter(|f| matches!(f.part, Part::Core | Part::Worker))
+            .map(|f| f.bytes as usize)
+            .sum::<usize>();
+        let public: usize = match &self.entries {
+            Entries::ProofSkipped(_) => 0,
             Entries::Dense(entries) => entries.iter().flatten().map(|entry| entry.code_bytes).sum(),
             Entries::Sparse { by_body, .. } => {
                 by_body.iter().map(|(_, entry)| entry.code_bytes).sum()
             }
-        }
+        };
+        public + private
     }
 
     /// Entry, origin, root-map and stack table payloads.
     /// Excludes shared local-root maps, allocator overhead and machine code.
     pub fn table_bytes(&self) -> usize {
         let entries = match &self.entries {
+            Entries::ProofSkipped(_) => 0,
             Entries::Dense(entries) => {
                 size_of_val(entries.as_ref())
                     + entries
                         .iter()
                         .flatten()
-                        .map(|entry| size_of_val(entry.assumptions()))
+                        .map(|entry| size_of_val(entry.standalone_assumptions()))
                         .sum::<usize>()
             }
             Entries::Sparse { by_body, .. } => {
                 size_of_val(by_body.as_ref())
                     + by_body
                         .iter()
-                        .map(|(_, entry)| size_of_val(entry.assumptions()))
+                        .map(|(_, entry)| size_of_val(entry.standalone_assumptions()))
                         .sum::<usize>()
             }
         };
         let mut bytes =
             entries + size_of_val(self.functions()) + self.checked_stack_bytes.unwrap_or(0);
+        bytes += size_of_val(self.cores())
+            + self
+                .cores
+                .iter()
+                .map(|core| size_of_val(core.assumptions.as_ref()))
+                .sum::<usize>();
         for function in self.functions() {
             bytes += size_of_val(function.returns.as_ref())
                 + size_of_val(function.wide_roots.as_ref())
@@ -241,6 +332,7 @@ impl JitImage {
     /// Look up an exact compiler input index. Missing bodies have no entry.
     pub fn entry(&self, index: usize) -> Option<&JitEntry> {
         match &self.entries {
+            Entries::ProofSkipped(_) => None,
             Entries::Dense(entries) => entries.get(index)?.as_ref(),
             Entries::Sparse { by_body, .. } => {
                 let position = by_body

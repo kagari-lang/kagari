@@ -2,7 +2,7 @@
 
 use kagari::engine::source::{ArtifactOptions, CheckedModule, SourceSession, export};
 #[cfg(all(feature = "jit", not(target_family = "wasm")))]
-use kagari::engine::with_jit;
+use kagari::{JitMode, engine::with_jit};
 use kagari_base::{cancellation::CancellationToken, identity::ModuleIdentity};
 use kagari_bytecode::{
     artifact::CompactArtifact,
@@ -49,7 +49,7 @@ pub(super) fn engines(engine: impl Fn() -> Engine) -> impl IntoIterator<Item = (
     [
         (engine(), false),
         #[cfg(all(feature = "jit", not(target_family = "wasm")))]
-        (with_jit(engine()).unwrap(), true),
+        (with_jit(engine(), JitMode::Eager).unwrap(), true),
     ]
 }
 

@@ -108,7 +108,7 @@ Each group has a [verified product and map](../../crates/kagari-stdlib/image).
 Products may import records from Core/Alloc or another selected group. The
 engine still validates the required bindings against this installation.
 
-Use `with_jit()` under `jit` to request native execution for eligible bodies.
+Use `with_jit(mode)` under `jit` to request native execution for eligible bodies.
 Initialization can fail at build time. `link_aot` takes a previously authenticated
 and loaded bundle, a policy and a cancellation token. See the
 [trusted host](../../crates/kagari/examples/aot_host.rs). Native deployment
@@ -1238,11 +1238,12 @@ still checks the actual providers before handing the host a program.
 
 ## JIT control
 
-With the optional `jit` feature select `Engine::builder().with_jit()`
-for eager compilation or `Engine::builder().with_tiered_jit()` for
-[background compilation](jit.md#optional-background-compilation).
-Runtime engine users can call `engine::with_jit` or
-`engine::with_tiered_jit` before linking. The same typed handles select current bodies after a
+With the optional `jit` feature select `Engine::builder().with_jit(mode)`
+or `engine::with_jit(engine, mode)` with `kagari::JitMode::Eager` or
+`JitMode::Tiered` for [background compilation](jit.md#optional-background-compilation).
+`require_jit_entry()` needs Eager, in either order. Incompatible settings return
+`Error::Configuration` at build or `LinkError::Jit` at ordinary Runtime link.
+The same typed handles select current bodies after a
 successful update; unsupported bodies interpret unless the engine explicitly
 requires a JIT entry. In JIT-enabled installations, `drive_ready()` also allows
 eligible synchronous calls from interpreted async bodies to use JIT. A

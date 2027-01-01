@@ -1,7 +1,7 @@
 use kagari_base::cancellation::CancellationToken;
 use kagari_codegen::compact::CompactJitCompiler;
 use kagari_codegen_cranelift::CraneliftBackend;
-use kagari_exec::jit::{JitBody, JitImage};
+use kagari_exec::jit::{JitBody, JitImage, JitTargets};
 use kagari_runtime::compact::jit::{JitPreparation, JitPreparationError};
 
 pub(super) struct CraneliftPreparation(pub(super) CraneliftBackend);
@@ -13,11 +13,11 @@ unsafe impl JitPreparation for CraneliftPreparation {
     fn prepare(
         &self,
         bodies: &[Option<JitBody>],
-        target_end: usize,
+        targets: JitTargets,
         cancel: &CancellationToken,
     ) -> Result<JitImage, JitPreparationError> {
         check_cancel(cancel)?;
-        let image = self.0.compile_jit(bodies, target_end, cancel);
+        let image = self.0.compile_jit(bodies, targets, cancel);
         check_cancel(cancel)?;
         image.map_err(|error| JitPreparationError::Compile(format!("{error:?}")))
     }

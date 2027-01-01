@@ -1,11 +1,15 @@
 //! Linked leaves over heap fields with scalar group storage.
 use super::{Storage, UNTOUCHED, effect_wire, linked_groups, stripped, windows};
-use kagari_base::cancellation::CancellationToken;
-use kagari_bytecode::word::{Opcode, Operands};
+use kagari_base::cancellation::{CancellationToken, Cancelled};
+use kagari_bytecode::{
+    native::jit::project_image,
+    word::{Opcode, Operands},
+};
 use kagari_codegen_llvm::{Unsupported, emit_ir};
 use kagari_exec::{
     abi::native_call::JIT_STATUS_OK,
     heap,
+    ids::FunctionRef,
     jit::{JitBody, JitEntryFn, JitTrap},
     native_bundle::symbol,
 };
@@ -193,32 +197,55 @@ fn linked_fields_commit_whole_pairs_in_source_order() {
 #[ignore = "requires KAGARI_LLVM_BIN with LLVM 22.1.8 and a local linker"]
 fn empty_return_never_replays_the_outgoing_window_of_another_branch() {
     let cancel = CancellationToken::default();
-    let verified = stripped(
-        include_str!("../../../../tests/fixtures/llvm/timer.kgr"),
-        &cancel,
-    );
-    let wire = effect_wire(&verified, "finish");
-    let (parts, bodies) = linked_groups(verified, &cancel);
-    with_leaf(&cancel, bodies, wire, |body, entry| {
-        assert_ne!(body.outgoing_refs, 0);
-        let mut timer = [(2u64 << 48) | u64::from(heap::STRUCT), 1, 0];
-        let mut storage = Storage::new(body);
-        storage.roots[0] = timer.as_mut_ptr().cast();
-        // SAFETY: the receiver holds a complete None. Only the Some branch
-        // can transfer, and run_leaf rejects any unexpected callback.
-        let (status, out, pc) = unsafe { storage.run_leaf(entry) };
-        assert_eq!((status, out), (JIT_STATUS_OK, [UNTOUCHED; 4]));
-        let result = parts.decoded[wire]
-            .iter()
-            .find(|op| op.start_pc == pc)
-            .unwrap();
-        assert_eq!(result.opcode, Opcode::ReturnRef);
-        let Operands::A { a } = result.operands else {
-            unreachable!()
-        };
-        assert_eq!(
-            storage.roots[a as usize].addr(),
-            heap::INLINE | (1 << heap::TAG_SHIFT)
+    for named in [true, false] {
+        let verified = stripped(
+            include_str!("../../../../tests/fixtures/llvm/timer.kgr"),
+            &cancel,
         );
-    });
+        let wire = effect_wire(&verified, "finish");
+        // An outstanding named function value pins the root-return ABI.
+        // Otherwise the installed layout can return the scalar pair directly.
+        let names = named
+            .then_some(FunctionRef::new(wire))
+            .into_iter()
+            .collect();
+        let (parts, bodies) = verified
+            .prepare_for_link::<_, Cancelled>(false, true, &names, &cancel, |linked| {
+                Ok(project_image(linked, &cancel).unwrap())
+            })
+            .unwrap();
+        with_leaf(&cancel, bodies, wire, |body, entry| {
+            assert_eq!(body.group_result.is_none(), named);
+            assert_ne!(body.outgoing_refs, 0);
+            let mut timer = [(2u64 << 48) | u64::from(heap::STRUCT), 1, 0];
+            let mut storage = Storage::new(body);
+            storage.roots[0] = timer.as_mut_ptr().cast();
+            // SAFETY: the receiver holds a complete None. Only the Some branch
+            // can transfer, and run_leaf rejects any unexpected callback.
+            let (status, out, pc) = unsafe { storage.run_leaf(entry) };
+            assert_eq!(status, JIT_STATUS_OK);
+            assert!(
+                storage.roots[body.refs.len()..]
+                    .iter()
+                    .all(|root| root.is_null())
+            );
+            let result = parts.decoded[wire]
+                .iter()
+                .find(|op| op.start_pc == pc)
+                .unwrap();
+            assert_eq!(result.opcode, Opcode::ReturnRef);
+            let Operands::A { a } = result.operands else {
+                unreachable!()
+            };
+            if named {
+                assert_eq!(out, [UNTOUCHED; 4]);
+                assert_eq!(
+                    storage.roots[a as usize].addr(),
+                    heap::INLINE | (1 << heap::TAG_SHIFT)
+                );
+            } else {
+                assert_eq!(out, [1, 0, 2, UNTOUCHED]);
+            }
+        });
+    }
 }

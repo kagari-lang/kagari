@@ -1,6 +1,6 @@
 use super::{compile, function_ref, instructions, opcode_pc, release_lowering};
 use kagari::{
-    Runtime,
+    JitMode, Runtime,
     engine::{
         core_engine,
         source::{SourceSession, prepare},
@@ -47,7 +47,10 @@ impl Backends {
         let reference = VerifiedCompactProgram::new(product.program().clone(), &cancel).unwrap();
         let engine = core_engine(&cancel).unwrap();
         let interpreter = engine.link(reference, &cancel).unwrap();
-        let native = with_jit(engine).unwrap().link(product, &cancel).unwrap();
+        let native = with_jit(engine, JitMode::Eager)
+            .unwrap()
+            .link(product, &cancel)
+            .unwrap();
         let actor = native.runtime(Default::default());
         let reference_actor = interpreter.runtime(Default::default());
         Self {

@@ -150,14 +150,7 @@ fn nesting(d: i32, cancel: bool) {
             .into_parts();
         assert!(attachment.is_none());
         let (checked, ()) = app
-            .prepare_for_link::<_, Cancelled>(
-                true,
-                &Default::default(),
-                true,
-                &Default::default(),
-                &cancel,
-                |_| Ok(()),
-            )
+            .prepare_for_link::<_, Cancelled>(true, true, &Default::default(), &cancel, |_| Ok(()))
             .unwrap();
         let funcs = &checked.program.functions;
         let [factory]: [usize; 1] = funcs

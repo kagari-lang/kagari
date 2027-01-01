@@ -1,7 +1,18 @@
 # Kagari synchronous JIT
 
-With the SDK `jit` feature, `engine::with_jit` opts an existing installation into
-Cranelift preparation. `Engine::link` accepts an independently verified Compact
+With the SDK `jit` feature, `Engine::builder().with_jit(mode)` or
+`engine::with_jit(engine, mode)` selects Cranelift preparation. Runtime owns
+`JitMode`: `Eager` prepares eligible bodies at link and update, while `Tiered`
+starts interpreted and compiles hot bodies in the background. Without a JIT
+selection the engine interprets. Runtime embedders supply `with_jit(mode, backend)`.
+
+`require_jit_entry()` is independent of selection and valid only with `Eager`.
+Validate the final configuration at SDK build or low-level ordinary link, not
+in the setters: requiring the entry before selecting `Eager` is valid. Reject
+VM or `Tiered` with this requirement in either order, without changing modes
+or starting a worker. `link_aot` ignores JIT settings and uses `AotPolicy`.
+
+`Engine::link` accepts an independently verified Compact
 artifact; `--no-default-features --features jit` needs neither source analysis nor
 MIR. Use the same typed handles and actor methods as for interpretation.
 
@@ -18,8 +29,7 @@ the interpreter without requiring an upfront native entry. Select one
 mode for a project, source, KBC or KAPP run. The two compiling modes
 require the `jit` feature, enabled by default for the CLI and opt-in for
 the SDK. An explicit mode conflicts with `--aot`.
-The SDK builder exposes `with_jit()` and `with_tiered_jit()` and
-defaults to the interpreter. [Windows AOT](aot.md) shares the same projection, lowering and
+[Windows AOT](aot.md) shares the same projection, lowering and
 Runtime ingress; it supplies a precompiled image instead of compiling at link.
 See the [backend contract](codegen-backend.md).
 
@@ -111,7 +121,8 @@ This selection grants no proof of repeatability for extended math.
 
 ## Optional background compilation
 
-`engine::with_tiered_jit` starts eligible code in the interpreter.
+`JitMode::Tiered` starts eligible code in the interpreter. The first ordinary
+link starts the shared worker and reports startup failure as a link error.
 Each background request publishes at most one hot synchronous entry.
 Its bounded context may include cold and already compiled dependencies.
 Ordinary calls can independently sample those dependencies. An in-progress activation, including its Host
@@ -128,7 +139,9 @@ can use one temporary thread for the directory and a second for initial
 publication encoding on large directories.
 Eager and background compilation can use the same checked callee
 context independently of the presence of a standalone callee entry.
-An imported private body cannot replace that entry. A retained caller
+An imported private body cannot replace that entry. Its defining image
+owns its core, machine maps and dependency evidence even without a C entry.
+Count its text once, independently of any adapter or exported address. A retained caller
 keeps its own generation. Preserve each inlined scope's generation or
 leave the checked call intact, including for allocations inside an
 adopted callee. A missing optional cache row permits interpretation
@@ -163,7 +176,7 @@ count separately in image tables. Tables exclude
 allocator overhead, uncompiled input projections, shared roots and
 superseded pages held by active readers.
 Batch count does not limit publication. Eager and interpreter configurations return no tiered stats.
-`require_jit_entry` forces eager preparation regardless of builder order.
+
 Offline AOT loading never starts a JIT worker.
 
 ### Incremental adoption
@@ -194,6 +207,17 @@ derived effects through recursive groups until stable. A call through a
 stable slot with conservative effects needs no dependency on its target's
 implementation. A direct address requires the allocation that supplies it.
 
+A backend may precheck the final private graph before emission. Charge
+one unit per reported assumption, expanding each private body at most
+once per root. The limit is 32 times the root's direct evidence, capped
+at 32768. Only Runtime can resolve live identities and authorize publication.
+An over-limit Eager target keeps a required-capable general entry and can
+be sampled again; it has no current route or leaf export. This differs from
+a single implementation valid with an empty proof. Keep any private core
+needed by another admitted root. An ordinary worker's structural skip
+neither publishes nor retries alone. Exact detached and retained requests
+bypass this precheck, not Runtime's retained-entry checks.
+
 Resolve each consumed ordinary implementation by stable slot. A private
 transfer also imports the evidence of the specific private implementation
 in that artifact, irrespective of any public entry for the same body.
@@ -205,6 +229,9 @@ exact receiver requires no closed-world assumption. A prediction of a
 generated target without an ordinary slot depends on the target's exact
 definition. Retiring that target revokes the prediction, including in
 other factories' consumers, before reusing a short dispatch tag.
+Ranking closure predictions before truncation does not close the set of
+possible targets. Preserve dynamic dispatch on a miss; an interface view
+cannot stand in for the closure's definition, tag or capture layout.
 
 * If `tick` inlines `apply`, which folds `damage`, changing `damage`
   invalidates the folded result in `tick` even without an entry for `apply`.
@@ -488,6 +515,7 @@ Every `Private`, `Call`, `Effect` and `Adapter` return site requires an exact
 map in its owning JIT function, including sites with **zero** roots. Reconcile
 Cranelift `UserStackMap` locations with the final site inventory. An omitted
 empty list in compiler output does not waive the image's map requirement.
+An adapter must record the return from its call to the private core.
 Only a `Private` map may name roots. Reject a nonempty `Call`, `Effect`
 or `Adapter` map before entry. Root homes must be initialized, ordered,
 distinct, aligned, within the frame and disjoint from the optional
@@ -851,6 +879,20 @@ in Buffer storage require no such exclusion.
 The linker can encode a struct's [inline allocation epoch](../architecture/runtime.md#values-and-roots)
 in the initialized header. Overflowing epochs use the ordinary struct
 allocator. Reference arrays and boxed variants never require this record.
+
+`ArrayRepeatScalar` can use a non-collecting Runtime leaf for every scalar
+kind and length. Pass the exact element kind, canonical seed bits and original
+u64 count. Reject an unrepresentable length before polling; never truncate it.
+A hit returns fresh, completely initialized storage, including for empty and
+zero-stride arrays. Publish it before any transfer. Both hits and clean misses
+renew the writable heap loan, with no credit while `full_required` is set.
+The short reference-repeat table is not used for scalars.
+
+A collecting preflight publishes both evaluated scalar operands, even on
+last use. Reload both from their current homes after the stop. A miss after
+preflight completes at the same PC with those inputs without polling again;
+an unsplit miss uses the ordinary effect. Neither edge consumes unrelated
+staged arguments.
 
 A generated closure requires a live binding in the actor's weak callable
 table or room to install one before exposing the initialized object.

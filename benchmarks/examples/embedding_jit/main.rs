@@ -8,7 +8,7 @@ mod admission;
 mod patch;
 mod reload;
 
-use kagari::{Engine, Program, Result, Runtime};
+use kagari::{Engine, JitMode, Program, Result, Runtime};
 use kagari_base::{cancellation::CancellationToken, identity::ModuleIdentity};
 use kagari_bytecode::{artifact::CompactArtifact, patch::Patch, program::contract::BodyRole};
 use kagari_exec::abi::native_call::EXECUTION_CANCELLATION;
@@ -269,7 +269,7 @@ fn main() -> Result<()> {
     }
     #[cfg(feature = "jit-dump")]
     assert!(check, "diagnostic builds require --check");
-    let plain = Engine::builder().with_jit().build()?;
+    let plain = Engine::builder().with_jit(JitMode::Eager).build()?;
     eprintln!("installation,phase,ns");
     println!("cancellation,installation,phase,kernel,n,batch,sample,ns,checksum,jit_entries");
     match experiment {
@@ -278,7 +278,7 @@ fn main() -> Result<()> {
         Experiment::Embedding => {}
     }
     let registered = Engine::builder()
-        .with_jit()
+        .with_jit(JitMode::Eager)
         .module("game", |module| module.host_type::<Input>())?
         .build()?;
     assert_eq!(SOURCE.matches("value + 1").count(), 2);

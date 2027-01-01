@@ -34,7 +34,7 @@ use cranelift_module::{FuncId, Module};
 use kagari_base::{cancellation::CancellationToken, observe};
 use kagari_codegen::{
     compact::{
-        graph::Poll,
+        graph::{ObjectInput, Poll},
         guards::BranchChange,
         physical::{
             access,
@@ -45,6 +45,8 @@ use kagari_codegen::{
     diagnostic::BackendCompileError,
     object::ObjectBody,
 };
+#[cfg(feature = "jit-call-controls")]
+use kagari_exec::jit::timing;
 use kagari_exec::{
     abi::{native_call::JIT_STATUS_OK, representation::ValueType},
     heap::ArrayKind,
@@ -71,23 +73,24 @@ struct Captures {
 pub(crate) fn compile_object_body(
     module: &mut impl Module,
     installed: bool,
-    body: &JitBody,
-    has_polls: bool,
+    input: ObjectInput,
     cancel: &CancellationToken,
 ) -> Result<(ir::Function, CompiledCode, ObjectBody), BackendCompileError> {
     let _stage = observe::span("aot.compile");
-    let mut plan = Plan::new(Plan::direct_heap(module), has_polls, Default::default());
+    let mut plan = Plan::new(Plan::direct_heap(module), input.has_polls, input.guards);
     plan.installed = installed;
     let mut context = module.make_context();
     lower_context(
         module,
         &mut Output::Standalone,
-        body,
+        &input.body,
         cancel,
         &plan,
         &mut context,
         &Compilation::default(),
     )?;
+    drop(plan);
+    drop(input.body);
     context
         .compile(module.isa(), &mut ControlPlane::default())
         .map_err(|error| internal_error(format!("define Compact native body: {error:?}")))?;
@@ -116,9 +119,11 @@ pub(super) fn define_linked(
     plan: &Plan,
     context: &mut Context,
     compilation: &Compilation,
-) -> Result<Definition, BackendCompileError> {
+) -> Result<Option<Definition>, BackendCompileError> {
     let _stage = observe::span("jit.define");
     let declared = plan.core;
+    #[cfg(feature = "jit-call-controls")]
+    let core_stage = declared.and_then(|_| timing::span("core"));
     module.clear_context(context);
     lower_context(
         module,
@@ -144,12 +149,24 @@ pub(super) fn define_linked(
     };
     let bytes = abi::emit(module, context, id, &mut output, part)?;
     let (id, code_bytes) = if let Some(core) = declared {
+        #[cfg(feature = "jit-call-controls")]
+        {
+            drop(core_stage);
+            timing::count("core_bytes", bytes as usize);
+        }
+        // Never let a private Fast address reach the C entry resolver.
+        if !plan.public {
+            return Ok(None);
+        }
         check_cancel(cancel)?;
-        abi::adapter(module, body, core, bytes, &mut output, cancel, context)?
+        abi::adapter(module, body, core, &mut output, cancel, context)?
     } else {
+        if !plan.public {
+            return Err(internal_error("missing scheduled private core"));
+        }
         (id, bytes)
     };
-    Ok(Definition { id, code_bytes })
+    Ok(Some(Definition { id, code_bytes }))
 }
 
 fn lower_context(
@@ -286,7 +303,7 @@ fn lower_context(
         calls,
         site_signature: None,
         direct_calls,
-        array_lengths: BTreeMap::new(),
+        explicit_lengths: BTreeMap::new(),
         bodies: compilation.bodies,
         module,
         compilation,
@@ -302,6 +319,8 @@ fn lower_context(
         && module.isa().flags().opt_level() == OptLevel::None
         && (plan.installed || body.has_loop() || !body.ssa.working.scopes.is_empty())
     {
+        #[cfg(feature = "jit-call-controls")]
+        let _egraph = timing::nested("egraph");
         optimize_graph(context, module.isa())
             .map_err(|e| internal_error(format!("Cranelift e-graph: {e}")))?;
         check_cancel(cancel)?;
@@ -358,7 +377,8 @@ struct BodyLowering<'a> {
     calls: CallLowering,
     site_signature: Option<ir::SigRef>,
     direct_calls: DirectCalls,
-    array_lengths: BTreeMap<u32, Variable>,
+    // General entries can lower the original body without graph proofs.
+    explicit_lengths: BTreeMap<u32, ScalarOperand>,
     bodies: &'a [Option<JitBody>],
     module: &'a dyn Module,
     compilation: &'a Compilation<'a>,
@@ -624,7 +644,12 @@ impl<'a> BodyLowering<'a> {
 
             JitInstruction::Allocate(ref plan) => self.allocate(plan)?,
             JitInstruction::BindArrayLength { root, length } => {
-                self.bind_array_length(root, length)?
+                if self.plan.direct_heap
+                    && self.plan.guards.array_length(root).is_none()
+                    && self.explicit_lengths.insert(root, length).is_some()
+                {
+                    return Err(internal_error("invalid Compact array binding"));
+                }
             }
             JitInstruction::Primitive {
                 pc,
@@ -634,6 +659,18 @@ impl<'a> BodyLowering<'a> {
             } => self.primitive(pc, kind, args, result)?,
             JitInstruction::Construct(site) => self.window_effect(site.pc as usize, site.args)?,
             JitInstruction::Concat { pc, args, .. } => self.window_effect(pc, args)?,
+            JitInstruction::ArrayRepeat {
+                pc,
+                dst,
+                value: JitSlot::Scalar(seed),
+                count,
+                storage,
+                ..
+            } if self.plan.may_reserve
+                && !matches!(storage.logical(), ArrayKind::Ref | ArrayKind::Never) =>
+            {
+                self.repeat_scalar(pc, dst, storage.physical(), seed, count)?
+            }
             JitInstruction::ArrayRepeat {
                 pc,
                 dst,
@@ -1198,62 +1235,5 @@ impl<'a> BodyLowering<'a> {
             self.builder.ins().return_(&[code, bits]);
         }
         Ok(())
-    }
-
-    fn read(&mut self, index: u32) -> Result<(ValueType, ir::Value), BackendCompileError> {
-        // Definite initialization on reachable paths is proved by Compact verification.
-        self.flow.read(&mut self.builder, index)
-    }
-
-    fn read_as(
-        &mut self,
-        index: u32,
-        expected: ValueType,
-    ) -> Result<ir::Value, BackendCompileError> {
-        let (ty, value) = self.read(index)?;
-        if ty != expected {
-            return Err(internal_error("mismatched Compact JIT operand type"));
-        }
-        Ok(value)
-    }
-
-    fn write(
-        &mut self,
-        index: u32,
-        ty: ValueType,
-        value: ir::Value,
-    ) -> Result<(), BackendCompileError> {
-        let (slot_ty, var) = self.flow.value(index)?;
-        if slot_ty != ty {
-            return Err(internal_error("mismatched Compact JIT destination type"));
-        }
-        self.builder
-            .try_def_var(var, value)
-            .map_err(|_| internal_error("mismatched CLIF type for Compact JIT destination"))
-    }
-
-    // Packed payloads use integer bits of the native register width.
-    // Only a Runtime word needs conversion to the full carrier.
-    fn scalar_bits(&mut self, ty: ValueType, value: ir::Value) -> ir::Value {
-        let width = match ty {
-            ValueType::F32 => types::I32,
-            ValueType::F64 => types::I64,
-            _ => return value,
-        };
-        self.builder
-            .ins()
-            .bitcast(width, MemFlagsData::new(), value)
-    }
-
-    fn pack_scalar(&mut self, ty: ValueType, value: ir::Value) -> ir::Value {
-        let bits = self.scalar_bits(ty, value);
-        match ty {
-            ValueType::I64 | ValueType::U64 | ValueType::F64 => bits,
-            ValueType::I32 => self.builder.ins().sextend(types::I64, bits),
-            ValueType::F32 | ValueType::Unit | ValueType::Bool | ValueType::Char => {
-                self.builder.ins().uextend(types::I64, bits)
-            }
-            _ => unreachable!("only scalar slot types are declared"),
-        }
     }
 }

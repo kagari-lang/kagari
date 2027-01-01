@@ -155,8 +155,13 @@ disabled compare to `raw_cranelift speed --terrain`. The latter checks 15 machin
 call sites, eight in setup and seven per iteration. Use `--check` to
 exercise running-sum failure. With `jit-call-controls`, set
 `KAGARI_JIT_INLINE_BUDGET` to 64, 128 or 256 (default) for the cap sweep.
-`KAGARI_JIT_PLAN_TIMES=1` reports preparation and total backend time
-in nanoseconds on stderr. Leave it unset for the raw comparison.
+With `jit-call-controls`, `KAGARI_JIT_PLAN_TIMES=1` writes `JIT_PLAN_NS`
+records to stderr. Each thread reports its outer scope separately. Inclusive
+nanoseconds include nested work; exclusive nanoseconds partition the scope.
+Do not sum parallel threads as wall time. `current` counts standalone current
+functions; `core` and `adapter` count linked definitions separately. Byte and
+proof-rejection counters omit zeros. Use a separate build without the feature
+for raw comparisons.
 
 For timing, omit dumps and entry counting. Use a public `(i32) -> i32`
 export and an independent expected result. For example, compare the

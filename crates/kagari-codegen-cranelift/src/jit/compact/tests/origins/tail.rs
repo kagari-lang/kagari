@@ -40,7 +40,11 @@ fn walker_observes_production_tail_word_only_after_successful_restart() {
     }));
     let image = CraneliftBackend::for_host()
         .unwrap()
-        .compile_jit(&[Some(body)], 1, &CancellationToken::default())
+        .compile_jit(
+            &[Some(body)],
+            JitTargets::Eager(1),
+            &CancellationToken::default(),
+        )
         .unwrap();
     let entry = image.entry(0).unwrap().select(false);
     let function = image
@@ -174,7 +178,7 @@ fn inlined_poll_does_not_inherit_the_restarted_cores_tail_word() {
     ];
     let image = CraneliftBackend::for_host()
         .unwrap()
-        .compile_jit(&bodies, 4, &CancellationToken::default())
+        .compile_jit(&bodies, JitTargets::Eager(4), &CancellationToken::default())
         .unwrap();
     assert!(
         image

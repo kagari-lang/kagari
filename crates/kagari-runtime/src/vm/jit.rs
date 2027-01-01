@@ -393,6 +393,7 @@ impl<'drive> Execution<'drive> {
         );
         #[cfg(feature = "jit-dump")]
         {
+            context.compare_bytes = jit_metrics::compare_bytes;
             context.move_bytes = measured_move;
         }
         if EXECUTION_CANCELLATION {
@@ -409,6 +410,7 @@ impl<'drive> Execution<'drive> {
             context.closure_image = lease.descriptors.image_id();
             context.reserve = Some(reserve);
             context.repeat_ref = Some(repeat_ref);
+            context.repeat_scalar = Some(repeat_scalar);
             context.repeat_slots = GcHeap::repeat_slots();
             context.new_buffer = Some(new_buffer);
             context.unit_leaf = Some(unit_leaf);
@@ -968,9 +970,28 @@ unsafe extern "C" fn repeat_ref(runtime: *mut c_void, value: *mut c_void, count:
     })
 }
 
+unsafe extern "C" fn repeat_scalar(
+    runtime: *mut c_void,
+    kind: ArrayKind,
+    seed: u64,
+    count: u64,
+) -> *mut u8 {
+    // SAFETY: the active invocation lends its heap until the leaf returns.
+    // Keep even length and layout rejection inside the loan renewal.
+    let state = unsafe { &mut *runtime.cast::<Invocation<'_, '_>>() };
+    leaf(state, |state| {
+        state
+            .execution
+            .heap
+            .try_repeat_scalar(kind, seed, count, state.banks.ceiling)
+    })
+}
+
 /// The installed physical kind excludes products. Even an empty Buffer
 /// needs a fresh object and the ordinary heap admission.
 unsafe extern "C" fn new_buffer(runtime: *mut c_void, kind: ArrayKind, count: u64) -> *mut u8 {
+    #[cfg(feature = "jit-dump")]
+    jit_metrics::record(|c| c.buffer_attempts = c.buffer_attempts.saturating_add(1));
     // SAFETY: as for reserve. There are no incoming reference edges.
     let state = unsafe { &mut *runtime.cast::<Invocation<'_, '_>>() };
     leaf(state, |state| {
@@ -1252,13 +1273,14 @@ pub(super) unsafe fn invoke_effect_for_test(
 
 #[cfg(test)]
 mod tests {
-    use super::{Fault, Invocation, POLL_STACK_MARGIN, check_stack, leaf};
+    use super::{Fault, Invocation, POLL_STACK_MARGIN, check_stack, leaf, repeat_scalar};
     use crate::{
         code::tests::{calling_product, i32_constant, projection::link_projected, verify},
         heap::arrays::ArrayInit,
         vm::{RuntimeLimits, Vm},
     };
     use kagari_base::cancellation::CancellationToken;
+    use kagari_exec::heap::ArrayKind;
     use std::ptr;
 
     #[test]
@@ -1303,6 +1325,13 @@ mod tests {
                         .try_repeat_ref(child, 2, state.banks.ceiling)
                         .is_none()
                 );
+                // Even a warm scalar class cannot bypass the lost dirty record.
+                state.banks.heap = ptr::null_mut();
+                assert!(
+                    repeat_scalar(ptr::from_mut(&mut state).cast(), ArrayKind::I32, 7, 2).is_null()
+                );
+                assert!(!state.banks.heap.is_null());
+                assert_eq!(state.banks.ceiling, 0);
                 state.execution.heap.collect(&[parent]).unwrap();
                 assert_eq!(state.execution.heap.array_ref(parent, 1), Ok(child));
                 assert!(state.execution.jit_banks().ceiling > 0);

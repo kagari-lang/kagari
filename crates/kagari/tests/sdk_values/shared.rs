@@ -9,6 +9,8 @@ use std::{
     thread,
 };
 
+#[cfg(all(feature = "jit", not(target_family = "wasm")))]
+use kagari::JitMode;
 use kagari::{
     Error, RuntimeErrorKind,
     advanced::{
@@ -509,7 +511,13 @@ fn snapshot_scalars_follow_installation_tags_and_reload() -> kagari::Result<()> 
         (true, engine.compile(source)?),
         (false, other.load_bytes(&bytes)?),
         #[cfg(all(feature = "jit", not(target_family = "wasm")))]
-        (false, install()?.with_jit().build()?.load_bytes(&bytes)?),
+        (
+            false,
+            install()?
+                .with_jit(JitMode::Eager)
+                .build()?
+                .load_bytes(&bytes)?,
+        ),
     ] {
         let read = program.bind::<(Root<Shared<Gauge>>,), i32>("read")?;
         let mut actor = program.actor();

@@ -137,6 +137,9 @@ impl Solver<'_> {
             Op::BindArrayLength { root, length } => Some((root, length)),
             _ => None,
         }) {
+            if record {
+                self.bind_length(root, length);
+            }
             let count = self.input(state, length).restrict(Interval::LENGTH);
             state.restrict(root, count);
             if let Operand::Slot(src) = length {

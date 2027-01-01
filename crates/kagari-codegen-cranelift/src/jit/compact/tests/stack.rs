@@ -1,8 +1,9 @@
 //! Exercise the production Fast call with a real cold outgoing area.
 use super::*;
+use kagari_codegen::compact::graph::ObjectInput;
 use kagari_exec::ids::FunctionRef;
 use kagari_exec::jit::{
-    CallSite, DirectCall,
+    Assumption, CallSite, DirectCall,
     JitInstruction::{Call, Direct},
 };
 use kagari_exec::roots::{LocalRoots, Point, RootFacts, Run, Usage};
@@ -76,8 +77,12 @@ fn standalone_calls_do_not_lower_a_jit_binding_directory() {
             unreachable!()
         };
         site.slot = slot;
-        let (_, code, _) =
-            lower::compile_object_body(module, true, &caller, true, &cancel).unwrap();
+        let input = ObjectInput {
+            body: caller,
+            has_polls: true,
+            guards: Default::default(),
+        };
+        let (_, code, _) = lower::compile_object_body(module, true, input, &cancel).unwrap();
         assert!(code.buffer.call_sites().next().is_some());
         code.buffer.data().to_vec()
     };
@@ -122,7 +127,7 @@ fn cleanup_failure_exits_generated_code_before_committing_success() {
         .unwrap()
         .compile_jit(
             &[Some(child), Some(parent)],
-            2,
+            JitTargets::Eager(2),
             &CancellationToken::default(),
         )
         .unwrap();
@@ -241,7 +246,7 @@ fn noncollecting_nested_fallback_restores_the_relocated_ingress() {
                 Some(outer),
                 Some(dead),
             ],
-            4,
+            JitTargets::Eager(4),
             &CancellationToken::default(),
         )
         .unwrap();
@@ -296,7 +301,7 @@ fn a_large_cold_frame_is_refused_before_entry_without_blocking_a_small_sibling()
                 body(1, Some(0)),
                 body(1, Some(1)),
             ],
-            4,
+            JitTargets::Eager(4),
             &CancellationToken::default(),
         )
         .unwrap();
@@ -344,4 +349,81 @@ fn a_large_cold_frame_is_refused_before_entry_without_blocking_a_small_sibling()
         .unwrap()
         .join()
         .unwrap();
+}
+
+#[test]
+fn rejected_root_can_still_supply_a_private_core_to_a_larger_proof() {
+    let cancel = CancellationToken::default();
+    let mut backend = CraneliftBackend::for_host().unwrap();
+    backend.optimize_jit = false;
+    // The 33-edge ring exceeds a one-edge root's budget. Two distinct
+    // private edges give the parent room for the entire ring.
+    let mut parent = body(1, Some(1)).unwrap();
+    let mut second = parent.blocks[0].instructions[0].clone();
+    let Direct(call) = &mut second else {
+        unreachable!()
+    };
+    call.target = 2;
+    call.pc = 7;
+    parent.blocks[0].instructions.push(second);
+    let mut input = vec![Some(parent)];
+    input.extend((1..=33).map(|i| body(1, Some(i % 33 + 1))));
+    let image = backend
+        .compile_jit(&input, JitTargets::Eager(2), &cancel)
+        .unwrap();
+    assert!(image.entry(0).unwrap().has_current());
+    assert!(!image.entry(1).unwrap().has_current());
+    assert!(image.entry(1).unwrap().leaf().is_none());
+    assert!(image.core(1).is_some());
+    assert!(image.entry(2).is_none());
+    assert_eq!(
+        image.code_bytes(),
+        image
+            .functions()
+            .iter()
+            .map(|f| f.bytes as usize)
+            .sum::<usize>()
+    );
+    assert!(
+        image
+            .functions()
+            .iter()
+            .all(|f| f.valid_stack_maps() && (f.body != 1 || f.part != CodePart::Adapter))
+    );
+    let mut ring = (0..33)
+        .map(|i| body(1, Some((i + 1) % 33)))
+        .collect::<Vec<_>>();
+    let eager = backend
+        .compile_jit(&ring, JitTargets::Eager(1), &cancel)
+        .unwrap();
+    assert!(!eager.entry(0).unwrap().has_current());
+    assert!(eager.cores().is_empty());
+    let skip = backend
+        .compile_jit(&ring, JitTargets::Worker, &cancel)
+        .unwrap();
+    assert!(skip.is_proof_skipped());
+    assert_eq!((skip.entry_count(), skip.code_bytes()), (0, 0));
+    let exact = backend
+        .compile_jit(&ring, JitTargets::Exact, &cancel)
+        .unwrap();
+    assert!(exact.entry(0).unwrap().has_current());
+    assert!(eager.code_bytes() < exact.code_bytes());
+    assert!(!exact.entry(0).unwrap().allows_retained_current());
+
+    // Keep every input but break the closing private edge. The worker
+    // must emit the full 32-edge chain, not just a standalone fallback.
+    ring[32] = body(1, None);
+    let accepted = backend
+        .compile_jit(&ring, JitTargets::Worker, &cancel)
+        .unwrap();
+    assert!(!accepted.is_proof_skipped());
+    assert_eq!(accepted.entry_count(), 1);
+    assert!(accepted.entry(0).unwrap().has_current());
+    for i in 0..32 {
+        assert_eq!(
+            accepted.assumptions(i).unwrap(),
+            [Assumption::Private((i + 1) as u32)]
+        );
+    }
+    assert!(accepted.core(32).unwrap().assumptions.is_empty());
 }

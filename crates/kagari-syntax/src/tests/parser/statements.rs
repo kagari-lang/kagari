@@ -7,7 +7,7 @@ use crate::{
     parser::{ParseOptions, parse},
     tests::common,
 };
-use kagari_source::diagnostic::DiagnosticKind;
+use kagari_source::diagnostic::{DiagnosticKind, Severity};
 
 #[test]
 fn compound_assignments_preserve_lossless_computed_targets() {
@@ -231,6 +231,7 @@ fn main() {
 
 #[test]
 fn binding_patterns_preserve_direct_children_and_whole_initializer() {
+    const REJECTED_PATTERN: &str = "Option::<i32>::Some(item)";
     for (keyword, pattern_text, annotation, initializer_text) in [
         ("val", "name", None, "incoming"),
         ("val", "_", None, "work()"),
@@ -242,13 +243,33 @@ fn binding_patterns_preserve_direct_children_and_whole_initializer() {
         ("val", "1", None, "incoming"),
         ("val", "1..=MAX", None, "incoming"),
         ("val", "Some(item)", None, "incoming"),
-        ("val", "Option::<i32>::Some(item)", None, "incoming"),
+        ("val", "Option::Some(item)", None, "Option::<i32>::Some(1)"),
+        ("val", REJECTED_PATTERN, None, "incoming"),
     ] {
         let annotation_text = annotation.map(|ty| format!(": {ty}")).unwrap_or_default();
         let text = format!(
             "// UTF-8: 😀\r\nfn main() {{ {keyword} {pattern_text}{annotation_text} = {initializer_text}; }}"
         );
-        let module = common::parse_ok(&text);
+        let module = if pattern_text == REJECTED_PATTERN {
+            let parsed = common::parse(&text);
+            let diagnostics = parsed.diagnostics();
+            let [error] = diagnostics.as_slice() else {
+                panic!("{text}: {diagnostics:?}");
+            };
+            assert_eq!(error.severity, Severity::Error);
+            assert_eq!(
+                error.kind,
+                DiagnosticKind::UnsupportedSyntax {
+                    feature: "explicit type arguments in patterns"
+                }
+            );
+            let span = error.span.unwrap();
+            assert_eq!(span.start, text.find('<').unwrap());
+            assert_eq!(&text[span.start..span.end], "<");
+            parsed.module()
+        } else {
+            common::parse_ok(&text)
+        };
         assert_eq!(module.text().to_owned(), text);
         let body = common::first_function(&module).body().unwrap();
         let Some(StmtView::BindingStmt(binding)) = body.statements().next() else {

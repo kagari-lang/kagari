@@ -987,6 +987,7 @@ fn leased_literals_are_marked_without_joining_the_heap() {
             heap.collect_with_weak(&[slot], |marked| assert!(marked.is_marked(slot)))
                 .unwrap();
             assert!(!heap.try_set_struct_ref(slot, 0, GcSlot::NULL));
+            assert!(!heap.try_set_struct_scalar(slot, 0, 42));
             assert_eq!(heap.set_scalar(slot, 0, 42), Err(GcError::InvalidSlot));
             assert_eq!(heap.string(slot), Ok(text));
             assert_eq!(heap.refs(slot), Ok(&[][..]));

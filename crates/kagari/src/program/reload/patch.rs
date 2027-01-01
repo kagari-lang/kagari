@@ -1,12 +1,12 @@
 //! One SDK and Runtime predecessor for either kind of input.
 
 use super::Program;
-#[cfg(all(feature = "jit", not(target_family = "wasm")))]
-use crate::RuntimeLimits;
 use crate::{
     ArtifactInput, Engine, Error, PackageInput, Result, Runtime,
     advanced::package::{ProjectInputs, VirtualSources},
 };
+#[cfg(all(feature = "jit", not(target_family = "wasm")))]
+use crate::{JitMode, RuntimeLimits};
 use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::{
     patch::{Function, Part, Patch},
@@ -210,7 +210,7 @@ fn a_new_receiver_and_the_retained_reader_share_their_generic_cell() -> Result<(
     for (engine, jit) in [
         (Engine::builder().build()?, false),
         #[cfg(all(feature = "jit", not(target_family = "wasm")))]
-        (Engine::builder().with_jit().build()?, true),
+        (Engine::builder().with_jit(JitMode::Eager).build()?, true),
     ] {
         let program = engine.compile(before)?;
         let run = program.bind::<(bool,), i32>("run")?;
@@ -247,7 +247,7 @@ fn unchanged_native_caller_roots_its_alias_when_a_leaf_starts_collecting() -> Re
     // The replacement leaf allocates 4096 arrays. Only run keeps the
     // original array alive across those collections, through an unchanged relay.
     let engine = Engine::builder()
-        .with_jit()
+        .with_jit(JitMode::Eager)
         .with_runtime_limits(RuntimeLimits {
             max_heap_bytes: 8192,
             ..RuntimeLimits::default()

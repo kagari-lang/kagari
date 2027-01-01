@@ -467,7 +467,17 @@ fn auto_import_limit_applies_after_checked_selection_and_is_retriggerable() {
         ));
         assert!(incomplete, "{prefix}");
         if prefix == "fu" {
-            assert!(matches.is_empty());
+            // Short queries admit substrings, but not ordered subsequences yet.
+            assert!(
+                matches.iter().any(|name| name == "RangeFull"),
+                "{matches:?}"
+            );
+            assert!(
+                matches
+                    .iter()
+                    .all(|name| name.to_ascii_lowercase().contains(prefix)),
+                "{matches:?}"
+            );
         } else {
             assert_eq!(matches.len(), 64);
             assert_eq!(matches[..2], ["fetch_user", "fetch_user_data"], "{prefix}");

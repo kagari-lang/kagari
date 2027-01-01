@@ -3,7 +3,9 @@ mod aliases;
 use super::{Layouts, PassStatistics, Work, apply};
 use crate::{
     debug::{MirFunctionDebugMetadata, MirLexicalScope},
-    function::{BasicBlock, MirCarrier, MirFunction, MirModule, MirTemp},
+    function::{
+        BasicBlock, MirCarrier, MirFunction, MirModule, MirTemp, dominance::BlockDominance,
+    },
     ids::{BlockId, InstanceId, TempId},
     instruction::{
         AggregateFieldRef, CallTarget, Constant, Instruction as I, MirValue, OperationResult,
@@ -138,15 +140,29 @@ fn module(blocks: Vec<BasicBlock>, types: Vec<Ty>, dependency: ModuleIdentity) -
 }
 
 fn transform(module: MirModule) -> (MirModule, PassStatistics) {
+    let (module, statistics, _) = transform_with_dominance(module);
+    (module, statistics)
+}
+
+fn transform_with_dominance(
+    module: MirModule,
+) -> (MirModule, PassStatistics, Option<BlockDominance>) {
     let cancel = CancellationToken::default();
     let mut module = verify_mir(module, &cancel).unwrap().into_unverified();
     let mut statistics = PassStatistics::default();
     let mut work = Work::checked(&cancel, true);
     let layouts = Layouts::new(&module.structures, &module.enumerations, &mut work).unwrap();
-    apply(&mut module.functions, &layouts, &mut statistics, &mut work).unwrap();
+    let dominance = apply(
+        &mut module.functions[0],
+        &layouts,
+        &mut statistics,
+        &mut work,
+    )
+    .unwrap();
     (
         verify_mir(module, &cancel).unwrap().into_unverified(),
         statistics,
+        dominance,
     )
 }
 
@@ -489,10 +505,11 @@ fn reuses_only_successful_checked_results_and_kills_just_the_written_field() {
     }
     function.effects = function.effects.union(ops[5].effects());
     *entry = block(ops, Terminator::Return(Some(int(8))));
-    let (mut output, _) = transform(input);
+    let (mut output, _, dominance) = transform_with_dominance(input);
+    assert!(dominance.is_none(), "single block needs no dominance tree");
     let cancel = CancellationToken::default();
     let mut work = Work::checked(&cancel, true);
-    cse::apply(&mut output.functions, &mut work).unwrap();
+    cse::apply(&mut output.functions[0], dominance, &mut work).unwrap();
     let output = verify_mir(output, &cancel).unwrap();
     let entry = &output.functions[0].blocks[0];
     let body = &entry.instructions;
@@ -763,8 +780,7 @@ fn keeps_enum_variant_traps_and_construction_before_a_call_barrier() {
     ));
 }
 
-#[test]
-fn only_an_exhaustive_pair_can_skip_the_next_variant_test_on_a_miss() {
+fn consecutive_variant_tests() -> (MirModule, MirModule) {
     let mut raw = enum_match_module();
     let function = &mut raw.functions[0];
     let entry = &mut function.blocks[0];
@@ -801,14 +817,8 @@ fn only_an_exhaustive_pair_can_skip_the_next_variant_test_on_a_miss() {
         },
     ));
     function.blocks.push(payload);
-    let (pair, _) = transform(raw.clone());
-    let blocks = &pair.functions[0].blocks;
-    assert!(matches!(
-        blocks[0].instructions[4],
-        I::TestEnumVariant { .. }
-    ));
-    assert!(matches!(blocks[2].terminator, Some(Terminator::Jump(id)) if id == BlockId::new(3)));
-    let layout = &mut raw.enumerations[0];
+    let mut triple = raw.clone();
+    let layout = &mut triple.enumerations[0];
     layout.variants.push(EnumVariantLayout {
         shape: Default::default(),
         declaration: layout
@@ -817,7 +827,20 @@ fn only_an_exhaustive_pair_can_skip_the_next_variant_test_on_a_miss() {
             .unwrap(),
         payload: vec![],
     });
-    let (triple, _) = transform(raw);
+    (raw, triple)
+}
+
+#[test]
+fn only_an_exhaustive_pair_can_skip_the_next_variant_test_on_a_miss() {
+    let (pair, triple) = consecutive_variant_tests();
+    let (pair, _) = transform(pair);
+    let blocks = &pair.functions[0].blocks;
+    assert!(matches!(
+        blocks[0].instructions[4],
+        I::TestEnumVariant { .. }
+    ));
+    assert!(matches!(blocks[2].terminator, Some(Terminator::Jump(id)) if id == BlockId::new(3)));
+    let (triple, _) = transform(triple);
     let blocks = &triple.functions[0].blocks;
     assert!(matches!(
         blocks[2].instructions[0],
@@ -827,6 +850,50 @@ fn only_an_exhaustive_pair_can_skip_the_next_variant_test_on_a_miss() {
         blocks[2].terminator,
         Some(Terminator::Branch { .. })
     ));
+}
+
+#[test]
+fn cse_matches_fresh_dominance_with_and_without_a_removed_edge() {
+    let (pair, triple) = consecutive_variant_tests();
+    let cancel = CancellationToken::default();
+    let mut work = Work::checked(&cancel, true);
+    for (mut input, fold) in [(pair, true), (triple, false)] {
+        let function = &mut input.functions[0];
+        let id = BlockId::new;
+        // Block 4 dominates the join at 1 only after the second test loses edge 2 -> 1.
+        function.blocks[0].terminator = Some(Terminator::Branch {
+            cond: value(4, ValueType::Bool),
+            then_block: id(4),
+            else_block: id(2),
+        });
+        function
+            .blocks
+            .push(block(vec![literal(6, 42)], Terminator::Jump(id(1))));
+        function.blocks[1] = block(
+            vec![literal(8, 42), literal(9, 10)],
+            Terminator::Return(Some(int(8))),
+        );
+        for index in [8, 9] {
+            function.temps.push(MirTemp { ty: ValueType::I32 });
+            function
+                .semantic
+                .registers
+                .insert(index, Ty::builtin(BuiltinType::I32));
+        }
+
+        let (mut output, _, dominance) = transform_with_dominance(input);
+        assert_eq!(dominance.is_some(), !fold);
+        let mut fresh = output.clone();
+        cse::apply(&mut fresh.functions[0], None, &mut work).unwrap();
+        cse::apply(&mut output.functions[0], dominance, &mut work).unwrap();
+        for module in [fresh, output] {
+            let verified = verify_mir(module, &cancel).unwrap();
+            let join = &verified.functions[0].blocks[1];
+            assert!(matches!(join.instructions[1], I::Move { src, .. } if src == int(0)));
+            let expected = if fold { int(6) } else { int(8) };
+            assert!(matches!(join.terminator, Some(Terminator::Return(Some(v))) if v == expected));
+        }
+    }
 }
 
 #[test]

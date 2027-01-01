@@ -158,17 +158,21 @@ impl Execution<'_> {
                 self.publish_tail(frame, op.c(), object);
                 Ok(())
             }
-            Opcode::ArrayRepeatRef => {
-                let seed = self.scratch.refs[r + op.b() as usize];
+            Opcode::ArrayRepeatScalar | Opcode::ArrayRepeatRef => {
                 let n = count(op.c())?;
-                self.reject_host_storage(&[seed])?;
-                // SAFETY: the verified reference seed is still rooted and
-                // has not been overwritten even when dst == src.
-                let array = unsafe {
-                    self.heap
-                        .init_array(ArrayInit::RepeatRef(seed, n), unpolled)
-                }
-                .map_err(allocation_fault)?;
+                let init = if op.opcode() == Opcode::ArrayRepeatScalar {
+                    let kind = body.array_storage(op.a()).physical();
+                    let seed = self.scratch.scalars[s + op.b() as usize];
+                    ArrayInit::RepeatScalar(kind, seed, n)
+                } else {
+                    let seed = self.scratch.refs[r + op.b() as usize];
+                    self.reject_host_storage(&[seed])?;
+                    ArrayInit::RepeatRef(seed, n)
+                };
+                // SAFETY: the verified seed is a checked scalar or a still-rooted
+                // reference. Only the destination is committed, even if aliased.
+                let array =
+                    unsafe { self.heap.init_array(init, unpolled) }.map_err(allocation_fault)?;
                 self.scratch.refs[r + op.a() as usize] = array;
                 Ok(())
             }

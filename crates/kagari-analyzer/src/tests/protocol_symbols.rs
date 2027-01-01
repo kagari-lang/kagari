@@ -108,6 +108,10 @@ fn qualified_search_distinguishes_receivers_and_orders_member_dependency_library
     .unwrap();
     let mut client = TestLspClient::start(&workspace.0, &[&app], Hooks::default());
     let other = file_uri(&dependency.join("root.kgr"));
+    // Let initial discovery bind the external dependency before didOpen refreshes it.
+    let unopened = search(&mut client, "toolkit::LEN");
+    assert_eq!(unopened.len(), 1);
+    assert_eq!(unopened[0].location.uri, other);
     client.open(&other, 1, "pub fn len() {}\n");
 
     let found = search(&mut client, "len");

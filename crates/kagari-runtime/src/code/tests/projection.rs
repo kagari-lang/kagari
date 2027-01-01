@@ -2,7 +2,7 @@
 //! every entry. Observe when the uninstalled image releases its owner.
 use crate::{
     code::{Bindings, LinkError, Published, tests::verify},
-    compact::jit::{JitPreparation, JitPreparationConfig, JitPreparationError},
+    compact::jit::{JitMode, JitPreparation, JitPreparationConfig, JitPreparationError},
     native::bundled::CompactProviders,
 };
 use kagari_base::{cancellation::CancellationToken, identity::PackageId};
@@ -15,7 +15,7 @@ use kagari_compiler::{
 use kagari_core_source::{ALLOC_PACKAGE_ID, CORE_PACKAGE_ID, include_foundation};
 use kagari_exec::{
     abi::native::NativeCodeOwner,
-    jit::{JitBody, JitImage},
+    jit::{JitBody, JitImage, JitTargets},
 };
 use kagari_sema::db::SemanticDb;
 use kagari_source::{source::SourceFile, source_database::SourceSnapshot};
@@ -43,7 +43,7 @@ unsafe impl JitPreparation for ProjectionOnly {
     fn prepare(
         &self,
         bodies: &[Option<JitBody>],
-        _target_end: usize,
+        _targets: JitTargets,
         _: &CancellationToken,
     ) -> Result<JitImage, JitPreparationError> {
         let entries = bodies.iter().map(|_| None).collect();
@@ -57,7 +57,8 @@ pub(crate) fn link_projected(
     product: kagari_bytecode::verify::VerifiedCompactProgram,
     cancel: &CancellationToken,
 ) -> Result<Published, LinkError> {
-    let config = JitPreparationConfig::eager(Arc::new(ProjectionOnly::default()), false);
+    let config =
+        JitPreparationConfig::new(JitMode::Eager, Arc::new(ProjectionOnly::default()), false);
     Published::link_initial(product, Bindings::default(), &config, cancel)
 }
 
@@ -69,7 +70,7 @@ unsafe impl JitPreparation for CaptureGuards {
     fn prepare(
         &self,
         bodies: &[Option<JitBody>],
-        _target_end: usize,
+        _targets: JitTargets,
         _: &CancellationToken,
     ) -> Result<JitImage, JitPreparationError> {
         let flags = bodies
@@ -148,7 +149,7 @@ pub fn uses_interface(reader: Reader) -> i32 {
         )),
         ..Bindings::default()
     };
-    let config = JitPreparationConfig::eager(capture.clone(), false);
+    let config = JitPreparationConfig::new(JitMode::Eager, capture.clone(), false);
     Published::link_initial(verify(compact), bindings, &config, &cancel).unwrap();
     let flags = capture.0.lock().unwrap();
     assert_eq!(flags[pure_len], Some(false));

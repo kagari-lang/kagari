@@ -1,5 +1,6 @@
 mod facts;
 mod publication;
+mod recovery;
 
 use super::*;
 use crate::code::{patch::Dependency, tests::patch};
@@ -12,7 +13,7 @@ use crate::{
             wire_draft,
         },
     },
-    compact::jit::JitPreparationConfig,
+    compact::jit::{JitMode, JitPreparationConfig},
     vm::{RuntimeLimits, Value, Vm, publication::SharedProgram},
 };
 use kagari_bytecode::patch::Function;
@@ -52,7 +53,7 @@ unsafe impl JitPreparation for UnitCompiler {
     fn prepare(
         &self,
         bodies: &[Option<JitBody>],
-        _target_end: usize,
+        targets: JitTargets,
         cancel: &CancellationToken,
     ) -> Result<JitImage, JitPreparationError> {
         if self.0.fetch_add(1, Ordering::Relaxed) == 0 {
@@ -60,7 +61,11 @@ unsafe impl JitPreparation for UnitCompiler {
         }
         let entries = bodies
             .iter()
-            .map(|body| {
+            .enumerate()
+            .map(|(wire, body)| {
+                if wire >= targets.end() {
+                    return None;
+                }
                 let body = body.as_ref()?;
                 let mut expected = empty();
                 expected.ssa.origin = body.ssa.origin;
@@ -135,8 +140,8 @@ fn captures(image: &Revision) -> usize {
 #[test]
 fn actor_captures_once_per_root_even_without_a_worker_publication() {
     let cancel = CancellationToken::default();
-    let mut config = JitPreparationConfig::eager(Arc::new(ProjectionOnly::default()), false);
-    config.enable_tiering().unwrap();
+    let config =
+        JitPreparationConfig::new(JitMode::Tiered, Arc::new(ProjectionOnly::default()), false);
     let first = Published::link_initial(
         verify(calling_product(i32_constant(-7), false)),
         Bindings::default(),
@@ -239,24 +244,21 @@ unsafe impl JitPreparation for Inputs {
     fn prepare(
         &self,
         bodies: &[Option<JitBody>],
-        _target_end: usize,
+        targets: JitTargets,
         cancel: &CancellationToken,
     ) -> Result<JitImage, JitPreparationError> {
-        self.1.store(_target_end, Ordering::Relaxed);
+        self.1.store(targets.end(), Ordering::Relaxed);
         *self.0.lock().unwrap() = bodies.to_vec();
-        ProjectionOnly::default().prepare(bodies, _target_end, cancel)
+        ProjectionOnly::default().prepare(bodies, targets, cancel)
     }
 }
 
 #[test]
 fn stripped_reference_imports_unmodified_body_in_eager_and_worker_graphs() {
     let cancel = CancellationToken::default();
-    for tiered in [false, true] {
+    for mode in [JitMode::Eager, JitMode::Tiered] {
         let backend = Arc::new(Inputs::default());
-        let mut config = JitPreparationConfig::eager(backend.clone(), false);
-        if tiered {
-            config.enable_tiering().unwrap();
-        }
+        let config = JitPreparationConfig::new(mode, backend.clone(), false);
         let program = calling_product(i32_constant(42), false);
         let helper = program.functions[1].identity.clone();
         let base = Published::link_initial(
@@ -281,7 +283,7 @@ fn stripped_reference_imports_unmodified_body_in_eager_and_worker_graphs() {
             snapshot.body(helper_address).unwrap().id,
             base.revision.code.ordinary(slot).unwrap().id()
         );
-        if tiered {
+        if mode == JitMode::Tiered {
             let root = revision
                 .code
                 .inline_target(revision.entry().unwrap())
@@ -297,7 +299,7 @@ fn stripped_reference_imports_unmodified_body_in_eager_and_worker_graphs() {
             assert_eq!(selection.bodies[1..].iter().flatten().count(), 1);
             CompileInput {
                 bodies: &selection.bodies,
-                target_end: 1,
+                targets: JitTargets::Worker,
                 slots: selection.slots,
                 required: None,
             }
@@ -691,7 +693,9 @@ fn one_exact_survivor_keeps_its_batch_but_not_other_definitions() {
             Published::link(verify(calling_product(i32_constant(1), false)), &cancel).unwrap();
         let saved = linked.revision.code.resolved(BodyIndex::new(0)).capture();
         let bodies = vec![Some(empty()); COUNT];
-        let image = compiler.prepare(&bodies, bodies.len(), &cancel).unwrap();
+        let image = compiler
+            .prepare(&bodies, JitTargets::Eager(bodies.len()), &cancel)
+            .unwrap();
         let retired = retire.map_or_else(ChangedFacts::default, |id| replaced(id, 0..COUNT as u32));
         let mut changes = Changes::prepare(
             COUNT,
@@ -757,26 +761,28 @@ fn one_exact_survivor_keeps_its_batch_but_not_other_definitions() {
 #[test]
 fn private_copies_invalidate_through_their_own_calls_without_replacing_live_entries() {
     let cancel = CancellationToken::default();
-    let entry = |dependencies: &[u32]| {
-        // SAFETY: all four bodies return Unit. Conservative assumptions
-        // model different optimizer choices for the static test function.
-        Some(unsafe {
-            JitEntry::new(unit, 16384, 4)
-                .with_current(unit, 16384, 4, false)
-                .with_assumptions(
-                    dependencies
-                        .iter()
-                        .copied()
-                        .map(Assumption::Private)
-                        .collect(),
-                )
-        })
+    let entry = || {
+        // SAFETY: both static functions return Unit.
+        Some(unsafe { JitEntry::new(unit, 16384, 4).with_current(unit, 16384, 4, false) })
+    };
+    let evidence = |edges: &[u32]| {
+        edges
+            .iter()
+            .copied()
+            .map(Assumption::Private)
+            .collect::<Box<[_]>>()
     };
     // Removing 3 invalidates only 0. The original had absorbed 2 directly.
     // In the new batch only the private copy of 1 still depends on 2.
-    let rows = vec![entry(&[2, 1, 3]), entry(&[]), entry(&[]), entry(&[])];
-    // SAFETY: one static function per empty projection, in wire order.
-    let original = unsafe { JitImage::new(rows, Arc::new(Code)) };
+    let original = facts::machine_image(
+        vec![entry(), entry(), entry(), entry()],
+        [
+            (0, evidence(&[2, 1, 3])),
+            (1, evidence(&[])),
+            (2, evidence(&[])),
+            (3, evidence(&[])),
+        ],
+    );
     let changes = Changes::prepare(
         4,
         ChangedFacts::default(),
@@ -886,13 +892,14 @@ fn private_copies_invalidate_through_their_own_calls_without_replacing_live_entr
 
     // Private 1 and 2 form a cycle. Live 1 still owns its original
     // entry. Replacing 0 must not revoke that independent implementation.
-    // SAFETY: same static Unit bodies, with conservative dependency sets.
-    let image = unsafe {
-        JitImage::new(
-            vec![entry(&[1]), entry(&[0, 2]), entry(&[1])],
-            Arc::new(Code),
-        )
-    };
+    let image = facts::machine_image(
+        vec![entry(), None, None],
+        [
+            (0, evidence(&[1])),
+            (1, evidence(&[0, 2])),
+            (2, evidence(&[1])),
+        ],
+    );
     let mut batch = CompileResult::new(image, selection.origins, 1);
     batch.published = 1;
     snapshot.install(&Arc::new(batch), &[], &cancel).unwrap();

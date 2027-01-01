@@ -205,8 +205,8 @@ fn optimize_function(
         // Compose empty forwarding edges before matching constructors to
         // projected block parameters, including nested conditional results.
         pass!(cfg::apply(functions, work));
-        pass!(memory::apply(functions, layouts, statistics, work));
-        pass!(cse::apply(functions, work));
+        let dominance = pass!(memory::apply(&mut functions[0], layouts, statistics, work));
+        pass!(cse::apply(&mut functions[0], dominance, work));
         pass!(licm::apply(functions, layouts, work));
     }
     // The final mark already sees live copies and all join inputs after forwarding,

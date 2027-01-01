@@ -1,7 +1,7 @@
 //! H0/H7 replay and publication measurements. Drive from scripts/hot_reload.py.
 use kagari::{
-    DriveStatus, Engine, Error, Program, Result, Runtime, TypedFunc,
-    engine::{core_engine, with_jit, with_tiered_jit},
+    DriveStatus, Engine, Error, JitMode, Program, Result, Runtime, TypedFunc,
+    engine::{core_engine, with_jit},
     error::EmbeddingError,
 };
 use kagari_base::{
@@ -30,8 +30,8 @@ mod demos;
 fn engine(mode: &str) -> Result<Engine> {
     match mode {
         "vm" => Engine::builder().build(),
-        "eager" => Engine::builder().with_jit().build(),
-        "tiered" => Engine::builder().with_tiered_jit().build(),
+        "eager" => Engine::builder().with_jit(JitMode::Eager).build(),
+        "tiered" => Engine::builder().with_jit(JitMode::Tiered).build(),
         _ => panic!("unknown source mode {mode}"),
     }
 }
@@ -153,8 +153,8 @@ fn binary(mode: &str, retain: &str, rounds: usize) -> Result<()> {
     let base = core_engine(&cancel)?;
     let engine = match mode {
         "vm" => base,
-        "tiered" => with_tiered_jit(base).unwrap(),
-        "eager" => with_jit(base)?,
+        "tiered" => with_jit(base, JitMode::Tiered).unwrap(),
+        "eager" => with_jit(base, JitMode::Eager)?,
         _ => panic!("unknown binary mode {mode}"),
     };
     let mut inputs = vec![fs::read("before.patch")?, fs::read("after.patch")?];

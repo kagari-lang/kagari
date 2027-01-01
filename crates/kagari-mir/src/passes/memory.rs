@@ -12,7 +12,7 @@ use kagari_exec::{
     slots::SemanticSlots,
 };
 use kagari_types::ty::Ty;
-use std::collections::HashMap;
+use std::{collections::HashMap, slice};
 
 mod constructors;
 
@@ -65,21 +65,20 @@ impl<'a> Layouts<'a> {
 
 /// Rewrite previously verified SSA. Reverify before publishing the result, and
 /// discard the edited module if work accounting or cancellation fails.
+/// Return dominance only when the snapshot still describes the final CFG.
 pub(super) fn apply(
-    functions: &mut [MirFunction],
+    function: &mut MirFunction,
     layouts: &Layouts<'_>,
     statistics: &mut PassStatistics,
     work: &mut Work<'_>,
-) -> Result<(), MirVerificationError> {
+) -> Result<Option<BlockDominance>, MirVerificationError> {
+    let functions = slice::from_mut(function);
     // Edits preserve instruction positions until constructor compaction.
     let removals = constructors::apply(functions, layouts, statistics, work)?;
     // Retire old projection definitions before visiting the new parameters.
     compaction::apply(functions, &removals, work)?;
-    for function in &mut *functions {
-        forward(function, layouts, statistics, work)?;
-    }
     statistics.dead_operations_removed += removals.len();
-    Ok(())
+    forward(function, layouts, statistics, work)
 }
 
 // Stores kill a whole alias class, never just the syntactic receiver. The field
@@ -120,15 +119,16 @@ fn forward(
     layouts: &Layouts<'_>,
     statistics: &mut PassStatistics,
     work: &mut Work<'_>,
-) -> Result<(), MirVerificationError> {
+) -> Result<Option<BlockDominance>, MirVerificationError> {
     if function.blocks.len() == 1 {
-        return forward_loads(
+        forward_loads(
             &mut function.blocks[0],
             &function.semantic,
             layouts,
             &mut Available::new(),
             work,
-        );
+        )?;
+        return Ok(None);
     }
     let cfg = BlockDominance::compute(function.entry, &function.blocks, || work.check())?;
     work.check()?;
@@ -190,7 +190,10 @@ fn forward(
             branches.insert(id, proof);
         }
     }
-    // Changing a successor invalidates the CFG. Apply edits after its last use.
+    if branches.is_empty() {
+        return Ok(Some(cfg));
+    }
+    // Selecting an arm invalidates edge ordinals even for same-target branches.
     for (id, (dst, value)) in branches {
         work.check()?;
         let block = &mut function.blocks[id.index()];
@@ -202,7 +205,7 @@ fn forward(
         statistics.constants_folded += 1;
         statistics.branches_simplified += 1;
     }
-    Ok(())
+    Ok(None)
 }
 
 // An exhaustive two-way match often tests the other variant on the

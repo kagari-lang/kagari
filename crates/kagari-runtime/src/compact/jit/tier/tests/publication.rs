@@ -1,5 +1,8 @@
+mod queue;
+
 use super::*;
 use crate::compact::jit::validate;
+use kagari_exec::jit::JitCore;
 use kagari_exec::jit::origins::{
     Function as MachineFunction, Part, ReturnSite, StackMap, Transition,
 };
@@ -30,147 +33,13 @@ impl JitCache {
     }
 }
 
-#[test]
-fn busy_and_retired_cursors_do_not_consume_queue_capacity() {
-    let (queue, receiver) = Queue::channel(1);
-    let clock = queue.published.clone();
-    let waiting = queue.waiting.clone();
-    let tier = JitCache::new(queue, vec![Some(empty())]);
-    let cancel = CancellationToken::default();
-    let changes = Changes::prepare(
-        1,
-        ChangedFacts::default(),
-        vec![],
-        (1, &[], &[]),
-        None,
-        &cancel,
-    )
-    .unwrap();
-    let next = tier.successor(tier.queue.clone());
-    let mut commit = next.stage(&tier, &changes, &cancel).unwrap().unwrap();
-    let probe = |cache: &JitCache| {
-        for _ in 0..2 * COLD {
-            cache.sample(0);
-        }
-    };
-    probe(&tier);
-    assert_eq!(waiting.load(Ordering::Relaxed), 0);
-    commit.switch();
-    commit.finish();
-    probe(&tier);
-    assert_eq!(waiting.load(Ordering::Relaxed), 0);
-    // A retired actor must not win every final sample.
-    let shared = next.state.read().body(0).unwrap().clone();
-    shared.sample.count.store(LOOP, Ordering::Relaxed);
-    for _ in 0..3 {
-        next.sample(0);
-        for _ in 1..LOOP {
-            tier.sample(0);
-        }
-    }
-    assert_eq!(waiting.load(Ordering::Relaxed), 1);
-    let backend = UnitCompiler(AtomicUsize::new(1), Mutex::default());
-    receiver.try_recv().unwrap().run(&backend, &clock);
-    assert!(tier.image(0, tier.epoch()).is_none());
-    assert!(next.image(0, next.epoch()).is_some());
-    let left = next.capture(next.epoch());
-    let right = next.capture(next.epoch());
-    let id = left.snapshot.body(0).unwrap().id;
-    let batch = &left.machine(id).unwrap().0.batch;
-    let owners = Arc::strong_count(batch);
-    for view in [&left, &right] {
-        assert!(Arc::ptr_eq(batch, &view.machine(id).unwrap().0.batch));
-        assert_eq!(Arc::strong_count(batch), owners);
-    }
-}
-
-#[test]
-fn bounded_pressure_pass_crosses_live_prefix_and_refunds_after_the_last_reader() {
-    for overflow in [false, true] {
-        let cancel = CancellationToken::default();
-        let linked =
-            Published::link(verify(calling_product(i32_constant(1), false)), &cancel).unwrap();
-        let prefix = linked.revision.code.select(BodyIndex::new(0)).clone();
-        let last = linked.revision.code.select(BodyIndex::new(1)).clone();
-        let id = linked.revision.image_id();
-        drop(linked);
-        let (queue, receiver) = Queue::channel(1);
-        let clock = queue.published.clone();
-        let backend = UnitCompiler(AtomicUsize::new(1), Mutex::default());
-        let mut owners = vec![prefix.clone(); 66];
-        owners[64] = last.clone();
-        let changes = Changes::prepare(
-            66,
-            ChangedFacts::default(),
-            vec![Some(empty()); 66],
-            (id, &owners, &bindings(66)),
-            None,
-            &cancel,
-        )
-        .unwrap();
-        drop(owners);
-        let tier = JitCache::initial(Some(queue), changes, &cancel).unwrap();
-        let run = |tier: &JitCache, index| {
-            for _ in 0..COLD {
-                tier.sample(index);
-            }
-            receiver.try_recv().unwrap().run(&backend, &clock);
-        };
-        run(&tier, 64);
-        let edit = Changes::prepare(
-            66,
-            replaced(id, 0..65),
-            vec![],
-            (id + 1, &[], &[]),
-            None,
-            &cancel,
-        )
-        .unwrap();
-        let mut next = tier.successor(tier.queue.clone());
-        let mut commit = next.stage(&tier, &edit, &cancel).unwrap().unwrap();
-        commit.switch();
-        commit.finish();
-        next.limit(|state| state.text_limit = 4);
-        drop(tier);
-        let held = next.capture(next.epoch());
-        assert_eq!(held.snapshot.detached.size(), 65);
-        let live = &next.cursor.live;
-        let tables = live.tables.load(Ordering::Relaxed);
-        assert!(tables > 0);
-        drop(last);
-        if overflow {
-            clock.store(u64::MAX, Ordering::Release);
-        }
-        run(&next, 65);
-        assert_eq!(next.stats().detached_entries, 1);
-        run(&next, 65);
-        assert_eq!(backend.0.load(Ordering::Relaxed), 2);
-        assert_eq!(live.tables.load(Ordering::Relaxed), tables);
-        assert_eq!(live.text.load(Ordering::Relaxed), 4);
-        if overflow {
-            assert_eq!(next.epoch(), u64::MAX);
-            assert_eq!(next.stats().detached_entries, 1);
-            assert_eq!(next.state.read().cutoff, held.cutoff());
-            continue;
-        }
-        assert_eq!(next.stats().detached_entries, 0);
-        assert_eq!(next.epoch(), held.cutoff() + 1);
-        drop(held);
-        assert_eq!(live.tables.load(Ordering::Relaxed), 0);
-        assert_eq!(live.text.load(Ordering::Relaxed), 0);
-        run(&next, 65);
-        assert!(next.image(65, next.epoch()).is_some());
-        assert_eq!(backend.0.load(Ordering::Relaxed), 3);
-    }
-}
-
-fn machine_function(start: usize, body: u32, transition: Transition) -> MachineFunction {
+pub(super) fn machine_function(start: usize, body: u32, transition: Transition) -> MachineFunction {
     MachineFunction {
         start,
         bytes: 4,
         body,
         runtime_body: body,
-        part: Part::Core,
+        part: Part::Entry,
         returns: Box::new([ReturnSite {
             offset: 4,
             transition,
@@ -195,17 +64,47 @@ fn installation_requires_exact_maps_even_for_zero_roots() {
         input.ssa.origin = Some(7);
         // SAFETY: only exercise metadata validation; these synthetic machine
         // addresses and intentionally malformed maps are never executed.
+        let mut functions = vec![function];
+        if functions[0].part == Part::Adapter {
+            let mut core = machine_function(100, 0, Transition::Effect(0));
+            core.part = Part::Core;
+            core.runtime_body = 7;
+            functions.push(core);
+        }
         let image = unsafe {
             JitImage::new(vec![Some(JitEntry::new(unit, 16384, 4))], Arc::new(Code))
-                .with_functions(vec![function])
+                .with_cores(vec![JitCore {
+                    body: 0,
+                    start: 100,
+                    stack_bytes: 16384,
+                    assumptions: Box::default(),
+                }])
+                .with_functions(functions)
         };
         validate(&image, &[Some(input)], 1, 1, &CancellationToken::default())
     };
     let site = |transition| {
         let mut f = machine_function(100, 0, transition);
+        f.part = Part::Core;
+        if transition == Transition::Adapter {
+            f.part = Part::Adapter;
+            f.start = 200;
+        }
         f.runtime_body = 7;
         f
     };
+    let mut unmapped = site(Transition::Adapter);
+    unmapped.returns = Box::default();
+    assert_eq!(check(unmapped), Err(JitPreparationError::InvalidImage));
+    for (part, transition) in [
+        (Part::Core, Transition::Adapter),
+        (Part::Adapter, Transition::Effect(0)),
+    ] {
+        let mut wrong = site(transition);
+        wrong.part = part;
+        wrong.start = if part == Part::Adapter { 200 } else { 100 };
+        assert_eq!(check(wrong), Err(JitPreparationError::InvalidImage));
+    }
     for transition in [
         Transition::Adapter,
         Transition::Private(1),
@@ -310,12 +209,20 @@ fn frozen_return_sites_distinguish_rebound_and_recycled_body_addresses() {
     let image = |starts: [usize; 2]| {
         let mut general = machine_function(starts[0], 0, Transition::Adapter);
         general.part = Part::Adapter;
-        let current = machine_function(starts[1], 0, Transition::Private(7));
+        let mut current = machine_function(starts[1], 0, Transition::Private(7));
+        current.part = Part::Core;
         // SAFETY: synthetic disjoint extents used only for PC lookup, never
         // as executable addresses. Both static entry points return Unit.
         unsafe {
             let entry = JitEntry::new(unit, 16384, 4).with_current(unit, 16384, 4, true);
-            JitImage::new(vec![Some(entry)], Arc::new(Code)).with_functions(vec![current, general])
+            JitImage::new(vec![Some(entry)], Arc::new(Code))
+                .with_cores(vec![JitCore {
+                    body: 0,
+                    start: starts[1],
+                    stack_bytes: 16384,
+                    assumptions: Box::default(),
+                }])
+                .with_functions(vec![current, general])
         }
     };
     let changes = |group, retired, starts| {
@@ -524,7 +431,9 @@ fn eager_foreground_does_not_exempt_worker_directory_growth() {
     let mut commit = next.stage(&tier, &edit, &cancel).unwrap().unwrap();
     commit.switch();
     commit.finish();
-    let image = compiler.prepare(&[Some(empty())], 1, &cancel).unwrap();
+    let image = compiler
+        .prepare(&[Some(empty())], JitTargets::Eager(1), &cancel)
+        .unwrap();
     let limit = CompileResult::new(image, Box::new([0]), 1).table_bytes();
     next.limit(|state| state.table_limit = limit);
     assert_eq!(next.state.read().directory_bytes(&next.state), 0);
@@ -588,7 +497,7 @@ unsafe impl JitPreparation for Pair {
     fn prepare(
         &self,
         bodies: &[Option<JitBody>],
-        _target_end: usize,
+        _targets: JitTargets,
         _: &CancellationToken,
     ) -> Result<JitImage, JitPreparationError> {
         let paired = bodies.get(1).is_some_and(Option::is_some);
@@ -662,7 +571,11 @@ fn positive_headroom_retries_a_full_private_group_after_reader_refund() {
     let compiler = Pair(Arc::downgrade(&tier.cursor), AtomicUsize::default());
     let cancel = CancellationToken::default();
     let original = compiler
-        .prepare(&[Some(pair()), Some(empty())], 2, &cancel)
+        .prepare(
+            &[Some(pair()), Some(empty())],
+            JitTargets::Eager(2),
+            &cancel,
+        )
         .unwrap();
     tier.limit(|state| state.text_limit = original.code_bytes() + 2);
     let batch = Arc::new(CompileResult::new(original, Box::new([0, 1]), 0));
@@ -679,7 +592,9 @@ fn positive_headroom_retries_a_full_private_group_after_reader_refund() {
     root.sample.count.store(LOOP, Ordering::Relaxed);
     *tier.state.latest.lock().unwrap() = Arc::new(snapshot);
     let owner = UnitCompiler(AtomicUsize::new(1), Mutex::default());
-    let image = owner.prepare(&[Some(empty())], 1, &cancel).unwrap();
+    let image = owner
+        .prepare(&[Some(empty())], JitTargets::Eager(1), &cancel)
+        .unwrap();
     let mut held = CompileResult::new(image, Box::new([0]), 1);
     held.charge(&tier.cursor.live, &tier.state).unwrap();
     let request = || {
@@ -731,7 +646,11 @@ fn cold_context_survives_temporary_pressure_from_a_previous_view() {
     tier.limit(|state| state.text_limit = 8);
     let compiler = Pair(Arc::downgrade(&tier.cursor), AtomicUsize::default());
     let image = UnitCompiler(AtomicUsize::new(1), Mutex::default())
-        .prepare(&[Some(empty())], 1, &CancellationToken::default())
+        .prepare(
+            &[Some(empty())],
+            JitTargets::Eager(1),
+            &CancellationToken::default(),
+        )
         .unwrap();
     let mut held = CompileResult::new(image, Box::new([0]), 1);
     held.charge(&tier.cursor.live, &tier.state).unwrap();
@@ -797,7 +716,11 @@ fn a_second_eager_recovery_can_reuse_the_first_workers_budget() {
     let compiler = Pair(Arc::downgrade(&tier.cursor), AtomicUsize::default());
     let cancel = CancellationToken::default();
     let image = compiler
-        .prepare(&[Some(pair()), Some(empty())], 2, &cancel)
+        .prepare(
+            &[Some(pair()), Some(empty())],
+            JitTargets::Eager(2),
+            &cancel,
+        )
         .unwrap();
     let original = Arc::new(CompileResult::new(image, Box::new([0, 1]), 0));
     let mut snapshot = (*tier.state.read()).clone();
@@ -954,7 +877,7 @@ unsafe impl JitPreparation for CancelGroup {
     fn prepare(
         &self,
         bodies: &[Option<JitBody>],
-        _target_end: usize,
+        _targets: JitTargets,
         _: &CancellationToken,
     ) -> Result<JitImage, JitPreparationError> {
         assert_eq!(bodies, [Some(pair()), Some(empty())]);
@@ -1203,4 +1126,52 @@ fn a_context_refusal_retries_only_the_caller_before_any_publication() {
     assert_eq!(tier.epoch(), 1);
     assert_eq!(tier.image(0, 1).unwrap().text, 4);
     assert!(tier.image(1, 1).is_none());
+}
+
+#[test]
+fn private_core_requires_its_own_range_bound_maps_and_evidence() {
+    let check = |stack, part, start, map, proof| {
+        let mut f = machine_function(start, 1, Transition::Effect(0));
+        f.part = part;
+        f.returns[0].map = map;
+        let mut worker = machine_function(200, 1, Transition::Private(0));
+        worker.part = Part::Worker;
+        // SAFETY: metadata validation only, no synthetic PC is executed.
+        let image = unsafe {
+            let root =
+                JitEntry::new(unit, 16384, 4).with_assumptions(Box::new([Assumption::Private(1)]));
+            JitImage::new(vec![Some(root), None], Arc::new(Code))
+                .with_cores(vec![JitCore {
+                    body: 1,
+                    start: 100,
+                    stack_bytes: stack,
+                    assumptions: Box::new([proof]),
+                }])
+                .with_functions(vec![f, worker])
+        }
+        .into_sparse();
+        if part == Part::Core {
+            assert_eq!(image.code_bytes(), 12); // Entry, private core and worker.
+        }
+        assert!(image.entry(1).is_none());
+        assert_eq!(image.return_site(start + 4).unwrap().0.body, 1);
+        validate(
+            &image,
+            &[Some(empty()), Some(empty())],
+            1,
+            2,
+            &CancellationToken::default(),
+        )
+    };
+    let proof = Assumption::Binding(0);
+    assert_eq!(check(32, Part::Core, 100, StackMap::EMPTY, proof), Ok(()));
+    for result in [
+        check(0, Part::Core, 100, StackMap::EMPTY, proof),
+        check(32, Part::Entry, 100, StackMap::EMPTY, proof),
+        check(32, Part::Core, 101, StackMap::EMPTY, proof),
+        check(32, Part::Core, 100, StackMap::NONE, proof),
+        check(32, Part::Core, 100, StackMap::EMPTY, Assumption::Private(0)),
+    ] {
+        assert_eq!(result, Err(JitPreparationError::InvalidImage));
+    }
 }

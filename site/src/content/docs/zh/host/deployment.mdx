@@ -33,8 +33,23 @@ import { source, zhPage } from '@site/links.mjs';
 | 模式 | Cargo feature | 特点 | 适用场景 |
 | --- | --- | --- | --- |
 | **字节码解释器** *（默认）* | *（无）* | 无需原生编译器即可执行已验证的字节码。 | 常规脚本、浏览器 WASM、快速迭代 |
-| **Cranelift JIT** *（实验性）* | `jit` | `tiered` 从解释执行开始，`eager` 要求原生入口。 | 长驻服务中的计算密集型脚本 |
+| **Cranelift JIT** *（实验性）* | `jit` | `tiered` 从解释执行开始，`eager` 在链接时编译支持的函数。 | 长驻服务中的计算密集型脚本 |
 | **AOT 原生包** *（实验性）* | SDK：`aot-build` / `aot-load`；CLI：`aot` | 构建机将受信任 DLL 与 `.kbc` 一同编译（支持 Cranelift 与 LLVM 后端，x86_64 Windows MSVC）；生产环境零 JIT 编译器开销。 | Windows x64 上对延迟敏感的受信任部署 |
+
+### 选择 JIT 模式
+
+启用 SDK 的 `jit` feature 后，用 `Engine::builder().with_jit(JitMode::Tiered)` 在后台编译热点函数，或选 `JitMode::Eager` 在链接时编译。两种模式默认都允许回退到解释执行。若要与 `kg run --jit=eager` 一致：
+
+```rust
+use kagari::{Engine, JitMode};
+
+let engine = Engine::builder()
+    .with_jit(JitMode::Eager)
+    .require_jit_entry()
+    .build()?;
+```
+
+原生入口要求仅适用于程序的常规入口及其替换版本。两个方法的调用顺序不限。未选 Eager 时，`build()` 会拒绝此要求，不启动编译线程。`link_aot` 使用独立的 `AotPolicy`。
 
 ### 加载受信任 AOT 包
 
