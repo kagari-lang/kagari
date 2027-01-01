@@ -1270,16 +1270,26 @@ Freeze the executable under `target/` before rebuilding with each of
 wall-clock comparisons. Run each timing binary in seven serial processes on
 one logical CPU, alternating cancellation order and passing `--reverse` on
 rounds 3, 4 and 7. For changes, alternate frozen and candidate binaries within
-rounds and compare within-pair ratios, not historical medians.
+rounds and compare within-pair ratios, not historical medians. Run the full
+same-binary B/B matrix before adopting a timing baseline. Use identical batch
+sizes on both arms, including when rebuilding historical controls. Record
+system load during the run; affinity alone does not reserve a physical core.
 
 The example checks direct preparation and stripped export against Rust sums,
 Product layouts and backend entries. Each case uses a fresh actor. Only the
 stripped path supplies warm measurements (three warmups including the entry
-check, eleven calls, median ns). `export_ns` includes session setup, checking
+check, eleven fixed batches). The batch size depends only on backend and
+workload, not elapsed time, Host state or cancellation. It targets 5–10 ms
+on the reference machine. Reuse the actor across batches, including normal
+GC, and check every result outside the timer. `export_ns` includes session setup, checking
 and encoding; `load_ns` includes decoding, layout checks and linking, not
 provider installation. Both are separate from warm timing. After the common
 `cancellation,backend,host,case` columns, `entries` reports interpreted and
-JIT counts, `time` reports ns, and `work` reports retention visits (`removed`
+JIT counts. `batch` reports calls, wall ns and thread CPU ns (empty if
+unavailable) in sample order. Thread accounting can be coarse; inspect totals
+across batches, never discard individual samples or substitute CPU time for
+wall time. `time` reports the median batch wall ns divided by calls, rounded
+to the nearest ns. `work` reports retention visits (`removed`
 when the walk no longer exists), Runtime call replays, other effects,
 general Native invocations, allocations, charged
 bytes and collections on one warm call. See [collection evidence](../docs/performance/collections.md).

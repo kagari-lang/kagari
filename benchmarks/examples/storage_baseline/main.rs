@@ -12,6 +12,8 @@ use kagari::{
     },
 };
 use kagari_base::cancellation::CancellationToken;
+#[cfg(not(feature = "jit-dump"))]
+use kagari_base::observe::thread_cpu_ns;
 use kagari_bytecode::artifact::CompactArtifact;
 use kagari_exec::abi::native_call::EXECUTION_CANCELLATION;
 #[cfg(feature = "jit-dump")]
@@ -34,17 +36,47 @@ fn cases(n: i32) -> Vec<(String, i32)> {
     cases
 }
 
+// Frozen from the pre-collection costs. Never calibrate the two arms separately.
 #[cfg(not(feature = "jit-dump"))]
-fn measure(label: &str, expected: i32, mut invoke: impl FnMut() -> i32) {
-    let mut times = [0; 11];
-    for ns in &mut times {
+fn batch_size(jit: bool, name: &str) -> usize {
+    let (vm, native) = match name {
+        "scalar" => (1536, 8192),
+        "fixed" => (320, 4096),
+        "growing" => (24, 896),
+        "mapping" => (5, 48),
+        "repeated" => (64, 4096),
+        "product2" | "product3" => (16, 896),
+        "product4" | "product16" | "product17" => (12, 16),
+        _ => panic!("missing batch size for {name}"),
+    };
+    if jit { native } else { vm }
+}
+
+#[cfg(not(feature = "jit-dump"))]
+fn measure(label: &str, expected: i32, count: usize, mut invoke: impl FnMut() -> i32) {
+    let mut results = vec![0; count];
+    let mut samples = [(0, None); 11];
+    for (wall, cpu) in &mut samples {
+        let before = thread_cpu_ns();
         let start = Instant::now();
-        let result = invoke();
-        *ns = start.elapsed().as_nanos();
-        assert_eq!(result, expected, "{label}");
+        for result in &mut results {
+            *result = invoke();
+        }
+        *wall = start.elapsed().as_nanos();
+        *cpu = before
+            .zip(thread_cpu_ns())
+            .and_then(|(a, b)| b.checked_sub(a));
+        for &result in &results {
+            assert_eq!(result, expected, "{label}");
+        }
     }
-    times.sort_unstable();
-    println!("time,{label},{}", times[5]);
+    for (wall, cpu) in samples {
+        let cpu = cpu.map(|ns| ns.to_string()).unwrap_or_default();
+        println!("batch,{label},{count},{wall},{cpu}");
+    }
+    samples.sort_unstable_by_key(|s| s.0);
+    let count = count as u128;
+    println!("time,{label},{}", (samples[5].0 + count / 2) / count);
 }
 
 #[cfg(feature = "jit-dump")]
@@ -104,6 +136,9 @@ fn exercise(
                 for _ in 1..3 {
                     assert_eq!(invoke(), *expected, "{label}");
                 }
+                #[cfg(not(feature = "jit-dump"))]
+                measure(&label, *expected, batch_size(jit, name), invoke);
+                #[cfg(feature = "jit-dump")]
                 measure(&label, *expected, invoke);
             }
         }
@@ -158,6 +193,23 @@ fn run(n: i32, sample: bool, reverse: bool) {
 
 fn main() {
     run(N, true, env::args_os().any(|arg| arg == "--reverse"));
+}
+
+#[cfg(not(feature = "jit-dump"))]
+#[test]
+fn fixed_batches_cover_every_workload() {
+    for (name, expected) in cases(N) {
+        for jit in [false, true] {
+            let count = batch_size(jit, &name);
+            assert!(count > 0);
+            let mut calls = 0;
+            measure(&name, expected, count, || {
+                calls += 1;
+                expected
+            });
+            assert_eq!(calls, 11 * count);
+        }
+    }
 }
 
 #[test]

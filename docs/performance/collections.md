@@ -84,6 +84,23 @@ Runtime callbacks moved by `0x850` with matching non-relocation instructions,
 including the effect and linked Native dispatch paths. This isolates no extra
 hot work; it cannot determine the contribution of placement versus jitter.
 
+### Pre-collection comparison
+
+The initial controls versus `b57fac866` used the same single-call protocol,
+Release toolchain, machine and affinity above, with warm dependencies and
+other projects running. Across seven pairs, 118/120 met 1.05. Cancellation-off
+JIT mapping without Host reached 1.0569 and VM Product 17 with unused Host
+1.0764. Both work vectors matched apart from the retired walk counter. The
+fifth candidate process also slowed on adjacent unrelated JIT cases. Neither
+system load nor identical instructions across the Host rewrite were established;
+these timings are inconclusive, not an accepted comparison for collection edits.
+
+Revoked mapping replays fell from 2,536 to 6, repeated references from 1,001
+to 2. Without issuance the latter now uses two Native calls instead of one
+and two JIT replays instead of one. Neither workload increased managed
+allocations, charged bytes or collections. Timing acceptance uses matched
+[fixed batches](../../benchmarks/README.md#storage-baseline).
+
 ## Script collections
 
 **Local paired comparison, not a speedup or a CI result.** Frozen `88e7a6dff`

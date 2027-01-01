@@ -105,7 +105,6 @@ Core/Std sources change; never bump format/ABI versions).
 
 | Step | Scope | Key deliverables & exit criteria |
 | :-: | :--- | :--- |
-| **5** | **Refresh `S0` baseline** | Pair the [initial controls](../performance/collections.md#storage-foundation-controls) with `B-Full` + `B2` before collection edits. Validate fixed millisecond-scale batches with a same-binary B/B control before freezing the Steps 6–11 baseline. |
 | **6** | **`C4` `reserve` / `reserve_exact`** | Land geometric `reserve` + exact `reserve_exact` on `Vec`/`VecDeque`; test `reserve(1)` non-quadratic scaling, `u32::MAX` clamp, tight-quota distinction, wrapped deque failure and cursor survival; close quadratic reserve item in [review.md](../review.md). |
 | **7** | **`C2` uniform fused cursors** | Update specs + all 4 concrete Std cursors (fuse only after `None`); update `hash-cursor-edits.kgr`, `hash_tables.rs` and `async_cursor.rs`. |
 | **8** | **`S1` high-ROI ergonomics** | `Vec` (`to_array`, `extend`, `reverse`, `swap_remove`, `contains`, `binary_search*` → `Result<u64, u64>`, `partition_point`); `HashMap` (`keys`, `values`, `get_key_value`, guarded `get_or_insert_with`/`update`); `VecDeque` (`extend`, `rotate_left`/`rotate_right`); `Iterator`/`String`/`Option`/`Result` (`join`, `try_collect`, `partition`, `unzip`, `to_utf8`, `eq_ignore_ascii_case`, `splitn`, `map_or`/`map_or_else`); `core::num` (`count_ones`, `leading_zeros`, `trailing_zeros`), `assert_approx_eq`, `math` (`inv_lerp`/`remap`/`smoothstep`/`move_towards`/`approx_eq`), `random` (`range_u64`/`next_u32`/`next_f32`/`choose`). |
@@ -114,6 +113,18 @@ Core/Std sources change; never bump format/ABI versions).
 | **11** | **Remaining `S2` micro-trials** | Independently test `from_entries`/`HashSet::from` pre-alloc, `Vec`/`VecDeque` `0 → 4` initial growth, `hash_bucket` mixing / H2 extraction, and `Buffer<Product>` JIT hit rates; land only wins with clean negative controls. |
 | **12** | **`S3` new stdlib modules** | (a) `BinaryHeap<T>` (2-ary max-heap, Floyd `O(n)` build, explicit post-failure heap contract) + `BitSet` (on `Vec<u64>` + `S1` bit counts); (b) `IndexMap<K, V>` + non-colliding ordered set (own dense storage, `swap_remove` + cancel-consistent `shift_remove`); (c) `std::time::Duration`, `std::bytes`/`binary`/`hex`/`base64`/`digest` (CRC32/SHA-256), `random::choose_weighted` (non-negative `u64`); (d) `BTreeMap`/`BTreeSet` (`Buffer`-backed nodes, empirical `B`, split/merge failure/cancel invariants, `O(log n + k)` revisioned range cursor). |
 | **13** | **`S4` reloadable `.kgr` packages** | Parallel to Step 12, outside `StdModule` (source + `.kbc` + stripped consumer): `kagari-linalg` (`Vec2`/`Vec3`/`IVec2`/`Rect`/`Aabb2`, benchmarked `Vec4`/`Quat`/`Mat3`/`Mat4`), `kagari-visual` (`u32` RGBA8 `Color`, `Easing`), `kagari-graph` (`UnionFind`, Dijkstra, A*, Kahn), `kagari-spatial` (`SlotMap`, workload-driven spatial index, `Noise`). |
+
+### Deferred timing acceptance
+
+- Step 5: retain the pre-collection revision. In an isolated window run
+  [fixed batches](../../benchmarks/README.md#storage-baseline) B/B first,
+  then all 120 pairs against [initial controls](../performance/collections.md#storage-foundation-controls)
+  rebuilt with the same harness. Resolve the single-call timing exceptions
+  before accepting the refreshed baseline.
+- Steps 6–13: preserve independent revisions for matched Release comparisons.
+  Only timing and measurement-dependent selection may wait. Keep the 1.05
+  median paired ratio gate, all samples and negative controls. Do not merge
+  experimental winners or retire this plan before the relevant evidence.
 
 ### Mandatory acceptance per checkpoint
 
