@@ -19,13 +19,17 @@ fn compact_artifact_load_checks_non_entry_code_and_source_before_replacing_actor
     let cancel = CancellationToken::default();
     let printed = artifact(PRINT, false);
     let retained = artifact(PRINT, true);
+    let intact = CompactArtifact::from_bytes(&retained, &cancel).unwrap();
+    assert!(intact.source_package().is_some());
     let mut corrupted_source = retained.clone();
     let source_start = 12 + u32::from_le_bytes(retained[4..8].try_into().unwrap()) as usize;
-    corrupted_source[source_start] ^= 1; // SourcePackage's executable fingerprint.
-    assert!(matches!(
-        CompactArtifact::from_bytes(&corrupted_source, &cancel),
-        Err(CompactArtifactError::Source(_))
-    ));
+    corrupted_source[source_start] ^= 1; // Change the document count, not the outer length.
+    let loaded = CompactArtifact::from_bytes(&corrupted_source, &cancel).unwrap();
+    assert!(loaded.source_package().is_none());
+    assert_eq!(
+        loaded.executable_fingerprint(&cancel).unwrap(),
+        intact.executable_fingerprint(&cancel).unwrap()
+    );
     let mut draft = CompactArtifact::from_bytes(&artifact(LOOP, false), &cancel)
         .unwrap()
         .into_parts()
@@ -45,18 +49,21 @@ fn compact_artifact_load_checks_non_entry_code_and_source_before_replacing_actor
     ));
 
     let mut browser = BrowserSession::new().unwrap();
-    assert_eq!(
-        response(browser.load_artifact(&retained))["status"],
-        "ready"
-    );
-    assert_eq!(response(browser.load_artifact(&printed))["status"], "ready");
+    for bytes in [&retained, &printed, &corrupted_source] {
+        let result = response(browser.load_artifact(bytes));
+        assert_eq!(result["status"], "ready", "{result}");
+    }
+    let runtime = browser.session.runtime.as_mut().unwrap();
+    let marker = runtime.root_string("original actor", &cancel).unwrap();
     for (bytes, expected) in [
         (&b"not an artifact"[..], "WEB_ARTIFACT_DECODE"),
+        (&retained[..retained.len() - 1], "WEB_ARTIFACT_DECODE"),
         (&corrupt_body, "WEB_ARTIFACT_VALIDATION"),
-        (&corrupted_source, "WEB_ARTIFACT_VALIDATION"),
     ] {
         let result = response(browser.load_artifact(bytes));
         assert_eq!(result["error"]["code"], expected, "{result}");
+        let runtime = browser.session.runtime.as_mut().unwrap();
+        assert_eq!(runtime.string(&marker).unwrap(), "original actor");
     }
     let started = response(browser.start());
     assert_eq!(started["status"], "runnable");
