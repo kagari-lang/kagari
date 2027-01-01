@@ -52,13 +52,13 @@ impl<'a> Recording<'a> {
         &self,
         wire: usize,
         core: Option<FuncId>,
-        entry: FuncId,
+        entry: Option<FuncId>,
         general: Option<FuncId>,
         body: &JitBody,
         decisions: fmt::Arguments<'_>,
     ) -> io::Result<()> {
         if let Some(dir) = &self.dir {
-            let id = core.unwrap_or(entry);
+            let id = core.or(entry).or(general).expect("emitted definition");
             fs::write(
                 dir.join(format!("{id:?}.projected")),
                 format!("wire {wire} entry {entry:?} general {general:?}\n{body:#?}\n{decisions}"),

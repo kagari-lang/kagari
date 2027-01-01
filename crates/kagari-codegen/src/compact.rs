@@ -64,7 +64,7 @@ pub fn check_cancel(cancel: &CancellationToken) -> Result<(), BackendCompileErro
 /// A private edge can rely on its target's own evidence in the same image.
 /// Compilation must not execute script code.
 pub unsafe trait CompactJitCompiler {
-    /// Only the prefix before `target_end` may export leaves. Later bodies
+    /// Only the prefix before `target_end` may have public entries or export leaves. Later bodies
     /// provide analysis inputs and reachable private implementations.
     /// Preserve body indices and interpreter-only (`None`) entries. A compilation
     /// error or observed cancellation must not return a partially compiled image.

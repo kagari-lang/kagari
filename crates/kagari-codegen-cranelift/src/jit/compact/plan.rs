@@ -31,7 +31,9 @@ use std::{
 pub(super) struct Call(pub(super) Target, pub(super) Admission);
 
 pub(super) struct Plan {
+    /// Machine reachability, including transitive private calls.
     pub(super) emit: bool,
+    pub(super) public: bool,
     pub(super) has_polls: bool,
     pub(super) folded_switches: BTreeSet<usize>,
     pub(super) skip_egraph: bool,
@@ -59,6 +61,7 @@ impl Plan {
     pub(super) fn new(direct_heap: bool, has_polls: bool, guards: Arc<Guards>) -> Self {
         Self {
             emit: true,
+            public: true,
             has_polls,
             direct_heap,
             guards,
@@ -202,6 +205,7 @@ pub(super) fn prepare<'a>(
             .unwrap_or_default();
         plans.push(Plan {
             emit: i < target_end && body.is_some(),
+            public: i < target_end,
             may_reserve: direct_heap,
             may_bind: direct_heap,
             skip_egraph: !optimize,

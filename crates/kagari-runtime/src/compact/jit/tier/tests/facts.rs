@@ -362,6 +362,17 @@ fn only_private_edges_require_an_emitted_destination() {
             Err(JitPreparationError::InvalidImage)
         ));
     }
+    // SAFETY: a correctly typed public entry is still forbidden in the import suffix.
+    let suffix = unsafe {
+        JitImage::new(
+            vec![None, None, Some(JitEntry::new(unit, 16384, 4))],
+            Arc::new(Code),
+        )
+    };
+    assert_eq!(
+        crate::compact::jit::validate(&suffix, &bodies, 2, 3, &cancel),
+        Err(JitPreparationError::InvalidImage)
+    );
     let compiler = ProjectionOnly::default();
     for (target_end, required) in [(4, None), (2, Some(FunctionRef::new(2)))] {
         let input = CompileInput {

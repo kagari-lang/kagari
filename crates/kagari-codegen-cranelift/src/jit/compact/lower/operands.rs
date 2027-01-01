@@ -19,6 +19,63 @@ use std::{
 };
 
 impl BodyLowering<'_> {
+    pub(super) fn read(&mut self, index: u32) -> Result<(ValueType, ir::Value), BackendCompileError> {
+        // Definite initialization on reachable paths is proved by Compact verification.
+        self.flow.read(&mut self.builder, index)
+    }
+
+    pub(super) fn read_as(
+        &mut self,
+        index: u32,
+        expected: ValueType,
+    ) -> Result<ir::Value, BackendCompileError> {
+        let (ty, value) = self.read(index)?;
+        if ty != expected {
+            return Err(internal_error("mismatched Compact JIT operand type"));
+        }
+        Ok(value)
+    }
+
+    pub(super) fn write(
+        &mut self,
+        index: u32,
+        ty: ValueType,
+        value: ir::Value,
+    ) -> Result<(), BackendCompileError> {
+        let (slot_ty, var) = self.flow.value(index)?;
+        if slot_ty != ty {
+            return Err(internal_error("mismatched Compact JIT destination type"));
+        }
+        self.builder
+            .try_def_var(var, value)
+            .map_err(|_| internal_error("mismatched CLIF type for Compact JIT destination"))
+    }
+
+    // Packed payloads use integer bits of the native register width.
+    // Only a Runtime word needs conversion to the full carrier.
+    pub(super) fn scalar_bits(&mut self, ty: ValueType, value: ir::Value) -> ir::Value {
+        let width = match ty {
+            ValueType::F32 => types::I32,
+            ValueType::F64 => types::I64,
+            _ => return value,
+        };
+        self.builder
+            .ins()
+            .bitcast(width, MemFlagsData::new(), value)
+    }
+
+    pub(super) fn pack_scalar(&mut self, ty: ValueType, value: ir::Value) -> ir::Value {
+        let bits = self.scalar_bits(ty, value);
+        match ty {
+            ValueType::I64 | ValueType::U64 | ValueType::F64 => bits,
+            ValueType::I32 => self.builder.ins().sextend(types::I64, bits),
+            ValueType::F32 | ValueType::Unit | ValueType::Bool | ValueType::Char => {
+                self.builder.ins().uextend(types::I64, bits)
+            }
+            _ => unreachable!("only scalar slot types are declared"),
+        }
+    }
+
     pub(super) fn arguments(
         &self,
         snapshot: ScalarSnapshot,

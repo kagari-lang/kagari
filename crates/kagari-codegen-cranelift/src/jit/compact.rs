@@ -112,7 +112,8 @@ unsafe impl CompactJitCompiler for CraneliftBackend {
                 // Capacity admits a frame, not the compiled target. A
                 // rebound entry must also drop checked private edges.
                 let fallback = graph.fallback(i);
-                let general = fallback.is_some() || plan.installed || !plan.calls.is_empty();
+                let general =
+                    plan.public && (fallback.is_some() || plan.installed || !plan.calls.is_empty());
                 maps.body =
                     u32::try_from(i).map_err(|_| internal_error("JIT body index overflow"))?;
                 maps.runtime_body = u32::try_from(JitBody::runtime_origin(bodies, i))
@@ -133,7 +134,9 @@ unsafe impl CompactJitCompiler for CraneliftBackend {
                     )?
                 };
                 #[cfg(feature = "jit-call-controls")]
-                if plan.core.is_none() {
+                if let Some(current) = current
+                    && plan.core.is_none()
+                {
                     timing::count("current_bytes", current.code_bytes as usize);
                 }
                 let base = general
@@ -159,7 +162,8 @@ unsafe impl CompactJitCompiler for CraneliftBackend {
                             },
                             &mut context,
                             &compilation,
-                        )
+                        )?
+                        .ok_or_else(|| internal_error("missing general C entry"))
                     })
                     .transpose()?;
                 #[cfg(feature = "jit-call-controls")]
@@ -171,7 +175,7 @@ unsafe impl CompactJitCompiler for CraneliftBackend {
                     .body(
                         i,
                         core,
-                        current.id,
+                        current.map(|e| e.id),
                         base.as_ref().map(|e| e.id),
                         body,
                         format_args!("planned {routes:?}"),
@@ -217,6 +221,9 @@ unsafe impl CompactJitCompiler for CraneliftBackend {
                         assumptions: mem::take(&mut assumptions),
                     });
                 }
+                let Some(current) = current else {
+                    return Ok(None);
+                };
                 let body = body.as_ref().expect("compiled body");
                 let export = plan
                     .core

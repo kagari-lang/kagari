@@ -280,7 +280,8 @@ Runtime modes and requires the entry only for `--jit=eager`. The optional
 subsets of the linked projection on a worker. The JIT request preserves
 local indices, including holes. Only bodies below `target_end` can be
 required, published or exported. Eager patches append unchanged imports
-after this prefix. All inputs can inform optimization. Emit private callees
+after this prefix. Imports have no public entries, adapters or leaf exports.
+All inputs can inform optimization. Emit private callees
 reachable from targets through the final call schedule, preserving their
 stack and ABI evidence. A private assumption requires a destination core
 in the same image. Binding and receiver proofs and source positions can

@@ -60,7 +60,11 @@ unsafe impl JitPreparation for UnitCompiler {
         }
         let entries = bodies
             .iter()
-            .map(|body| {
+            .enumerate()
+            .map(|(wire, body)| {
+                if wire >= _target_end {
+                    return None;
+                }
                 let body = body.as_ref()?;
                 let mut expected = empty();
                 expected.ssa.origin = body.ssa.origin;

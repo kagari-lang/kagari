@@ -373,10 +373,12 @@ fn validate(
                 return Err(invalid());
             }
         }
-        cancel.check().map_err(|_| JitPreparationError::Cancelled)?;
         let Some(entry) = image.entry(wire) else {
             continue;
         };
+        if wire >= target_end {
+            return Err(invalid());
+        }
         let body = body.as_ref().ok_or_else(invalid)?;
         // A maximum over a batch or binding directory cannot distinguish a
         // missing bound from a smaller valid one. Check before aggregation.
@@ -392,7 +394,7 @@ fn validate(
             return Err(invalid());
         }
         if let Some((_, peak)) = entry.leaf() {
-            if peak == 0 || wire >= target_end {
+            if peak == 0 {
                 return Err(invalid());
             }
             match body.export_leaf {

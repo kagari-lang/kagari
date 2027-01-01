@@ -326,6 +326,7 @@ fn compile<const N: usize>(owner: &mut CodeMemory, bodies: [JitBody; N]) -> [Jit
             &Compilation::default(),
         )
         .unwrap()
+        .expect("public entry")
         .id
     });
     module.finalize_definitions().unwrap();
