@@ -393,6 +393,7 @@ impl<'drive> Execution<'drive> {
         );
         #[cfg(feature = "jit-dump")]
         {
+            context.compare_bytes = jit_metrics::compare_bytes;
             context.move_bytes = measured_move;
         }
         if EXECUTION_CANCELLATION {
@@ -989,6 +990,8 @@ unsafe extern "C" fn repeat_scalar(
 /// The installed physical kind excludes products. Even an empty Buffer
 /// needs a fresh object and the ordinary heap admission.
 unsafe extern "C" fn new_buffer(runtime: *mut c_void, kind: ArrayKind, count: u64) -> *mut u8 {
+    #[cfg(feature = "jit-dump")]
+    jit_metrics::record(|c| c.buffer_attempts = c.buffer_attempts.saturating_add(1));
     // SAFETY: as for reserve. There are no incoming reference edges.
     let state = unsafe { &mut *runtime.cast::<Invocation<'_, '_>>() };
     leaf(state, |state| {

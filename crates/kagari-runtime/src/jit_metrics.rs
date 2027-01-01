@@ -11,6 +11,7 @@ use std::{
     cell::RefCell,
     collections::BTreeMap,
     env,
+    ffi::{c_int, c_void},
     io::{self, Write},
     time::Instant,
 };
@@ -35,6 +36,8 @@ pub(crate) struct Counters {
     pub(crate) native_calls: usize,
     pub(crate) copied_bytes: usize,
     pub(crate) leaves: usize,
+    comparisons: u64,
+    pub(crate) buffer_attempts: u64,
     pub(crate) pages: usize,
     pub(crate) remembered: usize,
     sites: BTreeMap<(u64, u32, usize), (Opcode, usize)>,
@@ -167,6 +170,24 @@ pub(crate) fn record(f: impl FnOnce(&mut Counters)) {
     });
 }
 
+unsafe extern "C" {
+    fn memcmp(left: *const c_void, right: *const c_void, len: usize) -> c_int;
+}
+
+/// Count actual byte comparisons, not the presence of a unit-leaf guard.
+///
+/// # Safety
+/// Both inputs must be readable for `len` bytes, as for `JitVmCtx::compare_bytes`.
+pub(crate) unsafe extern "C" fn compare_bytes(
+    left: *const c_void,
+    right: *const c_void,
+    len: usize,
+) -> c_int {
+    record(|c| c.comparisons = c.comparisons.saturating_add(1));
+    // SAFETY: forward the original checked extents to the same system leaf.
+    unsafe { memcmp(left, right, len) }
+}
+
 pub(crate) fn helper(image: u64, body: u32, pc: usize, op: Opcode) {
     record(|c| {
         c.first_helper.get_or_insert((body, pc, op));
@@ -268,6 +289,11 @@ impl Drop for Scope {
             out,
             "JIT_HEAP,objects={},bytes={},individual={},pages={},reserve={},miss={},leaf={}",
             c.objects, c.bytes, c.large, c.pages, c.reserves, c.misses, c.leaves
+        );
+        let _ = writeln!(
+            out,
+            "JIT_CALLBACKS,compare_bytes={},new_buffer={}",
+            c.comparisons, c.buffer_attempts
         );
         let _ = writeln!(
             out,
