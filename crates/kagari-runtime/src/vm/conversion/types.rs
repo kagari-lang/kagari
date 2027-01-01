@@ -509,7 +509,7 @@ host_width!(usize, u64);
 
 fn payload_type<T: NativeIdentity>(types: Types<'_>) -> Option<Ty> {
     match types {
-        Types::Preparing(index, storage) => index.native::<T>(storage),
+        Types::Preparing(index, uses) => index.native::<T>(&mut uses.storage),
         Types::Linked(_, storage) => storage.payload_type::<T>(),
     }
 }

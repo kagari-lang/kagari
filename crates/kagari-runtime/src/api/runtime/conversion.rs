@@ -264,7 +264,7 @@ direct!(index, uses => {
     (element == T::ty()).then(|| Ty::array(Box::new(element)))
 }; ArrayRoot<T> [T: ValueType]);
 direct!(index, uses => {
-    let ty = T::resolve(Types::Preparing(index, &mut uses.storage))?;
+    let ty = T::resolve(Types::Preparing(index, &mut uses.values))?;
     (ty == <Self as Parameter>::ty()).then_some(ty)
 }; ValueRoot<T> [T: ValueReference]);
 
@@ -378,7 +378,7 @@ impl<T: NativeIdentity> Input for NativeRoot<T> {
     type Arg<'a> = &'a Self;
 
     fn provider_type(index: &ProviderIndex, uses: &mut ContextUses) -> Option<Ty> {
-        index.native::<T>(&mut uses.storage)
+        index.native::<T>(&mut uses.values.storage)
     }
 
     fn accepts_input(ty: &Ty, image: &Revision) -> bool {
@@ -464,7 +464,7 @@ impl<T: Owned> Input for T {
     type Arg<'a> = T;
 
     fn provider_type(index: &ProviderIndex, uses: &mut ContextUses) -> Option<Ty> {
-        T::element_type(Types::Preparing(index, &mut uses.storage))
+        T::element_type(Types::Preparing(index, &mut uses.values))
     }
 
     fn accepts_input(ty: &Ty, image: &Revision) -> bool {

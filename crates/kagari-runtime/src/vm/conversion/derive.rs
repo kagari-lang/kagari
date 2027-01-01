@@ -240,7 +240,7 @@ impl<'a> RecordRegistration<'a> {
             records.push((id, draft.data_type, definition));
             demands.extend(draft.demands);
         }
-        let types = Types::Preparing(providers, &mut registration.storage);
+        let types = Types::Preparing(providers, &mut Default::default());
         let detached = detached_records(&types, &records, &demands);
         Ok(DerivedSchemas {
             storage: registration.storage,
@@ -559,7 +559,7 @@ mod tests {
         bindings.bind_storage::<Payload>(&native).unwrap();
         bindings.bind_storage::<Shared<Leaf>>(&snapshot).unwrap();
         for mut types in [
-            Types::Preparing(&providers, &mut Vec::new()),
+            Types::Preparing(&providers, &mut Default::default()),
             Types::Linked(&schemas, bindings.storage()),
         ] {
             let snapshot = types.element::<Option<Shared<Leaf>>>().unwrap();
@@ -570,7 +570,10 @@ mod tests {
                 .element::<Result<Option<Vec<Tree>>, String>>()
                 .unwrap();
             assert!(types.detached(&owned));
-            assert!(!Types::Preparing(&ProviderIndex::default(), &mut Vec::new()).detached(&owned));
+            assert!(
+                !Types::Preparing(&ProviderIndex::default(), &mut Default::default())
+                    .detached(&owned)
+            );
             let branch = types.element::<Branch>().unwrap();
             assert!(!types.detached(&branch));
             let local = types.element::<Result<Tree, Cycle>>().unwrap();

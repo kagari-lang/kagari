@@ -11,7 +11,7 @@ use kagari_base::{
     identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId},
 };
 use kagari_bytecode::wire;
-use kagari_derive::{HostType, NativeType};
+use kagari_derive::{HostType, KagariValue, NativeType};
 use kagari_exec::{
     declarations::{
         FnDecl, NativeDeclaration, TypeDeclaration, TypeDef, TypeDefKind,
@@ -44,7 +44,7 @@ use crate::{
     native::{
         binding::{Managed, NativeFault, NativeLinkFault, NativeRef},
         bundled::CompactProviders,
-        provider::{Callback, Context, IntoCallback, ProviderIndex},
+        provider::{Callback, Context, IntoCallback, ProviderIndex, RecordContract},
     },
     vm::{Fault, RuntimeLimits, native::NativeCtx, tests::function},
 };
@@ -99,7 +99,7 @@ fn provider(owner: ModuleIdentity) -> (ExecutableModule, Callback) {
         .unwrap();
     index.insert_native::<Score>(&score).unwrap();
     let callback = prepare(&index, register);
-    assert_eq!(callback.storage.len(), 2);
+    assert_eq!(callback.values.storage.len(), 2);
     let policy = host_value_policy(vec![HostPassingStyle::Owned; 4]);
     assert_eq!(callback.host_policy(), Some(&policy));
     let id = binding_id(&module.identity, "register").unwrap();
@@ -141,6 +141,88 @@ fn provider(owner: ModuleIdentity) -> (ExecutableModule, Callback) {
         },
     });
     (module, callback)
+}
+
+#[test]
+fn retained_callback_requires_installed_record_identity() {
+    #[derive(KagariValue)]
+    struct Points {
+        value: i32,
+    }
+
+    #[derive(KagariValue)]
+    #[kagari(name = "Points")]
+    struct OtherPoints {
+        value: i32,
+    }
+
+    type FetchPoints<T> = CallbackRoot<(HostRoot<Player>,), T>;
+    type Submit<T> = CallbackRoot<(Vec<Option<T>>,), ()>;
+
+    fn register_record<T>(_: &mut NativeCtx<'_, '_>, _: T) {}
+
+    let (mut module, _) = provider(ModuleIdentity::root("hooks"));
+    let root = DefinitionId::root(module.identity.clone()).unwrap();
+    let player = module.host_fields[0].owner();
+    let mut index = ProviderIndex::default();
+    let mut foreign = ProviderIndex::default();
+    let record = RecordContract::prepare::<Points>(&root, &index).unwrap();
+    let other = RecordContract::prepare::<OtherPoints>(&root, &foreign).unwrap();
+    assert_ne!(record.carrier, other.carrier);
+    assert!(
+        record
+            .declarations()
+            .map(|(id, _, def)| (id, def))
+            .eq(other.declarations().map(|(id, _, def)| (id, def)))
+    );
+    index.insert(&record).unwrap();
+    foreign.insert(&other).unwrap();
+    index.insert_host::<Player>(player).unwrap();
+    foreign.insert_host::<Player>(player).unwrap();
+
+    for record_first in [false, true] {
+        for (valid, wrong) in [
+            (
+                prepare(&index, register_record::<FetchPoints<Points>>),
+                prepare(&foreign, register_record::<FetchPoints<OtherPoints>>),
+            ),
+            (
+                prepare(&index, register_record::<Submit<Points>>),
+                prepare(&foreign, register_record::<Submit<OtherPoints>>),
+            ),
+        ] {
+            assert_eq!(valid.signature(), wrong.signature());
+            let decl = &mut module.native_declarations[0];
+            decl.function.signature.params.truncate(1);
+            decl.function.signature.params[0].ty = valid.signature().params[0].clone();
+            decl.function.host_policy = valid.host_policy().cloned();
+            let install = |callback| {
+                HostPackage::install(
+                    slice::from_ref(&module),
+                    &CancellationToken::default(),
+                    |package| {
+                        package.bind_sdk_host_fields(player, Player::host_fields())?;
+                        package
+                            .bind_native_storage::<Score>(&module.native_storage[0].declaration)?;
+                        let points = RecordContract::prepare::<Points>(&root, &index)?;
+                        let id = &module.native_declarations[0].declaration;
+                        if record_first {
+                            package.bind_record_contract(points)?;
+                            package.bind_callback(id, callback)
+                        } else {
+                            package.bind_callback(id, callback)?;
+                            package.bind_record_contract(points)
+                        }
+                    },
+                )
+            };
+            install(valid).unwrap();
+            assert!(matches!(
+                install(wrong),
+                Err(InstallError::RecordSchema(id)) if id == record.root
+            ));
+        }
+    }
 }
 
 #[test]

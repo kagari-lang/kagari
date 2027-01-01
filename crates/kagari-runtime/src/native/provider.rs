@@ -62,12 +62,19 @@ pub struct Callback {
     pub(crate) host: Option<HostParameters>,
     pub(super) invoker: NativeInvoker,
     pub(super) encoding: ResultEncoding,
-    pub(crate) storage: Box<[StorageUse]>,
+    pub(crate) values: ValueUses,
+}
+
+/// Rust identities erased from the script signature, including structural leaves.
+#[derive(Default)]
+pub(crate) struct ValueUses {
+    pub(crate) storage: Vec<StorageUse>,
+    pub(crate) records: Vec<(DefinitionId, TypeId)>,
 }
 
 #[derive(Default)]
 pub(crate) struct ContextUses {
-    pub(crate) storage: Vec<StorageUse>,
+    pub(crate) values: ValueUses,
     pub(crate) hosts: Vec<(DefinitionId, TypeId)>,
 }
 
@@ -89,7 +96,7 @@ impl Callback {
         signature: Signature,
         passing: Vec<HostPassingStyle>,
         inputs: HostInputs,
-        storage: Vec<StorageUse>,
+        values: ValueUses,
         thunk: Arc<BoundThunk>,
     ) -> Self {
         Self {
@@ -97,7 +104,7 @@ impl Callback {
             receiver: None,
             invoker: NativeInvoker::HostHandles(HostAdapter::Bound(thunk)),
             encoding: ResultEncoding::Direct,
-            storage: storage.into_boxed_slice(),
+            values,
             host: Some(HostParameters {
                 inputs,
                 policy: host_value_policy(passing),

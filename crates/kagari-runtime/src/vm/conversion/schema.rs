@@ -40,6 +40,10 @@ impl RecordSchemas {
         self.targets.get(&TypeId::of::<T>())
     }
 
+    pub(crate) fn admits(&self, id: &DefinitionId, data_type: TypeId) -> bool {
+        self.targets.get(&data_type) == Some(id)
+    }
+
     pub(super) fn detached(&self, id: &DefinitionId) -> bool {
         self.declarations
             .get(id)

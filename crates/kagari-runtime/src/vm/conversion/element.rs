@@ -1,6 +1,8 @@
 //! A structural carrier can contain a mix of static and installation-local leaves.
 //! Use the same recursion at signature preparation and at the actor boundary.
 
+use std::any::TypeId;
+
 use kagari_base::identity::{DefinitionKind, definition::DefinitionId};
 use kagari_types::{
     language::binding,
@@ -11,8 +13,8 @@ use kagari_types::{
 use crate::{
     code::Revision,
     native::{
-        binding::storage::{ManagedStorage, StorageUse},
-        provider::ProviderIndex,
+        binding::storage::ManagedStorage,
+        provider::{ProviderIndex, ValueUses},
     },
     vm::Fault,
 };
@@ -26,7 +28,7 @@ use super::{
 };
 
 pub(crate) enum Types<'a> {
-    Preparing(&'a ProviderIndex, &'a mut Vec<StorageUse>),
+    Preparing(&'a ProviderIndex, &'a mut ValueUses),
     Linked(&'a RecordSchemas, &'a ManagedStorage),
 }
 
@@ -41,7 +43,7 @@ impl<'a> Types<'a> {
     /// Reborrow the same obligation sink for all siblings of a structural carrier.
     pub(crate) fn element<T: Element>(&mut self) -> Option<Ty> {
         T::element_type(match self {
-            Self::Preparing(index, storage) => Types::Preparing(index, storage),
+            Self::Preparing(index, uses) => Types::Preparing(index, uses),
             Self::Linked(schemas, storage) => Types::Linked(schemas, storage),
         })
     }
@@ -168,7 +170,12 @@ pub(crate) trait Read: Element {
 impl<T: RecordDefinition> Resolve<T> for T {
     fn resolve(types: Types<'_>) -> Option<Ty> {
         match types {
-            Types::Preparing(index, _) => index.resolve::<T>(),
+            Types::Preparing(index, uses) => {
+                let ty = index.resolve::<T>()?;
+                let (id, _) = ty.nominal_identity()?;
+                uses.records.push((id.clone(), TypeId::of::<T>()));
+                Some(ty)
+            }
             Types::Linked(schemas, _) => schemas.target::<T>().map(|id| T::KIND.ty(id.clone())),
         }
     }

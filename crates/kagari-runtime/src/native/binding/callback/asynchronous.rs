@@ -22,7 +22,7 @@ use crate::{
     host::HostError,
     native::{
         binding::{NativeFault, NativeOutput, NativeValue, arguments::ArgumentCursor},
-        provider::{Async, Callback, IntoCallback, Pending, ProviderIndex},
+        provider::{Async, Callback, IntoCallback, Pending, ProviderIndex, ValueUses},
     },
     task::{ProducerOwner, discard_panic},
     vm::{Fault, conversion::element::Types, native::NativeCtx},
@@ -111,11 +111,11 @@ macro_rules! infer {
             R: PendingValue,
             $($param: Input<$kind, Staged = $param> + Send + 'static,)*
         {
-            let mut storage = Vec::new();
-            let params = vec![$($param::ty(index, &mut storage)?),*];
-            let signature = signature::<R>(Types::Preparing(index, &mut storage), params)?;
+            let mut uses = ValueUses::default();
+            let params = vec![$($param::ty(index, &mut uses)?),*];
+            let signature = signature::<R>(Types::Preparing(index, &mut uses), params)?;
             let start = Arc::new(start);
-            Some(callback(signature, None, storage, Arc::new(move |mut cx, bases| {
+            Some(callback(signature, None, uses, Arc::new(move |mut cx, bases| {
                 let mut cursor = ArgumentCursor::new(bases);
                 let _ = &mut cursor;
                 $(let $arg = snapshot::<$param, $kind>(&mut cx, &mut cursor)?;)*
@@ -189,7 +189,7 @@ mod tests {
             callback_type::<(HostRoot<Counter>,), HostRoot<Counter>>(&index, &mut uses).unwrap();
         for ty in [callback.clone(), Ty::array(Box::new(callback)), host] {
             assert!(
-                signature::<i32>(Types::Preparing(&index, &mut uses.storage), vec![ty]).is_none()
+                signature::<i32>(Types::Preparing(&index, &mut uses.values), vec![ty]).is_none()
             );
         }
         assert!(callback_type::<(TaskScopeRoot,), ()>(&index, &mut uses).is_none());
