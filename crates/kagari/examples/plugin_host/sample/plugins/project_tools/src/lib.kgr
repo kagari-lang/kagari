@@ -1,0 +1,16 @@
+use editor::{Config, command};
+
+static var BUILDS: i32 = 0;
+
+fn build(project: i32) -> i32 {
+    BUILDS += 1;
+    project + BUILDS
+}
+
+pub fn setup(config: Config) {
+    command("project.build", build);
+}
+
+pub fn teardown() {
+    BUILDS = 0;
+}

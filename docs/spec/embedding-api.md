@@ -480,6 +480,15 @@ closure returns `12` rather than `11`; registering the new closure gives
 `22`. A retained named `helper` returns `2`. The host chooses whether to
 keep or replace its registrations.
 
+The [plugin host](../../crates/kagari/examples/plugin_host/main.rs) gives each
+plugin an independent installation and actor. Its registry stores routing IDs,
+not callback roots. A command from a shortcut runs in a later host tick and
+checks both plugin generations. `KeepCallbacks` publishes to the same actor;
+`Reregister` stages setup and checks route conflicts before swapping actors.
+A failed setup leaves the old routes intact. Unloading removes routes before
+calling optional `teardown`, so a teardown trap cannot keep them live.
+These are host policies, not Runtime guarantees about application state.
+
 ### Registered module identity
 
 The [resolved module declarations](../../crates/kagari/src/module.rs)

@@ -18,7 +18,6 @@ shipped behavior; [architecture](../architecture.md) and the
 | [Stdlib and storage foundations](stdlib-and-storage-foundations.md) | Ordered `B-Full` Host capability simplification, `B2` `Buffer` foundations, `C2`/`C3`/`C4` collection cleanups and `S0`–`S4` stdlib/package delivery. |
 | [Native providers](native-providers.md) | Provider preparation boundaries and bundled-image workflows. |
 | [Continuous verification](continuous-verification.md) | Differential fuzzing, soak and automated regression harness (CV01–CV06). |
-| [Plugin & configuration ergonomics](plugin-ergonomics.md) | Retained script `CallbackRoot` callbacks, optional `try_bind*` probing, explicit-directory loose-file cache, standalone `.kagari-host` LSP discovery and `examples/plugin_host`. |
 
 ## Deferred and unstarted proposals (`proposals/`)
 

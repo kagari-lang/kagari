@@ -1,0 +1,5 @@
+use editor::{Config, default_config};
+
+pub fn configure() -> Config {
+    Config { tabstop: 4, ..default_config() }
+}

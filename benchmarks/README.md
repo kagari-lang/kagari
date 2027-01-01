@@ -28,6 +28,7 @@ do not combine them into a language score.
 | What changes with a bare JIT, Host registration or reload? | [JIT isolation controls](#jit-isolation-controls) |
 | Which operations account for a difference? | [Fast interpreter micro runs](#fast-interpreter-micro-runs), [instruction counts](#instruction-counts) |
 | What does it cost to admit tasks, share code or reload? | [Runtime](#runtime) |
+| What do 50 loose plugins cost to start, reload and unload? | [Plugin host](#plugin-host) |
 | How much does each debugger state cost? | [Debugger matrix](examples/debugger_matrix/README.md) |
 | How do collection implementations and provider boundaries compare? | [Standard library](#standard-library) |
 | How much work does parsing, lowering or an editor request take? | [Frontend](#frontend) |
@@ -1087,6 +1088,16 @@ for an unchanged CLI build, 150 ms for the resident body check, 25 ms for
 candidate preparation from checked inputs and 0.01 ms for publication.
 These are local investigation thresholds. A performance claim for partial
 reuse needs repeated paired improvements beyond run-to-run variation.
+
+## Plugin host
+
+Run `uv run python scripts/plugin_host.py --runs 5` from the repository root.
+The driver builds the release example with cancellation and runs fresh engine,
+single-plugin, uncached, empty-store and populated-store processes per block.
+Cold and warm share one temporary store, not an engine. The child waits for
+the parent to sample memory between timed stages. The raw blocks replace
+`target/plugin-host/samples.jsonl`; preserve that file before another run.
+See [measurement boundaries and results](../docs/performance/plugin-host.md).
 
 ## Runtime
 
