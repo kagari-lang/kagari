@@ -121,7 +121,11 @@ fn repeat_ref_checks_host_exclusion_only_without_a_storage_proof() {
     let bodies = [false, true].map(|check| Some(repeat_body(check)));
     let image = CraneliftBackend::for_host()
         .unwrap()
-        .compile_jit(&bodies, bodies.len(), &CancellationToken::default())
+        .compile_jit(
+            &bodies,
+            JitTargets::Eager(bodies.len()),
+            &CancellationToken::default(),
+        )
         .unwrap();
     for (check, clear, count, called, hit) in [
         (false, false, 2, true, true),
@@ -268,7 +272,11 @@ fn preflight_reloads_last_use_repeat_inputs_from_relocated_banks() {
     });
     let image = CraneliftBackend::for_host()
         .unwrap()
-        .compile_jit(&[Some(body)], 1, &CancellationToken::default())
+        .compile_jit(
+            &[Some(body)],
+            JitTargets::Eager(1),
+            &CancellationToken::default(),
+        )
         .unwrap();
     let entry = image.entry(0).unwrap().select(true);
     for hit in [true, false] {
@@ -419,7 +427,11 @@ fn scalar_repeat_reloads_separate_homes_and_preserves_a_staged_root() {
     };
     let image = CraneliftBackend::for_host()
         .unwrap()
-        .compile_jit(&[Some(body)], 1, &CancellationToken::default())
+        .compile_jit(
+            &[Some(body)],
+            JitTargets::Eager(1),
+            &CancellationToken::default(),
+        )
         .unwrap();
     let entry = image.entry(0).unwrap().select(true);
     for hit in [true, false] {
@@ -496,7 +508,11 @@ fn reused_struct_constructor_reads_selection_before_reserving() {
     );
     let image = CraneliftBackend::for_host()
         .unwrap()
-        .compile_jit(&[Some(body)], 1, &CancellationToken::default())
+        .compile_jit(
+            &[Some(body)],
+            JitTargets::Eager(1),
+            &CancellationToken::default(),
+        )
         .unwrap();
     let entry = image.entry(0).unwrap().select(true);
     for epoch in [0, u16::MAX - 1, u16::MAX] {
@@ -557,7 +573,11 @@ fn closure_bitmap_requires_a_live_selection_and_charge_before_commit() {
     );
     let image = CraneliftBackend::for_host()
         .unwrap()
-        .compile_jit(&[Some(body), None], 2, &CancellationToken::default())
+        .compile_jit(
+            &[Some(body), None],
+            JitTargets::Eager(2),
+            &CancellationToken::default(),
+        )
         .unwrap();
     let entry = image.entry(0).unwrap().select(true);
     let mut rows = [JitClosureRow::default(); 2];
@@ -632,7 +652,11 @@ fn short_dynamic_repeats_take_one_bit_without_a_leaf_or_partial_fill() {
 
     let image = CraneliftBackend::for_host()
         .unwrap()
-        .compile_jit(&[Some(repeat_body(true))], 1, &CancellationToken::default())
+        .compile_jit(
+            &[Some(repeat_body(true))],
+            JitTargets::Eager(1),
+            &CancellationToken::default(),
+        )
         .unwrap();
     let entry = image.entry(0).unwrap().select(true);
     let rows: [RepeatSlot; REPEAT_SLOTS] = std::array::from_fn(|n| {

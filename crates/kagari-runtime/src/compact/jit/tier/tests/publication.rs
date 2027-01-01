@@ -33,7 +33,7 @@ impl JitCache {
     }
 }
 
-fn machine_function(start: usize, body: u32, transition: Transition) -> MachineFunction {
+pub(super) fn machine_function(start: usize, body: u32, transition: Transition) -> MachineFunction {
     MachineFunction {
         start,
         bytes: 4,
@@ -408,7 +408,9 @@ fn eager_foreground_does_not_exempt_worker_directory_growth() {
     let mut commit = next.stage(&tier, &edit, &cancel).unwrap().unwrap();
     commit.switch();
     commit.finish();
-    let image = compiler.prepare(&[Some(empty())], 1, &cancel).unwrap();
+    let image = compiler
+        .prepare(&[Some(empty())], JitTargets::Eager(1), &cancel)
+        .unwrap();
     let limit = CompileResult::new(image, Box::new([0]), 1).table_bytes();
     next.limit(|state| state.table_limit = limit);
     assert_eq!(next.state.read().directory_bytes(&next.state), 0);
@@ -472,7 +474,7 @@ unsafe impl JitPreparation for Pair {
     fn prepare(
         &self,
         bodies: &[Option<JitBody>],
-        _target_end: usize,
+        _targets: JitTargets,
         _: &CancellationToken,
     ) -> Result<JitImage, JitPreparationError> {
         let paired = bodies.get(1).is_some_and(Option::is_some);
@@ -546,7 +548,11 @@ fn positive_headroom_retries_a_full_private_group_after_reader_refund() {
     let compiler = Pair(Arc::downgrade(&tier.cursor), AtomicUsize::default());
     let cancel = CancellationToken::default();
     let original = compiler
-        .prepare(&[Some(pair()), Some(empty())], 2, &cancel)
+        .prepare(
+            &[Some(pair()), Some(empty())],
+            JitTargets::Eager(2),
+            &cancel,
+        )
         .unwrap();
     tier.limit(|state| state.text_limit = original.code_bytes() + 2);
     let batch = Arc::new(CompileResult::new(original, Box::new([0, 1]), 0));
@@ -563,7 +569,9 @@ fn positive_headroom_retries_a_full_private_group_after_reader_refund() {
     root.sample.count.store(LOOP, Ordering::Relaxed);
     *tier.state.latest.lock().unwrap() = Arc::new(snapshot);
     let owner = UnitCompiler(AtomicUsize::new(1), Mutex::default());
-    let image = owner.prepare(&[Some(empty())], 1, &cancel).unwrap();
+    let image = owner
+        .prepare(&[Some(empty())], JitTargets::Eager(1), &cancel)
+        .unwrap();
     let mut held = CompileResult::new(image, Box::new([0]), 1);
     held.charge(&tier.cursor.live, &tier.state).unwrap();
     let request = || {
@@ -615,7 +623,11 @@ fn cold_context_survives_temporary_pressure_from_a_previous_view() {
     tier.limit(|state| state.text_limit = 8);
     let compiler = Pair(Arc::downgrade(&tier.cursor), AtomicUsize::default());
     let image = UnitCompiler(AtomicUsize::new(1), Mutex::default())
-        .prepare(&[Some(empty())], 1, &CancellationToken::default())
+        .prepare(
+            &[Some(empty())],
+            JitTargets::Eager(1),
+            &CancellationToken::default(),
+        )
         .unwrap();
     let mut held = CompileResult::new(image, Box::new([0]), 1);
     held.charge(&tier.cursor.live, &tier.state).unwrap();
@@ -681,7 +693,11 @@ fn a_second_eager_recovery_can_reuse_the_first_workers_budget() {
     let compiler = Pair(Arc::downgrade(&tier.cursor), AtomicUsize::default());
     let cancel = CancellationToken::default();
     let image = compiler
-        .prepare(&[Some(pair()), Some(empty())], 2, &cancel)
+        .prepare(
+            &[Some(pair()), Some(empty())],
+            JitTargets::Eager(2),
+            &cancel,
+        )
         .unwrap();
     let original = Arc::new(CompileResult::new(image, Box::new([0, 1]), 0));
     let mut snapshot = (*tier.state.read()).clone();
@@ -838,7 +854,7 @@ unsafe impl JitPreparation for CancelGroup {
     fn prepare(
         &self,
         bodies: &[Option<JitBody>],
-        _target_end: usize,
+        _targets: JitTargets,
         _: &CancellationToken,
     ) -> Result<JitImage, JitPreparationError> {
         assert_eq!(bodies, [Some(pair()), Some(empty())]);

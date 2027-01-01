@@ -15,7 +15,7 @@ use kagari_compiler::{
 use kagari_core_source::{ALLOC_PACKAGE_ID, CORE_PACKAGE_ID, include_foundation};
 use kagari_exec::{
     abi::native::NativeCodeOwner,
-    jit::{JitBody, JitImage},
+    jit::{JitBody, JitImage, JitTargets},
 };
 use kagari_sema::db::SemanticDb;
 use kagari_source::{source::SourceFile, source_database::SourceSnapshot};
@@ -43,7 +43,7 @@ unsafe impl JitPreparation for ProjectionOnly {
     fn prepare(
         &self,
         bodies: &[Option<JitBody>],
-        _target_end: usize,
+        _targets: JitTargets,
         _: &CancellationToken,
     ) -> Result<JitImage, JitPreparationError> {
         let entries = bodies.iter().map(|_| None).collect();
@@ -70,7 +70,7 @@ unsafe impl JitPreparation for CaptureGuards {
     fn prepare(
         &self,
         bodies: &[Option<JitBody>],
-        _target_end: usize,
+        _targets: JitTargets,
         _: &CancellationToken,
     ) -> Result<JitImage, JitPreparationError> {
         let flags = bodies

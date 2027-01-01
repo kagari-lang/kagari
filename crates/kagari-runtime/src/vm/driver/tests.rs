@@ -648,8 +648,8 @@ mod native_return {
         },
         ids::FunctionRef,
         jit::{
-            Home::Scalar, JitBlock, JitBody, JitEntry, JitImage, JitInstruction, JitSlot, JitVmCtx,
-            NativeSsa, ScalarTerminator,
+            Home::Scalar, JitBlock, JitBody, JitEntry, JitImage, JitInstruction, JitSlot,
+            JitTargets, JitVmCtx, NativeSsa, ScalarTerminator,
         },
     };
     use kagari_types::{scalar::BuiltinType, ty::Ty};
@@ -676,7 +676,7 @@ mod native_return {
         fn prepare(
             &self,
             bodies: &[Option<JitBody>],
-            _target_end: usize,
+            _targets: JitTargets,
             _cancel: &CancellationToken,
         ) -> Result<JitImage, JitPreparationError> {
             let projected = bodies[0].as_ref();

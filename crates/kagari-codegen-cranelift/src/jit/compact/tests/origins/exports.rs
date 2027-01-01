@@ -74,7 +74,7 @@ fn leaf_adapter_publishes_only_the_selected_reference_home() {
         .unwrap()
         .compile_jit(
             &[Some(body), Some(mixed), Some(closure)],
-            3,
+            JitTargets::Eager(3),
             &CancellationToken::default(),
         )
         .unwrap();
@@ -201,7 +201,7 @@ fn a_retained_interface_call_distinguishes_slot_zero_from_a_native_method() {
         .unwrap()
         .compile_jit(
             &[Some(leaf), Some(caller), Some(managed), Some(grouped)],
-            4,
+            JitTargets::Eager(4),
             &CancellationToken::default(),
         )
         .unwrap();
@@ -349,7 +349,7 @@ fn unpredicted_terminal_closure_borrows_captures_across_adoptions() {
         .unwrap()
         .compile_jit(
             &[Some(leaf), Some(caller), Some(framed)],
-            3,
+            JitTargets::Eager(3),
             &CancellationToken::default(),
         )
         .unwrap();

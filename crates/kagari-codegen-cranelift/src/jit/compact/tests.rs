@@ -35,7 +35,8 @@ use kagari_exec::{
         Home::{Root, Scalar},
         JIT_STATUS_TAIL, JitBanks, JitBlock, JitBody, JitCapacity, JitEntryFn,
         JitInstruction::{Constant, Copy, CopyRoot, Effect, Hash, Numeric, StageRoot, StaticRoot},
-        JitLeafBinding, JitSlot, JitTrap, JitVmCtx, Join, JumpKind, NativeSsa, PollSite,
+        JitLeafBinding, JitSlot, JitTargets, JitTrap, JitVmCtx, Join, JumpKind, NativeSsa,
+        PollSite,
         ScalarCondition::{LessI32, Truthy},
         ScalarOperand::{Immediate, Slot},
         ScalarSnapshot,
@@ -733,7 +734,11 @@ fn compact_jit_fused_loop_checks_step_before_taking_and_polling_the_back_edge() 
     // loop's non-faulting instructions into extra trap origins.
     let image = CraneliftBackend::for_host()
         .unwrap()
-        .compile_jit(&[Some(callee.clone())], 1, &CancellationToken::default())
+        .compile_jit(
+            &[Some(callee.clone())],
+            JitTargets::Eager(1),
+            &CancellationToken::default(),
+        )
         .unwrap();
     let mut faults = image
         .functions()

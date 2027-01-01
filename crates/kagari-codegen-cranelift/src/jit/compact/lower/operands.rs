@@ -19,7 +19,10 @@ use std::{
 };
 
 impl BodyLowering<'_> {
-    pub(super) fn read(&mut self, index: u32) -> Result<(ValueType, ir::Value), BackendCompileError> {
+    pub(super) fn read(
+        &mut self,
+        index: u32,
+    ) -> Result<(ValueType, ir::Value), BackendCompileError> {
         // Definite initialization on reachable paths is proved by Compact verification.
         self.flow.read(&mut self.builder, index)
     }

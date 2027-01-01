@@ -6,7 +6,7 @@ pub mod physical;
 
 use crate::diagnostic::{BackendCompileError, BackendDiagnostic, BackendDiagnosticKind};
 use kagari_base::cancellation::CancellationToken;
-use kagari_exec::jit::{JitBody, JitImage};
+use kagari_exec::jit::{JitBody, JitImage, JitTargets};
 
 fn invalid(message: impl Into<String>) -> BackendCompileError {
     BackendCompileError {
@@ -64,14 +64,14 @@ pub fn check_cancel(cancel: &CancellationToken) -> Result<(), BackendCompileErro
 /// A private edge can rely on its target's own evidence in the same image.
 /// Compilation must not execute script code.
 pub unsafe trait CompactJitCompiler {
-    /// Only the prefix before `target_end` may have public entries or export leaves. Later bodies
+    /// Only the prefix before `targets.end()` may have public entries or export leaves. Later bodies
     /// provide analysis inputs and reachable private implementations.
     /// Preserve body indices and interpreter-only (`None`) entries. A compilation
     /// error or observed cancellation must not return a partially compiled image.
     fn compile_jit(
         &self,
         bodies: &[Option<JitBody>],
-        target_end: usize,
+        targets: JitTargets,
         cancel: &CancellationToken,
     ) -> Result<JitImage, BackendCompileError>;
 }

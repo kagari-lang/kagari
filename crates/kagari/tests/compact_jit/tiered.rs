@@ -21,7 +21,7 @@ use kagari_bytecode::{
 };
 use kagari_codegen::compact::CompactJitCompiler;
 use kagari_codegen_cranelift::CraneliftBackend;
-use kagari_exec::jit::{JitBody, JitImage};
+use kagari_exec::jit::{JitBody, JitImage, JitTargets};
 use kagari_runtime::{
     compact::{
         ArrayRoot, DriveStatus, FutureRoot, Program, Runtime, TypedFunc,
@@ -57,12 +57,12 @@ unsafe impl JitPreparation for Gate {
     fn prepare(
         &self,
         bodies: &[Option<JitBody>],
-        target_end: usize,
+        targets: JitTargets,
         cancel: &CancellationToken,
     ) -> Result<JitImage, JitPreparationError> {
         let image = self
             .backend
-            .compile_jit(bodies, target_end, cancel)
+            .compile_jit(bodies, targets, cancel)
             .map_err(|e| JitPreparationError::Compile(format!("{e:?}")))?;
         // Independently sampled children may finish after the controller exits.
         if self.started.send(cancel.clone()).is_err() {

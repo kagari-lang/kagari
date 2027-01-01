@@ -12,7 +12,7 @@ use kagari_exec::{
     ids::FunctionRef,
     jit::{
         CallArgs, DirectCall, Home::Scalar, JitBlock, JitEntry, JitEntryFn, JitImage,
-        JitInstruction, JitSlot, JitVmCtx, NativeSsa, ScalarSnapshot, ScalarTerminator,
+        JitInstruction, JitSlot, JitTargets, JitVmCtx, NativeSsa, ScalarSnapshot, ScalarTerminator,
     },
     native_bundle::UpdateMode,
 };
@@ -223,7 +223,7 @@ fn aot_fallback_scheduler_interprets_each_entered_frame() {
         .map(|i| Some(project(&verified, FunctionRef::new(i), &cancel).unwrap()))
         .collect();
     let native = ScalarShim::new(leaf, SHIM_STACK_BYTES)
-        .prepare(&bodies, bodies.len(), &cancel)
+        .prepare(&bodies, JitTargets::Eager(bodies.len()), &cancel)
         .unwrap();
     // SAFETY: the shim verified the exact projected leaf, and main has no machine entry.
     let program =

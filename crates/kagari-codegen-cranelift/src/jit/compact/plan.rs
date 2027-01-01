@@ -17,7 +17,8 @@ use kagari_codegen::{
     diagnostic::BackendCompileError,
 };
 use kagari_exec::jit::{
-    Assumption, BlockParams, DirectCall, JitBody, JitInstruction, ScalarTerminator,
+    Assumption, BlockParams, DirectCall, JitBody, JitInstruction, JitTargets, ScalarTerminator,
+    proof::{self, Outcome},
 };
 #[cfg(feature = "jit-dump")]
 use kagari_exec::jit::{diagnostics::DirectDecision, working::WorkingSet};
@@ -33,7 +34,10 @@ pub(super) struct Call(pub(super) Target, pub(super) Admission);
 pub(super) struct Plan {
     /// Machine reachability, including transitive private calls.
     pub(super) emit: bool,
+    /// Emit a current C entry. A rejected root may still need a private core.
     pub(super) public: bool,
+    pub(super) general_only: bool,
+    pub(super) assumptions: Box<[Assumption]>,
     pub(super) has_polls: bool,
     pub(super) folded_switches: BTreeSet<usize>,
     pub(super) skip_egraph: bool,
@@ -62,6 +66,8 @@ impl Plan {
         Self {
             emit: true,
             public: true,
+            general_only: false,
+            assumptions: Box::default(),
             has_polls,
             direct_heap,
             guards,
@@ -152,8 +158,8 @@ impl Plan {
     /// Both the public adapter and the exported leaf use this same core.
     /// A private edge imports the linked child's stack, root and effect
     /// decisions. Its evidence stays in this image even after rebinding.
-    pub(super) fn assumptions(
-        &self,
+    fn evidence(
+        private: impl Iterator<Item = usize>,
         absorbed: impl Iterator<Item = usize>,
         cancel: &CancellationToken,
     ) -> Result<Box<[Assumption]>, BackendCompileError> {
@@ -166,7 +172,7 @@ impl Plan {
             check_cancel(cancel)?;
             inputs.insert(Assumption::Binding(checked(target)?));
         }
-        for &((_, child), _) in &self.calls {
+        for child in private {
             check_cancel(cancel)?;
             let child = checked(child)?;
             inputs.remove(&Assumption::Binding(child));
@@ -188,10 +194,11 @@ pub(super) struct Compilation<'a> {
 pub(super) fn prepare<'a>(
     module: &mut impl Module,
     graph: &'a Graph<'_>,
-    target_end: usize,
+    targets: JitTargets,
     optimize: bool,
     cancel: &CancellationToken,
-) -> Result<Compilation<'a>, BackendCompileError> {
+) -> Result<Option<Compilation<'a>>, BackendCompileError> {
+    let target_end = targets.end();
     let bodies = graph.bodies();
     let mut tables = Tables::default();
     let direct_heap = Plan::direct_heap(module);
@@ -205,7 +212,7 @@ pub(super) fn prepare<'a>(
             .unwrap_or_default();
         plans.push(Plan {
             emit: i < target_end && body.is_some(),
-            public: i < target_end,
+            public: i < target_end && body.is_some(),
             may_reserve: direct_heap,
             may_bind: direct_heap,
             skip_egraph: !optimize,
@@ -215,47 +222,63 @@ pub(super) fn prepare<'a>(
     let schedule = direct_heap
         .then(|| Schedule::derive(graph, cancel))
         .transpose()?;
-    if target_end < bodies.len()
-        && let Some(schedule) = &schedule
-    {
+    for (i, plan) in plans.iter_mut().enumerate() {
+        check_cancel(cancel)?;
+        let calls = schedule.iter().flat_map(|s| &s.functions[i].calls);
+        plan.assumptions = Plan::evidence(calls.map(|e| e.target), graph.assumptions(i), cancel)?;
+    }
+    if !admit(&mut plans, targets, cancel)? {
+        return Ok(None);
+    }
+    if let Some(schedule) = &schedule {
         mark_private(&mut plans, schedule, target_end, cancel)?;
     }
+    let mut copies = Vec::new();
     for (i, body) in bodies.iter().enumerate() {
         check_cancel(cancel)?;
-        if !plans[i].emit {
+        if !plans[i].emit && !plans[i].general_only {
             continue;
         }
         let body = body.as_ref().expect("emitted body");
+        let body = if plans[i].emit {
+            body
+        } else {
+            graph.fallback(i).unwrap_or(body)
+        };
         let facts = graph.analysis(i).expect("analyzed native body");
         for (id, block) in body.blocks.iter().enumerate() {
             check_cancel(cancel)?;
+            let emit = plans[i].emit;
             let folded = &mut plans[i].folded_switches;
             if optimize
+                && emit
                 && matches!(block.terminator, ScalarTerminator::Switch { .. })
                 && !folded.contains(&id)
             {
                 switch_chain(body, &facts.dominance.predecessors, id, folded, cancel)?;
             }
-            // If the defining body was absorbed, let the first emitted
-            // copy supply the original column under its unscoped site.
-            if let ScalarTerminator::Select(select) = &block.terminator
-                && body
-                    .ssa
-                    .working
-                    .scope(select.site.1)
-                    .is_none_or(|scope| !plans[scope.target].emit)
-            {
-                tables.define(module, select, cancel)?;
+            if let ScalarTerminator::Select(select) = &block.terminator {
+                if body.ssa.working.scope(select.site.1).is_some() {
+                    copies.push(select);
+                } else {
+                    tables.define(module, select, cancel)?;
+                }
             }
         }
     }
+    // Prefer the actual defining site, including a general-only owner.
+    // Only a missing owner needs a scoped copy to supply the table.
+    for copy in copies {
+        check_cancel(cancel)?;
+        tables.define(module, copy, cancel)?;
+    }
     let Some(schedule) = schedule else {
-        return Ok(Compilation {
+        return Ok(Some(Compilation {
             bodies,
             plans,
             tables,
             stack_table: None,
-        });
+        }));
     };
     for (i, f) in schedule.functions.iter().enumerate() {
         check_cancel(cancel)?;
@@ -294,12 +317,49 @@ pub(super) fn prepare<'a>(
                 .push(((edge.pc, edge.target), Call(target, edge.admission)));
         }
     }
-    Ok(Compilation {
+    Ok(Some(Compilation {
         bodies,
         plans,
         tables,
         stack_table,
-    })
+    }))
+}
+
+// Decide public eligibility before declaring any machine fragments. A
+// larger parent budget can still admit the core of a rejected public root.
+fn admit(
+    plans: &mut [Plan],
+    targets: JitTargets,
+    cancel: &CancellationToken,
+) -> Result<bool, BackendCompileError> {
+    if targets == JitTargets::Exact {
+        return Ok(true);
+    }
+    for root in 0..targets.end() {
+        if !plans[root].public || plans[root].assumptions.is_empty() {
+            continue;
+        }
+        let outcome = proof::walk(
+            root,
+            &plans[root].assumptions,
+            |i| plans.get(i).map(|p| p.assumptions.as_ref()),
+            |_| true,
+            cancel,
+        )?;
+        match outcome {
+            Outcome::Complete => continue,
+            Outcome::OverBudget if targets == JitTargets::Worker => return Ok(false),
+            Outcome::OverBudget => {
+                plans[root].public = false;
+                plans[root].general_only = true;
+                plans[root].emit = false;
+            }
+            Outcome::MissingCore | Outcome::Rejected => {
+                return Err(internal_error("incomplete scheduled proof"));
+            }
+        }
+    }
+    Ok(true)
 }
 
 // The schedule includes checked edges and recursive cycles. Mark on
@@ -311,8 +371,13 @@ fn mark_private(
     cancel: &CancellationToken,
 ) -> Result<(), BackendCompileError> {
     let mut pending = Vec::new();
-    let mut targets = 0..target_end;
-    while let Some(i) = targets.next().or_else(|| pending.pop()) {
+    for (i, plan) in plans[..target_end].iter().enumerate() {
+        check_cancel(cancel)?;
+        if plan.public {
+            pending.push(i);
+        }
+    }
+    while let Some(i) = pending.pop() {
         check_cancel(cancel)?;
         for edge in &schedule.functions[i].calls {
             check_cancel(cancel)?;

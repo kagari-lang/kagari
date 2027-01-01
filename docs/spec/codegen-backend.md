@@ -278,8 +278,11 @@ them to Eager. AOT admission uses its own entry policy. CLI JIT uses the same
 Runtime modes and requires the entry only for `--jit=eager`. The optional
 [tiered mode](jit.md#optional-background-compilation) submits immutable
 subsets of the linked projection on a worker. The JIT request preserves
-local indices, including holes. Only bodies below `target_end` can be
-required, published or exported. Eager patches append unchanged imports
+local indices, including holes. The request identifies the Eager target prefix or a
+single worker root, distinguishing exact recovery from ordinary sampling.
+Only this prefix can be required, published or exported. Apply the
+[structural proof budget](jit.md#optimization-dependencies-across-patches)
+to final private edges, not all projected calls. Eager patches append unchanged imports
 after this prefix. Imports have no public entries, adapters or leaf exports.
 All inputs can inform optimization. Emit private callees
 reachable from targets through the final call schedule, preserving their

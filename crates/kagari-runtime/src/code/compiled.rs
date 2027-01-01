@@ -22,7 +22,7 @@ use kagari_exec::{
     ids::FunctionRef,
     jit::{
         Allocation, CallSite, CallTarget, Constructor, ConstructorKind, InstalledOp, JitBody,
-        JitInstruction, JitSlot, LeafExport, NativeSsa, ScalarTerminator,
+        JitInstruction, JitSlot, JitTargets, LeafExport, NativeSsa, ScalarTerminator,
     },
     layout::{storage::StorageLayouts, transport::ScalarGroup},
     native_bundle::UpdateMode,
@@ -257,7 +257,7 @@ impl CodePreparation<'_> {
         } else {
             Some((
                 CompileInput {
-                    target_end,
+                    targets: JitTargets::Eager(target_end),
                     bodies: &bodies,
                     slots: link.image.active_funcs.len(),
                     required: link.entry.filter(|_| config.require_entry),

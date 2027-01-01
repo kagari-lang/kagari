@@ -17,7 +17,9 @@ use kagari_base::cancellation::CancellationToken;
 use kagari_exec::ids::FunctionRef;
 #[cfg(feature = "jit-call-controls")]
 use kagari_exec::jit::timing;
-use kagari_exec::jit::{JitBody, JitEntry, JitImage, JitInstruction, ScalarTerminator};
+use kagari_exec::jit::{
+    JitBody, JitEntry, JitImage, JitInstruction, JitTargets, ScalarTerminator, proof::RECOVERY_WORK,
+};
 use rpds::{RedBlackTreeMapSync, VectorSync};
 
 use self::{
@@ -35,8 +37,6 @@ mod tests;
 
 const QUEUE: usize = 8;
 const WORK_LIMIT: usize = 8192;
-// Bound the full graph separately from the requested body.
-const RECOVERY_WORK: usize = 4 * WORK_LIMIT;
 const TEXT_LIMIT: usize = 8 << 20;
 const TABLE_LIMIT: usize = 8 << 20;
 
@@ -968,7 +968,11 @@ impl CompileRequest {
         let result = catch_unwind(AssertUnwindSafe(|| {
             CompileInput {
                 bodies: &selection.bodies,
-                target_end: 1,
+                targets: if selection.kind == Kind::Exact {
+                    JitTargets::Exact
+                } else {
+                    JitTargets::Worker
+                },
                 slots: selection.slots,
                 required: None,
             }
@@ -994,13 +998,18 @@ impl CompileRequest {
         drop(bodies);
         let cancelled =
             cancel.check().is_err() || matches!(result, Ok(Err(JitPreparationError::Cancelled)));
-        let refused = matches!(&result, Ok(Ok(image)) if image.entry(0).is_none())
+        let refused = matches!(&result, Ok(Ok(image)) if image.entry(0).is_none() && !image.is_proof_skipped())
             || matches!(result, Ok(Err(JitPreparationError::Compile(_))));
         let result = match result {
             _ if cancelled => Err("tiered compilation cancelled".to_owned()),
             Err(_) => Err("tiered compiler panicked".to_owned()),
             Ok(Err(error)) => Err(error.to_string()),
             Ok(Ok(image)) if image.entry(0).is_some() => Ok(image),
+            Ok(Ok(image)) if image.is_proof_skipped() => {
+                #[cfg(feature = "jit-call-controls")]
+                timing::count("proof_rejected", 1);
+                Err("no publishable optimized entry".to_owned())
+            }
             Ok(Ok(_)) => Err("no native entry for selected body".to_owned()),
         };
         let Some(state) = destination.upgrade() else {

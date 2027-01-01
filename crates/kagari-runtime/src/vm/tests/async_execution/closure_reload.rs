@@ -12,7 +12,7 @@ use kagari_exec::{
     jit::{
         Assumption, CallTarget, JitBanks, JitBody, JitEntry, JitEntryFn, JitImage,
         JitInstruction::{Copy, CopyRoot, Dispatch},
-        JitSlot, JitVmCtx, ScalarTerminator,
+        JitSlot, JitTargets, JitVmCtx, ScalarTerminator,
     },
 };
 use kagari_types::{scalar::BuiltinType, ty::Ty};
@@ -67,12 +67,12 @@ unsafe impl JitPreparation for Compiler {
     fn prepare(
         &self,
         bodies: &[Option<JitBody>],
-        target_end: usize,
+        targets: JitTargets,
         _: &CancellationToken,
     ) -> Result<JitImage, JitPreparationError> {
         let (notice, retired) = mpsc::channel();
         let mut entries = (0..bodies.len()).map(|_| None).collect::<Vec<_>>();
-        for (index, body) in bodies.iter().take(target_end).enumerate() {
+        for (index, body) in bodies.iter().take(targets.end()).enumerate() {
             let Some(body) = body else { continue };
             let [block] = body.blocks.as_slice() else {
                 continue;

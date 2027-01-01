@@ -14,7 +14,9 @@ use kagari_exec::{
         representation::{SlotType, ValueType},
     },
     ids::FunctionRef,
-    jit::{JIT_STATUS_TAIL, JitBody, JitEntry, JitEntryFn, JitImage, JitVmCtx, LeafExport},
+    jit::{
+        JIT_STATUS_TAIL, JitBody, JitEntry, JitEntryFn, JitImage, JitTargets, JitVmCtx, LeafExport,
+    },
 };
 use kagari_types::{scalar::BuiltinType, ty::Ty};
 
@@ -108,7 +110,7 @@ unsafe impl JitPreparation for RetainedCallShim {
     fn prepare(
         &self,
         bodies: &[Option<JitBody>],
-        _target_end: usize,
+        _targets: JitTargets,
         _cancel: &CancellationToken,
     ) -> Result<JitImage, JitPreparationError> {
         let invalid = || JitPreparationError::Compile("unexpected retained-call fixture".into());

@@ -12,7 +12,7 @@ use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::artifact::{AdmissionMode, admit};
 use kagari_codegen::compact::CompactJitCompiler;
 use kagari_codegen_cranelift::CraneliftBackend;
-use kagari_exec::jit::{JitBody, JitImage};
+use kagari_exec::jit::{JitBody, JitImage, JitTargets};
 use kagari_runtime::compact::{
     SharedProgram,
     jit::{JitPreparation, JitPreparationError},
@@ -57,7 +57,7 @@ unsafe impl JitPreparation for Backend {
     fn prepare(
         &self,
         bodies: &[Option<JitBody>],
-        target_end: usize,
+        targets: JitTargets,
         cancel: &CancellationToken,
     ) -> Result<JitImage, JitPreparationError> {
         if let Some((ready, release)) = self.gate.lock().unwrap().take() {
@@ -67,7 +67,7 @@ unsafe impl JitPreparation for Backend {
         cancel.check().map_err(|_| JitPreparationError::Cancelled)?;
         let image = self
             .compiler
-            .compile_jit(bodies, target_end, cancel)
+            .compile_jit(bodies, targets, cancel)
             .map_err(|e| JitPreparationError::Compile(format!("{e:?}")))?;
         cancel.check().map_err(|_| JitPreparationError::Cancelled)?;
         self.entries.store(image.entry_count(), Ordering::Relaxed);

@@ -152,7 +152,11 @@ fn check_absorbed_column([mut caller, mut callee]: [JitBody; 2]) {
     let backend = CraneliftBackend::for_host().unwrap();
     let cancel = CancellationToken::default();
     let graph = [Some(caller), Some(callee)];
-    assert!(backend.compile_jit(&graph, 3, &cancel).is_err());
+    assert!(
+        backend
+            .compile_jit(&graph, JitTargets::Eager(3), &cancel)
+            .is_err()
+    );
     // Check the module data separately. A switch fallback would also
     // produce the correct values without using the intended table.
     {
@@ -160,10 +164,14 @@ fn check_absorbed_column([mut caller, mut callee]: [JitBody; 2]) {
         let module = owner.0.get_mut().unwrap().as_mut().unwrap();
         let optimized =
             Graph::optimized(&graph, OptConfig::default(), Binding::Current, &cancel).unwrap();
-        plan::prepare(module, &optimized, 1, true, &cancel).unwrap();
+        plan::prepare(module, &optimized, JitTargets::Eager(1), true, &cancel)
+            .unwrap()
+            .unwrap();
         assert_eq!(module.declarations().get_data_objects().count(), 1);
     }
-    let image = backend.compile_jit(&graph, 1, &cancel).unwrap();
+    let image = backend
+        .compile_jit(&graph, JitTargets::Eager(1), &cancel)
+        .unwrap();
     let entry = image.entry(0).unwrap();
     assert_eq!(image.assumptions(0).unwrap(), &[Assumption::Binding(1)]);
     assert!(image.entry(1).is_none());
@@ -272,7 +280,11 @@ fn switch_chain_keeps_each_predecessors_arguments_and_first_match() {
     };
     let image = CraneliftBackend::for_host()
         .unwrap()
-        .compile_jit(&[Some(body)], 1, &CancellationToken::default())
+        .compile_jit(
+            &[Some(body)],
+            JitTargets::Eager(1),
+            &CancellationToken::default(),
+        )
         .unwrap();
     let entry = image.entry(0).unwrap().select(true);
     let trap = JitTrap::Trap.status(5).unwrap();

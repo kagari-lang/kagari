@@ -7,6 +7,7 @@ use std::{mem::size_of_val, sync::Arc};
 
 #[derive(Debug)]
 pub(super) enum Entries {
+    ProofSkipped(usize),
     Dense(Box<[Option<JitEntry>]>),
     Sparse {
         body_count: usize,
@@ -39,13 +40,32 @@ impl JitEntry {
             #[cfg(feature = "jit-dump")]
             direct_decisions: Box::default(),
             general,
-            current: general,
+            current: Some(general),
             retained_current: false,
             assumptions: Box::default(),
             local_roots: None,
             leaf: None,
             code_bytes,
         }
+    }
+
+    /// A fallback pending recovery, not an assumption-free current copy.
+    ///
+    /// # Safety
+    /// The general implementation must satisfy [Self::new].
+    pub unsafe fn general_only(
+        function: JitEntryFn,
+        stack_bytes: usize,
+        code_bytes: usize,
+    ) -> Self {
+        // SAFETY: the caller supplies the same general ABI and bound.
+        let mut entry = unsafe { Self::new(function, stack_bytes, code_bytes) };
+        entry.current = None;
+        entry
+    }
+
+    pub fn has_current(&self) -> bool {
+        self.current.is_some()
     }
 
     /// Install a distinct current implementation for the same body.
@@ -65,10 +85,10 @@ impl JitEntry {
         retained_current: bool,
     ) -> Self {
         self.retained_current = retained_current;
-        self.current = JitCode {
+        self.current = Some(JitCode {
             function,
             stack_bytes,
-        };
+        });
         self.code_bytes += code_bytes;
         self
     }
@@ -129,7 +149,11 @@ impl JitEntry {
 
     /// Select once for the invocation, before checking machine headroom.
     pub fn select(&self, active: bool) -> &JitCode {
-        if active { &self.current } else { &self.general }
+        if active {
+            self.current.as_ref().unwrap_or(&self.general)
+        } else {
+            &self.general
+        }
     }
 }
 
@@ -147,6 +171,22 @@ impl JitImage {
             functions: Box::default(),
             _owner: owner,
         }
+    }
+
+    /// No machine product: an ordinary worker root exceeded the structural
+    /// budget. Unlike backend refusal this must not trigger a smaller retry.
+    pub fn proof_skipped(body_count: usize, owner: Arc<dyn NativeCodeOwner>) -> Self {
+        Self {
+            entries: Entries::ProofSkipped(body_count),
+            checked_stack_bytes: None,
+            cores: Box::default(),
+            functions: Box::default(),
+            _owner: owner,
+        }
+    }
+
+    pub fn is_proof_skipped(&self) -> bool {
+        matches!(self.entries, Entries::ProofSkipped(_))
     }
 
     /// Attach machine evidence in strictly increasing compilation-local order.
@@ -218,6 +258,7 @@ impl JitImage {
     /// Length of the compiler input, including holes and retained callers.
     pub fn body_count(&self) -> usize {
         match &self.entries {
+            Entries::ProofSkipped(n) => *n,
             Entries::Dense(entries) => entries.len(),
             Entries::Sparse { body_count, .. } => *body_count,
         }
@@ -226,6 +267,7 @@ impl JitImage {
     /// Number of public C entries, excluding private-only implementations.
     pub fn entry_count(&self) -> usize {
         match &self.entries {
+            Entries::ProofSkipped(_) => 0,
             Entries::Dense(entries) => entries.iter().flatten().count(),
             Entries::Sparse { by_body, .. } => by_body.len(),
         }
@@ -240,6 +282,7 @@ impl JitImage {
             .map(|f| f.bytes as usize)
             .sum::<usize>();
         let public: usize = match &self.entries {
+            Entries::ProofSkipped(_) => 0,
             Entries::Dense(entries) => entries.iter().flatten().map(|entry| entry.code_bytes).sum(),
             Entries::Sparse { by_body, .. } => {
                 by_body.iter().map(|(_, entry)| entry.code_bytes).sum()
@@ -252,6 +295,7 @@ impl JitImage {
     /// Excludes shared local-root maps, allocator overhead and machine code.
     pub fn table_bytes(&self) -> usize {
         let entries = match &self.entries {
+            Entries::ProofSkipped(_) => 0,
             Entries::Dense(entries) => {
                 size_of_val(entries.as_ref())
                     + entries
@@ -288,6 +332,7 @@ impl JitImage {
     /// Look up an exact compiler input index. Missing bodies have no entry.
     pub fn entry(&self, index: usize) -> Option<&JitEntry> {
         match &self.entries {
+            Entries::ProofSkipped(_) => None,
             Entries::Dense(entries) => entries.get(index)?.as_ref(),
             Entries::Sparse { by_body, .. } => {
                 let position = by_body

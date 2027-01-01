@@ -7,6 +7,7 @@ pub mod directory;
 mod image;
 pub mod origins;
 pub mod preflight;
+pub mod proof;
 pub mod rename;
 pub mod text;
 #[cfg(feature = "jit-call-controls")]
@@ -1729,6 +1730,16 @@ pub struct JitLeafBinding {
     pub signature: u32,
 }
 
+/// Public target prefix and recovery obligations of a compilation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum JitTargets {
+    Eager(usize),
+    /// One sampled root with optional private context.
+    Worker,
+    /// One detached definition or a retained loop under zero credit.
+    Exact,
+}
+
 /// Evidence consumed by one final native implementation or its export.
 /// Indices refer to inputs of this compilation, never live runtime slots.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -1739,14 +1750,6 @@ pub enum Assumption {
     Private(u32),
     /// An unguarded decision used the receiver set of this interface site.
     Receivers { input: u32, pc: u32 },
-}
-
-impl Assumption {
-    pub fn input(self) -> u32 {
-        match self {
-            Self::Binding(i) | Self::Private(i) | Self::Receivers { input: i, .. } => i,
-        }
-    }
 }
 
 /// One privately callable implementation. `start` identifies the exact
@@ -1766,7 +1769,7 @@ pub struct JitEntry {
     #[cfg(feature = "jit-dump")]
     pub direct_decisions: Box<[diagnostics::DirectDecision]>,
     general: JitCode,
-    current: JitCode,
+    current: Option<JitCode>,
     retained_current: bool,
     assumptions: Box<[Assumption]>,
     local_roots: Option<Arc<roots::LocalRoots>>,

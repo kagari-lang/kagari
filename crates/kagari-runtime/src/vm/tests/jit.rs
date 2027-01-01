@@ -34,8 +34,8 @@ use kagari_exec::{
     ids::FunctionRef,
     jit::{
         Home::Scalar,
-        JitBlock, JitBody, JitEntry, JitImage, JitInstruction, JitSlot, JitTrap, JitTrapOrigin,
-        JitVmCtx, NativeSsa, PollSite, ScalarTerminator,
+        JitBlock, JitBody, JitEntry, JitImage, JitInstruction, JitSlot, JitTargets, JitTrap,
+        JitTrapOrigin, JitVmCtx, NativeSsa, PollSite, ScalarTerminator,
         working::{InlineScope, WorkingSet},
     },
     native_import::binding_id,
@@ -126,7 +126,7 @@ unsafe impl JitPreparation for ScalarShim {
     fn prepare(
         &self,
         bodies: &[Option<JitBody>],
-        _target_end: usize,
+        _targets: JitTargets,
         cancel: &CancellationToken,
     ) -> Result<JitImage, JitPreparationError> {
         let body = bodies[self.target.index()].as_ref();
@@ -759,7 +759,7 @@ unsafe impl JitPreparation for ForLoopFaultShim {
     fn prepare(
         &self,
         bodies: &[Option<JitBody>],
-        _target_end: usize,
+        _targets: JitTargets,
         _cancel: &CancellationToken,
     ) -> Result<JitImage, JitPreparationError> {
         let body = bodies[self.target.index()].as_ref();
@@ -1058,7 +1058,7 @@ unsafe impl JitPreparation for BranchIdentityShim {
     fn prepare(
         &self,
         bodies: &[Option<JitBody>],
-        _target_end: usize,
+        _targets: JitTargets,
         _cancel: &CancellationToken,
     ) -> Result<JitImage, JitPreparationError> {
         let projected = bodies[self.0.index()].as_ref();

@@ -18,7 +18,7 @@ use kagari_bytecode::word::Opcode;
 use kagari_exec::jit::timing;
 use kagari_exec::{
     ids::FunctionRef,
-    jit::{Assumption, JitBody, JitImage, LeafExport, origins::Part},
+    jit::{Assumption, JitBody, JitImage, JitTargets, LeafExport, origins::Part},
 };
 use rpds::{HashTrieMapSync, RedBlackTreeMapSync};
 use thiserror::Error;
@@ -98,7 +98,7 @@ pub fn measure_invocation<T>(run: impl FnOnce() -> T) -> (T, Option<InvocationWo
 /// Compile one immutable projection independently of actors and publication locks.
 /// Direct targets and optimizer evidence use indices local to this batch.
 /// Runtime origins and ordinary leaf slots are supplied separately.
-/// Only indices below `target_end` may publish entries or export leaves.
+/// Only indices below `targets.end()` may publish entries or export leaves.
 /// Context can supply private implementations. Empty slots have no entry.
 /// Eager installations may request these batches on a background worker.
 ///
@@ -112,7 +112,7 @@ pub unsafe trait JitPreparation: Send + Sync {
     fn prepare(
         &self,
         bodies: &[Option<JitBody>],
-        target_end: usize,
+        targets: JitTargets,
         cancel: &CancellationToken,
     ) -> Result<JitImage, JitPreparationError>;
 }
@@ -245,7 +245,7 @@ impl JitPreparationConfig {
 /// Dense checked projection for an eager batch or bounded worker graph.
 pub(crate) struct CompileInput<'a> {
     pub(crate) bodies: &'a [Option<JitBody>],
-    pub(crate) target_end: usize,
+    pub(crate) targets: JitTargets,
     pub(crate) slots: usize,
     pub(crate) required: Option<FunctionRef>,
 }
@@ -256,21 +256,36 @@ impl CompileInput<'_> {
         backend: &dyn JitPreparation,
         cancel: &CancellationToken,
     ) -> Result<JitImage, JitPreparationError> {
-        if self.target_end > self.bodies.len()
-            || self
-                .required
-                .is_some_and(|id| id.index() >= self.target_end)
+        let target_end = self.targets.end();
+        if target_end > self.bodies.len()
+            || self.required.is_some_and(|id| {
+                id.index() >= target_end || !matches!(self.targets, JitTargets::Eager(_))
+            })
         {
             return Err(JitPreparationError::Compile(
                 "invalid native target range".into(),
             ));
         }
-        let result = backend.prepare(self.bodies, self.target_end, cancel);
+        let result = backend.prepare(self.bodies, self.targets, cancel);
         cancel.check().map_err(|_| JitPreparationError::Cancelled)?;
         let image = result?;
         #[cfg(feature = "jit-call-controls")]
         let _validate = timing::span("image_verification");
-        validate(&image, self.bodies, self.target_end, self.slots, cancel)?;
+        if image.is_proof_skipped()
+            && (self.targets != JitTargets::Worker
+                || self.bodies[0].is_none()
+                || !image.functions().is_empty()
+                || !image.cores().is_empty()
+                || image.checks_stack())
+        {
+            return Err(JitPreparationError::InvalidImage);
+        }
+        validate(&image, self.bodies, target_end, self.slots, cancel)?;
+        if !matches!(self.targets, JitTargets::Eager(_))
+            && image.entry(0).is_some_and(|entry| !entry.has_current())
+        {
+            return Err(JitPreparationError::InvalidImage);
+        }
         if let Some(id) = self.required
             && image.entry(id.index()).is_none()
         {
@@ -339,7 +354,10 @@ fn validate(
                         .is_none_or(|core| core.start != function.start)
                 }
                 Part::Worker => image.core(local).is_none() && image.entry(local).is_none(),
-                Part::Adapter => image.entry(local).is_none() || image.core(local).is_none(),
+                Part::Adapter => {
+                    image.entry(local).is_none_or(|e| !e.has_current())
+                        || image.core(local).is_none()
+                }
                 Part::Entry => image.entry(local).is_none(),
             }
             || function.runtime_body as usize != JitBody::runtime_origin(bodies, local)
@@ -376,7 +394,12 @@ fn validate(
         let Some(entry) = image.entry(wire) else {
             continue;
         };
-        if wire >= target_end {
+        if wire >= target_end
+            || (!entry.has_current()
+                && (entry.leaf().is_some()
+                    || !entry.standalone_assumptions().is_empty()
+                    || entry.allows_retained_current()))
+        {
             return Err(invalid());
         }
         let body = body.as_ref().ok_or_else(invalid)?;

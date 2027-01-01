@@ -16,7 +16,7 @@ use kagari_exec::{
         Home::{Root, Scalar},
         JitBlock, JitBody,
         JitInstruction::{Array, Call, Numeric},
-        JitSlot, JitTrap, NativeSsa,
+        JitSlot, JitTargets, JitTrap, NativeSsa,
         ScalarOperand::Slot,
         ScalarSnapshot,
         ScalarTerminator::Return,
@@ -152,7 +152,9 @@ fn compact_object_defines_sparse_exports_and_measures_native_text() {
     // against the emitted function ranges, not the standalone COFF symbols.
     let host = CraneliftBackend::for_host().unwrap();
     assert!(host.isa.flags().preserve_frame_pointers());
-    let jit = host.compile_jit(&bodies, bodies.len(), &cancel).unwrap();
+    let jit = host
+        .compile_jit(&bodies, JitTargets::Eager(bodies.len()), &cancel)
+        .unwrap();
     assert_eq!(jit.body_count(), 3);
     assert_eq!(jit.entry_count(), 2);
     assert!(jit.entry(1).is_none());
@@ -180,7 +182,9 @@ fn compact_object_defines_sparse_exports_and_measures_native_text() {
     };
     site.args.scalars.base = 2;
     let bodies = [Some(caller)];
-    let jit = host.compile_jit(&bodies, 1, &cancel).unwrap();
+    let jit = host
+        .compile_jit(&bodies, JitTargets::Eager(1), &cancel)
+        .unwrap();
     let (_, metadata) = backend
         .compile_object(bodies.into(), NonZeroUsize::MIN, &[], &cancel)
         .unwrap();

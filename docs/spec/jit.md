@@ -207,6 +207,17 @@ derived effects through recursive groups until stable. A call through a
 stable slot with conservative effects needs no dependency on its target's
 implementation. A direct address requires the allocation that supplies it.
 
+A backend may precheck the final private graph before emission. Charge
+one unit per reported assumption, expanding each private body at most
+once per root. The limit is 32 times the root's direct evidence, capped
+at 32768. Only Runtime can resolve live identities and authorize publication.
+An over-limit Eager target keeps a required-capable general entry and can
+be sampled again; it has no current route or leaf export. This differs from
+a single implementation valid with an empty proof. Keep any private core
+needed by another admitted root. An ordinary worker's structural skip
+neither publishes nor retries alone. Exact detached and retained requests
+bypass this precheck, not Runtime's retained-entry checks.
+
 Resolve each consumed ordinary implementation by stable slot. A private
 transfer also imports the evidence of the specific private implementation
 in that artifact, irrespective of any public entry for the same body.

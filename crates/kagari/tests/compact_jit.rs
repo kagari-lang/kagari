@@ -57,7 +57,7 @@ use kagari_codegen_cranelift::CraneliftBackend;
 use kagari_compiler::source::lower::instances::MirLoweringOptions;
 use kagari_exec::{
     ids::FunctionRef,
-    jit::{COUNT_PRIVATE_ENTRIES, JitBody, JitImage},
+    jit::{COUNT_PRIVATE_ENTRIES, JitBody, JitImage, JitTargets},
 };
 use kagari_mir::passes::{OptLevel, PassOptions};
 use kagari_runtime::{
@@ -150,14 +150,14 @@ unsafe impl JitPreparation for Omit {
     fn prepare(
         &self,
         bodies: &[Option<JitBody>],
-        target_end: usize,
+        targets: JitTargets,
         cancel: &CancellationToken,
     ) -> Result<JitImage, JitPreparationError> {
         let mut sparse = bodies.to_vec();
         assert!(sparse[self.0.index()].take().is_some());
         CraneliftBackend::for_host()
             .unwrap()
-            .compile_jit(&sparse, target_end, cancel)
+            .compile_jit(&sparse, targets, cancel)
             .map_err(|e| JitPreparationError::Compile(format!("{e:?}")))
     }
 }

@@ -212,13 +212,17 @@ fn a_scalar_leaf_needs_only_machine_space_and_reports_its_exact_trap() {
     }
     let image = CraneliftBackend::for_host()
         .unwrap()
-        .compile_jit(&bodies, bodies.len(), &CancellationToken::default())
+        .compile_jit(
+            &bodies,
+            JitTargets::Eager(bodies.len()),
+            &CancellationToken::default(),
+        )
         .unwrap();
     // Reach the second private core through the first. Fully absorbed
     // descendants still own fault positions but need no machine entries.
     let root = CraneliftBackend::for_host()
         .unwrap()
-        .compile_jit(&bodies, 1, &CancellationToken::default())
+        .compile_jit(&bodies, JitTargets::Eager(1), &CancellationToken::default())
         .unwrap();
     let root = root.into_sparse();
     assert_eq!((root.body_count(), root.entry_count()), (9, 1));
@@ -699,7 +703,11 @@ fn wide_private_windows_are_disjoint_on_trap_and_public_return() {
     ];
     let image = CraneliftBackend::for_host()
         .unwrap()
-        .compile_jit(&bodies, bodies.len(), &CancellationToken::default())
+        .compile_jit(
+            &bodies,
+            JitTargets::Eager(bodies.len()),
+            &CancellationToken::default(),
+        )
         .unwrap();
     let held = ptr::without_provenance_mut(5);
     let other = ptr::without_provenance_mut(9);
