@@ -405,6 +405,37 @@ impl GcHeap {
         }
     }
 
+    /// Write one compact struct scalar, leaving misses for effect dispatch.
+    ///
+    /// # Safety
+    /// The receiver must be live in this heap or leased. The caller verifies
+    /// field mutability and representation for an in-range struct write.
+    #[inline]
+    pub(crate) unsafe fn try_set_struct_scalar(
+        &mut self,
+        parent: GcSlot,
+        index: usize,
+        bits: u64,
+    ) -> bool {
+        let Some(ptr) = parent.ptr() else {
+            return false;
+        };
+        // SAFETY: the rooted receiver has an initialized header.
+        let header = unsafe { &*ptr.0.as_ptr() };
+        if !matches!(header.kind, ObjKind::Fields)
+            || header.gc_color & (heap::STRUCT | TUPLE_VALUE | GC_IMMORTAL) != heap::STRUCT
+        {
+            return false;
+        }
+        let counts = FieldCounts(header.aux);
+        if index >= counts.scalars() {
+            return false;
+        }
+        // SAFETY: the checked word lies in the exclusive, aligned scalar tail.
+        unsafe { ptr.at::<u64>(counts.scalar_offset()).add(index).write(bits) };
+        true
+    }
+
     /// Commit only when the parent needs no post-store recording.
     /// Every miss leaves the original edge intact for effect dispatch.
     ///

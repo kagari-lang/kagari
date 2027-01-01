@@ -23,25 +23,37 @@ fn compact_struct_store_checks_receiver_offset_and_barrier_before_commit() {
     let mut heap = GcHeap::new();
     // SAFETY: all receivers are live and no raw child outlives its root.
     unsafe {
-        let parent = heap.alloc_struct(0, &[GcSlot::NULL], &[]).unwrap();
+        let parent = heap.alloc_struct(0, &[GcSlot::NULL], &[11, 22]).unwrap();
         let other = heap.alloc_struct(0, &[parent], &[]).unwrap();
-        let tuple = heap.alloc_tuple(&[other], &[]).unwrap();
-        let wide = heap.alloc_struct(0, &vec![other; 65_537], &[]).unwrap();
-        let boxed = heap.alloc_edge(0, other).unwrap();
+        let tuple = heap.alloc_tuple(&[other], &[11]).unwrap();
+        // A compact interpretation of this wide ref count would claim one scalar.
+        let wide = heap.alloc_struct(0, &vec![other; 65_537], &[11]).unwrap();
+        let boxed = heap.alloc(0, &[other], &[11]).unwrap();
         for receiver in [tuple, wide, boxed] {
             assert!(!heap.try_set_struct_ref(receiver, 0, parent));
+            assert!(!heap.try_set_struct_scalar(receiver, 0, 42));
             assert_eq!(heap.refs(receiver).unwrap()[0], other);
+            assert_eq!(heap.scalars(receiver).unwrap(), [11]);
         }
         assert!(!heap.try_set_struct_ref(wide, 65_536, parent));
         heap.set_ref(wide, 65_536, parent).unwrap();
         assert_eq!(heap.refs(wide).unwrap()[65_536], parent);
         assert_eq!(heap.refs(wide).unwrap()[0], other);
+        heap.set_scalar(wide, 0, 42).unwrap();
+        assert_eq!(heap.scalars(wide).unwrap(), [42]);
+        assert!(!heap.try_set_struct_scalar(GcSlot::NULL, 0, 42));
+        assert!(!heap.try_set_struct_scalar(other, 0, 42));
+        for index in [2, 65_536, usize::MAX] {
+            assert!(!heap.try_set_struct_scalar(parent, index, 42));
+            assert_eq!(heap.scalars(parent).unwrap(), [11, 22]);
+        }
         assert!(!heap.try_set_struct_ref(GcSlot::NULL, 0, other));
         for index in [1, 65_536, usize::MAX] {
             assert!(!heap.try_set_struct_ref(parent, index, other));
             assert_eq!(heap.refs(parent).unwrap(), [GcSlot::NULL]);
         }
         if let Some(tag) = GcSlot::inline_enum(7, None) {
+            assert!(!heap.try_set_struct_scalar(tag, 0, 42));
             assert!(!heap.try_set_struct_ref(tag, 0, parent));
             assert!(heap.try_set_struct_ref(parent, 0, tag));
             assert_eq!(heap.refs(parent).unwrap(), [tag]);
@@ -49,7 +61,11 @@ fn compact_struct_store_checks_receiver_offset_and_barrier_before_commit() {
         assert!(heap.try_set_struct_ref(parent, 0, parent));
         assert_eq!(heap.refs(parent).unwrap(), [parent]);
         assert!(heap.try_set_struct_ref(parent, 0, other));
+        assert!(heap.try_set_struct_scalar(parent, 1, u64::MAX));
+        assert_eq!(heap.scalars(parent).unwrap(), [11, u64::MAX]);
         heap.minor(&[parent]).unwrap();
+        assert!(heap.try_set_struct_scalar(parent, 0, 42));
+        assert_eq!(heap.scalars(parent).unwrap(), [42, u64::MAX]);
         assert!(!heap.try_set_struct_ref(parent, 0, GcSlot::NULL));
         assert_eq!(heap.refs(parent).unwrap(), [other]);
         assert!(heap.dirty.parents.is_empty());
