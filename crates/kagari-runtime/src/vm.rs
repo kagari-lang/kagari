@@ -634,7 +634,7 @@ impl Vm {
         let function = self.select_entry(cancel)?;
         self.with_prepared(
             cancel,
-            |image| {
+            |image, _| {
                 let (index, body) = image
                     .code
                     .direct_target(function)
@@ -713,7 +713,7 @@ impl Vm {
     ) -> Result<Value, ExecutionError> {
         self.with_prepared(
             cancel,
-            |image| {
+            |image, _| {
                 let Some((index, body)) = image.code.direct_target(function) else {
                     return ControlFlow::Break(Err(Fault::InvalidEntry.into()));
                 };
@@ -731,7 +731,7 @@ impl Vm {
     ) -> T {
         self.with_prepared(
             cancel,
-            |_| ControlFlow::Continue((banks, 0, ())),
+            |_, _| ControlFlow::Continue((banks, 0, ())),
             |execution, ()| run(execution),
         )
     }
@@ -740,10 +740,10 @@ impl Vm {
     fn with_prepared<'image, I, T>(
         &'image mut self,
         cancel: &CancellationToken,
-        prepare: impl FnOnce(&'image Revision) -> ControlFlow<T, ([usize; 2], usize, I)>,
+        prepare: impl FnOnce(&'image Revision, &GcHeap) -> ControlFlow<T, ([usize; 2], usize, I)>,
         run: impl FnOnce(&mut Execution<'_>, I) -> T,
     ) -> T {
-        let (banks, images, input) = match prepare(&self.view.revision) {
+        let (banks, images, input) = match prepare(&self.view.revision, &self.heap) {
             ControlFlow::Continue(value) => value,
             ControlFlow::Break(result) => return result,
         };

@@ -493,7 +493,18 @@ impl ExportBinding {
         self,
         leading: Option<&Ty>,
     ) -> Result<TypedFunc<A, R>, BindError> {
-        let signature = self.signature()?;
+        self.check_types::<A, R>(self.signature()?, leading)?;
+        Ok(TypedFunc {
+            entry: self.entry,
+            signature: PhantomData,
+        })
+    }
+
+    fn check_types<A: CallParameters, R: CallResult>(
+        &self,
+        signature: &Signature,
+        leading: Option<&Ty>,
+    ) -> Result<(), BindError> {
         let params = match (leading, signature.params.as_slice()) {
             (None, params) => params,
             (Some(expected), [first, tail @ ..]) if first == expected => tail,
@@ -502,10 +513,7 @@ impl ExportBinding {
         if !A::accepts(params, &self.image) || !R::accepts_result(&signature.result, &self.image) {
             return Err(BindError::Signature);
         }
-        Ok(TypedFunc {
-            entry: self.entry,
-            signature: PhantomData,
-        })
+        Ok(())
     }
 
     fn scoped<T: Any + Send, A: CallParameters, R: CallResult>(
@@ -516,27 +524,33 @@ impl ExportBinding {
             .host_bindings()
             .ok_or(HostFault::MissingSchema)?
             .check_schema::<T>(schema)?;
-        let function = self.typed::<A, R>(Some(schema.ty()))?;
-        Ok(ScopedFunc {
-            entry: function.entry,
-            schema: schema.clone(),
-            signature: PhantomData,
-        })
+        self.scoped_entry(self.signature()?, schema)
     }
 
     fn inferred_scope<T: Any + Send, A: CallParameters, R: CallResult>(
         self,
     ) -> Result<ScopedFunc<T, A, R>, BindError> {
-        let Some(TyKind::Host(id)) = self.signature()?.params.first().map(Ty::kind) else {
+        let signature = self.signature()?;
+        let Some(TyKind::Host(id)) = signature.params.first().map(Ty::kind) else {
             return Err(BindError::Signature);
         };
-        let schema = self
-            .image
-            .host_bindings()
-            .ok_or(HostFault::MissingSchema)?
-            .schema_for_declaration(&id.declaration)?
-            .clone();
-        self.scoped(&schema)
+        let hosts = self.image.host_bindings().ok_or(HostFault::MissingSchema)?;
+        let schema = hosts.schema_for_declaration(&id.declaration)?;
+        hosts.check_schema::<T>(schema)?;
+        self.scoped_entry(signature, schema)
+    }
+
+    fn scoped_entry<T: Any + Send, A: CallParameters, R: CallResult>(
+        &self,
+        signature: &Signature,
+        schema: &Arc<HostSchema>,
+    ) -> Result<ScopedFunc<T, A, R>, BindError> {
+        self.check_types::<A, R>(signature, Some(schema.ty()))?;
+        Ok(ScopedFunc {
+            entry: self.entry,
+            schema: schema.clone(),
+            signature: PhantomData,
+        })
     }
 
     fn check_signature(
