@@ -409,19 +409,61 @@ fn standalone_publications_preserve_overlays_and_isolate_queries() {
             .open(a.join("app.kgr").to_str().unwrap(), "forged".into())
             .is_err()
     );
+    let sibling = editor.open("a/sibling.kgr", String::new()).unwrap();
     fs::remove_file(profile::path(&a)).unwrap();
     assert!(editor.refresh_declarations(&cancel).unwrap());
-    assert!(
-        editor
-            .analyze_files([left], &cancel)
-            .err()
-            .unwrap()
-            .contains("std-profile.toml")
-    );
+    let failure = editor.analyze_files([left, right], &cancel).err().unwrap();
+    assert!(failure.contains("std-profile.toml"), "{failure}");
     editor.analyze_files([right], &cancel).unwrap()[0]
         .snapshot
         .check_program(right, &cancel)
         .unwrap();
+    let diagnostics = editor
+        .file_diagnostics([left, sibling, right], &cancel)
+        .unwrap();
+    assert_eq!(diagnostics.len(), 3);
+    for file in [left, sibling] {
+        assert_eq!(
+            diagnostics[&file],
+            [Diagnostic::error(
+                DiagnosticKind::UnavailableHostDeclarations {
+                    reason: failure.clone(),
+                }
+            )]
+        );
+    }
+    assert!(diagnostics[&right].is_empty());
+
+    editor
+        .change(
+            "b/plugin.kgr",
+            PLUGIN.replace("i32", "bool").replace("read(42)", "read()"),
+        )
+        .unwrap();
+    let batch = editor.file_diagnostics([left, right], &cancel).unwrap();
+    assert_eq!(batch.len(), 2);
+    assert_eq!(batch[&left], diagnostics[&left]);
+    assert!(
+        matches!(
+            batch[&right].as_slice(),
+            [Diagnostic {
+                kind: DiagnosticKind::CallArityMismatch {
+                    expected: 1,
+                    found: 0,
+                    ..
+                },
+                ..
+            }]
+        ),
+        "{:?}",
+        batch[&right]
+    );
+
+    let cancelled = CancellationToken::default();
+    cancelled.cancel();
+    let error = editor.file_diagnostics([left], &cancelled).unwrap_err();
+    assert!(error.contains("cancelled"), "{error}");
+
     export("a", "bool");
     editor.refresh_watched_declarations(&cancel).unwrap();
     let now = editor.analyze_files([left], &cancel).unwrap();
@@ -434,6 +476,46 @@ fn standalone_publications_preserve_overlays_and_isolate_queries() {
         .snapshot
         .check_program(left, &cancel)
         .unwrap();
+}
+
+#[test]
+fn standalone_capture_shares_only_the_parent_search_until_refresh() {
+    use super::standalone::{Bases, Standalone, WatchKind};
+
+    let project = TestProject::new();
+    let root = &project.0;
+    let declarations = root.join(".kagari-host/declarations");
+    profile::publish(&declarations, Vec::new(), &[], None).unwrap();
+    let manifest = root.join("Kagari.toml");
+    let first = root.join("first.kgr");
+    let second = root.join("second.kgr");
+    let invalid = root.join("directory.kgr");
+    fs::create_dir(&invalid).unwrap();
+    let names = [&first, &second, &invalid].map(|p| p.to_str().unwrap());
+    let cancel = CancellationToken::default();
+    // Change the search result between siblings without changing either source route.
+    let changing = names.into_iter().inspect(|&name| {
+        if name == names[1] {
+            fs::write(&manifest, "").unwrap();
+        }
+    });
+    let captured = Standalone::capture(changing, Some(root), &mut Bases::new(), &cancel).unwrap();
+    for name in &names[..2] {
+        assert_eq!(captured.selection(name), Some(declarations.as_path()));
+        assert!(captured.can_read_base(name));
+    }
+    assert!(!captured.can_read_base(names[2]));
+    assert!(matches!(
+        captured.watches.get(&invalid),
+        Some(WatchKind::Entry)
+    ));
+    assert!(captured.observes(&manifest));
+    assert!(captured.observes(&profile::path(&declarations)));
+
+    let refreshed =
+        Standalone::capture(names.into_iter(), Some(root), &mut Bases::new(), &cancel).unwrap();
+    assert_eq!(refreshed.selection(names[1]), None);
+    assert!(!refreshed.can_read_base(names[2]));
 }
 
 #[test]

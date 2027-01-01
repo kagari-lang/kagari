@@ -119,6 +119,9 @@ pub enum DiagnosticKind {
         from: String,
         to: String,
     },
+    UnavailableHostDeclarations {
+        reason: String,
+    },
     InvalidNativeSignature {
         function: String,
         binding: String,
@@ -538,6 +541,7 @@ impl Display for DiagnosticKind {
                 write!(f, "unknown type annotation `{type_name}`")
             }
             Self::InvalidNumericCast { from, to } => write!(f, "cannot cast {from} to {to}"),
+            Self::UnavailableHostDeclarations { reason } => f.write_str(reason),
             Self::InvalidNativeSignature { function, binding } => write!(
                 f,
                 "native declaration `{function}` does not match engine binding `{binding}`"

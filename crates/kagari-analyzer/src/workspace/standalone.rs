@@ -80,6 +80,7 @@ impl Standalone {
         cancel: &CancellationToken,
     ) -> Result<Self, String> {
         let mut result = Self::default();
+        let mut by_parent = BTreeMap::new();
         for name in names {
             check_cancel(cancel)?;
             let path = Path::new(name);
@@ -91,7 +92,21 @@ impl Standalone {
                 result.default_profile = true;
                 continue;
             }
-            let directory = match find(path, boundary, &mut result.watches, cancel) {
+            // A sibling can itself be a link. Only the ancestor search and its
+            // repair watches are shared, and only for this capture's boundary.
+            let selection = verify_route(path, cancel)
+                .map_err(|(entry, error)| {
+                    result.watches.insert(entry, WatchKind::Entry);
+                    error
+                })
+                .and_then(|_| {
+                    let parent = path.parent().expect("absolute .kgr path has a parent");
+                    by_parent
+                        .entry(parent)
+                        .or_insert_with(|| find(parent, boundary, &mut result.watches, cancel))
+                        .clone()
+                });
+            let directory = match selection {
                 Ok(Some(path)) => path,
                 Ok(None) => {
                     result.default_profile = true;
@@ -288,18 +303,14 @@ pub(super) fn verify_route(
 }
 
 fn find(
-    path: &Path,
+    parent: &Path,
     boundary: Option<&Path>,
     watches: &mut BTreeMap<PathBuf, WatchKind>,
     cancel: &CancellationToken,
 ) -> Result<Option<PathBuf>, String> {
-    if let Err((entry, error)) = verify_route(path, cancel) {
-        watches.insert(entry, WatchKind::Entry);
-        return Err(error);
-    }
     // A directory move may arrive without events for any descendants. Watch
     // exact entries even above the first publication, never their subtrees.
-    let parents = path.ancestors().skip(1).take(MAX_SEARCH);
+    let parents = parent.ancestors().take(MAX_SEARCH);
     for dir in parents.clone() {
         check_cancel(cancel)?;
         if dir.parent().is_none() {
@@ -337,7 +348,7 @@ fn find(
     }
     Err(format!(
         "{}: standalone search exceeds {MAX_SEARCH} ancestors",
-        path.display()
+        parent.display()
     ))
 }
 
@@ -407,12 +418,9 @@ impl EditorSelections {
         selection: Option<&Path>,
         files: &BTreeSet<FileId>,
         cancel: &CancellationToken,
-    ) -> Result<SourceSnapshot, String> {
+    ) -> Result<SourceSnapshot, ProjectionError> {
         if let Some(key) = selection {
-            return self
-                .captured
-                .snapshot(key, physical, files, cancel)
-                .map_err(display_error);
+            return self.captured.snapshot(key, physical, files, cancel);
         }
         let source = if self.captured.publications.is_empty() {
             physical.clone()
@@ -430,7 +438,7 @@ impl EditorSelections {
                 )
                 .map_err(display_error)?
         };
-        super::include_builtins(source, cancel)
+        super::include_builtins(source, cancel).map_err(ProjectionError::Input)
     }
 
     pub(super) fn context(&mut self, key: PathBuf, root: &str) -> Result<&mut SemanticDb, String> {

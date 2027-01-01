@@ -242,6 +242,9 @@ are limited to 1 MiB. Missing, stale, malformed or unknown settings block
 that selection, not syntax editing or independent publications. Never skip
 a broken nearer publication for an outer one or default Std. Removing the
 whole directory reselects the next eligible publication or editor defaults.
+`EditorWorkspace::file_diagnostics` reports unavailable declarations (`E0407`)
+only on requested files in the affected selection. Independent selections
+still return their own diagnostics; cancellation stops the entire batch.
 
 Loose consumers receive the exported Native package names as aliases, even
 with `modules = []`. Native-only import metadata records the providers'

@@ -10,7 +10,7 @@ use kagari_sema::{
 };
 use kagari_source::{
     declaration_tree::profile,
-    diagnostic::Diagnostic,
+    diagnostic::{Diagnostic, DiagnosticKind},
     identity::{FileId, FileSpan},
     source_database::{SourceDatabase, SourceDatabaseError, SourceLayer, SourceSnapshot},
 };
@@ -322,7 +322,8 @@ impl EditorWorkspace {
         let (selection, files) = groups.into_iter().next().unwrap_or_default();
         let source = self
             .loose
-            .snapshot(&snapshot, selection.as_deref(), &files, cancel)?;
+            .snapshot(&snapshot, selection.as_deref(), &files, cancel)
+            .map_err(project::display_error)?;
         self.analysis
             .snapshot(source, cancel)
             .map_err(|error| error.to_string())
@@ -335,7 +336,8 @@ impl EditorWorkspace {
         files: impl IntoIterator<Item = FileId>,
         cancel: &CancellationToken,
     ) -> Result<Vec<ContextAnalysis>, String> {
-        self.query_files(files, cancel, |selection, files, db, source| {
+        self.query_files(files, cancel, |selection, files, input| {
+            let (db, source) = input.map_err(project::display_error)?;
             Ok(ContextAnalysis {
                 selection,
                 files,
@@ -345,14 +347,30 @@ impl EditorWorkspace {
     }
 
     /// Collects physical diagnostics for the requested files in all their importing contexts.
-    /// A source error in one context must not prevent publication for another.
+    /// A failed standalone publication contributes an error only to its requested files.
+    /// Cancellation and other input failures abort the entire batch.
     pub fn file_diagnostics(
         &mut self,
         files: impl IntoIterator<Item = FileId>,
         cancel: &CancellationToken,
     ) -> Result<BTreeMap<FileId, Vec<Diagnostic>>, String> {
         let mut diagnostics = BTreeMap::<_, Vec<_>>::new();
-        self.query_files(files, cancel, |_, files, db, source| {
+        self.query_files(files, cancel, |_, files, input| {
+            let (db, source) = match input {
+                Ok(input) => input,
+                Err(ProjectionError::StaleHost { message, .. }) => {
+                    for file in files {
+                        project::check_cancel(cancel)?;
+                        diagnostics.entry(file).or_default().push(Diagnostic::error(
+                            DiagnosticKind::UnavailableHostDeclarations {
+                                reason: message.clone(),
+                            },
+                        ));
+                    }
+                    return Ok(());
+                }
+                Err(ProjectionError::Input(error)) => return Err(error),
+            };
             let mut records = match db.snapshot(source.clone(), cancel) {
                 Ok(project) => project.diagnostics_for(files.iter().copied(), cancel),
                 Err(AnalysisError::ModuleIdentity(_)) => db.recover_diagnostics(source, cancel),
@@ -384,26 +402,33 @@ impl EditorWorkspace {
         mut query: impl FnMut(
             Option<PackageSelection>,
             BTreeSet<FileId>,
-            &mut SemanticDb,
-            SourceSnapshot,
+            Result<(&mut SemanticDb, SourceSnapshot), ProjectionError>,
         ) -> Result<T, String>,
     ) -> Result<Vec<T>, String> {
         if let Some(project) = &mut self.disk_project {
-            return project.query_files(&self.sources, files, cancel, query);
+            return project.query_files(
+                &self.sources,
+                files,
+                cancel,
+                |owner, files, db, source| query(owner, files, Ok((db, source))),
+            );
         }
         let physical = self.sources.snapshot();
         self.loose
             .groups(&physical, files)
             .into_iter()
             .map(|(selection, files)| {
-                let source =
-                    self.loose
-                        .snapshot(&physical, selection.as_deref(), &files, cancel)?;
-                let db = match selection {
-                    None => &mut self.analysis,
-                    Some(key) => self.loose.context(key, self.sources.root())?,
-                };
-                query(None, files, db, source)
+                let input = self
+                    .loose
+                    .snapshot(&physical, selection.as_deref(), &files, cancel)
+                    .and_then(|source| {
+                        let db = match selection {
+                            None => &mut self.analysis,
+                            Some(key) => self.loose.context(key, self.sources.root())?,
+                        };
+                        Ok((db, source))
+                    });
+                query(None, files, input)
             })
             .collect()
     }
