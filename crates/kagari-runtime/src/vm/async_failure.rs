@@ -54,7 +54,7 @@ impl TaskFailure {
             Fault::TaskDependency(failure) => *failure,
             _ => Self {
                 source_cancellation: cancellation
-                    .filter(|_| matches!(error.fault, Fault::Cancelled)),
+                    .filter(|_| matches!(error.fault.original(), Fault::Cancelled)),
                 original: Arc::new(error),
                 source_task: task,
                 observed_task: task,

@@ -12,6 +12,8 @@ use kagari::{
     advanced::{CancellationToken, ConversionLimits, ConversionStage},
 };
 use kagari_runtime::compact::gc_stress::Schedule;
+#[cfg(feature = "cancellation")]
+use kagari_runtime::compact::{DriveStatus, TaskCancellation, TaskEvent, TaskScopeRoot};
 
 use super::{Hooks, Inputs, OWNED, Read, Score, Transform, V1, V2, inputs};
 
@@ -228,5 +230,70 @@ fn publication_inside_a_provider_is_adopted_only_at_the_next_outer_call() -> kag
     assert_eq!(actor.call_callback(&generated, (4,))?, 12);
     assert_eq!(actor.call_callback(&named, ())?, 2);
     assert_eq!(actor.call(program.bind::<(), i32>("calls")?, ())?, 2);
+    Ok(())
+}
+
+fn invoke(cx: &mut NativeCtx<'_, '_>, hook: CallbackRoot<(), i32>) -> Result<i32, NativeFault> {
+    cx.call_callback(&hook, ())
+}
+
+fn scheduled_program() -> kagari::Result<Program> {
+    Engine::builder()
+        .module("app", |m| m.func_with_ctx("invoke", invoke))?
+        .build()?
+        .compile(include_str!("../fixtures/sdk/callbacks/scheduled.kgr"))
+}
+
+#[cfg(feature = "cancellation")]
+#[test]
+fn callback_preserves_task_cancellation_for_event_and_waiter() -> kagari::Result<()> {
+    let program = scheduled_program()?;
+    let launch = program.bind::<(TaskScopeRoot, bool), bool>("launch")?;
+    let observe = program.bind_async::<(), i32>("observe")?;
+    for nested in [false, true] {
+        let mut actor = program.actor();
+        let scope = actor.task_scope();
+        let capability = scope.handle(&mut actor)?;
+        assert!(actor.call(launch, (&capability, nested))?);
+        let observer = actor.submit(observe, ())?;
+        assert_eq!(actor.drive_ready()?, DriveStatus::Idle);
+        let Some(TaskEvent::Failed(event)) = actor.take_task_event() else {
+            panic!("no failure event")
+        };
+        let outcome = observer.outcome().unwrap();
+        let error = outcome.result().unwrap_err();
+        assert_eq!(event.error().kind(), RuntimeErrorKind::Cancelled);
+        assert_eq!(error.kind(), RuntimeErrorKind::Cancelled);
+        assert_eq!(error.source_task(), Some(event.task));
+        let reasons = [event.source_cancellation(), error.source_cancellation()];
+        assert_eq!(
+            reasons,
+            [Some(TaskCancellation::Explicit); 2],
+            "nested={nested}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn scheduled_callback_overflow_does_not_starve_the_next_drive() -> kagari::Result<()> {
+    let program = scheduled_program()?;
+    let scheduled = program.bind_async::<(), i32>("scheduled")?;
+    let recover = program.bind::<(), i32>("recover")?;
+    let limits = RuntimeLimits {
+        max_stack_bytes: 4096,
+        ..Default::default()
+    };
+    let mut actor = program.actor_with_limits(limits);
+    let task = actor.submit(scheduled, ())?;
+    actor.drive_ready()?;
+    let outcome = task.outcome().unwrap();
+    assert_eq!(
+        outcome.result().unwrap_err().kind(),
+        RuntimeErrorKind::StackOverflow
+    );
+    // This call grows the reference bank rather than the exhausted scalar bank.
+    assert_eq!(actor.call(recover, ())?, 42);
+    assert_eq!(actor.call(recover, ())?, 42);
     Ok(())
 }

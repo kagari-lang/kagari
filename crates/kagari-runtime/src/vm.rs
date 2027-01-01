@@ -1006,22 +1006,28 @@ impl<'a> Execution<'a> {
             .enter_body(index, prepared, retained, closure, arguments)
             .and_then(|()| self.run_sync(0, &mut fault_origin, prepared))
             .and_then(|returned| self.finish(returned));
-        result.map_err(|fault| {
-            #[cfg(feature = "debugger")]
-            self.debug_trap(&fault, 0);
-            let error = ExecutionError::at(fault, self.location(fault_origin));
-            self.fail_initializers(|| initializer_failure(&error.fault, error.location.clone()));
-            // Discard failed frames after recording the real initializer
-            // failure. Drop handles abandoned initializers during unwinding.
-            self.release_drive_guards();
-            self.scratch.clear();
-            // A deep failed call can fill the budget with one bank, leaving
-            // no room for another bank to grow on a fresh root.
-            if matches!(error.fault.original(), Fault::StackOverflow) {
-                *self.scratch = Scratch::default();
-            }
-            error
-        })
+        result.map_err(|fault| self.fail_drive(fault, fault_origin, None))
+    }
+
+    /// Finalize a failed outer call or task slice, never a nested reentry.
+    fn fail_drive(
+        &mut self,
+        fault: Fault,
+        origin: FaultOrigin,
+        fallback: Option<Location>,
+    ) -> ExecutionError {
+        #[cfg(feature = "debugger")]
+        self.debug_trap(&fault, 0);
+        let error = ExecutionError::at(fault, self.location(origin).or(fallback));
+        self.fail_initializers(|| initializer_failure(&error.fault, error.location.clone()));
+        self.release_drive_guards();
+        self.scratch.clear();
+        // A single bank can exhaust the byte budget and starve a different
+        // bank on the next drive, even after clearing all live frames.
+        if matches!(error.fault.original(), Fault::StackOverflow) {
+            *self.scratch = Scratch::default();
+        }
+        error
     }
 
     #[cfg(test)]
