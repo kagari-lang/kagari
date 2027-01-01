@@ -428,9 +428,11 @@ impl JitSnapshot {
             batch: batch.clone(),
             local: 0,
         };
-        let facts = self
-            .dependencies(root, &code, cancel)?
-            .ok_or("retained proof exceeds the work budget")?;
+        let Some(facts) = self.dependencies(root, &code, cancel)? else {
+            #[cfg(feature = "jit-call-controls")]
+            timing::count("proof_rejected", 1);
+            return Err("retained proof exceeds the work budget");
+        };
         let mut row = self
             .index
             .get(root.id)

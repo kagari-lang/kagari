@@ -175,9 +175,13 @@ impl Published {
                 addresses.remove(&old.target.unit, changes.as_mut(), cancel)?;
             }
         }
-        let (mut parts, projection) = bodies
-            .prepare_for_link(jit.projection(entry), &named, cancel)
-            .map_err(LinkError::from)?;
+        let (mut parts, projection) = {
+            #[cfg(feature = "jit-call-controls")]
+            let _projection = timing::span("projection");
+            bodies
+                .prepare_for_link(jit.projection(entry), &named, cancel)
+                .map_err(LinkError::from)?
+        };
         let mut labels = Labels::collect(&mut parts.program, cancel)?;
         let mut directory = directory.clone();
         directory.commit(extension, cancel)?;
