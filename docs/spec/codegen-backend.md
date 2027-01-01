@@ -49,6 +49,13 @@ receiver is already valid there. A successful enum projection can
 share a word with the input without sharing its validity as a pointer.
 An array's physical extent stays fixed independently of element writes.
 
+A dominating reference field read can supply a `CopyRoot` only if every
+incoming path preserves the physical field and source home, with no
+potential collection even for an immutable field. Scalar loop motion needs
+an invariant receiver available at entry, no conflicting loop write and a
+nontrapping read on the mandatory prefix. A matching first-iteration guard
+can establish that prefix only on the entered edge; respect earlier exits.
+
 A local identifies the exact value or cell payload through
 its function's typed bank. Runtime effect adapters publish scalar reads
 and recover scalar writes from these same roles.
@@ -61,7 +68,10 @@ immediately join. The working graph assigns each indexed use a dynamic extent, a
 length for comparison or a proof that the full index is in range.
 [Range analysis](../../crates/kagari-codegen/src/compact/guards.rs)
 follows the same local and block parameter definitions as lowering.
-The successful repeat length comes from its evaluated count.
+The successful repeat length comes from its evaluated count. Bind that
+count to the array definition, not its reusable home. Copies and inlined
+arguments preserve the binding. A join needs the same evaluated count on
+all contributing inputs.
 Concatenation defines an intermediate array with one element per
 part before defining its result. A late loop input may weaken a
 bound. Never use a partially solved interval as a proof. SSA edits

@@ -229,6 +229,9 @@ exact receiver requires no closed-world assumption. A prediction of a
 generated target without an ordinary slot depends on the target's exact
 definition. Retiring that target revokes the prediction, including in
 other factories' consumers, before reusing a short dispatch tag.
+Ranking closure predictions before truncation does not close the set of
+possible targets. Preserve dynamic dispatch on a miss; an interface view
+cannot stand in for the closure's definition, tag or capture layout.
 
 * If `tick` inlines `apply`, which folds `damage`, changing `damage`
   invalidates the folded result in `tick` even without an entry for `apply`.
@@ -512,6 +515,7 @@ Every `Private`, `Call`, `Effect` and `Adapter` return site requires an exact
 map in its owning JIT function, including sites with **zero** roots. Reconcile
 Cranelift `UserStackMap` locations with the final site inventory. An omitted
 empty list in compiler output does not waive the image's map requirement.
+An adapter must record the return from its call to the private core.
 Only a `Private` map may name roots. Reject a nonempty `Call`, `Effect`
 or `Adapter` map before entry. Root homes must be initialized, ordered,
 distinct, aligned, within the frame and disjoint from the optional
