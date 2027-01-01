@@ -3,18 +3,22 @@ use super::{
     enum_storage::mismatch,
     stripped::{build, engines, load, standard_editor},
 };
-use kagari::engine::source::{SourceSession, export};
-use kagari_base::cancellation::CancellationToken;
+use kagari::engine::source::{ArtifactOptions, SourceSession, export, prepare};
+use kagari_base::cancellation::{CancellationToken, Cancelled};
 use kagari_bytecode::{
     patch::{Error as BytecodeError, Part, Patch},
     program::{CompactProgram, contract::Shape},
-    verify::{Rule, VerifyError},
-    word::Opcode,
+    verify::{Rule, VerifyError, groups::Action},
+    word::{Opcode, Operands},
+};
+use kagari_exec::{
+    abi::native_call::EXECUTION_CANCELLATION, declarations::native::BufferMethod, heap::ArrayKind,
+    ids::FunctionRef,
 };
 use kagari_runtime::{
     compact::{
-        ArrayRoot, DriveStatus, FutureRoot, RuntimeLimits, SharedProgram, gc_stress::Schedule,
-        patch::Error as PatchError,
+        ArrayRoot, DriveStatus, FutureRoot, Program, Runtime, RuntimeLimits, SharedProgram,
+        gc_stress::Schedule, patch::Error as PatchError,
     },
     error::RuntimeErrorKind,
 };
@@ -136,6 +140,185 @@ fn value_product_operations_preserve_snapshots_across_calls_and_growth() {
         );
         assert_eq!(small.call(reserve, (0,)).unwrap(), capacity);
         assert_eq!(small.call(saved, ()).unwrap(), 42);
+    }
+}
+
+#[test]
+fn buffer_fill_preserves_ranges_layouts_and_sharing() {
+    let cancel = CancellationToken::default();
+    let checked = SourceSession::standard(None, &cancel)
+        .unwrap()
+        .compile_source(SourceFile::new(
+            "memory:///compact-buffer-fill.kgr",
+            include_str!("../fixtures/compact-buffer-fill.kgr"),
+        ))
+        .unwrap();
+    let bytes = export(&checked, Default::default())
+        .unwrap()
+        .to_bytes(&cancel)
+        .unwrap();
+    // A static load keeps the Wide carrier managed in native code. Four scalar
+    // words likewise keep Record out of both backends' component windows.
+    let (parts, ()) = load(&bytes, &cancel)
+        .prepare_for_link(true, true, &Default::default(), &cancel, |_| {
+            Ok::<_, Cancelled>(())
+        })
+        .unwrap();
+    let fill_site = |name: &str| {
+        let i = parts
+            .program
+            .functions
+            .iter()
+            .position(|f| f.identity.declaration.name() == Some(name))
+            .unwrap();
+        let imports = &parts.program.modules[parts.owners[i].index()].native_imports;
+        let (ordinal, op, item) = parts.decoded[i]
+            .iter()
+            .enumerate()
+            .find_map(|(n, op)| {
+                let Operands::CallNative { import, .. } = op.operands else {
+                    return None;
+                };
+                let native = &imports[import as usize];
+                (BufferMethod::for_id(&native.instance.declaration) == Some(BufferMethod::Fill))
+                    .then(|| (n, op, native.signature.params.last().unwrap()))
+            })
+            .unwrap_or_else(|| panic!("missing Buffer.fill in {name}"));
+        let groups = parts.groups.get(&FunctionRef::new(i));
+        let action = groups.and_then(|g| g.action(ordinal));
+        let grouped = matches!(action, Some(Action::BufferGroup { .. }));
+        (
+            parts.storage_layouts.array(item).physical(),
+            grouped,
+            op.start_pc,
+        )
+    };
+    assert_eq!(fill_site("from_repeat").0, ArrayKind::Ref);
+    let (packed, wide) = if cfg!(target_pointer_width = "64") {
+        (ArrayKind::U8, ArrayKind::Wide)
+    } else {
+        (ArrayKind::Ref, ArrayKind::Ref)
+    };
+    assert_eq!(fill_site("packed").0, packed);
+    let cases = [
+        ("fill_words", "word_at", ArrayKind::U64, false),
+        ("fill_wide", "wide_at", wide, wide == ArrayKind::Wide),
+        ("fill_saved", "wide_at", wide, false),
+        ("fill_rows", "row_at", ArrayKind::Product, true),
+        ("fill_records", "record_at", ArrayKind::Product, false),
+    ]
+    .map(|(name, read, kind, grouped)| {
+        let (actual, split, pc) = fill_site(name);
+        assert_eq!((actual, split), (kind, grouped), "{name}");
+        (name, read, pc)
+    });
+    for (engine, jit) in engines(|| {
+        portable::installation(Default::default(), &cancel)
+            .unwrap()
+            .into_engine()
+    }) {
+        for input in [
+            prepare(&checked, &ArtifactOptions::default().lowering).unwrap(),
+            load(&bytes, &cancel),
+        ] {
+            let program = engine.link(input, &cancel).unwrap();
+            let mut actor = program.runtime(Default::default());
+            for (name, reader, pc) in cases {
+                let fill = program.bind::<(u64, u64, u64), ()>(name).unwrap();
+                let read = program.bind::<(u64,), u64>(reader).unwrap();
+                let snapshot = |actor: &mut Runtime| -> [u64; 4] {
+                    array::from_fn(|i| actor.call(read, (i as u64,)).unwrap())
+                };
+                actor.call(fill, (0, 4, 7)).unwrap();
+                assert_eq!(snapshot(&mut actor), [7; 4], "{name}");
+                actor.call(fill, (3, 1, 0)).unwrap();
+                actor.start_backend_observation();
+                actor.call(fill, (1, 2, u64::MAX)).unwrap();
+                let calls = actor.take_backend_observation().unwrap();
+                assert_eq!(calls.jit > 0, jit, "{name}");
+                assert_eq!(calls.interpreted > 0, !jit, "{name}");
+                actor.call(fill, (1, 0, 13)).unwrap();
+                actor.call(fill, (4, 0, 13)).unwrap();
+                // The saved path writes None; the grouped path writes Some(0).
+                let last = if name == "fill_saved" { 42 } else { 0 };
+                let expected = [7, u64::MAX, u64::MAX, last];
+                assert_eq!(snapshot(&mut actor), expected, "{name}");
+                let invalid = [u64::from(u32::MAX), 1 << 32, u64::MAX];
+                for (start, count) in [(3, 2), (4, 1), (5, 0)]
+                    .into_iter()
+                    .chain(invalid.into_iter().flat_map(|n| [(n, 1), (1, n)]))
+                {
+                    let error = actor.call(fill, (start, count, 13)).unwrap_err();
+                    assert_eq!(
+                        error.kind(),
+                        RuntimeErrorKind::IndexOutOfBounds,
+                        "{name}({start}, {count})"
+                    );
+                    assert_eq!(error.location().unwrap().word_pc(), pc);
+                    assert_eq!(snapshot(&mut actor), expected, "{name}({start}, {count})");
+                }
+            }
+
+            actor.start_backend_observation();
+            let units = program.bind::<(u64,), ()>("units").unwrap();
+            actor.call(units, (0,)).unwrap();
+            assert_eq!(
+                actor.call(units, (1,)).unwrap_err().kind(),
+                RuntimeErrorKind::IndexOutOfBounds
+            );
+            let empty = program.bind::<(u64,), ()>("empty_at").unwrap();
+            actor.call(empty, (2,)).unwrap();
+            assert_eq!(
+                actor.call(empty, (0,)).unwrap_err().kind(),
+                RuntimeErrorKind::ScriptTrap
+            );
+            let sample = program.bind::<(f32,), f32>("sample").unwrap();
+            for bits in [0x8000_0000, 0x7fc0_0042] {
+                let actual = actor.call(sample, (f32::from_bits(bits),)).unwrap();
+                assert_eq!(actual.to_bits(), bits);
+            }
+            for name in ["packed", "shared"] {
+                let check = program.bind::<(), bool>(name).unwrap();
+                assert!(actor.call(check, ()).unwrap(), "{name}");
+            }
+            let calls = actor.take_backend_observation().unwrap();
+            assert_eq!(calls.jit > 0, jit);
+            assert_eq!(calls.interpreted > 0, !jit);
+
+            check_fill_cancellation(&program, &mut actor);
+        }
+    }
+}
+
+fn check_fill_cancellation(program: &Program, actor: &mut Runtime) {
+    // Terminal cancellation wins in both policies, but only the entry poll prevents the edit.
+    let interrupt = program.bind_async::<(), i32>("interrupt").unwrap();
+    let task = actor.submit(interrupt, ()).unwrap();
+    let mut site = None;
+    let status = actor
+        .drive_observed(&mut |point| {
+            if point.opcode() == Opcode::CallNative
+                && point.site(0).unwrap().function.declaration.name() == Some("fill_rows")
+            {
+                site = point.location(0);
+                task.cancel();
+            }
+        })
+        .unwrap();
+    assert_eq!(status, DriveStatus::Idle);
+    let site = site.expect("missing fill_rows native call");
+    let outcome = task.outcome().unwrap();
+    let error = outcome.result().unwrap_err();
+    assert_eq!(error.kind(), RuntimeErrorKind::Cancelled);
+    if EXECUTION_CANCELLATION {
+        let fault = error.location().unwrap();
+        assert_eq!(fault.function(), site.function());
+        assert_eq!(fault.word_pc(), site.word_pc());
+    }
+    let read = program.bind::<(u64,), u64>("row_at").unwrap();
+    let expected = if EXECUTION_CANCELLATION { u64::MAX } else { 99 };
+    for index in [1, 2] {
+        assert_eq!(actor.call(read, (index,)).unwrap(), expected);
     }
 }
 

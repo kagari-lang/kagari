@@ -100,6 +100,7 @@ pub enum BufferMethod {
     ShiftRight,
     ShiftLeft,
     ToArray,
+    Fill,
 }
 
 impl Provider {
@@ -140,6 +141,7 @@ impl Provider {
                 "read" => BufferMethod::Read,
                 "to_array" => BufferMethod::ToArray,
                 "write" => BufferMethod::Write,
+                "fill" => BufferMethod::Fill,
                 "copy" => BufferMethod::Copy,
                 "release" => BufferMethod::Release,
                 "swap" => BufferMethod::Swap,
@@ -322,7 +324,7 @@ impl BufferMethod {
                 vec![receiver, ("left", uint.clone()), ("right", uint)],
                 unit,
             ),
-            Self::ShiftRight => (vec![receiver, start, count, ("value", item)], unit),
+            Self::ShiftRight | Self::Fill => (vec![receiver, start, count, ("value", item)], unit),
         }
     }
 }

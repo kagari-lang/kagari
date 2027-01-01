@@ -295,6 +295,13 @@ failure reports `IndexOutOfBounds` before mutation. Keep the operands
 rooted through the checked write and barrier. The transfer performs no
 Host walk and has no intermediate or exit poll.
 
+The sealed `Buffer<T>.fill(self, start: u64, count: u64, value: T)` import
+returns Unit. Resolve the exact receiver and input type as for `shift_right`,
+but use the [fill range](builtins.md#backing-storage-and-guards), not the
+extra slot required by an insertion. For example, `fill(0, capacity, x)` is
+valid. A grouped input replaces only the staged element; both coordinates
+and the receiver remain live through the original Native call.
+
 For every platform or fixed definition, compare against an independently
 selected installation contract after F5 relocation. Check the defining
 owner, allowed supplier, closed arguments, signature, role, access and

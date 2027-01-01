@@ -789,11 +789,7 @@ impl<T> FromElements for Vec<T> {
 impl<T> FromRepeat for Vec<T> {
     fn from_repeat(value: T, count: u64) -> Self {
         val buffer: Buffer<T> = Buffer::new(count);
-        var index = 0u64;
-        while index < count {
-            buffer.write(index, value);
-            index += 1u64;
-        }
+        buffer.fill(0u64, count, value);
         Vec<T> { buffer, length: count, revision: 0u64, guard: Guard::new() }
     }
 }

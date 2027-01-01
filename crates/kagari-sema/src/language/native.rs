@@ -262,7 +262,7 @@ fn foundation(
             ),
             "release" | "shift_left" => signature(&[this, start, count], unit),
             "swap" => signature(&[this, ("left", uint.clone()), ("right", uint)], unit),
-            "shift_right" => signature(&[this, start, count, ("value", t)], unit),
+            "shift_right" | "fill" => signature(&[this, start, count, ("value", t)], unit),
             _ => return None,
         },
         _ => return None,

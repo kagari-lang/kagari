@@ -883,6 +883,14 @@ reference, write once and run the barrier. The Unit result needs no
 `finish_native` exit poll. The [installed JIT store](../spec/jit.md#managed-operations)
 preserves this fault order and barrier.
 
+`Buffer.fill` stays on the checked Native route, including for grouped Wide
+and Product arguments. It is neither a slot move nor a Unit leaf. Check the
+range without reserving an insertion slot. For a nonempty range encode once
+using the linked physical layout. Product occupancy changes only in the
+specified interval, even for zero-byte elements. Reference fills record one
+range barrier. No poll splits the edit from the caller's metadata stores.
+`Vec::from_repeat` initializes its entire fresh backing store this way.
+
 For example, inserting into a Vec with spare capacity validates the value and
 both ranges before `shift_right`. The move and fill are one bounded operation.
 Only ordinary non-failing stores may follow it before length and revision agree.

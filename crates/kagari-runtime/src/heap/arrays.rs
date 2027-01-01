@@ -270,6 +270,18 @@ impl GcHeap {
         Ok(unsafe { slot.array() }?.len)
     }
 
+    /// Check a half-open range before decoding a staged element.
+    /// # Safety
+    /// `slot` must be live in this actor for the duration of the access.
+    pub(crate) unsafe fn array_range(
+        &self,
+        slot: GcSlot,
+        start: usize,
+        count: usize,
+    ) -> Result<(), GcError> {
+        unsafe { slot.array()? }.range(start, count)
+    }
+
     /// Check an element before polling for a managed result or prefix copy.
     /// # Safety
     /// The verified product array or Buffer must be live in this actor.
@@ -313,7 +325,27 @@ impl GcHeap {
         plan: &Product,
         words: &[u64],
     ) -> Result<(), GcError> {
-        unsafe { slot.array()?.fill_product(plan, words) }
+        let array = unsafe { slot.array()? };
+        unsafe { array.fill_product(0, array.len, plan, words) }
+    }
+
+    /// # Safety
+    /// The live target must be writable. For a nonempty range the plan and
+    /// disjoint input must meet the requirements of `array_insert_product`.
+    pub(crate) unsafe fn array_fill_product_range(
+        &mut self,
+        slot: GcSlot,
+        start: usize,
+        count: usize,
+        plan: &Product,
+        words: &[u64],
+    ) -> Result<(), GcError> {
+        let array = unsafe { slot.array()? };
+        array.range(start, count)?;
+        if count == 0 {
+            return Ok(());
+        }
+        unsafe { array.fill_product(start, count, plan, words) }
     }
 
     /// # Safety
@@ -462,7 +494,26 @@ impl GcHeap {
         slot: GcSlot,
         value: ArrayValue,
     ) -> Result<(), GcError> {
-        unsafe { slot.array()?.fill(value, &mut self.dirty) }
+        let array = unsafe { slot.array()? };
+        unsafe { array.fill(0, array.len, value, &mut self.dirty) }
+    }
+
+    /// # Safety
+    /// The live target must be writable. For a nonempty range the input
+    /// must meet the layout and liveness requirements of `array_set_value`.
+    pub(crate) unsafe fn array_fill_range(
+        &mut self,
+        slot: GcSlot,
+        start: usize,
+        count: usize,
+        value: ArrayValue,
+    ) -> Result<(), GcError> {
+        let array = unsafe { slot.array()? };
+        array.range(start, count)?;
+        if count == 0 {
+            return Ok(());
+        }
+        unsafe { array.fill(start, count, value, &mut self.dirty) }
     }
 
     /// Copy physical slots, including holes. Both ranges are checked before mutation.

@@ -340,6 +340,14 @@ a vacancy traps before publication. Vacancies after the prefix are allowed.
 Subsequent slot replacement is independent. Referenced objects remain shared.
 Validation and copying poll for cancellation in bounded chunks.
 
+`fill(start: u64, count: u64, value: T)` returns `()` and writes the evaluated
+value into each slot of `[start, start + count)`. References remain shared.
+Require `start <= capacity` and `count <= capacity - start`; failure reports
+`IndexOutOfBounds` without mutation. At capacity 8, `fill(8, 0, x)` succeeds,
+`fill(7, 1, x)` initializes the last slot, and `fill(8, 1, x)` fails. A valid
+empty range does nothing. Other slots keep their values or vacancies. The
+call checks cancellation on entry when enabled, not during or after the edit.
+
 `read`, `write`, `swap`, `copy`, `shift_right` and `shift_left` use checked
 `u64` coordinates. Copying between buffers of the same element type preserves
 vacancies and supports overlap. A right shift opens a position and writes the

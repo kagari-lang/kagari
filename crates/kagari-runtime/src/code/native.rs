@@ -436,7 +436,9 @@ impl<'a> NativeTargets<'a> {
                 invoker,
                 NativeInvoker::HostHandles(_)
                     | NativeInvoker::Buffer(PreparedBuffer {
-                        operation: BufferMethod::Write | BufferMethod::ShiftRight,
+                        operation: BufferMethod::Write
+                            | BufferMethod::ShiftRight
+                            | BufferMethod::Fill,
                         ..
                     })
                     | NativeInvoker::Array(PreparedArray {

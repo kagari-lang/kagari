@@ -67,22 +67,7 @@ library (`S1`–`S3`) plus reloadable ordinary domain packages (`S4`).
 
 ## Key decisions and invariants
 
-### `Buffer::fill` (`B2a`) & cancellation-safe `ReadProduct` (`B2b`)
-
-- **`Buffer::fill(self, start: u64, count: u64, value: T)`:** validate
-  `start <= capacity && count <= capacity - start` via `tail_index` and
-  `Array::range` (`IndexOutOfBounds`, never `HostCallFailure`; never reuse
-  `shift_range`). `count == 0` returns `()` after range check. For `count > 0`,
-  select physical codec first, validate/encode once (`Unit`/scalars,
-  `PackedEnum` zero=vacancy, 9-byte `Wide`, exact `Product`, non-null `Ref`),
-  fill without mid-fill polls, update **only** `[start, start + count)`
-  `Product` bitmap bits (including `stride == 0`, never whole-byte `0xFF`),
-  issue one `dirty.store(parent, Some((start, count)))` for `Ref`, and keep
-  destructive-op exit semantics (no `finish_native` exit poll). **Do not add
-  `Fill` to `is_move()` or `UnitLeaf`.** Implement split Fill directly in
-  `vm/frame.rs` / `split_buffer` for component-stored `Wide`/`Product` buffers.
-  Keep `Fill` outside grouped JIT specialization initially. Regenerate Core/Std
-  images & maps via `generate_standard_image` (no ABI bump).
+### Cancellation-safe `ReadProduct` (`B2b`)
 - **`ReadProduct` under `EXECUTION_CANCELLATION`:** update **both** gates
   (`compiled/product.rs` and `graph/check.rs`). Exact order: entry poll →
   bounds (`IndexOutOfBounds`) → occupancy (`ScriptTrap`) → load & decode all
@@ -127,9 +112,9 @@ Core/Std sources change; never bump format/ABI versions).
 
 | Step | Scope | Key deliverables & exit criteria |
 | :-: | :--- | :--- |
-| **3** | **`B2a` `Buffer::fill`** | Implement checked Runtime + `split_buffer` Fill, adopt in `Vec::from_repeat`, regenerate Core/Std images; test empty, exact-fit, overflow (`u32::MAX`/`1<<32`/`u64::MAX`), canonical `Unit`/scalars, `Packed`/`Wide`, partial `Product` bitmap (`0`/`7`/`8`/last, zero-stride), cross-card GC barriers and source-free parity. |
+
 | **4** | **`B2b` `ReadProduct` cancel** | Stage decoded fields before original-PC cancel check; open both `compiled/product.rs` and `graph/check.rs`; add deterministic second-checkpoint cancel test verifying aliased-index preservation and bounds/vacancy precedence. |
-| **5** | **Refresh `S0` baseline** | Pair the [initial controls](../performance/collections.md#storage-foundation-controls) with `B-Full` + `B2` before collection edits. |
+| **5** | **Refresh `S0` baseline** | Pair the [initial controls](../performance/collections.md#storage-foundation-controls) with `B-Full` + `B2` before collection edits. Validate fixed millisecond-scale batches with a same-binary B/B control before freezing the Steps 6–11 baseline. |
 | **6** | **`C4` `reserve` / `reserve_exact`** | Land geometric `reserve` + exact `reserve_exact` on `Vec`/`VecDeque`; test `reserve(1)` non-quadratic scaling, `u32::MAX` clamp, tight-quota distinction, wrapped deque failure and cursor survival; close quadratic reserve item in [review.md](../review.md). |
 | **7** | **`C2` uniform fused cursors** | Update specs + all 4 concrete Std cursors (fuse only after `None`); update `hash-cursor-edits.kgr`, `hash_tables.rs` and `async_cursor.rs`. |
 | **8** | **`S1` high-ROI ergonomics** | `Vec` (`to_array`, `extend`, `reverse`, `swap_remove`, `contains`, `binary_search*` → `Result<u64, u64>`, `partition_point`); `HashMap` (`keys`, `values`, `get_key_value`, guarded `get_or_insert_with`/`update`); `VecDeque` (`extend`, `rotate_left`/`rotate_right`); `Iterator`/`String`/`Option`/`Result` (`join`, `try_collect`, `partition`, `unzip`, `to_utf8`, `eq_ignore_ascii_case`, `splitn`, `map_or`/`map_or_else`); `core::num` (`count_ones`, `leading_zeros`, `trailing_zeros`), `assert_approx_eq`, `math` (`inv_lerp`/`remap`/`smoothstep`/`move_towards`/`approx_eq`), `random` (`range_u64`/`next_u32`/`next_f32`/`choose`). |
@@ -146,7 +131,10 @@ Core/Std sources change; never bump format/ABI versions).
    2/3/4/16/17-field Product VM+JIT; standalone minimal vs opted-in binary size
    (`scripts/check_features.py --std-modules-only`); source vs stripped `.kbc`
    parity; `EXECUTION_CANCELLATION` off & on; paired Release VM+JIT workloads
-   with negative controls.
+   with negative controls. For Steps 4–11, allow no increase in negative-control
+   replays, Native calls, allocations, charged bytes or collections. Document
+   small timing drift instead of blocking only when work and hot instructions
+   match and the difference is attributable to code placement.
 2. **Local repository gates (every code checkpoint):**
    `uv run --locked scripts/check_structure.py`,
    `uv run --locked scripts/check_docs.py`,

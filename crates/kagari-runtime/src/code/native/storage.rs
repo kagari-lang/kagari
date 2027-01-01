@@ -704,6 +704,13 @@ mod tests {
             method(
                 &alloc,
                 0,
+                "fill",
+                vec![buf.clone(), u.clone(), u.clone(), host.clone()],
+                unit.clone(),
+            ),
+            method(
+                &alloc,
+                0,
                 "shift_right",
                 vec![buf, u.clone(), u, host.clone()],
                 unit.clone(),
@@ -714,8 +721,8 @@ mod tests {
             .unwrap()
             .into_native();
         let linked = admit(&program, &bindings).unwrap();
-        let [read, index, write, shift, fill] = linked.imports[0].as_ref() else {
-            panic!("expected all five storage imports");
+        let [read, index, write, range, shift, fill] = linked.imports[0].as_ref() else {
+            panic!("expected all six storage imports");
         };
         let linked_call = |slot: &u32, counts| {
             let call = linked.dispatch.get(*slot);
@@ -739,7 +746,12 @@ mod tests {
                 } if ty == &host
             ));
         }
-        for (slot, counts) in [(write, [2, 1]), (shift, [2, 2]), (fill, [2, 0])] {
+        for (slot, counts) in [
+            (write, [2, 1]),
+            (range, [2, 2]),
+            (shift, [2, 2]),
+            (fill, [2, 0]),
+        ] {
             let call = linked_call(slot, counts);
             assert_eq!(call.signature.params.last(), Some(&host));
             assert!(matches!(call.result, PreparedNativeResult::Unit));
