@@ -4,14 +4,12 @@ use super::*;
 use crate::{
     api::{Config, MAX_HOOKS, MAX_NAME_BYTES},
     plugin::PluginProgram,
-    registry::{Error, PluginId},
+    registry::{Error, MAX_COMMANDS_PER_TICK, PluginId},
 };
 
-fn staged_package(source: &str) -> Result<PathBuf> {
-    let dir = output_root().join(format!("test-{}", fastrand::u64(..)));
-    fs::create_dir_all(output_root())?;
-    fs::create_dir(&dir)?;
-    stage_package(&dir, source)?;
+fn staged_package(source: &str) -> Result<ScratchDir> {
+    let dir = ScratchDir::new("test")?;
+    stage_package(&dir.path, source)?;
     Ok(dir)
 }
 
@@ -75,7 +73,7 @@ fn discovered_shortcut_defers_package_work_and_checks_both_owners() -> Result<()
     queue_build(&mut host);
     host.reload(
         target,
-        Reload::Reregister(&engine, Replacement::PackageDir(&staged)),
+        Reload::Reregister(&engine, Replacement::PackageDir(&staged.path)),
     )?;
     assert!(matches!(host.tick().as_slice(), [Err(Error::Stale)]));
     single(&mut host, build(), 0, 1);
@@ -83,9 +81,43 @@ fn discovered_shortcut_defers_package_work_and_checks_both_owners() -> Result<()
     host.unload(sender)?;
     assert!(matches!(host.tick().as_slice(), [Err(Error::Stale)]));
     single(&mut host, build(), 0, 2);
-    host.unload_all()?;
-    fs::remove_dir_all(staged)?;
-    Ok(())
+    host.unload_all()
+}
+
+#[test]
+fn tick_bounds_fifo_work_and_defers_new_requests_with_their_original_owner() -> Result<()> {
+    let engine = api::engine(None)?;
+    let mut host = Host::new(Timer::new(TIMEOUT)?, Config::default());
+    let relay = PROJECT
+        .replace("Config, command", "Config, command, run_command")
+        .replace(
+            "BUILDS += 1;",
+            r#"BUILDS += 1; if project <= 0 { run_command("indent.next", project); }"#,
+        );
+    for source in [include_str!("sample/plugins/build.kgr"), INDENT] {
+        host.register(PluginProgram::Loose(engine.compile(source)?))?;
+    }
+    let project = host.register(PluginProgram::Loose(engine.compile(&relay)?))?;
+    let budget = i32::try_from(MAX_COMMANDS_PER_TICK).unwrap();
+    for arg in (0..budget).chain([-1]) {
+        single(&mut host, Binding::Shortcut("Ctrl+B".into()), arg, arg);
+    }
+    let first = host.tick().into_iter().collect::<Result<Vec<_>>>()?;
+    assert_eq!(
+        first,
+        (0..budget).map(|arg| 2 * arg + 1).collect::<Vec<_>>()
+    );
+
+    // The last build precedes indent.next(0); its own indent.next(-1) must wait.
+    let second = host.tick().into_iter().collect::<Result<Vec<_>>>()?;
+    assert_eq!(second, [budget, 1]);
+    host.reload(
+        project,
+        Reload::Reregister(&engine, Replacement::Loose(PROJECT)),
+    )?;
+    assert!(matches!(host.tick().as_slice(), [Err(Error::Stale)]));
+    assert!(host.tick().is_empty());
+    host.unload_all()
 }
 
 #[test]
@@ -149,7 +181,7 @@ fn failing_teardown_cannot_leave_live_or_retargetable_routes() -> Result<()> {
     let staged = staged_package(&PROJECT.replace("BUILDS += 1", "BUILDS += 2"))?;
     host.reload(
         id,
-        Reload::Reregister(&engine, Replacement::PackageDir(&staged)),
+        Reload::Reregister(&engine, Replacement::PackageDir(&staged.path)),
     )?;
     single(&mut host, build(), 0, 2);
     let broken = PROJECT.replace("BUILDS = 0;", "command(\"project.build\", build);");
@@ -173,9 +205,7 @@ fn failing_teardown_cannot_leave_live_or_retargetable_routes() -> Result<()> {
     assert!(matches!(host.tick().as_slice(), [Err(Error::Stale)]));
     single(&mut host, build(), 0, 1);
     single(&mut host, save(), 2, 9);
-    host.unload_all()?;
-    fs::remove_dir_all(staged)?;
-    Ok(())
+    host.unload_all()
 }
 
 #[test]

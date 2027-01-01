@@ -10,7 +10,7 @@ mod tests;
 use std::{
     env, error,
     fs::{self, File},
-    io::{ErrorKind, Write},
+    io::Write,
     path::{Path, PathBuf},
     result,
     time::Duration,
@@ -36,14 +36,32 @@ fn output_root() -> PathBuf {
         .join("target/plugin-host")
 }
 
+struct ScratchDir {
+    path: PathBuf,
+}
+
+impl ScratchDir {
+    fn new(prefix: &str) -> Result<Self> {
+        let root = output_root();
+        fs::create_dir_all(&root)?;
+        let path = root.join(format!("{prefix}-{}", fastrand::u64(..)));
+        // Only a successful exclusive create gives us ownership for cleanup.
+        fs::create_dir(&path)?;
+        Ok(Self { path })
+    }
+}
+
+impl Drop for ScratchDir {
+    fn drop(&mut self) {
+        if let Err(error) = fs::remove_dir_all(&self.path) {
+            eprintln!("failed to remove {}: {error}", self.path.display());
+        }
+    }
+}
+
 fn materialize(path: &Path, text: &str) -> Result<()> {
     fs::create_dir_all(path.parent().unwrap())?;
-    match File::create_new(path) {
-        Ok(mut file) => file.write_all(text.as_bytes())?,
-        Err(error)
-            if error.kind() == ErrorKind::AlreadyExists && fs::read(path)? == text.as_bytes() => {}
-        Err(error) => return Err(error.into()),
-    }
+    File::create_new(path)?.write_all(text.as_bytes())?;
     Ok(())
 }
 
@@ -76,14 +94,15 @@ fn load(engine: &Engine, root: &Path) -> Result<Host> {
 }
 
 fn demo() -> Result<()> {
-    let root = output_root().join("demo");
+    let scratch = ScratchDir::new("demo")?;
+    let root = &scratch.path;
     for file in ["init.kgr", "plugins/build.kgr", "plugins/indent.kgr"] {
         materialize(&root.join(file), &fs::read_to_string(sample().join(file))?)?;
     }
     stage_package(&root.join("plugins/project_tools"), PROJECT)?;
     let engine = api::engine(Some(&root.join("cache")))?;
     engine.export_declarations(root.join(".kagari-host/declarations"))?;
-    let mut host = load(&engine, &root)?;
+    let mut host = load(&engine, root)?;
     let save = Binding::Event("save".into());
     let events = host.dispatch(save.clone(), 2);
     let [(indent, Ok(9))] = events.as_slice() else {

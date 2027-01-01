@@ -38,6 +38,8 @@ impl From<ExecutionError> for Error {
 
 pub(crate) type Result<T> = result::Result<T, Error>;
 
+pub(crate) const MAX_COMMANDS_PER_TICK: usize = 8;
+
 #[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub(crate) enum Binding {
     Event(String),
@@ -188,10 +190,11 @@ impl Host {
             .collect()
     }
 
-    // Process one wave per tick: even mutually recursive commands yield to the host.
     pub(crate) fn tick(&mut self) -> Vec<Result<i32>> {
-        let mut results = Vec::new();
-        for _ in 0..self.registry.pending.len() {
+        // Snapshot the FIFO prefix: requests submitted during this tick must wait.
+        let count = self.registry.pending.len().min(MAX_COMMANDS_PER_TICK);
+        let mut results = Vec::with_capacity(count);
+        for _ in 0..count {
             let request = self.registry.pending.pop_front().unwrap();
             let live = self
                 .plugins
