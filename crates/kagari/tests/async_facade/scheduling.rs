@@ -127,9 +127,19 @@ fn try_join_failure_and_parent_cancellation_retire_parked_siblings() {
     let code = program.bind_async::<(i32,), i32>("failure_code").unwrap();
     let before = actor.jit_entries();
     let immediate = actor.submit_with_cancel(code, (-1,), &cancel).unwrap();
+    assert_eq!(
+        actor.jit_entries() - before,
+        HELPER_ENTRIES,
+        "submission enters only the failure_code factory"
+    );
+    let before = actor.jit_entries();
     assert_eq!(actor.drive_ready().unwrap(), DriveStatus::Idle);
+    assert_eq!(
+        actor.jit_entries() - before,
+        3 * HELPER_ENTRIES,
+        "two code factories and read_pair"
+    );
     assert_eq!(immediate.outcome().unwrap().result().unwrap(), -1);
-    assert_eq!(actor.jit_entries() - before, HELPER_ENTRIES);
 
     let (left, left_done) = actor.pending::<i32>().unwrap();
     let (right, right_done) = actor.pending::<i32>().unwrap();
