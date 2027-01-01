@@ -1,9 +1,9 @@
-struct Box {
-    val host: left::Item,
+struct Box<T> {
+    val host: T,
 }
 
 struct Outer {
-    val inner: Box,
+    val inner: Box<left::Item>,
 }
 
 fn read(value: Outer) -> i32 {
