@@ -3,7 +3,7 @@ use super::*;
 use kagari_codegen::compact::graph::ObjectInput;
 use kagari_exec::ids::FunctionRef;
 use kagari_exec::jit::{
-    CallSite, DirectCall,
+    Assumption, CallSite, DirectCall,
     JitInstruction::{Call, Direct},
 };
 use kagari_exec::roots::{LocalRoots, Point, RootFacts, Run, Usage};
@@ -390,7 +390,7 @@ fn rejected_root_can_still_supply_a_private_core_to_a_larger_proof() {
             .iter()
             .all(|f| f.valid_stack_maps() && (f.body != 1 || f.part != CodePart::Adapter))
     );
-    let ring = (0..33)
+    let mut ring = (0..33)
         .map(|i| body(1, Some((i + 1) % 33)))
         .collect::<Vec<_>>();
     let eager = backend
@@ -409,4 +409,21 @@ fn rejected_root_can_still_supply_a_private_core_to_a_larger_proof() {
     assert!(exact.entry(0).unwrap().has_current());
     assert!(eager.code_bytes() < exact.code_bytes());
     assert!(!exact.entry(0).unwrap().allows_retained_current());
+
+    // Keep every input but break the closing private edge. The worker
+    // must emit the full 32-edge chain, not just a standalone fallback.
+    ring[32] = body(1, None);
+    let accepted = backend
+        .compile_jit(&ring, JitTargets::Worker, &cancel)
+        .unwrap();
+    assert!(!accepted.is_proof_skipped());
+    assert_eq!(accepted.entry_count(), 1);
+    assert!(accepted.entry(0).unwrap().has_current());
+    for i in 0..32 {
+        assert_eq!(
+            accepted.assumptions(i).unwrap(),
+            [Assumption::Private((i + 1) as u32)]
+        );
+    }
+    assert!(accepted.core(32).unwrap().assumptions.is_empty());
 }

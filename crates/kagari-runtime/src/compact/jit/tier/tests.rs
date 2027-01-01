@@ -1,5 +1,6 @@
 mod facts;
 mod publication;
+mod recovery;
 
 use super::*;
 use crate::code::{patch::Dependency, tests::patch};

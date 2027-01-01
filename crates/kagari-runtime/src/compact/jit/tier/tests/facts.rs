@@ -1,11 +1,17 @@
 use super::*;
-use crate::code::tests::{add_body, authored, emit, projection::link_projected};
+use crate::code::tests::{add_body, authored, emit, empty_product, projection::link_projected};
 use kagari_bytecode::word::{Opcode, Operands};
 use kagari_exec::jit::{
     JitCore, LeafExport,
     origins::{Part, Transition},
+    proof::{self, Outcome},
 };
 use rpds::HashTrieSetSync;
+use std::{
+    cell::Cell,
+    thread,
+    time::{Duration, Instant},
+};
 
 #[test]
 fn a_receiver_set_proof_invalidates_only_the_unguarded_consumer() {
@@ -538,6 +544,150 @@ fn public_and_private_consumers_use_only_their_own_final_proofs() {
     }
 }
 
+// Model the final private transfers from the actual dense compiler input.
+// In particular a hole in place of the loop must not shorten the proof.
+fn private_chain(bodies: &[Option<JitBody>]) -> Vec<Box<[Assumption]>> {
+    assert_eq!(bodies.len(), 34);
+    assert!(bodies[2].as_ref().unwrap().has_loop());
+    let mut remaining = RECOVERY_WORK;
+    let mut evidence: Vec<Box<[Assumption]>> = Vec::new();
+    for (i, body) in bodies.iter().enumerate() {
+        let body = body.as_ref().expect("complete private chain");
+        remaining = charge(body, remaining).unwrap();
+        let target = match body.blocks[0].instructions.as_slice() {
+            [JitInstruction::Dispatch(group)] if i == 0 => {
+                assert_eq!(group.arms.len(), 1);
+                group.arms[0].target
+            }
+            [JitInstruction::Direct(site)] if i != 0 => site.target,
+
+            [] if i == 33 => {
+                evidence.push(Box::default());
+                continue;
+            }
+            _ => panic!("unexpected private input {i}"),
+        };
+        assert_eq!(target, i + 1);
+        evidence.push(Box::new([Assumption::Private(target as u32)]));
+    }
+    assert!(RECOVERY_WORK - remaining < RECOVERY_WORK / 100);
+    evidence
+}
+
+fn chain_proof(root: usize, evidence: &[Box<[Assumption]>], cancel: &CancellationToken) -> Outcome {
+    proof::walk(
+        root,
+        &evidence[root],
+        |i| evidence.get(i).map(AsRef::as_ref),
+        |_| true,
+        cancel,
+    )
+    .unwrap()
+}
+
+struct PrivateChain;
+
+// SAFETY: the worker returns no executable addresses.
+unsafe impl JitPreparation for PrivateChain {
+    fn prepare(
+        &self,
+        bodies: &[Option<JitBody>],
+        targets: JitTargets,
+        cancel: &CancellationToken,
+    ) -> Result<JitImage, JitPreparationError> {
+        assert_eq!(targets, JitTargets::Worker);
+        let mut evidence = private_chain(bodies);
+        assert_eq!(chain_proof(0, &evidence, cancel), Outcome::OverBudget);
+        // Leave the dense inputs intact, but use a checked last call.
+        assert_eq!(&*evidence[32], &[Assumption::Private(33)]);
+        evidence[32] = Box::default();
+        assert_eq!(chain_proof(0, &evidence, cancel), Outcome::Complete);
+        Ok(JitImage::proof_skipped(bodies.len(), Arc::new(Code)))
+    }
+}
+
+#[test]
+fn complete_recovery_graph_cannot_escape_the_proof_limit() {
+    let cancel = CancellationToken::default();
+    let mut bodies = vec![Some(empty()); 34];
+    for (i, body) in bodies.iter_mut().enumerate().take(33) {
+        let body = body.as_mut().unwrap();
+        if i == 2 {
+            *body = recovery::hot_loop(3);
+        } else {
+            body.blocks[0].instructions.push(if i == 0 {
+                recovery::dispatch(1)
+            } else {
+                recovery::ordinary(i + 1)
+            });
+        }
+    }
+    let mut slots = bindings(bodies.len());
+    slots[1] = None;
+    let evidence = private_chain(&bodies);
+    // The callback's own 32-edge proof fits. Only the root loses its
+    // current entry; the other foreground rows keep their private cores.
+    let entries = (0..bodies.len())
+        .map(|i| {
+            // SAFETY: metadata-only fixture; never invoke these synthetic rows.
+            Some(unsafe {
+                match chain_proof(i, &evidence, &cancel) {
+                    Outcome::OverBudget => JitEntry::general_only(unit, 16384, 4),
+                    Outcome::Complete => JitEntry::new(unit, 16384, 4),
+                    other => panic!("invalid foreground proof for {i}: {other:?}"),
+                }
+            })
+        })
+        .collect();
+    let image = machine_image(entries, evidence.into_iter().enumerate().skip(1));
+    let changes = Changes::prepare(
+        slots.len(),
+        ChangedFacts::default(),
+        bodies,
+        (1, &[], &slots),
+        Some((image, slots.len())),
+        &cancel,
+    )
+    .unwrap();
+    assert!(changes.pending_recovery);
+    let (queue, receiver) = Queue::channel(1);
+    let clock = queue.published.clone();
+    let tier = JitCache::initial(Some(queue), changes, &cancel).unwrap();
+    let view = tier.capture(tier.epoch());
+    let root = view.snapshot.body(0).unwrap();
+    assert!(view.snapshot.body(2).unwrap().hot.is_some());
+    let foreground = &view.snapshot.general(root).unwrap().batch;
+    assert!(view.snapshot.current(0).is_none());
+    assert_eq!(root.sample.count.load(Ordering::Relaxed), LOOP);
+    let sample = || {
+        for _ in 0..LOOP {
+            tier.sample_body(root, Some(&view), false);
+        }
+        receiver.try_recv()
+    };
+    let request = sample().unwrap();
+    assert_eq!(request.demand, Demand::Ordinary);
+    request.run(&PrivateChain, &clock);
+    assert_eq!(
+        tier.stats().first_error.as_deref(),
+        Some("no publishable optimized entry")
+    );
+    assert_eq!(root.sample.selection_kind(), Kind::Full);
+    assert!(root.sample.declined(&tier.state, view.cutoff()));
+    assert_eq!(root.sample.count.load(Ordering::Relaxed), LOOP);
+    assert!(matches!(sample(), Err(TryRecvError::Empty)));
+    let after = tier.state.read();
+    assert_eq!((tier.epoch(), after.cutoff), (0, 0));
+    assert!(Arc::ptr_eq(&view.snapshot, &after));
+    assert!(after.current(0).is_none());
+    assert!(Arc::ptr_eq(&after.general(root).unwrap().batch, foreground));
+    for i in 1..=33 {
+        let sibling = after.current(i).unwrap();
+        assert_eq!(sibling.local, i as usize);
+        assert!(Arc::ptr_eq(&sibling.batch, foreground));
+    }
+}
+
 struct Structural;
 
 // SAFETY: only static Unit entries or an empty structural skip are returned.
@@ -610,6 +760,126 @@ fn required_general_can_resample_but_a_single_copy_is_current() {
         tier.sample_body(root, Some(&view), false);
     }
     assert!(receiver.try_recv().is_ok());
+}
+
+const WORKER_WAIT: Duration = Duration::from_secs(10);
+
+thread_local! {
+    static RECOVERED: Cell<bool> = const { Cell::new(false) };
+}
+
+unsafe extern "C" fn recovered_unit(ctx: *mut JitVmCtx, args: *const u64, out: *mut u64) -> i32 {
+    RECOVERED.set(true);
+    // SAFETY: the worker accepts exactly the same Unit return as the foreground.
+    unsafe { unit(ctx, args, out) }
+}
+
+struct InitialEager {
+    general_only: bool,
+    requests: mpsc::Sender<mpsc::Sender<()>>,
+}
+
+// SAFETY: all three static routes implement the checked no-argument Unit return.
+unsafe impl JitPreparation for InitialEager {
+    fn prepare(
+        &self,
+        bodies: &[Option<JitBody>],
+        targets: JitTargets,
+        _: &CancellationToken,
+    ) -> Result<JitImage, JitPreparationError> {
+        let [Some(body)] = bodies else {
+            panic!("expected only the linked entry")
+        };
+        assert_eq!((body.param_count, body.ref_count), (0, 0));
+        assert_eq!(body.blocks, empty().blocks);
+        // SAFETY: a single ReturnUnit at PC zero with no preceding effects.
+        let entry = match targets {
+            JitTargets::Eager(1) if self.general_only => unsafe {
+                JitEntry::general_only(unit, 16384, 4)
+            },
+            JitTargets::Eager(1) => unsafe { JitEntry::new(unit, 16384, 4) },
+            JitTargets::Worker => {
+                let (resume, gate) = mpsc::channel();
+                self.requests.send(resume).unwrap();
+                gate.recv_timeout(WORKER_WAIT).unwrap();
+                // SAFETY: the current route only adds a thread-local observation.
+                unsafe {
+                    JitEntry::new(unit, 16384, 4).with_current(recovered_unit, 16384, 4, false)
+                }
+            }
+            _ => panic!("unexpected compilation {targets:?}"),
+        };
+        // SAFETY: the static entry matches the sole linked projection.
+        Ok(unsafe { JitImage::new(vec![Some(entry)], Arc::new(Code)) })
+    }
+}
+
+#[test]
+fn initial_eager_general_only_can_recover_without_a_patch() {
+    let cancel = CancellationToken::default();
+    for general_only in [true, false] {
+        let mut program = empty_product("initial-eager");
+        let main = add_body(&mut program, "main", Ty::builtin(BuiltinType::Unit));
+        emit(
+            &mut program.functions[main],
+            Opcode::ReturnUnit,
+            Operands::None,
+        );
+        program.entry = Some(FunctionRef::new(main));
+        let (requests, worker) = mpsc::channel();
+        let backend = Arc::new(InitialEager {
+            general_only,
+            requests,
+        });
+        let config = JitPreparationConfig::new(JitMode::Eager, backend, true);
+        let linked =
+            Published::link_initial(verify(program), Bindings::default(), &config, &cancel)
+                .unwrap();
+        let shared = Arc::new(SharedProgram::new(linked));
+        let revision = shared.snapshot();
+        let tier = revision.compiled.backend().unwrap();
+        assert!(tier.eager());
+        assert_eq!(tier.sampling(), general_only);
+        let before = tier.state.read();
+        let root = before.body(0).unwrap();
+        assert!(before.general(root).is_some());
+        assert_eq!(before.current(0).is_none(), general_only);
+        let mut vm = Vm::actor(shared, RuntimeLimits::default());
+        for remaining in (1..=LOOP).rev() {
+            assert_eq!(
+                root.sample.count.load(Ordering::Relaxed),
+                if general_only { remaining } else { SKIP }
+            );
+            assert!(matches!(worker.try_recv(), Err(TryRecvError::Empty)));
+            assert!(matches!(vm.run_entry(&cancel).unwrap().1, Value::Unit));
+            assert!(!RECOVERED.take());
+        }
+        assert_eq!(vm.jit_entries(), u64::from(LOOP));
+        assert_eq!(tier.epoch(), 0);
+        if general_only {
+            let resume = worker.recv_timeout(WORKER_WAIT).unwrap();
+            assert!(tier.state.read().current(0).is_none());
+            resume.send(()).unwrap();
+            let deadline = Instant::now() + WORKER_WAIT;
+            while tier.epoch() == 0 {
+                assert!(
+                    Instant::now() < deadline,
+                    "worker did not publish: {:?}",
+                    tier.stats().first_error
+                );
+                thread::yield_now();
+            }
+            assert_eq!(tier.epoch(), 1);
+            assert_eq!(tier.state.read().current(0).unwrap().batch.generation, 1);
+            assert!(before.current(0).is_none());
+        }
+        assert!(matches!(vm.run_entry(&cancel).unwrap().1, Value::Unit));
+        assert_eq!(RECOVERED.take(), general_only);
+        assert_eq!(vm.jit_entries(), u64::from(LOOP) + 1);
+        assert!(matches!(worker.try_recv(), Err(TryRecvError::Empty)));
+        assert_eq!(tier.epoch(), u64::from(general_only));
+        assert_eq!(tier.stats().first_error, None);
+    }
 }
 
 #[test]
