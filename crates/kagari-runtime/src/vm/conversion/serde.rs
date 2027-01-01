@@ -22,6 +22,7 @@ use super::{
     ConversionLayout, ConversionMember, ConversionValue, at_member,
     element::{Resolve, Types},
     named::{RecordSchema, RegisteredCodec, nominal},
+    schema::RecordIdentity,
     types::{Codec, Conversion, Decode, Encode, Reference},
 };
 
@@ -39,8 +40,8 @@ impl<S, T> SerdeRecord<S, T> {
 impl<S: RecordSchema, T: 'static> Reference for SerdeRecord<S, T> {}
 
 impl<S: RecordSchema, T: 'static> Resolve for SerdeRecord<S, T> {
-    fn resolve(_: Types<'_>) -> Option<Ty> {
-        Some(Self::ty())
+    fn resolve(types: Types<'_>) -> Option<Ty> {
+        types.record(Self::ty(), RecordIdentity::serde::<S>())
     }
 }
 
@@ -124,7 +125,7 @@ fn require_schema<S: RecordSchema>(scope: &Conversion<'_, '_>) -> Result<Ty, Fau
     scope
         .descriptors
         .record_schemas
-        .definition::<S>(&id)
+        .definition(&id, RecordIdentity::serde::<S>())
         .ok_or(Fault::InvalidAggregateLayout)?;
     Ok(nominal(id))
 }

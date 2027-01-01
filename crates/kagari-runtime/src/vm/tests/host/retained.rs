@@ -29,13 +29,17 @@ use kagari_types::{
     scalar::BuiltinType,
     ty::Ty,
 };
+use rstest::rstest;
 
 #[cfg(feature = "gc-stress")]
 use crate::compact::gc_stress::Schedule;
+#[cfg(feature = "serde")]
+use crate::vm::conversion::serde::SerdeRecord;
 use crate::{
     api::{
         compact_fixture::{compile_fixture, stripped_product},
         engine::registration::{HostPackage, InstallError},
+        runtime::conversion::CallArgument,
         value::{CallbackRoot, HostRoot, NativeRoot},
     },
     code::tests::projection::ProjectionOnly,
@@ -46,7 +50,12 @@ use crate::{
         bundled::CompactProviders,
         provider::{Callback, Context, IntoCallback, ProviderIndex, RecordContract},
     },
-    vm::{Fault, RuntimeLimits, native::NativeCtx, tests::function},
+    vm::{
+        Fault, RuntimeLimits,
+        conversion::named::{NamedRecord, RecordSchema},
+        native::NativeCtx,
+        tests::function,
+    },
 };
 
 use super::AuthoredHost;
@@ -143,25 +152,81 @@ fn provider(owner: ModuleIdentity) -> (ExecutableModule, Callback) {
     (module, callback)
 }
 
+#[derive(KagariValue)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+struct Points {
+    value: i32,
+}
+
+#[derive(KagariValue)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[kagari(name = "Points")]
+struct OtherPoints {
+    value: i32,
+}
+
+#[derive(KagariValue)]
+#[kagari(value_struct, name = "Points")]
+struct ValuePoints {
+    value: i32,
+}
+
+struct PointsSchema;
+
+impl RecordSchema for PointsSchema {
+    fn declaration() -> DefinitionId {
+        DefinitionId::root(ModuleIdentity::root("hooks"))
+            .unwrap()
+            .child(DefinitionKind::Struct, "Points", 0)
+            .unwrap()
+    }
+}
+
+struct OtherSchema;
+
+impl RecordSchema for OtherSchema {
+    fn declaration() -> DefinitionId {
+        PointsSchema::declaration()
+    }
+}
+
+type FetchPoints<T> = CallbackRoot<(HostRoot<Player>,), T>;
+type Submit<T> = CallbackRoot<(Vec<Option<T>>,), ()>;
+
+fn register_record<T>(_: &mut NativeCtx<'_, '_>, _: T) {}
+
+fn install_record_callback(
+    callback: Callback,
+    record_first: bool,
+    bind: impl FnOnce(&mut HostPackage<'_>) -> Result<(), InstallError>,
+) -> Result<(), InstallError> {
+    let (mut module, _) = provider(ModuleIdentity::root("hooks"));
+    let decl = &mut module.native_declarations[0];
+    decl.function.signature.params.truncate(1);
+    decl.function.signature.params[0].ty = callback.signature().params[0].clone();
+    decl.function.host_policy = callback.host_policy().cloned();
+    HostPackage::install(
+        slice::from_ref(&module),
+        &CancellationToken::default(),
+        |package| {
+            package.bind_sdk_host_fields(module.host_fields[0].owner(), Player::host_fields())?;
+            package.bind_native_storage::<Score>(&module.native_storage[0].declaration)?;
+            let id = &module.native_declarations[0].declaration;
+            if record_first {
+                bind(package)?;
+                package.bind_callback(id, callback)
+            } else {
+                package.bind_callback(id, callback)?;
+                bind(package)
+            }
+        },
+    )
+    .map(|_| ())
+}
+
 #[test]
 fn retained_callback_requires_installed_record_identity() {
-    #[derive(KagariValue)]
-    struct Points {
-        value: i32,
-    }
-
-    #[derive(KagariValue)]
-    #[kagari(name = "Points")]
-    struct OtherPoints {
-        value: i32,
-    }
-
-    type FetchPoints<T> = CallbackRoot<(HostRoot<Player>,), T>;
-    type Submit<T> = CallbackRoot<(Vec<Option<T>>,), ()>;
-
-    fn register_record<T>(_: &mut NativeCtx<'_, '_>, _: T) {}
-
-    let (mut module, _) = provider(ModuleIdentity::root("hooks"));
+    let (module, _) = provider(ModuleIdentity::root("hooks"));
     let root = DefinitionId::root(module.identity.clone()).unwrap();
     let player = module.host_fields[0].owner();
     let mut index = ProviderIndex::default();
@@ -192,29 +257,10 @@ fn retained_callback_requires_installed_record_identity() {
             ),
         ] {
             assert_eq!(valid.signature(), wrong.signature());
-            let decl = &mut module.native_declarations[0];
-            decl.function.signature.params.truncate(1);
-            decl.function.signature.params[0].ty = valid.signature().params[0].clone();
-            decl.function.host_policy = valid.host_policy().cloned();
             let install = |callback| {
-                HostPackage::install(
-                    slice::from_ref(&module),
-                    &CancellationToken::default(),
-                    |package| {
-                        package.bind_sdk_host_fields(player, Player::host_fields())?;
-                        package
-                            .bind_native_storage::<Score>(&module.native_storage[0].declaration)?;
-                        let points = RecordContract::prepare::<Points>(&root, &index)?;
-                        let id = &module.native_declarations[0].declaration;
-                        if record_first {
-                            package.bind_record_contract(points)?;
-                            package.bind_callback(id, callback)
-                        } else {
-                            package.bind_callback(id, callback)?;
-                            package.bind_record_contract(points)
-                        }
-                    },
-                )
+                install_record_callback(callback, record_first, |package| {
+                    package.bind_record_contract(RecordContract::prepare::<Points>(&root, &index)?)
+                })
             };
             install(valid).unwrap();
             assert!(matches!(
@@ -223,6 +269,86 @@ fn retained_callback_requires_installed_record_identity() {
             ));
         }
     }
+}
+
+fn install_wrapped<T: 'static>(
+    record_first: bool,
+    bind: impl FnOnce(&mut HostPackage<'_>) -> Result<(), InstallError>,
+) -> Result<(), InstallError>
+where
+    Vec<Option<T>>: CallArgument,
+{
+    let callback = prepare(&ProviderIndex::default(), register_record::<Submit<T>>);
+    install_record_callback(callback, record_first, bind)
+}
+
+fn manual_points(package: &mut HostPackage<'_>) -> Result<(), InstallError> {
+    let declaration = PointsSchema::declaration();
+    let contract = RecordContract::prepare::<Points>(
+        declaration.parent().unwrap(),
+        &ProviderIndex::default(),
+    )?;
+    let definition = contract.declarations().next().unwrap().2.clone();
+    package.bind_record::<PointsSchema>(TypeDeclaration {
+        declaration,
+        definition,
+    })
+}
+
+fn derived_points(package: &mut HostPackage<'_>) -> Result<(), InstallError> {
+    package.bind_derived_record::<PointsSchema, Points>()
+}
+
+#[track_caller]
+fn rejects_points(result: Result<(), InstallError>) {
+    assert!(
+        matches!(result, Err(InstallError::RecordSchema(ref id)) if *id == PointsSchema::declaration()),
+        "{result:?}"
+    );
+}
+
+#[rstest]
+fn retained_named_record_requires_marker_or_derived_data_and_exact_kind(
+    #[values(false, true)] record_first: bool,
+) {
+    install_wrapped::<NamedRecord<PointsSchema, OtherPoints>>(record_first, manual_points).unwrap();
+    install_wrapped::<NamedRecord<PointsSchema, OtherPoints>>(record_first, derived_points)
+        .unwrap();
+    install_wrapped::<NamedRecord<OtherSchema, Points>>(record_first, derived_points).unwrap();
+    rejects_points(install_wrapped::<NamedRecord<OtherSchema, Points>>(
+        record_first,
+        manual_points,
+    ));
+    rejects_points(install_wrapped::<NamedRecord<OtherSchema, OtherPoints>>(
+        record_first,
+        derived_points,
+    ));
+    rejects_points(install_wrapped::<NamedRecord<PointsSchema, ValuePoints>>(
+        record_first,
+        derived_points,
+    ));
+    rejects_points(install_wrapped::<NamedRecord<PointsSchema, Points>>(
+        record_first,
+        |_| Ok(()),
+    ));
+}
+
+#[cfg(feature = "serde")]
+#[rstest]
+fn retained_serde_record_requires_marker_even_for_matching_derived_data(
+    #[values(false, true)] record_first: bool,
+) {
+    install_wrapped::<SerdeRecord<PointsSchema, OtherPoints>>(record_first, manual_points).unwrap();
+    install_wrapped::<SerdeRecord<PointsSchema, OtherPoints>>(record_first, derived_points)
+        .unwrap();
+    rejects_points(install_wrapped::<SerdeRecord<OtherSchema, Points>>(
+        record_first,
+        derived_points,
+    ));
+    rejects_points(install_wrapped::<SerdeRecord<PointsSchema, Points>>(
+        record_first,
+        |package| package.bind_derived_record::<PointsSchema, ValuePoints>(),
+    ));
 }
 
 #[test]

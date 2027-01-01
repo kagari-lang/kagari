@@ -27,7 +27,10 @@ use crate::{
         shared::collections::{ViewPayload, ViewStorage},
     },
     vm::{
-        conversion::derive::{DerivedSchemas, RecordDefinition, RecordRegistration},
+        conversion::{
+            derive::{DerivedSchemas, RecordDefinition, RecordRegistration},
+            schema::RecordIdentity,
+        },
         driver,
     },
 };
@@ -69,7 +72,7 @@ pub struct Callback {
 #[derive(Default)]
 pub(crate) struct ValueUses {
     pub(crate) storage: Vec<StorageUse>,
-    pub(crate) records: Vec<(DefinitionId, TypeId)>,
+    pub(crate) records: Vec<(DefinitionId, RecordIdentity)>,
 }
 
 #[derive(Default)]

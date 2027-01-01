@@ -1,5 +1,5 @@
 use std::{
-    any::{Any, TypeId},
+    any::Any,
     collections::{BTreeMap, BTreeSet},
     mem,
     sync::Arc,
@@ -42,7 +42,7 @@ use crate::{
         provider::{Callback, HostInputs, RecordContract},
         shared::collections::ViewStorage,
     },
-    vm::conversion::{derive::RecordDefinition, named::RecordSchema},
+    vm::conversion::{derive::RecordDefinition, named::RecordSchema, schema::RecordIdentity},
 };
 
 use super::Engine;
@@ -56,7 +56,7 @@ pub struct HostPackage<'a> {
     declarations: BTreeMap<&'a DefinitionId, &'a NativeDeclaration>,
     storage: BTreeMap<&'a DefinitionId, &'a TypeDeclaration>,
     record_storage: Vec<(DefinitionId, Vec<StorageUse>)>,
-    callback_records: Vec<(DefinitionId, TypeId)>,
+    callback_records: Vec<(DefinitionId, RecordIdentity)>,
     host: Option<HostBindings>,
     native: NativeBindings,
 }
@@ -529,9 +529,9 @@ impl<'a> HostPackage<'a> {
                 }
             }
         }
-        for (id, data_type) in self.callback_records {
+        for (id, identity) in self.callback_records {
             poll(cancel)?;
-            if !self.native.records.admits(&id, data_type) {
+            if self.native.records.definition(&id, identity).is_none() {
                 return Err(InstallError::RecordSchema(id));
             }
         }

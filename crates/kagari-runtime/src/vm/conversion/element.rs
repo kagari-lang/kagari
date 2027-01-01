@@ -23,7 +23,7 @@ use super::{
     ConversionValue,
     derive::{RecordCarrier, RecordDefinition},
     named::{RegisteredCodec, decode_registered, encode_registered},
-    schema::RecordSchemas,
+    schema::{RecordIdentity, RecordSchemas},
     types::{Conversion, Decode, Encode},
 };
 
@@ -46,6 +46,16 @@ impl<'a> Types<'a> {
             Self::Preparing(index, uses) => Types::Preparing(index, uses),
             Self::Linked(schemas, storage) => Types::Linked(schemas, storage),
         })
+    }
+
+    /// Keep the declaration from this projection. A schema marker can return a
+    /// different declaration on a later query, including at installation.
+    pub(super) fn record(self, ty: Ty, identity: RecordIdentity) -> Option<Ty> {
+        if let Self::Preparing(_, uses) = self {
+            let (id, _) = ty.nominal_identity()?;
+            uses.records.push((id.clone(), identity));
+        }
+        Some(ty)
     }
 
     /// Only the installed immutable carrier may cross the actor boundary.
@@ -170,12 +180,10 @@ pub(crate) trait Read: Element {
 impl<T: RecordDefinition> Resolve<T> for T {
     fn resolve(types: Types<'_>) -> Option<Ty> {
         match types {
-            Types::Preparing(index, uses) => {
-                let ty = index.resolve::<T>()?;
-                let (id, _) = ty.nominal_identity()?;
-                uses.records.push((id.clone(), TypeId::of::<T>()));
-                Some(ty)
-            }
+            Types::Preparing(index, _) => types.record(
+                index.resolve::<T>()?,
+                RecordIdentity::Derived(TypeId::of::<T>()),
+            ),
             Types::Linked(schemas, _) => schemas.target::<T>().map(|id| T::KIND.ty(id.clone())),
         }
     }
