@@ -96,6 +96,12 @@ dispatch are involved. Compatible edits follow [ordinary publication](module-act
 - `kagari-spatial` (Collections): `SlotMap` keys identify an insertion by
   slot and non-repeating actor-local generation. Removed or foreign keys
   miss, including after slot reuse; exhaustion traps rather than wrapping.
+  `CellGrid::from_cells([(i32, i32)])` snapshots one integer cell per point.
+  `nearby(x, y)` returns a fresh `Vec<u64>` of original point indices in
+  the center and its eight neighboring cells. Clip at the `i32` limits;
+  never wrap. Visit cells by increasing y, then x, preserving input order
+  within each cell including duplicates. Rebuild after movement. This is
+  a neighborhood query, not an exact Euclidean distance test.
   `Noise` is a seeded deterministic 2D lattice sampler, not a random stream.
 
 ## Authored Native provider captures

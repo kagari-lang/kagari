@@ -4,9 +4,74 @@ use core::option::Some;
 
 use core::panic::{assert, assert_eq};
 
-use spatial::{Key, Noise, SlotMap};
+use spatial::{CellGrid, Key, Noise, SlotMap};
+
+fn cell_queries() {
+    assert(CellGrid::from_cells([]).nearby(0, 0).is_empty());
+    val cells = [(1, 1), (0, 0), (1, -1), (-1, -1), (0, 0), (2, 0)];
+    val grid = CellGrid::from_cells(cells);
+    cells[0] = (9, 9);
+    val hits = grid.nearby(0, 0);
+    assert_eq(hits.to_array(), [3u64, 2u64, 1u64, 4u64, 0u64]);
+    hits.clear();
+    assert_eq(grid.nearby(0, 0).len(), 5u64);
+    assert(grid.nearby(9, 9).is_empty());
+    val lo = -2147483648;
+    val hi = 2147483647;
+    val edges = CellGrid::from_cells([(hi, lo), (lo, lo), (lo, hi), (hi - 1, lo + 1)]);
+    assert_eq(edges.nearby(hi, lo).to_array(), [0u64, 3u64]);
+    assert_eq(edges.nearby(lo, lo).to_array(), [1u64]);
+
+    for step in [1, 1000000, 0] {
+        val input =
+            core::array::from_fn(4096u64, |i| {
+                val id = i as i32;
+                ((id % 64 - 32) * step, (id / 64 - 32) * step)
+            });
+        val index = CellGrid::from_cells(input);
+        if step == 0 {
+            val all = index.nearby(0, 0);
+            assert_eq(all.len(), 4096u64);
+            for i in 0u64..4096u64 {
+                assert_eq(all[i], i);
+            }
+            continue;
+        }
+        var query = 0;
+        var total = 0u64;
+        while query < 4096 {
+            val x = query % 64;
+            val y = query / 64;
+            val found = index.nearby((x - 32) * step, (y - 32) * step);
+            var count = 0u64;
+            val radius = if step == 1 {
+                1
+            } else {
+                0
+            };
+            for row in (y - radius).max(0)..=(y + radius).min(63) {
+                for col in (x - radius).max(0)..=(x + radius).min(63) {
+                    assert_eq(found[count], (row * 64 + col) as u64);
+                    count += 1u64;
+                }
+            }
+            assert_eq(found.len(), count);
+            total += count;
+            query += 17;
+        }
+        assert_eq(
+            total,
+            if step == 1 {
+                2125u64
+            } else {
+                241u64
+            },
+        );
+    }
+}
 
 pub fn check() {
+    cell_queries();
     val map: SlotMap<i32> = SlotMap::new();
     assert(map.is_empty());
     val first = map.insert(11);

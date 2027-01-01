@@ -101,6 +101,25 @@ and two JIT replays instead of one. Neither workload increased managed
 allocations, charged bytes or collections. Timing acceptance uses matched
 [fixed batches](../../benchmarks/README.md#storage-baseline).
 
+## Spatial neighborhood selection
+
+The [spatial package](../spec/packages.md#reloadable-domain-packages) targets
+repeated 3×3 cell queries on one static point set. A sparse grid uses one
+head per occupied cell and one next index per point. A dense rectangle would
+also charge empty cells between far-apart points. Use a scan instead for a
+single query or a population concentrated in one cell.
+
+Candidate counts, **not timings**: enumerate 4,096 points with coordinates
+`((i % 64 - 32) * step, (i / 64 - 32) * step)` using integer division. Query
+every 17th point starting at zero (241 queries). A full scan examines 987,136
+points. At unit spacing, filtering just x leaves 45,760 points; nine cell
+lookups per query visit 2,125. With spacing 1,000,000 those counts are 15,424
+and 241. With spacing zero both visit all 987,136. These counts exclude
+construction, hash probes and result allocation. The independent enumeration
+used Python 3.13.16 on Windows x64, i9-12900K, one process, fresh inputs, no
+compiler profile or cache. The [consumer](../../crates/kagari/tests/fixtures/domains/spatial.kgr)
+checks the indexed results against coordinate expectations.
+
 ## Script collections
 
 **Local paired comparison, not a speedup or a CI result.** Frozen `88e7a6dff`

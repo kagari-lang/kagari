@@ -6,7 +6,7 @@ use core::option::{None, Option, Some};
 
 use core::panic::panic;
 
-use std::collections::Vec;
+use std::collections::{HashMap, Vec};
 
 /// Identifies one insertion within the actor, even after its slot is reused.
 #[derive(PartialEq, Eq)]
@@ -99,6 +99,53 @@ impl<T> SlotMap<T> {
             self.length = length;
         }
         result
+    }
+}
+
+/// A sparse snapshot for repeated local queries. Each point occupies one
+/// cell. Rebuild after points move; the input array is not retained.
+pub struct CellGrid {
+    val heads: HashMap<(i32, i32), u64>,
+    val next: [u64],
+}
+
+impl CellGrid {
+    /// The position in `cells` is the point's identifier in query results.
+    pub fn from_cells(cells: [(i32, i32)]) -> Self {
+        val heads: HashMap<(i32, i32), u64> = HashMap::new();
+        val next = [NO_SLOT; cells.len()];
+        // Prepend backwards so every chain is in encounter order. All edits
+        // stay private until the complete grid can be returned.
+        var index = cells.len();
+        while index > 0u64 {
+            index -= 1u64;
+            if val Some(previous) = heads.insert(cells[index], index) {
+                next[index] = previous;
+            }
+        }
+        CellGrid { heads, next }
+    }
+
+    /// Visit the clipped 3 by 3 neighborhood in row-major order, including
+    /// the center. Filter the result further for distance or collision tests.
+    pub fn nearby(self, x: i32, y: i32) -> Vec<u64> {
+        val points: Vec<u64> = Vec::new();
+        for dy in -1..=1 {
+            if val Some(row) = y.checked_add(dy) {
+                for dx in -1..=1 {
+                    if val Some(column) = x.checked_add(dx) {
+                        if val Some(head) = self.heads.get((column, row)) {
+                            var index = head;
+                            while index != NO_SLOT {
+                                points.push(index);
+                                index = self.next[index];
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        points
     }
 }
 
