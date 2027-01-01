@@ -355,7 +355,11 @@ impl JitSnapshot {
         code: &MachineCode,
         cancel: &CancellationToken,
     ) -> Result<Option<Box<[Dependency]>>, &'static str> {
-        if code.entry().assumptions().is_empty() {
+        let image = &code.batch.image;
+        let direct = image
+            .assumptions(code.local)
+            .ok_or("missing implementation")?;
+        if direct.is_empty() {
             return Ok(Some(Box::default()));
         }
         let mut pending = vec![code.local];
@@ -365,20 +369,13 @@ impl JitSnapshot {
         // Unrelated components cannot affect admission. A private ring
         // cannot amplify the evidence quadratically.
         const PROOF_FANOUT: usize = 32;
-        let mut remaining = code
-            .entry()
-            .assumptions()
-            .len()
-            .saturating_mul(PROOF_FANOUT)
-            .min(RECOVERY_WORK);
+        let mut remaining = direct.len().saturating_mul(PROOF_FANOUT).min(RECOVERY_WORK);
         while let Some(local) = pending.pop() {
             if !seen.insert(local) {
                 continue;
             }
-            let Some(entry) = code.batch.image.entry(local) else {
-                continue;
-            };
-            for &use_site in entry.assumptions() {
+            let evidence = image.assumptions(local).ok_or("missing private evidence")?;
+            for &use_site in evidence {
                 cancel.check().map_err(|_| "cancelled")?;
                 let Some(left) = remaining.checked_sub(1) else {
                     return Ok(None);

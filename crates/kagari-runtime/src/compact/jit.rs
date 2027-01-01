@@ -18,7 +18,7 @@ use kagari_bytecode::word::Opcode;
 use kagari_exec::jit::timing;
 use kagari_exec::{
     ids::FunctionRef,
-    jit::{Assumption, JitBody, JitImage, LeafExport},
+    jit::{Assumption, JitBody, JitImage, LeafExport, origins::Part},
 };
 use rpds::{HashTrieMapSync, RedBlackTreeMapSync};
 use thiserror::Error;
@@ -309,13 +309,39 @@ fn validate(
     if image.body_count() != bodies.len() {
         return Err(invalid());
     }
+    let mut previous = None;
+    for core in image.cores() {
+        cancel.check().map_err(|_| JitPreparationError::Cancelled)?;
+        if previous.is_some_and(|body| body >= core.body)
+            || core.stack_bytes == 0
+            || core.start == 0
+            || bodies.get(core.body).is_none_or(Option::is_none)
+        {
+            return Err(invalid());
+        }
+        previous = Some(core.body);
+    }
+    // Non-overlap plus exact start identity gives a one-to-one join. A
+    // public entry at the same input cannot stand in for a missing core.
+    let mut matched = 0;
     let mut end = 0;
     for function in image.functions() {
         cancel.check().map_err(|_| JitPreparationError::Cancelled)?;
         let local = function.body as usize;
         if function.start < end
             || function.bytes == 0
-            || image.entry(local).is_none()
+            || bodies.get(local).is_none_or(Option::is_none)
+            || match function.part {
+                Part::Core => {
+                    matched += 1;
+                    image
+                        .core(local)
+                        .is_none_or(|core| core.start != function.start)
+                }
+                Part::Worker => image.core(local).is_none() && image.entry(local).is_none(),
+                Part::Adapter => image.entry(local).is_none() || image.core(local).is_none(),
+                Part::Entry => image.entry(local).is_none(),
+            }
             || function.runtime_body as usize != JitBody::runtime_origin(bodies, local)
             || !function.valid_stack_maps()
             || function
@@ -330,7 +356,23 @@ fn validate(
             .checked_add(function.bytes as usize)
             .ok_or_else(invalid)?;
     }
+    if matched != image.cores().len() {
+        return Err(invalid());
+    }
     for (wire, body) in bodies.iter().enumerate() {
+        cancel.check().map_err(|_| JitPreparationError::Cancelled)?;
+        let Some(assumptions) = image.assumptions(wire) else {
+            continue;
+        };
+        for &assumption in assumptions {
+            cancel.check().map_err(|_| JitPreparationError::Cancelled)?;
+            let input = assumption.input() as usize;
+            if bodies.get(input).is_none_or(Option::is_none)
+                || matches!(assumption, Assumption::Private(_)) && image.core(input).is_none()
+            {
+                return Err(invalid());
+            }
+        }
         cancel.check().map_err(|_| JitPreparationError::Cancelled)?;
         let Some(entry) = image.entry(wire) else {
             continue;
@@ -341,13 +383,13 @@ fn validate(
         if entry.select(false).stack_bytes() == 0 || entry.select(true).stack_bytes() == 0 {
             return Err(invalid());
         }
-        for &assumption in entry.assumptions() {
-            let input = assumption.input() as usize;
-            if bodies.get(input).is_none_or(Option::is_none)
-                || matches!(assumption, Assumption::Private(_)) && image.entry(input).is_none()
-            {
-                return Err(invalid());
-            }
+        if let Some(core) = image.core(wire)
+            && (!entry.standalone_assumptions().is_empty()
+                || entry
+                    .leaf()
+                    .is_some_and(|(f, peak)| f as usize != core.start || peak != core.stack_bytes))
+        {
+            return Err(invalid());
         }
         if let Some((_, peak)) = entry.leaf() {
             if peak == 0 || wire >= target_end {

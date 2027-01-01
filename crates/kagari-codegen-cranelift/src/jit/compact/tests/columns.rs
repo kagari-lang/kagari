@@ -165,7 +165,7 @@ fn check_absorbed_column([mut caller, mut callee]: [JitBody; 2]) {
     }
     let image = backend.compile_jit(&graph, 1, &cancel).unwrap();
     let entry = image.entry(0).unwrap();
-    assert_eq!(entry.assumptions(), &[Assumption::Binding(1)]);
+    assert_eq!(image.assumptions(0).unwrap(), &[Assumption::Binding(1)]);
     assert!(image.entry(1).is_none());
     assert!(image.functions().iter().all(|f| f.body == 0));
     assert!(

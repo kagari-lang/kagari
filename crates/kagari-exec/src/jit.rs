@@ -1749,6 +1749,16 @@ impl Assumption {
     }
 }
 
+/// One privately callable implementation. `start` identifies the exact
+/// `Part::Core` in this image; it is not a C entry or a binding permission.
+#[derive(Debug)]
+pub struct JitCore {
+    pub body: usize,
+    pub start: usize,
+    pub stack_bytes: usize,
+    pub assumptions: Box<[Assumption]>,
+}
+
 /// One exact body. Only the current binding may assume that ordinary
 /// calls still select the implementations from this compilation.
 #[derive(Debug)]
@@ -1837,6 +1847,7 @@ impl JitCode {
 pub struct JitImage {
     checked_stack_bytes: Option<usize>,
     entries: image::Entries,
+    cores: Box<[JitCore]>,
     functions: Box<[origins::Function]>,
     _owner: Arc<dyn NativeCodeOwner>,
 }

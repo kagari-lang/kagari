@@ -60,7 +60,7 @@ pub fn check_cancel(cancel: &CancellationToken) -> Result<(), BackendCompileErro
 /// load and let Runtime attach the table before returning the slot.
 /// The general entry must support rebinding. For current entries and
 /// private exports report every absorbed implementation, effect proof
-/// and private call through [kagari_exec::jit::JitEntry::assumptions].
+/// and private call through [kagari_exec::jit::JitImage::assumptions].
 /// A private edge can rely on its target's own evidence in the same image.
 /// Compilation must not execute script code.
 pub unsafe trait CompactJitCompiler {

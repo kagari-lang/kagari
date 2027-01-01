@@ -258,7 +258,6 @@ pub(super) fn adapter(
     module: &mut impl Link,
     body: &JitBody,
     core: Target,
-    inner_bytes: u32,
     output: &mut Output<'_>,
     cancel: &CancellationToken,
     context: &mut Context,
@@ -348,10 +347,7 @@ pub(super) fn adapter(
     let wrapper = emit(module, context, id, output, Part::Adapter)?;
     #[cfg(feature = "jit-call-controls")]
     timing::count("adapter_bytes", wrapper as usize);
-    let code_bytes = inner_bytes
-        .checked_add(wrapper)
-        .ok_or_else(|| internal_error("adapter text bound overflow"))?;
-    Ok((id, code_bytes))
+    Ok((id, wrapper))
 }
 
 pub(super) fn emit(

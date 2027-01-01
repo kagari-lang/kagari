@@ -195,7 +195,7 @@ slots directly and preserve empty entries and wire indices. This
 replaces the earlier preparation interface without changing the KBC
 identifier. Rebuild native products against the current context layout.
 `CompactJitCompiler` compiles them into one immutable `JitImage`, leaving
-unsupported indices empty. Each body has a general entry. An optional
+unsupported indices empty. Each public entry has a general implementation. An optional
 current implementation may rely on the same adopted binding throughout
 the invocation. Pair each implementation with its own pre-entry stack
 bound. Include both in the image text charge. PCs are Compact word offsets. The trusted
@@ -211,8 +211,10 @@ for that retained invocation.
 Report final evidence with [JIT assumptions](../../crates/kagari-exec/src/jit.rs).
 `Binding` names a compilation input consumed by the emitted operations or
 their proofs. `Private` additionally follows the implementation within
-this artifact. For a private body without an entry record, include its
-evidence directly at the consumer. `Receivers` names the verified interface
+this artifact. Its destination must have a private core with an exact
+machine range, stack bound and its own assumptions. A public adapter
+or a separately installed implementation is not evidence of that core.
+The adapter and any leaf export share the core's evidence. `Receivers` names the verified interface
 input and word PC supporting a receiver-set proof. Report the selected
 binding as well. Include evidence from exported leaves, eliminated loads,
 inlining, frame admission and omitted root or effect checks. General
@@ -280,7 +282,7 @@ local indices, including holes. Only bodies below `target_end` can be
 required, published or exported. Eager patches append unchanged imports
 after this prefix. All inputs can inform optimization. Emit private callees
 reachable from targets through the final call schedule, preserving their
-stack and ABI evidence. A private assumption requires a destination entry
+stack and ABI evidence. A private assumption requires a destination core
 in the same image. Binding and receiver proofs and source positions can
 name populated inputs without entries. Missing targets keep
 their original call edges. An entered body never

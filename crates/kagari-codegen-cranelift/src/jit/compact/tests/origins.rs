@@ -220,16 +220,10 @@ fn a_scalar_leaf_needs_only_machine_space_and_reports_its_exact_trap() {
         .compile_jit(&bodies, 1, &CancellationToken::default())
         .unwrap();
     assert_eq!((root.body_count(), root.entry_count()), (9, 3));
-    assert_eq!(
-        root.entry(0).unwrap().assumptions(),
-        &[Assumption::Private(1)]
-    );
+    assert_eq!(root.assumptions(0).unwrap(), &[Assumption::Private(1)]);
     assert!(root.entry(1).unwrap().leaf().is_none());
     for i in 0..3 {
-        assert_eq!(
-            root.entry(i).unwrap().assumptions(),
-            image.entry(i).unwrap().assumptions()
-        );
+        assert_eq!(root.assumptions(i).unwrap(), image.assumptions(i).unwrap());
     }
     assert!(root.functions().iter().all(|f| f.body < 3));
     assert!(
@@ -239,12 +233,9 @@ fn a_scalar_leaf_needs_only_machine_space_and_reports_its_exact_trap() {
     );
     // The exported middle core calls a real machine child. Body 2
     // absorbed all four descendants, including both intervening callers.
+    assert_eq!(image.assumptions(1).unwrap(), &[Assumption::Private(2)]);
     assert_eq!(
-        image.entry(1).unwrap().assumptions(),
-        &[Assumption::Private(2)]
-    );
-    assert_eq!(
-        image.entry(2).unwrap().assumptions(),
+        image.assumptions(2).unwrap(),
         &[
             Assumption::Binding(3),
             Assumption::Binding(4),
@@ -252,11 +243,8 @@ fn a_scalar_leaf_needs_only_machine_space_and_reports_its_exact_trap() {
             Assumption::Binding(6)
         ]
     );
-    assert_eq!(
-        image.entry(8).unwrap().assumptions(),
-        &[Assumption::Private(7)]
-    );
-    assert!(image.entry(6).unwrap().assumptions().is_empty());
+    assert_eq!(image.assumptions(8).unwrap(), &[Assumption::Private(7)]);
+    assert!(image.assumptions(6).unwrap().is_empty());
     {
         let owner = image
             .functions()
@@ -1086,7 +1074,7 @@ fn a_retained_interface_call_distinguishes_slot_zero_from_a_native_method() {
         [true, false, false]
     );
     let entry = image.entry(1).unwrap();
-    assert!(entry.assumptions().is_empty());
+    assert!(image.assumptions(1).unwrap().is_empty());
     let mut page = [JitLeafBinding::default(); 64];
     page[0].function = Some(image.entry(0).unwrap().leaf().unwrap().0);
     let directory = sparse_directory(&page, [127; 4]);
@@ -1221,7 +1209,7 @@ fn unpredicted_terminal_closure_borrows_captures_across_adoptions() {
     let (function, peak) = image.entry(0).unwrap().leaf().unwrap();
     let caller = image.entry(1).unwrap();
     assert_eq!(
-        caller.assumptions(),
+        image.assumptions(1).unwrap(),
         &[Assumption::Private(2)],
         "framed prediction must survive"
     );

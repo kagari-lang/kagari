@@ -139,7 +139,9 @@ can use one temporary thread for the directory and a second for initial
 publication encoding on large directories.
 Eager and background compilation can use the same checked callee
 context independently of the presence of a standalone callee entry.
-An imported private body cannot replace that entry. A retained caller
+An imported private body cannot replace that entry. Its defining image
+owns its core, machine maps and dependency evidence even without a C entry.
+Count its text once, independently of any adapter or exported address. A retained caller
 keeps its own generation. Preserve each inlined scope's generation or
 leave the checked call intact, including for allocations inside an
 adopted callee. A missing optional cache row permits interpretation

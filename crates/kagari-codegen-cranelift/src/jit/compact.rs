@@ -30,7 +30,9 @@ use kagari_codegen::{
 };
 #[cfg(feature = "jit-call-controls")]
 use kagari_exec::jit::timing;
-use kagari_exec::jit::{JitBody, JitEntry, JitEntryFn, JitImage, JitInstruction, JitLeafFn};
+use kagari_exec::jit::{
+    JitBody, JitCore, JitEntry, JitEntryFn, JitImage, JitInstruction, JitLeafFn,
+};
 use std::{
     mem,
     sync::{Arc, Mutex, atomic::Ordering},
@@ -197,6 +199,7 @@ unsafe impl CompactJitCompiler for CraneliftBackend {
         unsafe { evidence.verify(|id| module.get_finalized_function(id), cancel)? };
         drop(evidence);
         let peak = |id: FuncId| peaks[id.as_u32() as usize] as usize;
+        let mut cores = Vec::new();
         let entries = entries
             .into_iter()
             .zip(bodies.iter().zip(plans))
@@ -205,7 +208,15 @@ unsafe impl CompactJitCompiler for CraneliftBackend {
                 let Some((current, general)) = entry else {
                     return Ok(None);
                 };
-                let assumptions = plan.assumptions(graph.assumptions(index), cancel)?;
+                let mut assumptions = plan.assumptions(graph.assumptions(index), cancel)?;
+                if let Some(core) = plan.core {
+                    cores.push(JitCore {
+                        body: index,
+                        start: module.get_finalized_function(core.id).addr(),
+                        stack_bytes: peak(core.id),
+                        assumptions: mem::take(&mut assumptions),
+                    });
+                }
                 let body = body.as_ref().expect("compiled body");
                 let export = plan
                     .core
@@ -275,6 +286,7 @@ unsafe impl CompactJitCompiler for CraneliftBackend {
         // address and exact text and return offsets of its own definition.
         Ok(unsafe {
             JitImage::new(entries, Arc::new(owner))
+                .with_cores(cores)
                 .with_functions(functions)
                 .with_stack_checks(stack_bytes)
         })

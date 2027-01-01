@@ -155,7 +155,7 @@ pub(super) fn define_linked(
             timing::count("core_bytes", bytes as usize);
         }
         check_cancel(cancel)?;
-        abi::adapter(module, body, core, bytes, &mut output, cancel, context)?
+        abi::adapter(module, body, core, &mut output, cancel, context)?
     } else {
         (id, bytes)
     };

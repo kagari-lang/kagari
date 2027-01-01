@@ -464,10 +464,7 @@ fn compact_jit_direct_return_cannot_supply_a_faulting_callers_pc() {
     let (text, stack, tables) = (image.code_bytes(), bounds(&image), image.table_bytes());
     let image = image.into_sparse();
     assert_eq!((image.body_count(), image.entry_count()), (5, 3));
-    assert_eq!(
-        image.entry(3).unwrap().assumptions(),
-        &[Assumption::Private(0)]
-    );
+    assert_eq!(image.assumptions(3).unwrap(), &[Assumption::Private(0)]);
     assert!(image.entry(2).is_none() && image.entry(4).is_none() && image.entry(5).is_none());
     assert!(image.table_bytes() < tables);
     assert_eq!((image.code_bytes(), bounds(&image)), (text, stack));
