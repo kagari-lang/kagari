@@ -93,6 +93,9 @@ fn installation_requires_exact_maps_even_for_zero_roots() {
         f.runtime_body = 7;
         f
     };
+    let mut unmapped = site(Transition::Adapter);
+    unmapped.returns = Box::default();
+    assert_eq!(check(unmapped), Err(JitPreparationError::InvalidImage));
     for (part, transition) in [
         (Part::Core, Transition::Adapter),
         (Part::Adapter, Transition::Effect(0)),
