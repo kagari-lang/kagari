@@ -84,6 +84,24 @@ kg run -p gameplay
 kg build --release -p gameplay
 ```
 
+## Use a domain package
+
+The <a href={source('library/packages')}><code>library/packages/</code></a> directory
+contains ordinary, reloadable dependencies. For example, place `kagari-graph`
+under your project's `deps/` directory and add this entry to `Kagari.toml`:
+
+```toml
+[dependencies]
+graph = { package = "kagari-graph", path = "deps/kagari-graph", version = "0.1" }
+```
+
+Import `graph::Graph` to search directed paths or `graph::UnionFind` to
+track connectivity. Both `kagari-graph` and `kagari-spatial` (generational
+slots and seeded noise) need Collections. `kagari-linalg` (vectors and bounds)
+and `kagari-visual` (RGBA8 colors and easing) need no optional Std modules.
+Ship the matching `.kbc` companions with the consumer, just as for other
+local dependencies.
+
 ## Project build cache and profiles
 
 `kg build` and `kg run` share compiled verified packages inside `target/` (dev

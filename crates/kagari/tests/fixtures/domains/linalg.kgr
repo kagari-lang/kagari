@@ -1,0 +1,72 @@
+use core::num as _;
+use core::option as _;
+use core::panic::{assert, assert_eq};
+use linalg::{Aabb2, IVec2, Rect, Vec2, Vec3};
+
+pub fn check() {
+    val a = Vec2::new(3.0f32, -4.0f32);
+    val b = Vec2::new(2.0f32, 1.0f32);
+    assert_eq(a.dot(b), 2.0f32);
+    assert_eq(a.add(b), Vec2::new(5.0f32, -3.0f32));
+    assert_eq(a.sub(b), Vec2::new(1.0f32, -5.0f32));
+    assert_eq(a.scale(-0.5f32), Vec2::new(-1.5f32, 2.0f32));
+    assert_eq(a.length_squared(), 25.0f32);
+    assert_eq(a.length(), 5.0f32);
+    val largest = f32::from_bits(0x7f7fffffu32);
+    assert(!Vec2::new(largest, 0.0f32).scale(2.0f32).is_finite());
+
+    val u = Vec3::new(2.0f32, -3.0f32, 6.0f32);
+    val v = Vec3::new(1.0f32, 4.0f32, -2.0f32);
+    assert_eq(u.dot(v), -22.0f32);
+    assert_eq(u.cross(v), Vec3::new(-18.0f32, 10.0f32, 11.0f32));
+    assert_eq(u.add(v), Vec3::new(3.0f32, 1.0f32, 4.0f32));
+    assert_eq(u.sub(v), Vec3::new(1.0f32, -7.0f32, 8.0f32));
+    assert_eq(u.scale(0.5f32), Vec3::new(1.0f32, -1.5f32, 3.0f32));
+    assert_eq(u.length_squared(), 49.0f32);
+    assert_eq(u.length(), 7.0f32);
+    assert(!Vec3::new(0.0f32, 0.0f32, f32::from_bits(0x7fc00000u32)).is_finite());
+
+    val limits = IVec2::new(2147483647, -2147483648);
+    val near = IVec2::new(2147483646, -2147483647);
+    assert_eq(near.checked_add(IVec2::new(1, -1)).unwrap(), limits);
+    assert(limits.checked_add(IVec2::new(1, 0)).is_none());
+    assert(limits.checked_add(IVec2::new(0, -1)).is_none());
+
+    val min = Vec2::new(-1.0f32, 0.0f32);
+    val max = Vec2::new(3.0f32, 2.0f32);
+    val inside = Vec2::new(1.0f32, 1.0f32);
+    val right = Vec2::new(3.0f32, 1.0f32);
+    val top = Vec2::new(1.0f32, 2.0f32);
+    val beyond = Vec2::new(5.0f32, 4.0f32);
+    val rect = Rect::new(min, max);
+    assert(rect.contains(min));
+    assert(rect.contains(inside));
+    assert(!rect.contains(right));
+    assert(!rect.contains(top));
+    assert(rect.intersects(Rect::new(inside, beyond)));
+    assert(!rect.intersects(Rect::new(right, beyond)));
+    val empty = Rect::new(inside, top);
+    assert(!empty.contains(inside));
+    assert(!empty.intersects(rect));
+    assert(!rect.intersects(empty));
+
+    val bounds = Aabb2::new(min, max);
+    assert(bounds.contains(min));
+    assert(bounds.contains(max));
+    assert(!bounds.contains(beyond));
+    assert(bounds.intersects(Aabb2::new(right, beyond)));
+    assert(bounds.intersects(Aabb2::new(max, beyond)));
+    val point = Aabb2::new(max, max);
+    assert(point.contains(max));
+    assert(point.intersects(bounds));
+    assert(!bounds.intersects(Aabb2::new(Vec2::new(1.0f32, 3.0f32), beyond)));
+}
+
+pub fn fail() {
+    val infinity = f32::from_bits(0x7f800000u32);
+    Aabb2::new(Vec2::new(0.0f32, 0.0f32), Vec2::new(1.0f32, infinity));
+}
+
+pub fn probe() -> i32 {
+    Vec3::new(2.0f32, 3.0f32, 5.0f32).dot(Vec3::new(6.0f32, 5.0f32, 3.0f32)) as i32
+}

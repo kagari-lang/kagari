@@ -66,6 +66,35 @@ content digests unchanged.
 Host source packages do not register native Rust code. Native declarations and
 runtime implementations remain separate, explicitly installed contracts.
 
+## Reloadable domain packages
+
+The [domain libraries](../../library/packages/) are ordinary source packages,
+not standard modules. Use a local path under the approved root and an import
+alias such as `graph` for `kagari-graph`. Each package is version `0.1.0`.
+Build the consumer and dependency together and ship its matching `.kbc`
+companion. No custom Native registration, implicit downloads or package-name
+dispatch are involved. Compatible edits follow [ordinary publication](module-activation.md#reload-scope).
+
+- `kagari-linalg` (Core/Alloc): `Vec2` and `Vec3` use `f32` components and
+  ordinary floating-point evaluation, `IVec2` uses `i32` with checked addition.
+  `Rect` uses half-open bounds; `Aabb2` uses closed bounds, so touching boxes
+  intersect. Coordinates must be finite and minima no greater than maxima.
+- `kagari-visual` (Core/Alloc): `Color` packs unpremultiplied RGBA8 as
+  `0xRRGGBBAA` independent of byte order. Interpolate encoded channels with
+  nearest rounding (ties upward). `Easing` uses normalized `f32` time;
+  clamp inputs to `[0, 1]` and reject NaN before interpolation or easing.
+- `kagari-graph` (Collections): vertices are zero-based dense indices.
+  `UnionFind` joins components by size. Dijkstra and A* search directed edges
+  with nonnegative `u64` costs. Return `None` for unreachable goals and reject
+  cost or priority overflow rather than wrapping. A* requires a stable
+  admissible heuristic, zero at the goal. Kahn returns `None` on a cycle.
+  Invalid indices trap. Searches use private working state, not scratch stored
+  on the graph.
+- `kagari-spatial` (Collections): `SlotMap` keys identify an insertion by
+  slot and non-repeating actor-local generation. Removed or foreign keys
+  miss, including after slot reuse; exhaustion traps rather than wrapping.
+  `Noise` is a seeded deterministic 2D lattice sampler, not a random stream.
+
 ## Authored Native provider captures
 
 Host source packages receive no ambient Native or Std convenience aliases.

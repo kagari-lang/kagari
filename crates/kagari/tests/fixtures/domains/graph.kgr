@@ -1,0 +1,131 @@
+use core::future::Future;
+
+use graph::{Graph, UnionFind};
+
+const MAX_COST: u64 = 18446744073709551615u64;
+
+fn check_sets() {
+    val sets = UnionFind::new(6);
+    assert_eq(sets.find(4), 4u64);
+    assert_eq(sets.component_size(0), 1u64);
+    assert(!sets.union(0, 0));
+    assert(sets.union(1, 2));
+    val root = sets.find(2);
+    assert(sets.union(0, 2));
+    assert_eq(sets.find(0), root);
+    assert(sets.union(3, 4));
+    assert(sets.union(4, 0));
+    assert_eq(sets.find(3), root);
+    assert_eq(sets.find(4), root);
+    assert(!sets.union(2, 3));
+    assert_eq(sets.component_size(4), 5u64);
+    assert_eq(sets.component_size(5), 1u64);
+}
+
+fn check_search() {
+    val g = Graph::new(5);
+    g.add_edge(0, 3, 7);
+    g.add_edge(0, 1, 4);
+    g.add_edge(0, 2, 1);
+    g.add_edge(2, 1, 1);
+    g.add_edge(1, 2, 0);
+    g.add_edge(1, 3, 4);
+    val path = g.dijkstra(0, 3).unwrap();
+    assert_eq(path.cost, 6u64);
+    assert_eq(path.vertices, [0u64, 2u64, 1u64, 3u64]);
+
+    // Admissible but inconsistent: expand 1 at cost 4, then reopen it at 2.
+    val estimates: [u64] = [6, 0, 5, 0, 0];
+    val guided = g.astar(0, 3, estimates).unwrap();
+    assert_eq(guided.cost, 6u64);
+    assert_eq(guided.vertices, [0u64, 2u64, 1u64, 3u64]);
+    assert(g.dijkstra(3, 0).is_none());
+    assert(g.astar(0, 4, estimates).is_none());
+    val stay = g.dijkstra(4, 4).unwrap();
+    assert_eq(stay.cost, 0u64);
+    assert_eq(stay.vertices, [4u64]);
+    assert(g.topological_sort().is_none());
+}
+
+fn check_costs() {
+    val g = Graph::new(4);
+    g.add_edge(0, 1, MAX_COST);
+    g.add_edge(1, 2, 0);
+    val longest = g.dijkstra(0, 2).unwrap();
+    assert_eq(longest.cost, MAX_COST);
+    assert_eq(longest.vertices, [0u64, 1u64, 2u64]);
+    assert_eq(g.astar(0, 2, [MAX_COST, 0, 0, 0]).unwrap().cost, MAX_COST);
+
+    // The obsolete MAX_COST entry must not expand across the new positive edge.
+    g.add_edge(0, 1, 0);
+    g.add_edge(1, 0, 0);
+    g.add_edge(1, 2, 1);
+    assert(g.dijkstra(0, 3).is_none());
+    val free = g.astar(0, 2, [0u64; 4]).unwrap();
+    assert_eq(free.cost, 0u64);
+    assert_eq(free.vertices, [0u64, 1u64, 2u64]);
+    assert_eq(longest.cost, MAX_COST);
+
+    // Priority exactly MAX_COST defers the detour until after the goal.
+    // Ignoring the heuristic would expand 1 and overflow its outgoing cost.
+    val detour = Graph::new(3);
+    detour.add_edge(0, 1, 1);
+    detour.add_edge(1, 2, MAX_COST);
+    detour.add_edge(0, 2, 2);
+    val direct = detour.astar(0, 2, [2u64, MAX_COST - 1u64, 0u64]).unwrap();
+    assert_eq(direct.cost, 2u64);
+    assert_eq(direct.vertices, [0u64, 2u64]);
+}
+
+fn check_topology() {
+    assert(Graph::new(0).topological_sort().unwrap().is_empty());
+    val g = Graph::new(4);
+    g.add_edge(2, 0, 1);
+    g.add_edge(2, 0, 2);
+    g.add_edge(0, 3, 0);
+    g.add_edge(3, 1, 3);
+    assert_eq(g.topological_sort().unwrap(), [2u64, 0u64, 3u64, 1u64]);
+    g.add_edge(1, 0, 1);
+    assert(g.topological_sort().is_none());
+    val isolated = Graph::new(2);
+    isolated.add_edge(1, 1, 0);
+    assert(isolated.topological_sort().is_none());
+}
+
+pub fn check() {
+    check_sets();
+    check_search();
+    check_costs();
+    check_topology();
+}
+
+pub fn fail() {
+    val g = Graph::new(3);
+    g.add_edge(0, 1, MAX_COST);
+    g.add_edge(1, 2, 1);
+    g.dijkstra(0, 2);
+}
+
+static val ROUTES: Graph = Graph::new(3);
+static var COMPLETE: bool = false;
+
+pub async fn interrupt() {
+    ROUTES.add_edge(0, 1, 2);
+    ROUTES.add_edge(1, 2, 3);
+    val path = ROUTES.dijkstra(0, 2).unwrap();
+    COMPLETE = path.cost == 5u64;
+}
+
+pub fn recover(completed: bool) {
+    assert(COMPLETE == completed);
+    val path = ROUTES.dijkstra(0, 2).unwrap();
+    assert_eq(path.cost, 5u64);
+    assert_eq(path.vertices, [0u64, 1u64, 2u64]);
+}
+
+pub fn probe() -> i32 {
+    val sets = UnionFind::new(4);
+    sets.union(0, 1);
+    sets.union(2, 1);
+    sets.component_size(2) as i32
+}

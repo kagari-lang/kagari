@@ -75,6 +75,17 @@ kg run -p gameplay
 kg build --release -p gameplay
 ```
 
+## 使用领域包
+
+<a href={source('library/packages')}><code>library/packages/</code></a> 下的包都是可热重载的普通依赖。例如，把 `kagari-graph` 放入项目的 `deps/` 目录，在 `Kagari.toml` 中声明：
+
+```toml
+[dependencies]
+graph = { package = "kagari-graph", path = "deps/kagari-graph", version = "0.1" }
+```
+
+导入 `graph::Graph` 查找有向路径，或用 `graph::UnionFind` 跟踪连通性。`kagari-graph` 与 `kagari-spatial`（代际槽和种子噪声）需要 Collections。`kagari-linalg`（向量与边界）和 `kagari-visual`（RGBA8 颜色与缓动）不需要可选 Std 模块。部署时与其他本地依赖一样，将同一次构建生成的 `.kbc` 伴随包和消费者一起交付。
+
 ## 项目构建缓存与 Profile
 
 `kg build` 与 `kg run` 在 `target/` 下共享经过验证的编译产物（`dev` 与 `release` 分开存放）。开发模式默认启用增量编译复用；传入 `--no-incremental` 可强制全量重编，执行 `kg clean` 可清理托管构建产物。

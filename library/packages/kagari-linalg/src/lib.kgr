@@ -1,0 +1,170 @@
+//! Small value vectors and axis-aligned bounds.
+
+use core::cmp::{Eq, PartialEq};
+use core::num as _;
+use core::option::{Option, Some};
+use core::panic::panic;
+
+#[derive(PartialEq)]
+pub value struct Vec2 {
+    pub val x: f32,
+    pub val y: f32,
+}
+
+impl Vec2 {
+    pub fn new(x: f32, y: f32) -> Self {
+        Vec2 { x, y }
+    }
+
+    pub fn add(self, other: Self) -> Self {
+        Vec2::new(self.x + other.x, self.y + other.y)
+    }
+
+    pub fn sub(self, other: Self) -> Self {
+        Vec2::new(self.x - other.x, self.y - other.y)
+    }
+
+    pub fn scale(self, factor: f32) -> Self {
+        Vec2::new(self.x * factor, self.y * factor)
+    }
+
+    pub fn dot(self, other: Self) -> f32 {
+        self.x * other.x + self.y * other.y
+    }
+
+    pub fn length_squared(self) -> f32 {
+        self.dot(self)
+    }
+
+    pub fn length(self) -> f32 {
+        self.length_squared().sqrt()
+    }
+
+    pub fn is_finite(self) -> bool {
+        self.x.is_finite() && self.y.is_finite()
+    }
+}
+
+#[derive(PartialEq)]
+pub value struct Vec3 {
+    pub val x: f32,
+    pub val y: f32,
+    pub val z: f32,
+}
+
+impl Vec3 {
+    pub fn new(x: f32, y: f32, z: f32) -> Self {
+        Vec3 { x, y, z }
+    }
+
+    pub fn add(self, other: Self) -> Self {
+        Vec3::new(self.x + other.x, self.y + other.y, self.z + other.z)
+    }
+
+    pub fn sub(self, other: Self) -> Self {
+        Vec3::new(self.x - other.x, self.y - other.y, self.z - other.z)
+    }
+
+    pub fn scale(self, factor: f32) -> Self {
+        Vec3::new(self.x * factor, self.y * factor, self.z * factor)
+    }
+
+    pub fn dot(self, other: Self) -> f32 {
+        self.x * other.x + self.y * other.y + self.z * other.z
+    }
+
+    pub fn cross(self, other: Self) -> Self {
+        Vec3::new(
+            self.y * other.z - self.z * other.y,
+            self.z * other.x - self.x * other.z,
+            self.x * other.y - self.y * other.x,
+        )
+    }
+
+    pub fn length_squared(self) -> f32 {
+        self.dot(self)
+    }
+
+    pub fn length(self) -> f32 {
+        self.length_squared().sqrt()
+    }
+
+    pub fn is_finite(self) -> bool {
+        self.x.is_finite() && self.y.is_finite() && self.z.is_finite()
+    }
+}
+
+#[derive(PartialEq, Eq)]
+pub value struct IVec2 {
+    pub val x: i32,
+    pub val y: i32,
+}
+
+impl IVec2 {
+    pub fn new(x: i32, y: i32) -> Self {
+        IVec2 { x, y }
+    }
+
+    /// Return `None` if either component overflows, regardless of the build profile.
+    pub fn checked_add(self, other: Self) -> Option<Self> {
+        val x = self.x.checked_add(other.x)?;
+        val y = self.y.checked_add(other.y)?;
+        Some(IVec2 { x, y })
+    }
+}
+
+fn check_bounds(min: Vec2, max: Vec2) {
+    if !min.is_finite() || !max.is_finite() || min.x > max.x || min.y > max.y {
+        panic("bounds must be finite and ordered");
+    }
+}
+
+/// Half-open on both axes. Equal endpoints on either axis make the rectangle empty.
+pub value struct Rect {
+    val min: Vec2,
+    val max: Vec2,
+}
+
+impl Rect {
+    pub fn new(min: Vec2, max: Vec2) -> Self {
+        check_bounds(min, max);
+        Rect { min, max }
+    }
+
+    pub fn contains(self, point: Vec2) -> bool {
+        self.min.x <= point.x &&
+            point.x < self.max.x &&
+            self.min.y <= point.y &&
+            point.y < self.max.y
+    }
+
+    pub fn intersects(self, other: Self) -> bool {
+        self.min.x.max(other.min.x) < self.max.x.min(other.max.x) &&
+            self.min.y.max(other.min.y) < self.max.y.min(other.max.y)
+    }
+}
+
+/// Closed on both axes. A shared edge or corner counts as an intersection.
+pub value struct Aabb2 {
+    val min: Vec2,
+    val max: Vec2,
+}
+
+impl Aabb2 {
+    pub fn new(min: Vec2, max: Vec2) -> Self {
+        check_bounds(min, max);
+        Aabb2 { min, max }
+    }
+
+    pub fn contains(self, point: Vec2) -> bool {
+        self.min.x <= point.x &&
+            point.x <= self.max.x &&
+            self.min.y <= point.y &&
+            point.y <= self.max.y
+    }
+
+    pub fn intersects(self, other: Self) -> bool {
+        self.min.x.max(other.min.x) <= self.max.x.min(other.max.x) &&
+            self.min.y.max(other.min.y) <= self.max.y.min(other.max.y)
+    }
+}

@@ -1,0 +1,53 @@
+use core::num as _;
+
+use core::panic::assert_eq;
+
+use visual::{Color, Easing};
+
+pub fn check() {
+    val color = Color::rgba(0xabu8, 0x12u8, 0x34u8, 0xcdu8);
+    assert_eq(color.to_packed(), 0xab1234cdu32);
+    val unpacked = Color::from_packed(0x80ff4200u32);
+    assert_eq(unpacked.red(), 128u8);
+    assert_eq(unpacked.green(), 255u8);
+    assert_eq(unpacked.blue(), 66u8);
+    assert_eq(unpacked.alpha(), 0u8);
+
+    val start = Color::from_packed(0x00fffeffu32);
+    val end = Color::from_packed(0xff00fffeu32);
+    val inf = f32::from_bits(0x7f800000u32);
+    assert_eq(start.mix(end, -inf).to_packed(), 0x00fffeffu32);
+    assert_eq(start.mix(end, 0.0f32).to_packed(), 0x00fffeffu32);
+    assert_eq(start.mix(end, 0.25f32).to_packed(), 0x40bffeffu32);
+    // Adjacent f32 times straddle both 127.5 and 254.5 in opposite directions.
+    val before = f32::from_bits(0x3effffffu32);
+    val after = f32::from_bits(0x3f000001u32);
+    assert_eq(start.mix(end, before).to_packed(), 0x7f80feffu32);
+    assert_eq(start.mix(end, 0.5f32).to_packed(), 0x8080ffffu32);
+    assert_eq(start.mix(end, after).to_packed(), 0x807ffffeu32);
+    assert_eq(start.mix(end, 1.0f32).to_packed(), 0xff00fffeu32);
+    assert_eq(start.mix(end, inf).to_packed(), 0xff00fffeu32);
+    assert_eq(unpacked.mix(Color::from_packed(0x000000ffu32), 0.5f32).to_packed(), 0x40802180u32);
+
+    assert_eq(Easing::Linear.sample(0.25f32), 0.25f32);
+    assert_eq(Easing::QuadIn.sample(0.25f32), 0.0625f32);
+    assert_eq(Easing::QuadOut.sample(0.25f32), 0.4375f32);
+    assert_eq(Easing::QuadInOut.sample(0.25f32), 0.125f32);
+    assert_eq(Easing::QuadInOut.sample(0.5f32), 0.5f32);
+    assert_eq(Easing::QuadInOut.sample(0.75f32), 0.875f32);
+    assert_eq(Easing::SmoothStep.sample(0.25f32), 0.15625f32);
+    assert_eq(Easing::QuadIn.sample(-1.0f32), 0.0f32);
+    assert_eq(Easing::QuadOut.sample(2.0f32), 1.0f32);
+    assert_eq(Easing::SmoothStep.sample(-inf), 0.0f32);
+    assert_eq(Easing::SmoothStep.sample(inf), 1.0f32);
+}
+
+pub fn fail() {
+    Easing::Linear.sample(f32::from_bits(0x7fc00000u32));
+}
+
+pub fn probe() -> i32 {
+    val black = Color::from_packed(0x000000ffu32);
+    val white = Color::from_packed(0xffffffffu32);
+    black.mix(white, Easing::QuadIn.sample(0.5f32)).red() as i32
+}

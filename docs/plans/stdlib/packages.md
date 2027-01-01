@@ -45,7 +45,7 @@ built-in package-name dispatch or new registry is required.
 | Spreadsheet | `Workbook.open(reader)`, `sheet(name)`, `rows()`, `write(writer)` for tabular interchange | Archive, XML, dates and decimal. No macro or formula execution. |
 | Mail | `Message::new()`, `add_recipient`, `attach`, `Transport.send(message)` | Installed transport. Keep credentials and retry policy in the provider. |
 | Localization | `Catalog.lookup(locale, key)`, `format_number(value, locale)`, `format_date(date, locale)` | Versioned locale data. No process-global locale changes. |
-| Domain math | `Vector.dot`, `Matrix.mul`, `Geometry.intersects`, exact rational and large integer utilities | Demand-driven packages. Specify precision and overflow independently of scalar operators. |
+| Domain math | Matrix operations, exact rational and large integer utilities | Extend [ordinary packages](../../spec/packages.md#reloadable-domain-packages). Specify precision and overflow independently of scalar operators. |
 | Developer tools | Scenario fixtures, timing and profile reports over selected entry points | Use the existing tooling roadmap. Keep profiling metadata optional in deployments. |
 
 [Servers and external drivers](services.md#networks-and-drivers) can deliver
