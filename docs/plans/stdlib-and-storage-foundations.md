@@ -101,7 +101,7 @@ without bumping format or ABI versions.
 | **10** | **`HashMap` 2×2 trial (`C2` + `value HashRow`)** | Benchmark all 4 arms `{RefRow, value HashRow} × {dense positions/slots, ctrl:[u8]}` on VM+JIT, cancel off/on, collisions, 128-stride, tombstones, singleton erase/reinsert, sparse vs dense scans, rebuild peak quota and forced-GC release; land winning configuration(s). |
 | **11** | **Remaining `S2` micro-trials** | Measure `Vec`/`VecDeque` `0 → 4` initial growth, `hash_bucket` mixing and H2 extraction independently. Land only wins with clean negative controls. Do not reserve the input length for duplicate-heavy table constructors: it violates the existing [quota control](../../crates/kagari-stdlib/src/tests/execution/library_collections/array_constructors.rs). |
 | **12** | **`S3` tree fanout** | Select `B` empirically for [sorted collections](../spec/collection-access.md#sorted-maps-and-sets). Compare insert/delete, hits/misses and short/full ranges, including peak quota and GC; recheck split/merge witnesses at the chosen fanout. |
-| **13** | **`S4` [domain packages](../spec/packages.md#reloadable-domain-packages)** | Benchmark `Vec4`/`Quat`/`Mat3`/`Mat4` on VM+JIT and select a spatial index against a concrete query workload. Preserve ordinary package delivery, stripped consumers and live reload. |
+| **13** | **`S4` [domain packages](../spec/packages.md#reloadable-domain-packages)** | Complete isolated [wide-value timing](../../benchmarks/README.md#domain-values) and select a spatial index against a concrete query workload. Preserve ordinary package delivery, stripped consumers and live reload. |
 
 ### Deferred timing acceptance
 

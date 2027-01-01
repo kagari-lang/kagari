@@ -1,4 +1,4 @@
-//! Small value vectors and axis-aligned bounds.
+//! Value vectors, quaternions, matrices and axis-aligned bounds.
 
 use core::cmp::{Eq, PartialEq};
 use core::num as _;
@@ -91,6 +91,160 @@ impl Vec3 {
 
     pub fn is_finite(self) -> bool {
         self.x.is_finite() && self.y.is_finite() && self.z.is_finite()
+    }
+}
+
+#[derive(PartialEq)]
+pub value struct Vec4 {
+    pub val x: f32,
+    pub val y: f32,
+    pub val z: f32,
+    pub val w: f32,
+}
+
+impl Vec4 {
+    pub fn new(x: f32, y: f32, z: f32, w: f32) -> Self {
+        Vec4 { x, y, z, w }
+    }
+
+    pub fn add(self, other: Self) -> Self {
+        Vec4::new(self.x + other.x, self.y + other.y, self.z + other.z, self.w + other.w)
+    }
+
+    pub fn scale(self, factor: f32) -> Self {
+        Vec4::new(self.x * factor, self.y * factor, self.z * factor, self.w * factor)
+    }
+
+    pub fn dot(self, other: Self) -> f32 {
+        val xy = self.x * other.x + self.y * other.y;
+        xy + self.z * other.z + self.w * other.w
+    }
+}
+
+/// Quaternion with scalar component `w`. Products are not normalized.
+#[derive(PartialEq)]
+pub value struct Quat {
+    pub val x: f32,
+    pub val y: f32,
+    pub val z: f32,
+    pub val w: f32,
+}
+
+impl Quat {
+    pub fn new(x: f32, y: f32, z: f32, w: f32) -> Self {
+        Quat { x, y, z, w }
+    }
+
+    pub fn identity() -> Self {
+        Quat::new(0.0f32, 0.0f32, 0.0f32, 1.0f32)
+    }
+
+    pub fn conjugate(self) -> Self {
+        Quat::new(-self.x, -self.y, -self.z, self.w)
+    }
+
+    pub fn mul(self, other: Self) -> Self {
+        Quat::new(
+            self.w * other.x + self.x * other.w + self.y * other.z - self.z * other.y,
+            self.w * other.y + self.y * other.w + self.z * other.x - self.x * other.z,
+            self.w * other.z + self.z * other.w + self.x * other.y - self.y * other.x,
+            self.w * other.w - self.x * other.x - self.y * other.y - self.z * other.z,
+        )
+    }
+}
+
+/// Rows of a matrix acting on column vectors. `a.mul(b)` applies `b` first.
+#[derive(PartialEq)]
+pub value struct Mat3 {
+    pub val r0: Vec3,
+    pub val r1: Vec3,
+    pub val r2: Vec3,
+}
+
+impl Mat3 {
+    pub fn new(r0: Vec3, r1: Vec3, r2: Vec3) -> Self {
+        Mat3 { r0, r1, r2 }
+    }
+
+    pub fn identity() -> Self {
+        Mat3::new(
+            Vec3::new(1.0f32, 0.0f32, 0.0f32),
+            Vec3::new(0.0f32, 1.0f32, 0.0f32),
+            Vec3::new(0.0f32, 0.0f32, 1.0f32),
+        )
+    }
+
+    pub fn transpose(self) -> Self {
+        Mat3::new(
+            Vec3::new(self.r0.x, self.r1.x, self.r2.x),
+            Vec3::new(self.r0.y, self.r1.y, self.r2.y),
+            Vec3::new(self.r0.z, self.r1.z, self.r2.z),
+        )
+    }
+
+    pub fn transform(self, vector: Vec3) -> Vec3 {
+        Vec3::new(self.r0.dot(vector), self.r1.dot(vector), self.r2.dot(vector))
+    }
+
+    pub fn mul(self, other: Self) -> Self {
+        val columns = other.transpose();
+        Mat3::new(
+            columns.transform(self.r0),
+            columns.transform(self.r1),
+            columns.transform(self.r2),
+        )
+    }
+}
+
+/// Rows of a matrix acting on column vectors. `a.mul(b)` applies `b` first.
+#[derive(PartialEq)]
+pub value struct Mat4 {
+    pub val r0: Vec4,
+    pub val r1: Vec4,
+    pub val r2: Vec4,
+    pub val r3: Vec4,
+}
+
+impl Mat4 {
+    pub fn new(r0: Vec4, r1: Vec4, r2: Vec4, r3: Vec4) -> Self {
+        Mat4 { r0, r1, r2, r3 }
+    }
+
+    pub fn identity() -> Self {
+        Mat4::new(
+            Vec4::new(1.0f32, 0.0f32, 0.0f32, 0.0f32),
+            Vec4::new(0.0f32, 1.0f32, 0.0f32, 0.0f32),
+            Vec4::new(0.0f32, 0.0f32, 1.0f32, 0.0f32),
+            Vec4::new(0.0f32, 0.0f32, 0.0f32, 1.0f32),
+        )
+    }
+
+    pub fn transpose(self) -> Self {
+        Mat4::new(
+            Vec4::new(self.r0.x, self.r1.x, self.r2.x, self.r3.x),
+            Vec4::new(self.r0.y, self.r1.y, self.r2.y, self.r3.y),
+            Vec4::new(self.r0.z, self.r1.z, self.r2.z, self.r3.z),
+            Vec4::new(self.r0.w, self.r1.w, self.r2.w, self.r3.w),
+        )
+    }
+
+    pub fn transform(self, vector: Vec4) -> Vec4 {
+        Vec4::new(
+            self.r0.dot(vector),
+            self.r1.dot(vector),
+            self.r2.dot(vector),
+            self.r3.dot(vector),
+        )
+    }
+
+    pub fn mul(self, other: Self) -> Self {
+        val columns = other.transpose();
+        Mat4::new(
+            columns.transform(self.r0),
+            columns.transform(self.r1),
+            columns.transform(self.r2),
+            columns.transform(self.r3),
+        )
     }
 }
 

@@ -75,8 +75,11 @@ Build the consumer and dependency together and ship its matching `.kbc`
 companion. No custom Native registration, implicit downloads or package-name
 dispatch are involved. Compatible edits follow [ordinary publication](module-activation.md#reload-scope).
 
-- `kagari-linalg` (Core/Alloc): `Vec2` and `Vec3` use `f32` components and
-  ordinary floating-point evaluation, `IVec2` uses `i32` with checked addition.
+- `kagari-linalg` (Core/Alloc): `Vec2`, `Vec3`, `Vec4`, `Quat`, `Mat3` and
+  `Mat4` are value snapshots with `f32` components and ordinary floating-point
+  evaluation. `Quat` uses `(x,y,z,w)` with scalar `w` and Hamilton multiplication,
+  without implicit normalization. Matrices store rows and act on column vectors:
+  `a.mul(b)` applies `b` first. `IVec2` uses `i32` with checked addition.
   `Rect` uses half-open bounds; `Aabb2` uses closed bounds, so touching boxes
   intersect. Coordinates must be finite and minima no greater than maxima.
 - `kagari-visual` (Core/Alloc): `Color` packs unpremultiplied RGBA8 as

@@ -1,0 +1,6 @@
+[package]
+name = "domain-values"
+version = "0.1.0"
+
+[dependencies]
+linalg = { package = "kagari-linalg", path = "linalg", version = "0.1" }

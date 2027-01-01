@@ -84,7 +84,7 @@ kg build --release -p gameplay
 graph = { package = "kagari-graph", path = "deps/kagari-graph", version = "0.1" }
 ```
 
-导入 `graph::Graph` 查找有向路径，或用 `graph::UnionFind` 跟踪连通性。`kagari-graph` 与 `kagari-spatial`（代际槽和种子噪声）需要 Collections。`kagari-linalg`（向量与边界）和 `kagari-visual`（RGBA8 颜色与缓动）不需要可选 Std 模块。部署时与其他本地依赖一样，将同一次构建生成的 `.kbc` 伴随包和消费者一起交付。
+导入 `graph::Graph` 查找有向路径，或用 `graph::UnionFind` 跟踪连通性。`kagari-graph` 与 `kagari-spatial`（代际槽和种子噪声）需要 Collections。`kagari-linalg`（向量、四元数、矩阵与边界）和 `kagari-visual`（RGBA8 颜色与缓动）不需要可选 Std 模块。部署时与其他本地依赖一样，将同一次构建生成的 `.kbc` 伴随包和消费者一起交付。
 
 ## 项目构建缓存与 Profile
 

@@ -1,0 +1,49 @@
+use linalg::{Mat3, Mat4, Quat, Vec3, Vec4};
+
+pub fn vec3(n: i32) -> i32 {
+    val step = Vec3::new(1.0f32, 2.0f32, 3.0f32);
+    var v = Vec3::new(0.0f32, 0.0f32, 0.0f32);
+    for _ in 0..n {
+        v = v.add(step);
+    }
+    (v.x + v.y + v.z) as i32
+}
+
+pub fn vec4(n: i32) -> i32 {
+    val step = Vec4::new(1.0f32, 2.0f32, 3.0f32, 4.0f32);
+    var v = Vec4::new(0.0f32, 0.0f32, 0.0f32, 0.0f32);
+    for _ in 0..n {
+        v = v.add(step);
+    }
+    (v.x + v.y + v.z + v.w) as i32
+}
+
+pub fn quat(n: i32) -> i32 {
+    val step = Quat::new(1.0f32, 0.0f32, 0.0f32, 0.0f32);
+    var q = Quat::identity();
+    for _ in 0..n {
+        q = q.mul(step);
+    }
+    (q.x + 2.0f32 * q.w) as i32
+}
+
+pub fn mat3(n: i32) -> i32 {
+    val identity = Mat3::identity();
+    val step = Mat3::new(Vec3::new(1.0f32, 0.0f32, 1.0f32), identity.r1, identity.r2);
+    var m = identity;
+    for _ in 0..n {
+        m = m.mul(step);
+    }
+    m.r0.z as i32
+}
+
+pub fn mat4(n: i32) -> i32 {
+    val identity = Mat4::identity();
+    val step =
+        Mat4::new(Vec4::new(1.0f32, 0.0f32, 0.0f32, 1.0f32), identity.r1, identity.r2, identity.r3);
+    var m = identity;
+    for _ in 0..n {
+        m = m.mul(step);
+    }
+    m.r0.w as i32
+}

@@ -1260,6 +1260,21 @@ boundaries. The SDK `vec` and `hash` checks use 64 elements and discard timing.
 Standalone runtime and stdlib probes save `metadata.json` and `stdout.log`
 under `target/bench/runs/`; they do not produce paired gate reports.
 
+### Domain values
+
+Run `cargo run --locked -p kagari-bench --example domain_values --features jit-dump`
+with and without `,kagari/cancellation`. `work` rows give cancellation,
+backend, workload, iterations, replays, Native calls, allocation count,
+charged bytes and collections. The [loops](examples/domain_values/operations.kgr)
+exercise the real local `kagari-linalg` dependency: three- and four-component
+addition, Hamilton products and compositions of translation matrices. They
+are different operations, not interchangeable timing controls. The example
+mounts the manifest and sources in a virtual package graph. Only the stripped
+root plus companion are loaded. Exclude compilation, loading, three warmups
+and idle collection. For isolated timing use `--release` without `jit-dump`;
+retain all eleven batches of 64 calls, following the paired process and
+negative-control rules below.
+
 ### Storage baseline
 
 Build [storage_baseline](examples/storage_baseline/main.rs) with
