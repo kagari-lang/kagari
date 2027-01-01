@@ -187,11 +187,10 @@ impl TypeIndex {
 #[derive(Default)]
 pub(super) struct Types(BTreeMap<DefinitionId, TypeKind>);
 
-/// A retained callable belongs to a synchronous signature, never to an
-/// owned record schema or either side of a detached producer.
+/// Only an immediate parameter of a synchronous free function can be a callback.
 #[derive(Clone, Copy)]
 pub(super) enum TypeUse {
-    Signature,
+    SyncFreeParameter,
     Value,
 }
 
@@ -215,23 +214,23 @@ impl Types {
             && self.0.get(&nominal.declaration) == Some(&kind)
     }
 
-    fn validate_signature(&self, params: &[Ty], result: &Ty, usage: TypeUse) -> Result<()> {
+    fn validate_signature(&self, params: &[Ty], result: &Ty, param_use: TypeUse) -> Result<()> {
         for ty in params {
-            self.validate(ty, usage)?;
+            self.validate(ty, param_use)?;
         }
-        self.validate(result, usage)
+        self.validate(result, TypeUse::Value)
     }
 
     pub(super) fn validate(&self, ty: &Ty, usage: TypeUse) -> Result<()> {
         let valid = match ty.kind() {
             TyKind::Builtin(_) => true,
-            TyKind::Function { params, result } if matches!(usage, TypeUse::Signature) => {
-                return self.validate_signature(params, result, usage);
+            TyKind::Function { params, result } if matches!(usage, TypeUse::SyncFreeParameter) => {
+                return self.validate_signature(params, result, TypeUse::Value);
             }
-            TyKind::Array(element) => return self.validate(element, usage),
+            TyKind::Array(element) => return self.validate(element, TypeUse::Value),
             TyKind::Tuple(elements) => {
                 for ty in elements {
-                    self.validate(ty, usage)?;
+                    self.validate(ty, TypeUse::Value)?;
                 }
                 true
             }
@@ -242,7 +241,7 @@ impl Types {
             TyKind::Enum(t) if t.arguments.is_empty() => self.declared(t, TypeKind::Enum),
             TyKind::Enum(t) => {
                 for argument in &t.arguments {
-                    self.validate(argument, usage)?;
+                    self.validate(argument, TypeUse::Value)?;
                 }
                 t.associated_types.is_empty()
                     && match t.arguments.len() {
@@ -428,11 +427,13 @@ impl NativeModule {
                     }
                     // A Future is legal only as the outer result of an async
                     // callback. Validate its payload like any other return type.
-                    let (output, usage) = match mode {
-                        CallbackMode::Direct => (&operation.signature().result, TypeUse::Signature),
-                        CallbackMode::Projection(_) | CallbackMode::Index => {
-                            (&operation.signature().result, TypeUse::Value)
+                    let (output, param_use) = match mode {
+                        CallbackMode::Direct if function.receiver.is_none() => {
+                            (&operation.signature().result, TypeUse::SyncFreeParameter)
                         }
+                        CallbackMode::Direct
+                        | CallbackMode::Projection(_)
+                        | CallbackMode::Index => (&operation.signature().result, TypeUse::Value),
                         CallbackMode::Async | CallbackMode::Pending => {
                             let output = operation.future_output().ok_or_else(|| {
                                 Error::Configuration(format!(
@@ -443,9 +444,11 @@ impl NativeModule {
                             (output, TypeUse::Value)
                         }
                     };
-                    index
-                        .types
-                        .validate_signature(&operation.signature().params, output, usage)?;
+                    index.types.validate_signature(
+                        &operation.signature().params,
+                        output,
+                        param_use,
+                    )?;
                     let signature = operation.signature().clone();
                     let access = operation.receiver();
                     let policy = operation.host_policy().cloned();
@@ -463,7 +466,7 @@ impl NativeModule {
                     index.types.validate_signature(
                         &signature.params,
                         &signature.result,
-                        TypeUse::Signature,
+                        TypeUse::Value,
                     )?;
                     let target = id.clone();
                     callbacks.push(Box::new(move |package| bind(package, &target)));

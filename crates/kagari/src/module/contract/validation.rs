@@ -182,9 +182,8 @@ pub(super) fn check(
     Ok(())
 }
 
-fn storage(spec: &ProviderSpec, cancel: &CancellationToken) -> Result<BTreeSet<usize>> {
+fn storage(spec: &ProviderSpec, cancel: &CancellationToken) -> Result<()> {
     let module = &spec.executable;
-    let mut projections = BTreeSet::new();
     for TypeDeclaration {
         declaration,
         definition,
@@ -212,11 +211,10 @@ fn storage(spec: &ProviderSpec, cancel: &CancellationToken) -> Result<BTreeSet<u
                 {
                     return Err(invalid("snapshot getter has an incompatible signature"));
                 }
-                projections.insert(*index);
             }
         }
     }
-    Ok(projections)
+    Ok(())
 }
 
 fn functions<'a>(
@@ -226,14 +224,14 @@ fn functions<'a>(
     cancel: &CancellationToken,
 ) -> Result<()> {
     let module = &spec.executable;
-    let projections = storage(spec, cancel)?;
+    storage(spec, cancel)?;
     validate_native_declarations(&module.native_declarations, &module.identity, cancel)
         .map_err(|_| invalid("invalid Native declarations"))?;
     let root = DefinitionId::root(module.identity.clone()).map_err(invalid)?;
     let mut previous = None;
     let mut groups = BTreeMap::new();
     let mut indices = BTreeSet::new();
-    for (ordinal, item) in module.native_declarations.iter().enumerate() {
+    for item in &module.native_declarations {
         cancel.check()?;
         let signature = &item.function.signature;
         check_name(&signature.name)?;
@@ -295,7 +293,7 @@ fn functions<'a>(
             return Err(invalid("invalid provider function identity or order"));
         }
         previous = Some(key);
-        let (result, usage) = match signature.return_type.kind() {
+        let (result, param_use) = match signature.return_type.kind() {
             TyKind::NativeObject(future)
                 if future.declaration == binding::future_declaration()
                     && receiver.is_none()
@@ -306,10 +304,8 @@ fn functions<'a>(
                     .ok_or_else(|| invalid("invalid Future result"))?;
                 (output, TypeUse::Value)
             }
-            _ if index || projections.contains(&ordinal) => {
-                (&signature.return_type, TypeUse::Value)
-            }
-            _ => (&signature.return_type, TypeUse::Signature),
+            _ if receiver.is_some() => (&signature.return_type, TypeUse::Value),
+            _ => (&signature.return_type, TypeUse::SyncFreeParameter),
         };
         for (position, parameter) in signature.params.iter().enumerate() {
             if parameter.mutable {
@@ -318,9 +314,9 @@ fn functions<'a>(
             if receiver.is_none() || position != 0 {
                 check_name(&parameter.name)?;
             }
-            types.validate(&parameter.ty, usage)?;
+            types.validate(&parameter.ty, param_use)?;
         }
-        types.validate(result, usage)?;
+        types.validate(result, TypeUse::Value)?;
     }
     if indices != spec.index_impls {
         return Err(invalid("unclaimed Index implementation"));

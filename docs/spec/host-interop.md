@@ -129,7 +129,13 @@ outer Host call. Reserve the batch before exposing any views. End all
 views and release reservations on return, error or unwind. Encode results
 after release. A failed output conversion preserves completed writes.
 
-A synchronous context adapter can instead receive a retained function whose
+An SDK `HostContract` admits a [retained callback](embedding-api.md#retained-script-callbacks)
+only as a direct parameter of a synchronous free function. Its own parameters
+and result may contain nested owned values, as in `fn(Option<[i32]>) -> ()`,
+but not another callback. Neither `Option<fn(i32) -> ()>` nor a function-valued
+return is supported.
+
+A synchronous context adapter can receive a retained function whose
 parameters or result include durable Host handles. For example, in
 `on_save(handler: fn(Buffer) -> ())`, `handler` is passed by value. The
 installation checks the nested `Buffer` declaration and payload identity

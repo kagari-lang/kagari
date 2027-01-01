@@ -182,10 +182,10 @@ mod tests {
     }
 
     #[test]
-    fn nested_callbacks_preserve_package_scope_and_unit_in_source() -> Result<()> {
+    fn callback_inputs_preserve_nested_values_package_scope_and_unit_in_source() -> Result<()> {
         let cancel = CancellationToken::default();
         let engine = Engine::builder()
-            .module("app", |m| m.func("subscribe", |_: i32| ()))?
+            .module("app", |m| m.func("subscribe", |_: i32, _: i32| ()))?
             .module("events::model", |_| Ok(()))?
             .build()?;
         let bytes = engine.host_contract().unwrap().to_bytes(&cancel)?;
@@ -201,16 +201,14 @@ mod tests {
             arguments: vec![],
             associated_types: Default::default(),
         });
-        let notify = callback(vec![], Ty::builtin(BuiltinType::Unit));
-        let handler = callback(
-            vec![binding::option(Ty::array(Box::new(event.clone()))), notify],
+        let signature = &mut specs[0].executable.native_declarations[0]
+            .function
+            .signature;
+        signature.params[0].ty = callback(
+            vec![binding::option(Ty::array(Box::new(event.clone())))],
             binding::result(Ty::tuple(vec![event]), Ty::builtin(BuiltinType::String)),
         );
-        specs[0].executable.native_declarations[0]
-            .function
-            .signature
-            .params[0]
-            .ty = handler;
+        signature.params[1].ty = callback(vec![], Ty::builtin(BuiltinType::Unit));
 
         let bytes = contract.to_bytes(&cancel)?;
         let decoded = HostContract::from_bytes(&bytes, &cancel)?;
@@ -220,8 +218,9 @@ mod tests {
         assert_eq!(
             source.module(app.module()).unwrap().text(),
             concat!(
-                "pub native fn subscribe(arg0: fn(core::option::Option<[events::model::Event]>, ",
-                "fn() -> ()) -> core::result::Result<(events::model::Event,), alloc::string::String>);\n"
+                "pub native fn subscribe(arg0: fn(core::option::Option<[events::model::Event]>) -> ",
+                "core::result::Result<(events::model::Event,), alloc::string::String>, ",
+                "arg1: fn() -> ());\n"
             )
         );
         let scope = source.packages().scope(app.module().package()).unwrap();
@@ -276,7 +275,7 @@ mod tests {
     }
 
     #[test]
-    fn callback_contracts_check_nested_references_and_both_detached_directions() -> Result<()> {
+    fn callback_inputs_require_known_types_and_a_direct_synchronous_position() -> Result<()> {
         let cancel = CancellationToken::default();
         let engine = Engine::builder()
             .module("app", |m| {
@@ -300,15 +299,25 @@ mod tests {
             arguments: vec![binding::option(notify.clone())],
             associated_types: Default::default(),
         });
+        let scalar = Ty::builtin(BuiltinType::I32);
         for (index, input, output) in [
             (
                 0,
-                callback(vec![binding::option(missing.clone())], unit),
+                callback(vec![binding::option(missing.clone())], unit.clone()),
                 None,
             ),
-            (0, callback(vec![], callback(vec![], missing)), None),
+            (0, callback(vec![], binding::option(missing)), None),
+            (0, binding::option(notify.clone()), None),
+            (0, binding::result(scalar.clone(), notify.clone()), None),
+            (0, Ty::array(Box::new(notify.clone())), None),
+            (0, Ty::tuple(vec![notify.clone()]), None),
+            (0, callback(vec![notify.clone()], unit), None),
+            (0, callback(vec![], notify.clone()), None),
+            (0, scalar.clone(), Some(notify.clone())),
+            (0, scalar.clone(), Some(binding::option(notify.clone()))),
+            (1, notify.clone(), None),
             (1, Ty::array(Box::new(notify)), None),
-            (1, Ty::builtin(BuiltinType::I32), Some(detached_result)),
+            (1, scalar, Some(detached_result)),
         ] {
             let mut contract = HostContract::from_bytes(&bytes, &cancel)?;
             let specs = Arc::get_mut(&mut contract.specs).unwrap();
@@ -319,11 +328,14 @@ mod tests {
             if let Some(output) = output {
                 signature.return_type = output;
             }
-            let error = import_modified(&bytes, &contract, &cancel).unwrap_err();
+            let imported = import_modified(&bytes, &contract, &cancel);
             assert!(
-                matches!(&error, Error::Configuration(message)
+                matches!(&imported, Err(Error::Configuration(message))
                 if message.contains("missing or unsupported provider type")),
-                "{error}"
+                "{:?}: {imported:?}",
+                contract.specs[0].executable.native_declarations[index]
+                    .function
+                    .signature
             );
         }
         Ok(())
@@ -390,11 +402,10 @@ mod tests {
             })?
             .build()?;
         let bytes = engine.host_contract().unwrap().to_bytes(&cancel)?;
-        let reject = |modified: &HostContract| {
+        let reject = |modified: &HostContract, reason: &str| {
             let error = import_modified(&bytes, modified, &cancel).unwrap_err();
             assert!(
-                matches!(&error, Error::Configuration(message)
-                if message.contains("invalid retained Host callback")),
+                matches!(&error, Error::Configuration(message) if message.contains(reason)),
                 "{error}"
             );
         };
@@ -404,14 +415,50 @@ mod tests {
         let effects = &mut function.host_policy.as_mut().unwrap().effects;
         assert!(effects.may_allocate);
         effects.may_allocate = false;
-        reject(&contract);
+        reject(&contract, "invalid retained Host callback");
 
         let mut missing = HostContract::from_bytes(&bytes, &cancel)?;
         Arc::get_mut(&mut missing.specs).unwrap()[1]
             .executable
             .native_storage
             .clear();
-        reject(&missing);
+        reject(&missing, "invalid retained Host callback");
+
+        // Wrapping the callback is invalid even with the original conservative effects.
+        for may_allocate in [true, false] {
+            let mut wrapped = HostContract::from_bytes(&bytes, &cancel)?;
+            let specs = Arc::get_mut(&mut wrapped.specs).unwrap();
+            let function = &mut specs[0].executable.native_declarations[0].function;
+            function.host_policy.as_mut().unwrap().effects.may_allocate = may_allocate;
+            let ty = &mut function.signature.params[0].ty;
+            *ty = binding::option(ty.clone());
+            reject(&wrapped, "missing or unsupported provider type");
+        }
+        Ok(())
+    }
+
+    #[cfg(feature = "derive")]
+    #[test]
+    fn native_methods_cannot_receive_retained_callbacks() -> Result<()> {
+        #[derive(Clone, Copy, Debug, NativeType)]
+        struct Listener;
+
+        let cancel = CancellationToken::default();
+        let engine = Engine::builder()
+            .module("app", |m| {
+                m.native_type::<Listener>()?;
+                m.method("listen", |_: &Listener, _: i32| ())
+            })?
+            .build()?;
+        let bytes = engine.host_contract().unwrap().to_bytes(&cancel)?;
+        let mut contract = HostContract::from_bytes(&bytes, &cancel)?;
+        let specs = Arc::get_mut(&mut contract.specs).unwrap();
+        let method = &mut specs[0].executable.native_declarations[0].function;
+        method.signature.params[1].ty = callback(vec![], Ty::builtin(BuiltinType::Unit));
+        assert!(
+            matches!(import_modified(&bytes, &contract, &cancel), Err(Error::Configuration(message))
+            if message.contains("missing or unsupported provider type"))
+        );
         Ok(())
     }
 
