@@ -376,6 +376,14 @@ fn rejected_root_can_still_supply_a_private_core_to_a_larger_proof() {
     assert!(image.entry(1).unwrap().leaf().is_none());
     assert!(image.core(1).is_some());
     assert!(image.entry(2).is_none());
+    assert_eq!(
+        image.code_bytes(),
+        image
+            .functions()
+            .iter()
+            .map(|f| f.bytes as usize)
+            .sum::<usize>()
+    );
     assert!(
         image
             .functions()
@@ -399,5 +407,6 @@ fn rejected_root_can_still_supply_a_private_core_to_a_larger_proof() {
         .compile_jit(&ring, JitTargets::Exact, &cancel)
         .unwrap();
     assert!(exact.entry(0).unwrap().has_current());
+    assert!(eager.code_bytes() < exact.code_bytes());
     assert!(!exact.entry(0).unwrap().allows_retained_current());
 }

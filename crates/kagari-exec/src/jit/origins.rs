@@ -147,7 +147,10 @@ impl Function {
         let mut previous = 0;
         let mut cursor = 0;
         for site in &self.returns {
-            if site.offset <= previous || site.offset > self.bytes {
+            if (self.part == Part::Adapter) != (site.transition == Transition::Adapter)
+                || site.offset <= previous
+                || site.offset > self.bytes
+            {
                 return false;
             }
             previous = site.offset;

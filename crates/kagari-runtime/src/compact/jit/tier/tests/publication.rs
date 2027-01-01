@@ -64,6 +64,13 @@ fn installation_requires_exact_maps_even_for_zero_roots() {
         input.ssa.origin = Some(7);
         // SAFETY: only exercise metadata validation; these synthetic machine
         // addresses and intentionally malformed maps are never executed.
+        let mut functions = vec![function];
+        if functions[0].part == Part::Adapter {
+            let mut core = machine_function(100, 0, Transition::Effect(0));
+            core.part = Part::Core;
+            core.runtime_body = 7;
+            functions.push(core);
+        }
         let image = unsafe {
             JitImage::new(vec![Some(JitEntry::new(unit, 16384, 4))], Arc::new(Code))
                 .with_cores(vec![JitCore {
@@ -72,16 +79,29 @@ fn installation_requires_exact_maps_even_for_zero_roots() {
                     stack_bytes: 16384,
                     assumptions: Box::default(),
                 }])
-                .with_functions(vec![function])
+                .with_functions(functions)
         };
         validate(&image, &[Some(input)], 1, 1, &CancellationToken::default())
     };
     let site = |transition| {
         let mut f = machine_function(100, 0, transition);
         f.part = Part::Core;
+        if transition == Transition::Adapter {
+            f.part = Part::Adapter;
+            f.start = 200;
+        }
         f.runtime_body = 7;
         f
     };
+    for (part, transition) in [
+        (Part::Core, Transition::Adapter),
+        (Part::Adapter, Transition::Effect(0)),
+    ] {
+        let mut wrong = site(transition);
+        wrong.part = part;
+        wrong.start = if part == Part::Adapter { 200 } else { 100 };
+        assert_eq!(check(wrong), Err(JitPreparationError::InvalidImage));
+    }
     for transition in [
         Transition::Adapter,
         Transition::Private(1),
@@ -1111,6 +1131,8 @@ fn private_core_requires_its_own_range_bound_maps_and_evidence() {
         let mut f = machine_function(start, 1, Transition::Effect(0));
         f.part = part;
         f.returns[0].map = map;
+        let mut worker = machine_function(200, 1, Transition::Private(0));
+        worker.part = Part::Worker;
         // SAFETY: metadata validation only, no synthetic PC is executed.
         let image = unsafe {
             let root =
@@ -1122,9 +1144,12 @@ fn private_core_requires_its_own_range_bound_maps_and_evidence() {
                     stack_bytes: stack,
                     assumptions: Box::new([proof]),
                 }])
-                .with_functions(vec![f])
+                .with_functions(vec![f, worker])
         }
         .into_sparse();
+        if part == Part::Core {
+            assert_eq!(image.code_bytes(), 12); // Entry, private core and worker.
+        }
         assert!(image.entry(1).is_none());
         assert_eq!(image.return_site(start + 4).unwrap().0.body, 1);
         validate(

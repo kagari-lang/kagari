@@ -362,22 +362,62 @@ fn a_larger_sibling_cannot_supply_missing_stack_evidence() {
         body.export_leaf = Some(LeafExport::Slot(slot));
         Some(body)
     });
-    let check = |general, current, export| {
+    unsafe extern "C" fn sibling_leaf() {
+        std::hint::black_box(1);
+    }
+
+    let check = |general, current, export, include_core| {
         // SAFETY: metadata only. Neither the missing bounds nor the erased
         // leaf addresses are ever used for execution or publication.
         let image = unsafe {
-            let sibling = JitEntry::new(unit, 16384, 4).with_linkage(None, Some((leaf, 16384)));
+            let sibling =
+                JitEntry::new(unit, 16384, 4).with_linkage(None, Some((sibling_leaf, 16384)));
             let entry = JitEntry::new(unit, general, 4)
                 .with_current(unit, current, 4, false)
                 .with_linkage(None, Some((leaf, export)));
+            let mut cores = Vec::new();
+            let mut functions = Vec::new();
+            for (body, (address, stack_bytes)) in [
+                (sibling_leaf as *const (), 16384),
+                (leaf as *const (), 8192),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                if body == 1 && !include_core {
+                    break;
+                }
+                let start = address.addr();
+                let mut f =
+                    publication::machine_function(start, body as u32, Transition::Effect(0));
+                f.part = Part::Core;
+                functions.push(f);
+                cores.push(JitCore {
+                    body,
+                    start,
+                    stack_bytes,
+                    assumptions: Box::default(),
+                });
+            }
             JitImage::new(vec![Some(sibling), Some(entry)], Arc::new(Code))
+                .with_cores(cores)
+                .with_functions(functions)
         };
         crate::compact::jit::validate(&image, &bodies, 2, 2, &CancellationToken::default())
     };
-    assert_eq!(check(8192, 8192, 8192), Ok(()));
-    for (general, current, export) in [(8192, 8192, 0), (0, 8192, 8192), (8192, 0, 8192)] {
+    assert_eq!(check(8192, 8192, 8192, true), Ok(()));
+    assert_eq!(
+        check(8192, 8192, 8192, false),
+        Err(JitPreparationError::InvalidImage)
+    );
+    for (general, current, export) in [
+        (8192, 8192, 0),
+        (8192, 8192, 16384),
+        (0, 8192, 8192),
+        (8192, 0, 8192),
+    ] {
         assert_eq!(
-            check(general, current, export),
+            check(general, current, export, true),
             Err(JitPreparationError::InvalidImage)
         );
     }
@@ -548,6 +588,7 @@ fn required_general_can_resample_but_a_single_copy_is_current() {
         &cancel,
     )
     .unwrap();
+    assert!(changes.pending_recovery);
     let (queue, receiver) = Queue::channel(1);
     let tier = JitCache::initial(Some(queue), changes, &cancel).unwrap();
     let view = tier.capture(tier.epoch());

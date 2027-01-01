@@ -19,3 +19,27 @@ warmup per setting, then take the median of six runs per setting.
 No material peak increase on this workload. This measures the whole process,
 not the retained size of each proof. The object lowering test distinguishes
 one remaining comparison for a repeated index from two for unrelated indices.
+
+## Eager proof admission
+
+Use a 33-body closed ring with one private edge per body. Disable graph
+optimization to keep those edges and link once per build without execution.
+On the same machine and toolchain, cached dependencies and default build
+parallelism, workspace test profile with `jit-call-controls` and
+`KAGARI_JIT_PLAN_TIMES=1`, compare `7d5981ced` with structural preflight.
+Times are inclusive milliseconds, not additive.
+
+| Work | Before | With preflight |
+| --- | ---: | ---: |
+| Link | 22.761 | 10.987 |
+| Installation | 22.686 | 10.950 |
+| JIT compilation | 21.999 | 10.405 |
+| Scheduling | 0.061 | 0.078 |
+| Machine compilation and definition | 19.187 | 8.936 |
+| Publication | 0.152 | 0.080 |
+| Core / adapter / general definitions | 33 / 33 / 33 | 0 / 0 / 33 |
+| Machine text (bytes) | 61,143 | 35,576 |
+
+Both reject 33 proofs; general text is identical in size. Exclusive stage
+sums reconcile to installation, and byte counters reconcile to the image.
+This isolates avoidable emission, not general application throughput.

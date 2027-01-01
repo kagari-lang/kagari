@@ -460,6 +460,7 @@ pub(crate) struct Changes {
     changes: ChangedFacts,
     added: Vec<Arc<Body>>,
     compiled: Option<Arc<CompileResult>>,
+    pub(crate) pending_recovery: bool,
 }
 
 impl Changes {
@@ -482,12 +483,16 @@ impl Changes {
             })
             .collect();
         let mut added = Vec::new();
+        let mut pending_recovery = false;
         let published = image.as_ref().map_or(bodies.len(), |(_, end)| *end);
         for (i, body) in bodies.iter_mut().take(published).enumerate() {
             cancel.check().map_err(|_| JitPreparationError::Cancelled)?;
             let Some(input) = body else { continue };
             let sample = match &image {
-                Some(_) => SKIP,
+                Some((image, _)) => {
+                    pending_recovery |= image.entry(i).is_some_and(|e| !e.has_current());
+                    SKIP
+                }
                 None if input.has_loop() => LOOP,
                 None => COLD,
             };
@@ -528,6 +533,7 @@ impl Changes {
             changes,
             added,
             compiled,
+            pending_recovery,
         })
     }
 

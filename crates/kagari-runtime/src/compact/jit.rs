@@ -408,16 +408,12 @@ fn validate(
         if entry.select(false).stack_bytes() == 0 || entry.select(true).stack_bytes() == 0 {
             return Err(invalid());
         }
-        if let Some(core) = image.core(wire)
-            && (!entry.standalone_assumptions().is_empty()
-                || entry
-                    .leaf()
-                    .is_some_and(|(f, peak)| f as usize != core.start || peak != core.stack_bytes))
-        {
+        let core = image.core(wire);
+        if core.is_some() && !entry.standalone_assumptions().is_empty() {
             return Err(invalid());
         }
-        if let Some((_, peak)) = entry.leaf() {
-            if peak == 0 {
+        if let Some((leaf, peak)) = entry.leaf() {
+            if core.is_none_or(|c| leaf as usize != c.start || peak != c.stack_bytes) {
                 return Err(invalid());
             }
             match body.export_leaf {

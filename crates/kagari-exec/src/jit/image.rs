@@ -278,7 +278,7 @@ impl JitImage {
         let private = self
             .functions()
             .iter()
-            .filter(|f| f.part == Part::Core)
+            .filter(|f| matches!(f.part, Part::Core | Part::Worker))
             .map(|f| f.bytes as usize)
             .sum::<usize>();
         let public: usize = match &self.entries {

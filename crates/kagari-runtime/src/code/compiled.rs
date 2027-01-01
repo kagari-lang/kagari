@@ -276,8 +276,9 @@ impl CodePreparation<'_> {
         )?;
         let queue = if mode == JitMode::Tiered {
             Some(config.worker()?)
-        } else if link.base.is_some() {
-            // Background rebinding is optional even for required eager entry.
+        } else if link.base.is_some() || changes.pending_recovery {
+            // A required general entry is already callable. Rebinding or
+            // recovering its optimized alternative is optional.
             config.worker().ok()
         } else {
             None
