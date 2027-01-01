@@ -87,7 +87,7 @@ fn payload_errors_preserve_later_types_and_neighbor_queries() {
         panic!("variant identity")
     };
     let hole = facts.aggregates.variant(id).unwrap();
-    assert_eq!(hole.payload[0], Ty::error());
+    assert_eq!(hole.payload[0], Ty::unknown());
     assert!(matches!((hole.payload[1]).kind(), TyKind::Struct(_)));
     assert_eq!(
         FileQueries::new(analysis, &Default::default())
