@@ -100,11 +100,16 @@ fn handles_are_reusable_within_one_installation() -> kagari::Result<()> {
     ));
     let cancelled = CancellationToken::default();
     cancelled.cancel();
-    assert!(
-        engine
-            .compile_with_cancel(ADD, &cancelled)
-            .is_err_and(|error| error.is_cancelled())
-    );
+    assert!(matches!(
+        engine.compile_with_cancel(ADD, &cancelled),
+        Err(Error::Cancelled)
+    ));
+    for export in [
+        engine.export_bytes_with_cancel(ADD, &cancelled),
+        engine.export_app_bytes_with_cancel(ADD, &cancelled),
+    ] {
+        assert!(matches!(export, Err(Error::Cancelled)));
+    }
     #[cfg(feature = "cancellation")]
     assert_eq!(
         actor

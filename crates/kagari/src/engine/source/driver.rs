@@ -166,17 +166,17 @@ impl<'a> Driver<'a> {
         source: SourceFile,
         cancel: &CancellationToken,
     ) -> CompileResult<SourceAnalysis> {
-        self.analyze_document(session, source.name(), source.text(), cancel)
+        let text = inputs::copy_source_text(source.text(), cancel)?;
+        self.analyze_document(session, source.name(), text, cancel)
     }
 
     pub(super) fn analyze_document(
         self,
         session: &SourceSession,
         name: &str,
-        text: &str,
+        text: String,
         cancel: &CancellationToken,
     ) -> CompileResult<SourceAnalysis> {
-        let text = inputs::copy_source_text(text, cancel)?;
         let root = session.set_source(name, text, SourceLayer::Base)?;
         let source = session.prepare_session_snapshot(cancel)?;
         session.analyze_snapshot(source, root, self, cancel)

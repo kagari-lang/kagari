@@ -66,17 +66,23 @@ fn cached_loose_identity_and_compilation_use_one_read() -> Result<()> {
     };
 
     let cold = LooseFile::read(&path, &cancel)?;
-    fs::write(&path, ADD.replace("a + b", "a - b"))?;
+    let subtract = ADD.replace("a + b", "a - b");
+    fs::write(&path, &subtract)?;
     let initial = cold.compile(&fixture.engine()?, &cancel)?;
     assert_eq!(run(&initial)?, 42);
     assert!(matches!(
-        initial.into_replay_parts().1,
+        initial.clone().into_replay_parts().1,
         Some(SourceState::Checked(_))
     ));
 
+    let uncached = LooseFile::read(&path, &cancel)?;
     fs::write(&path, ADD)?;
     let warm = LooseFile::read(&path, &cancel)?;
     fs::remove_file(&path)?;
+    let direct = uncached.compile(&Engine::builder().build()?, &cancel)?;
+    assert_eq!(run(&direct)?, 38);
+    initial.reload_source(&subtract)?;
+    assert_eq!(run(&initial)?, 38);
     let hit = warm.compile(&fixture.engine()?, &cancel)?;
     assert_eq!(run(&hit)?, 42);
     assert!(matches!(

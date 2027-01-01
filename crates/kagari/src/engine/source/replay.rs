@@ -34,6 +34,7 @@ use kagari_source::source_database::SourceSnapshot;
 use kagari_types::arithmetic::OverflowPolicy;
 use package::Location;
 use std::{
+    borrow::Cow,
     collections::BTreeMap,
     num::NonZeroUsize,
     path::{self, Path},
@@ -70,7 +71,7 @@ enum CapturedInput {
 
 struct LooseFile {
     name: String,
-    text: Arc<str>,
+    text: String,
 }
 
 impl LooseFile {
@@ -81,7 +82,7 @@ impl LooseFile {
             .map_err(|e| Error::Configuration(e.to_string()))?;
         Ok(Self {
             name: package::utf8(&path)?.into(),
-            text: text.into(),
+            text,
         })
     }
 
@@ -98,7 +99,8 @@ impl LooseFile {
         if let Some(verified) = cache.as_mut().and_then(|entry| entry.load(cancel)) {
             return engine.install_cached(verified, CapturedInput::Loose(self), cancel);
         }
-        Candidate::loose(&session, &self.name, &self.text, cancel)?.install(engine, cache, cancel)
+        Candidate::loose(&session, &self.name, Cow::Owned(self.text), cancel)?
+            .install(engine, cache, cancel)
     }
 }
 
@@ -113,7 +115,7 @@ impl Capture {
         let session = SourceSession::new(Some("/"), self.providers.clone())?;
         let mut candidate = match &self.input {
             CapturedInput::Loose(file) => {
-                Candidate::loose(&session, &file.name, &file.text, cancel)?
+                Candidate::loose(&session, &file.name, Cow::Borrowed(&file.text), cancel)?
             }
             CapturedInput::Package { location, inputs } => {
                 let analysis =
@@ -224,7 +226,7 @@ impl Engine {
         Candidate::loose(
             &self.source_session(Some("/"))?,
             "memory:///main.kgr",
-            text,
+            Cow::Borrowed(text),
             cancel,
         )
     }
@@ -247,7 +249,7 @@ impl Engine {
         let session = self.source_session(Some("/"))?;
         let name = format!("memory:///{}/main.kgr", path.replace("::", "/"));
         session.bind_module(&name, owner.module().clone())?;
-        Candidate::loose(&session, &name, text, cancel)?.install(self, None, cancel)
+        Candidate::loose(&session, &name, Cow::Borrowed(text), cancel)?.install(self, None, cancel)
     }
 
     /// Compile a loose file, preserving its absolute name across replacements.
@@ -423,10 +425,14 @@ impl Candidate {
     fn loose(
         session: &SourceSession,
         name: &str,
-        text: &str,
+        text: Cow<'_, str>,
         cancel: &CancellationToken,
     ) -> Result<Self> {
         cancel.check()?;
+        let text = match text {
+            Cow::Borrowed(text) => copy_source_text(text, cancel)?,
+            Cow::Owned(text) => text,
+        };
         let analysis = Driver::default().analyze_document(session, name, text, cancel)?;
         let checked = analysis.check(cancel)?;
         let origin = Origin::Loose(checked.source_name.clone());
