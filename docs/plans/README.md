@@ -15,6 +15,7 @@ shipped behavior; [architecture](../architecture.md) and the
 | [Value layout](value-layout.md) | Remaining temporary-allocation, storage and transport decisions (Steps 24–26). |
 | [LLVM AOT](llvm-aot.md) | Static and reloadable LLVM deployment gates (LA02–LA09). |
 | [Standard library](stdlib.md) | Everyday and application stdlib queue (SL04+) and [draft API notes](stdlib/io.md) (`stdlib/`). |
+| [Stdlib and storage foundations](stdlib-and-storage-foundations.md) | Ordered `B-Full` Host capability simplification, `B2` `Buffer` foundations, `C2`/`C3`/`C4` collection cleanups and `S0`–`S4` stdlib/package delivery. |
 | [Native providers](native-providers.md) | Provider preparation boundaries and bundled-image workflows. |
 | [Continuous verification](continuous-verification.md) | Differential fuzzing, soak and automated regression harness (CV01–CV06). |
 

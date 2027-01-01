@@ -34,7 +34,10 @@ Git owns completed phase history.
 
 Keep the [Std queue](plans/stdlib.md) in order: [files and mounted I/O](plans/stdlib/io.md)
 (SL04), [clocks and bounded tasks](plans/stdlib/time.md), [formats and codecs](plans/stdlib/data.md),
-then [HTTP and SQLite](plans/stdlib/services.md). Utilities and
+then [HTTP and SQLite](plans/stdlib/services.md). Complete the ordered
+[stdlib and storage foundations](plans/stdlib-and-storage-foundations.md)
+(`B-Full` Host simplification, `B2` `Buffer` primitives, `C2`/`C3`/`C4`
+collection cleanups and `S0`–`S4`) alongside application services. Utilities and
 [official packages](plans/stdlib/packages.md) can proceed alongside numbered
 steps without blocking scale acceptance. Measure new business workloads
 separately from the fixed mixed corpus on the same revision.
