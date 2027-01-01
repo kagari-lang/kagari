@@ -88,6 +88,8 @@ pub fn type_owner(name: &str) -> ModuleIdentity {
         "Alphabet" | "Padding" => module("std", "base64"),
         "BinaryHeap" | "BinaryHeapIter" => module("std", "collections::heap"),
         "BitSet" | "BitSetIter" => module("std", "collections::bit_set"),
+        "BTreeMap" | "BTreeMapIter" => module("std", "collections::btree::map"),
+        "BTreeSet" | "BTreeSetIter" => module("std", "collections::btree::set"),
         "Vec" | "VecIter" => module("std", "collections::sequence::vec"),
         "VecDeque" | "DequeIter" => module("std", "collections::sequence::deque"),
         "HashMap" | "HashMapIter" => module("std", "collections::hash::map"),

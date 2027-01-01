@@ -2,7 +2,8 @@
 
 [std::collections](../../library/std/std/collections.kgr) defines six collection
 interfaces and re-exports `Vec<T>`, `VecDeque<T>`, `HashMap<K, V>`, `HashSet<T>`,
-`IndexMap<K, V>`, `OrderedSet<T>`, `BinaryHeap<T>`, `BitSet` and their cursors. The containers are shared Script structs with private fields. They use
+`IndexMap<K, V>`, `OrderedSet<T>`, `BTreeMap<K, V>`, `BTreeSet<T>`,
+`BinaryHeap<T>`, `BitSet` and their cursors. The containers are shared Script structs with private fields. They use
 [Alloc storage and guards](builtins.md#backing-storage-and-guards), not a Rust
 layout selected by an interface. Custom Script collections can implement Core's
 `Index`, `IndexSet`, `Iterable`, `Iterator` and `FromIterator` without Std. See also
@@ -392,6 +393,39 @@ progress. Failure preparing the result or probing a key leaves the edit pending
 and unapplied. Once a shift commits, cancellation does not undo removal; both
 positional and keyed access must observe the same survivors and order.
 
+### Sorted maps and sets
+
+`BTreeMap<K, V>` and `BTreeSet<T>` implement `MutableMap` and `MutableSet`.
+Keys require `Ord`, not `Hash`. `cmp` returning `Equal` defines membership
+and must agree with `Eq`. Preserve the order through aliases and reload:
+ordinary calls select current comparisons; publication does not rebuild a
+stored tree. `new`, `Default` and `FromIterator` create independent trees.
+Equal insertions keep the original representative, returning the previous
+map value or `false` for a set. Missing map subscripts panic with `map key
+not found`. `first` and `last` return the least and greatest pair or member;
+`pop_first` and `pop_last` remove it. All four return `None` on empty trees.
+
+`lower_bound` returns the first item meeting a lower `Bound`, `upper_bound`
+the last meeting an upper `Bound`. `Included` admits equality, `Excluded`
+rejects it and `Unbounded` imposes no constraint. `range(bounds)` reads
+`RangeBounds.start_bound` then `end_bound` once each. It yields the ascending
+intersection, empty for reversed or disjoint limits. Bound callbacks and
+comparisons permit nested reads but reject same-tree writes. Callback
+failure, quota exhaustion or cancellation before publication leaves the
+pending change unapplied, including during splits and merges. Prior callback
+effects survive. A completed change is never rolled back.
+
+`iter`, dynamic iteration and ranges use live ascending cursors. Opening
+resolves the endpoints; `next` needs no comparisons. Insertion of a new key,
+successful removal or `clear` invalidates live cursors. A missed removal,
+duplicate member or value replacement does not; unread values stay live.
+Build the result and successor before advancing. After the first successful
+`None` a cursor stays exhausted. Drop invalidated cursors to release any
+old nodes retained through their traversal paths. Lookup and edits take
+O(log n), traversal of k results including setup O(log n + k), excluding
+callback and GC costs. Structural edits can require O(log n) temporary
+managed storage even for removal.
+
 ### Priority queues and bit sets
 
 [`BinaryHeap<T>`](../../library/std/std/collections/heap.kgr) requires `Ord`.
@@ -427,7 +461,7 @@ missed removals and duplicate insertions do not.
 Array and the four Std collections listed below provide `PartialEq` under
 the listed bounds. Those four Std collections also implement
 `Eq` when the same bounds hold with `Eq` in place of `PartialEq`. None
-implements content `Hash`. Key membership still requires `Eq + Hash`.
+implements content `Hash`. Hash-table membership still requires `Eq + Hash`.
 
 | Concrete type | `PartialEq` bound |
 | --- | --- |

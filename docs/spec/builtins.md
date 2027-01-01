@@ -47,7 +47,7 @@ identities, including associated members, constructors, documentation and naviga
 | `core::task` | Task, TaskScope, SpawnError and cold two-input join/try_join |
 | `alloc::buffer` | `Buffer<T>` and `Guard` for Script-owned storage and synchronous access control |
 | `alloc::string` | String scalar declaration, default, text operations, UTF-8 errors, cursors and StringBuilder |
-| `std::collections` | List/MutableList, Map/MutableMap and Set/MutableSet interfaces; Vec, VecDeque, HashMap, HashSet, IndexMap, OrderedSet, BinaryHeap, BitSet, their cursors and CollectExt |
+| `std::collections` | List/MutableList, Map/MutableMap and Set/MutableSet interfaces; Vec, VecDeque, HashMap, HashSet, IndexMap, OrderedSet, BTreeMap, BTreeSet, BinaryHeap, BitSet, their cursors and CollectExt |
 | `std::math` | `FloatMath` for `f32` and `f64`, width-specific constants, `gcd` and `lcm` |
 | `std::random` | Explicitly seeded `Rng`, `choose_weighted` and in-place `shuffle` |
 | `std::time` | [Nonnegative durations](#durations); no clock or scheduler |
@@ -422,6 +422,8 @@ are fixed length and independent of Std. `Vec` implements `MutableList`;
 `MutableMap` and `MutableSet` without promising insertion or sorted traversal
 order. `IndexMap` and `OrderedSet` implement the same interfaces with
 [insertion order](collection-access.md#insertion-ordered-hash-containers).
+`BTreeMap` and `BTreeSet` implement them in [ascending key order](collection-access.md#sorted-maps-and-sets)
+using `Ord` instead of hashing.
 No compiler or VM dispatch recognizes these collection names.
 
 The [equality and hashing contract](value-semantics.md#equality-and-hashing)

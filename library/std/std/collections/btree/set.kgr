@@ -1,0 +1,211 @@
+//! Use `BTreeSet` for distinct values and range traversal in ascending order.
+
+use super::{Tree, Cursor};
+
+use crate::collections::{Set, MutableSet};
+
+use core::cmp::Ord;
+
+use core::iter::{FromIterator, Iterable, Iterator};
+
+use core::ops::{Bound, RangeBounds};
+
+use core::option::{Option, Some, None};
+
+/// A shared set ordered by `Ord`. Values that compare equal share one member.
+/// Keep member order stable through aliases and reload.
+///
+/// # Examples
+///
+/// ```kgr
+/// use std::collections::BTreeSet;
+///
+/// fn main() {
+///     val ids = BTreeSet<i32>::from_iter([30, 10, 20, 10]);
+///     assert(!ids.insert(20));
+///     assert_eq(ids.range(15..30).next(), Some(20));
+///     assert_eq(ids.pop_first(), Some(10));
+///     assert_eq(ids.last(), Some(30));
+/// }
+/// ```
+pub struct BTreeSet<T> where T: Ord {
+    val tree: Tree<T, ()>,
+}
+
+/// A live cursor over members in ascending order. Structural edits invalidate
+/// it, but duplicate insertions do not. After `None` it stays exhausted.
+pub struct BTreeSetIter<T> where T: Ord {
+    val cursor: Cursor<T, ()>,
+}
+
+impl<T> BTreeSet<T> where T: Ord {
+    /// Creates an empty set.
+    pub fn new() -> Self {
+        val tree: Tree<T, ()> = Tree::new();
+        BTreeSet<T> { tree }
+    }
+
+    /// Counts distinct members.
+    pub fn len(self) -> u64 {
+        self.tree.len()
+    }
+
+    /// Returns whether the set contains no members.
+    pub fn is_empty(self) -> bool {
+        self.tree.len() == 0u64
+    }
+
+    /// Tests whether an equal member is present.
+    pub fn contains(self, value: T) -> bool {
+        self.tree.get(value).is_some()
+    }
+
+    /// Inserts a new member. A duplicate returns `false` and keeps the stored member.
+    pub fn insert(self, value: T) -> bool {
+        self.tree.insert(value, ()).is_none()
+    }
+
+    /// Removes an equal member and reports whether it was present.
+    pub fn remove(self, value: T) -> bool {
+        self.tree.remove(value).is_some()
+    }
+
+    /// Removes all members and invalidates live cursors.
+    pub fn clear(self) {
+        self.tree.clear();
+    }
+
+    /// Returns the least member, or `None` if empty.
+    pub fn first(self) -> Option<T> {
+        self.edge(false, false)
+    }
+
+    /// Returns the greatest member, or `None` if empty.
+    pub fn last(self) -> Option<T> {
+        self.edge(true, false)
+    }
+
+    /// Removes and returns the least member, or `None` if empty.
+    pub fn pop_first(self) -> Option<T> {
+        self.edge(false, true)
+    }
+
+    /// Removes and returns the greatest member, or `None` if empty.
+    pub fn pop_last(self) -> Option<T> {
+        self.edge(true, true)
+    }
+
+    fn edge(self, last: bool, pop: bool) -> Option<T> {
+        val path = self.tree.edge(last, pop)?;
+        val result = Some(path.item().key);
+        if pop {
+            self.tree.erase(path);
+        }
+        result
+    }
+
+    /// Opens a live cursor over members meeting both bounds, in ascending order.
+    /// Reversed bounds yield no members.
+    pub fn range<R: RangeBounds<T>>(self, bounds: R) -> BTreeSetIter<T> {
+        BTreeSetIter<T> { cursor: self.tree.range(bounds) }
+    }
+
+    /// Returns the first member meeting the lower bound, or `None` if none do.
+    pub fn lower_bound(self, bound: Bound<T>) -> Option<T> {
+        val node = self.tree.bound(bound, false)?;
+        Some(node.key)
+    }
+
+    /// Returns the last member meeting the upper bound, or `None` if none do.
+    pub fn upper_bound(self, bound: Bound<T>) -> Option<T> {
+        val node = self.tree.bound(bound, true)?;
+        Some(node.key)
+    }
+}
+
+impl<T> Iterator for BTreeSetIter<T> where T: Ord {
+    type Item = T;
+
+    fn next(self) -> Option<T> {
+        match self.cursor.current() {
+            Some(node) => {
+                val item = Some(node.key);
+                self.cursor.advance();
+                item
+            },
+            None => {
+                val end: Option<T> = None;
+                self.cursor.finish();
+                end
+            },
+        }
+    }
+}
+
+impl<T> Iterable for BTreeSetIter<T> where T: Ord {
+    type Item = T;
+    type Iter = Self;
+
+    fn iter(self) -> Self {
+        self
+    }
+}
+
+impl<T> Iterable for BTreeSet<T> where T: Ord {
+    type Item = T;
+    type Iter = BTreeSetIter<T>;
+
+    /// Opens a new live cursor in ascending order.
+    fn iter(self) -> BTreeSetIter<T> {
+        BTreeSetIter<T> { cursor: self.tree.open() }
+    }
+}
+
+impl<T> Set<T> for BTreeSet<T> where T: Ord {
+    fn dyn_iter(self) -> Iterator<Item = T> {
+        self.iter()
+    }
+
+    fn len(self) -> u64 {
+        self.tree.len()
+    }
+
+    fn is_empty(self) -> bool {
+        self.tree.len() == 0u64
+    }
+
+    fn contains(self, value: T) -> bool {
+        self.tree.get(value).is_some()
+    }
+}
+
+impl<T> MutableSet<T> for BTreeSet<T> where T: Ord {
+    fn insert(self, value: T) -> bool {
+        self.tree.insert(value, ()).is_none()
+    }
+
+    fn remove(self, value: T) -> bool {
+        self.tree.remove(value).is_some()
+    }
+
+    fn clear(self) {
+        self.tree.clear();
+    }
+}
+
+impl<T> FromIterator<T> for BTreeSet<T> where T: Ord {
+    /// Keeps the first representative of each distinct value.
+    fn from_iter<I: Iterable<Item = T>>(source: I) -> Self {
+        val values: BTreeSet<T> = BTreeSet::new();
+        for item in source {
+            values.insert(item);
+        }
+        values
+    }
+}
+
+impl<T> core::default::Default for BTreeSet<T> where T: Ord {
+    fn default() -> Self {
+        BTreeSet::new()
+    }
+}

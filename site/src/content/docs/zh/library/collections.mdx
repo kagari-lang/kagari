@@ -18,6 +18,7 @@ Kagari 将**具体存储结构**（`[T]`、`Vec`、`VecDeque`、`HashMap`、`Has
 | 键值查找 | `HashMap<K, V>` | 要求 `K: Eq + Hash`；不保证遍历顺序。 |
 | 去重集合 | `HashSet<T>` | 要求 `T: Eq + Hash`。 |
 | 按键查找并保留插入顺序 | `IndexMap<K, V>`、`OrderedSet<T>` | `get_index` 按位置读。`remove` 保序；`swap_remove` 用末项填补空位。 |
+| 按键排序与区间遍历 | `BTreeMap<K, V>`、`BTreeSet<T>` | 要求 `Ord`，不要求 `Hash`。`items.range(10..20)` 遍历大于等于 10 且小于 20 的键。热重载前后也要保持键的顺序关系不变。 |
 | 最高优先级先出 | `BinaryHeap<T>` | 要求 `T: Ord`。按优先级取值用 `pop`，不要依赖遍历顺序。 |
 | 稠密整数集合 | `BitSet` | 按升序遍历，存储空间取决于最大索引。 |
 | 零拷贝只读视图 | `List<T>`、`Map<K, V>`、`Set<T>` | 指向底层容器的实时接口视图。 |

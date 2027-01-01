@@ -20,6 +20,7 @@ Kagari separates **concrete storage** (`[T]`, `Vec`, `VecDeque`, `HashMap`,
 | Key-value lookup | `HashMap<K, V>` | Requires `K: Eq + Hash`; iteration order is unspecified. |
 | Unique membership | `HashSet<T>` | Requires `T: Eq + Hash`. |
 | Insertion order and keyed lookup | `IndexMap<K, V>`, `OrderedSet<T>` | `get_index` reads a position. `remove` keeps order; `swap_remove` fills the gap from the end. |
+| Sorted keys and ranges | `BTreeMap<K, V>`, `BTreeSet<T>` | Requires `Ord`, not `Hash`. `items.range(10..20)` visits keys from 10 up to but excluding 20. Keep ordering stable, including across reloads. |
 | Highest priority first | `BinaryHeap<T>` | Requires `T: Ord`. Use `pop`, not iteration, for priority order. |
 | Dense integer membership | `BitSet` | Iterates in ascending order. Storage scales with the highest index. |
 | Read-only view without copying | `List<T>`, `Map<K, V>`, `Set<T>` | Live interface view over an existing container. |

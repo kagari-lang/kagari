@@ -859,9 +859,8 @@ reinserting it gives 30,20,10.
 
 ## 8. BTreeMap and BTreeSet
 
-**Draft — requested**, not implemented. Implement MutableMap/MutableSet and
-Iterable with ascending traversal. Ord defines membership equivalence via Equal
-and must agree with Eq; membership does not require Hash.
+**Implemented**: [sorted maps and sets](spec/collection-access.md#sorted-maps-and-sets)
+provide MutableMap/MutableSet and Iterable with ascending traversal.
 
 ```text
 BTreeMap<K: Ord, V> {
@@ -896,24 +895,7 @@ BTreeSet<T: Ord> {
 }
 ```
 
-Here the proposed lower_bound is the first item satisfying the lower constraint,
-and upper_bound the last satisfying the upper constraint. Included/Excluded select
-inclusive/exclusive comparisons; Unbounded selects first/last respectively. These
-are value lookups, not Rust borrowed cursor APIs. Exact names and invalid-range
-behavior remain review items. Range results would be owned live revision-checked
-cursors, not escaping tree loans or whole-tree snapshots.
-
-Target complexity: O(log n) lookup/update and O(log n + k) traversal of k range
-entries, excluding user callback costs. Do not restart at the root on every next.
-For the Index example, BTree traversal remains 10,20,30 after replacement/reinsertion.
-Keys' ordering-relevant state must remain stable through aliases and reload; no
-automatic rebuild is promised when an Ord body changes.
-
-Generic script Ord may fail, allocate and reenter. The historical fixed-i32 NC fixture
-used Rust Ord and did not prove this general case. Use a callback-compatible tree
-algorithm or audited adaptation, never a hidden global context or panic as the
-ordinary comparison error channel. Content equality/hash are separate conditional
-contracts. **Deferred:** split_off/append/merge, editable entries and rank/select.
+**Deferred:** split_off/append/merge, editable entries and rank/select.
 
 ## 9. VecDeque and other collections
 

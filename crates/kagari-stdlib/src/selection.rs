@@ -62,6 +62,9 @@ impl StdModule {
             #[cfg(feature = "collections")]
             "collections" => &[
                 "collections::bit_set",
+                "collections::btree",
+                "collections::btree::map",
+                "collections::btree::set",
                 "collections::comparison",
                 "collections::formatting",
                 "collections::hash",

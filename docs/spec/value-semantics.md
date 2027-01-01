@@ -32,7 +32,7 @@ object; rebinding an extracted `var` leaf does not write back to its source fiel
 
 [Collection access](collection-access.md) distinguishes read-only `List<T>`, `Map<K, V>` and `Set<T>` from writable `MutableList<T>`,
 `MutableMap<K, V>` and `MutableSet<T>`. Std implements these interfaces with
-`Vec`, `HashMap`, `IndexMap`, `HashSet` and `OrderedSet`. `VecDeque` is a separate double-ended sequence.
+`Vec`, `HashMap`, `IndexMap`, `BTreeMap`, `HashSet`, `OrderedSet` and `BTreeSet`. `VecDeque` is a separate double-ended sequence.
 Array literals infer `[T]`. Access
 conversion preserves the underlying object. Copy/factory algorithms are not
 part of the current foundational collection interface.

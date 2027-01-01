@@ -4,6 +4,7 @@
 //!   for queues that frequently remove items from the front.
 //! - `HashMap` finds a value by key. `HashSet` remembers which values were seen.
 //! - `IndexMap` and `OrderedSet` also support lookup by insertion position.
+//! - `BTreeMap` and `BTreeSet` visit keys in sorted order and support ranges.
 //! - `BinaryHeap` removes a greatest item first. `BitSet` packs dense integer indices.
 //! - `List`, `Map` and `Set` restrict the operations available through one
 //!   view. Their `Mutable` counterparts also permit edits. These views are
@@ -25,6 +26,8 @@
 
 mod bit_set;
 
+mod btree;
+
 mod comparison;
 
 mod formatting;
@@ -36,6 +39,8 @@ mod heap;
 mod sequence;
 
 pub use self::bit_set::{BitSet, BitSetIter};
+
+pub use self::btree::{BTreeMap, BTreeMapIter, BTreeSet, BTreeSetIter};
 
 pub use self::comparison::{list_content_equal, map_content_equal, set_content_equal};
 

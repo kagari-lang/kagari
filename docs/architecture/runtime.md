@@ -768,6 +768,20 @@ See [Host interop](../spec/host-interop.md#function-registration).
 
 ### Arrays, buffers and guards
 
+[Sorted collections](../spec/collection-access.md#sorted-maps-and-sets) use
+Script B+ trees, not Runtime comparators. As in [Rust's ordered map](https://doc.rust-lang.org/std/collections/struct.BTreeMap.html),
+a cursor keeps its descent path. Instead of mutating borrowed nodes across
+fallible calls, edits copy the path and at most one neighbor per level.
+Each Buffer holds contiguous children in ascending order, indexed by their
+maximum keys. Non-root pages have B to 2B children, all records at equal
+depth. Overflow splits, underflow coalesces or redistributes, and a lone
+internal root child becomes the root. Only completed paths replace the root,
+length and revision together, without calls or back edges. Existing-key
+updates change the shared record, not the path. An independent Guard spans
+comparison and bound callbacks. Ordinary managed edges charge and retain
+all drafts, paths and values; even an invalid cursor may retain its old
+root until unreachable. Exhaustion drops the path and endpoint.
+
 The [heap array operations](../../crates/kagari-runtime/src/heap/arrays.rs) share
 one [physical layout](../../crates/kagari-runtime/src/heap/storage/arrays.rs)
 between fixed arrays and `alloc::buffer::Buffer<T>`. The header records element

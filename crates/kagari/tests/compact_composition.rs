@@ -47,6 +47,10 @@ mod enum_storage;
 mod utilities;
 
 #[cfg(feature = "stdlib")]
+#[path = "compact_composition/btree.rs"]
+mod btree;
+
+#[cfg(feature = "stdlib")]
 #[path = "compact_composition/ordered.rs"]
 mod ordered;
 

@@ -566,3 +566,54 @@ fn check_reload(source: &str) {
     assert_eq!(read_entry(&mut actor), Some(42));
     assert_eq!(read_effects(&mut actor), (2, 2));
 }
+
+#[test]
+fn tree_reload_selects_current_cmp_and_preserves_order_and_representatives() {
+    type Probe = (Option<i32>, i32, bool, i32);
+    const SOURCE: &str = include_str!("../../../../tests/fixtures/collections/tree-reload.kgr");
+    let cancel = CancellationToken::default();
+    // Change Ord::cmp itself without changing the ordering of stored keys.
+    assert_eq!(SOURCE.matches("CMP_EFFECT |= 1;").count(), 1);
+    let replacement = SOURCE.replace("CMP_EFFECT |= 1;", "CMP_EFFECT |= 2;");
+    let (shared, update) = edited_compact("tree-reload.kgr", SOURCE, &replacement, &cancel);
+    let start = shared.bind::<(), ()>("start").unwrap();
+    let effect = shared.bind::<(), i32>("take_effect").unwrap();
+    let lookup = shared.bind::<(), ValueRoot<Probe>>("lookup").unwrap();
+    let insert = shared
+        .bind::<(i32, i32), ValueRoot<Probe>>("insert")
+        .unwrap();
+    let ordered = shared.bind::<(bool,), bool>("ordered").unwrap();
+    let mut actor = shared.runtime(Default::default());
+    let read = |actor: &mut Runtime| {
+        let result = actor.call_with_cancel(lookup, (), &cancel).unwrap();
+        actor
+            .decode_value(&result, Default::default(), &cancel)
+            .unwrap()
+    };
+    let write = |actor: &mut Runtime, key, value| {
+        let result = actor
+            .call_with_cancel(insert, (key, value), &cancel)
+            .unwrap();
+        actor
+            .decode_value(&result, Default::default(), &cancel)
+            .unwrap()
+    };
+
+    actor.call_with_cancel(start, (), &cancel).unwrap();
+    assert_eq!(read(&mut actor), (Some(30), 1, true, 1));
+    assert!(actor.call_with_cancel(ordered, (false,), &cancel).unwrap());
+    actor.call_with_cancel(effect, (), &cancel).unwrap();
+
+    shared.publish(update).unwrap();
+
+    assert_eq!(
+        actor.call_with_cancel(effect, (), &cancel).unwrap(),
+        0,
+        "publication replayed comparisons"
+    );
+    assert_eq!(read(&mut actor), (Some(30), 2, true, 2));
+    assert_eq!(write(&mut actor, 3, 42), (Some(30), 2, false, 2));
+    assert_eq!(write(&mut actor, 2, 20), (None, 2, true, 2));
+    assert_eq!(read(&mut actor), (Some(42), 2, true, 2));
+    assert!(actor.call_with_cancel(ordered, (true,), &cancel).unwrap());
+}

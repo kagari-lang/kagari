@@ -72,6 +72,12 @@ pub const LIBRARY: LibrarySource = LibrarySource {
             #[cfg(feature = "collections")]
             module!("std", "collections", "bit_set"),
             #[cfg(feature = "collections")]
+            module!("std", "collections", "btree"),
+            #[cfg(feature = "collections")]
+            module!("std", "collections", "btree", "map"),
+            #[cfg(feature = "collections")]
+            module!("std", "collections", "btree", "set"),
+            #[cfg(feature = "collections")]
             module!("std", "collections", "comparison"),
             #[cfg(feature = "collections")]
             module!("std", "collections", "formatting"),
