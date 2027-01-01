@@ -15,13 +15,16 @@ use kagari::{
 };
 use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::{
+    native::jit,
     patch::{Directory, Function, Part, Patch},
     verify::VerifiedCompactProgram,
     word::Opcode,
 };
 use kagari_codegen::compact::CompactJitCompiler;
 use kagari_codegen_cranelift::CraneliftBackend;
-use kagari_exec::jit::{JitBody, JitImage, JitTargets};
+use kagari_exec::jit::{
+    ConstructorKind, JitBody, JitImage, JitInstruction, JitTargets, LeafExport,
+};
 use kagari_runtime::{
     compact::{
         ArrayRoot, DriveStatus, FutureRoot, Program, Runtime, TypedFunc,
@@ -406,18 +409,50 @@ fn an_interface_caller_uses_a_method_published_in_a_later_batch() {
 #[test]
 fn late_closure_publication_preserves_capture_banks_aliases_and_trap_origin() {
     const FILE: &str = "memory:///tiered-closure.kgr";
-    let mut source = include_str!("../fixtures/embedding/jit/tiered-closure.kgr").to_owned();
-    // A constant subscript would forward the constructor and allow a direct
-    // call. Keep the dynamic load and overflow its signature predictions.
+    // Equally ranked signature candidates break ties by target ID. Put the
+    // real callback after the prediction window so it needs late publication.
+    let mut source = String::new();
     for i in 1..=8 {
         source.push_str(&format!(
             "pub fn extra{i}() -> fn([i32], i32) -> i32 {{ |a, d| a[0] + d - {i} }}\n"
         ));
     }
+    source.push_str(include_str!("../fixtures/embedding/jit/tiered-closure.kgr"));
     let cancel = CancellationToken::default();
     let product = compile(FILE, &source, &cancel);
     opcode_pc(&product, "selected", Opcode::ArrayGetRef);
-    opcode_pc(&product, "selected", Opcode::CallClosure);
+    let call = opcode_pc(&product, "selected", Opcode::CallClosure);
+    let image = jit::project_image(&product, &cancel).unwrap();
+    let caller = image[function_ref(&product, "selected").index()]
+        .as_ref()
+        .unwrap();
+    let mut ops = caller.blocks.iter().flat_map(|block| &block.instructions);
+    let target = ops
+        .clone()
+        .find_map(|op| match op {
+            JitInstruction::Construct(site) if let ConstructorKind::Closure(id) = site.kind => {
+                Some(id.index())
+            }
+            _ => None,
+        })
+        .unwrap();
+    let group = ops
+        .find_map(|op| match op {
+            JitInstruction::Dispatch(group) if group.call.pc as usize == call => Some(group),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(group.arms.len(), 8);
+    assert!(group.arms.iter().all(|arm| arm.target != target));
+    assert_eq!(
+        image[target].as_ref().unwrap().export_leaf,
+        Some(LeafExport::Closure {
+            signature: group.signature.unwrap(),
+            tag: 0,
+            refs: 1,
+            scalars: 1,
+        })
+    );
     let (backend, receive, release) = gated_backend();
     let program = core_engine(&cancel)
         .unwrap()
