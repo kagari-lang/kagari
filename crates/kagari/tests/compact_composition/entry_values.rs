@@ -84,7 +84,12 @@ fn float_math_keeps_selected_leaf_widths_and_general_calls() {
     ));
     let mut fresh = Some(image.into_parts().0);
     for (engine, jit) in engines(|| standard(&cancel)) {
-        for product in fresh.take().into_iter().chain([load(&bytes, &cancel)]) {
+        for (product, stripped) in fresh
+            .take()
+            .map(|product| (product, false))
+            .into_iter()
+            .chain([(load(&bytes, &cancel), true)])
+        {
             let linked = engine.link(product, &cancel).unwrap();
             let mut actor = linked.runtime(Default::default());
             let main = linked.bind::<(), (f32, f64)>("main").unwrap();
@@ -113,7 +118,9 @@ fn float_math_keeps_selected_leaf_widths_and_general_calls() {
             let seen = actor.take_backend_observation().unwrap();
             assert_eq!(seen.interpreted, if jit { 0 } else { 4 });
             assert_eq!(seen.jit, if jit { 4 } else { 0 });
-            stripped_route(path, jit, seen.jit > 0);
+            if stripped {
+                stripped_route(path, jit, seen.jit > 0);
+            }
         }
     }
     covered("math", path);

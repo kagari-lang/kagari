@@ -11,10 +11,10 @@ LANGUAGE = ROOT / "crates/kagari/tests/fixtures/language"
 DIRECTORIES = (LANGUAGE, ROOT / "examples/syntax")
 ROUTED = {
     "i32", "i64", "bool", "calls", "lines", "package", "shift",
-    "callback", "carriers",
+    "callback", "carriers", "math",
 }
 CONTRACTS = ROUTED | {
-    "reverse", "effects", "evaluation", "host", "math", "diagnostic", "trap",
+    "reverse", "effects", "evaluation", "host", "diagnostic", "trap",
     "async", "bytes", "chars", "grammar",
 }
 
