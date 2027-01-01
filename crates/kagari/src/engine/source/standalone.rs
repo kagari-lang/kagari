@@ -327,7 +327,10 @@ impl StandaloneCapture<'_> {
     }
 }
 
-fn environment(session: &SourceSession, cancel: &CancellationToken) -> CompileResult<String> {
+pub(super) fn environment(
+    session: &SourceSession,
+    cancel: &CancellationToken,
+) -> CompileResult<String> {
     session
         .analysis
         .borrow()
@@ -348,8 +351,16 @@ pub(super) fn fingerprint_document(
         field(hash, segment);
     }
     field(hash, document.name());
-    hash.update(&(document.text().len() as u64).to_le_bytes());
-    for chunk in document.text().as_bytes().chunks(64 * 1024) {
+    fingerprint_text(hash, document.text(), cancel)
+}
+
+pub(super) fn fingerprint_text(
+    hash: &mut Hasher,
+    text: &str,
+    cancel: &CancellationToken,
+) -> CompileResult<()> {
+    hash.update(&(text.len() as u64).to_le_bytes());
+    for chunk in text.as_bytes().chunks(64 * 1024) {
         cancel.check().map_err(|_| EmbeddingError::Cancelled)?;
         hash.update(chunk);
     }

@@ -99,25 +99,6 @@ parallel public conversion trait family:
   calls select newly published code; named function values select current code;
   hosts independently choose `KeepCallbacks` vs `Reregister` on reload.
 
-### 3. Explicit-directory loose-file cache
-
-- Enable disk caching in `Engine::compile_file_with_cancel` **only** when
-  `Policy::Directory(dir)` is configured via `with_compile_cache_dir` and
-  `debug_server.is_none()`. Never write `target/kagari` next to loose files
-  under `Policy::Workspace`. Update [Embedding API](../spec/embedding-api.md)
-  to reflect explicit-directory loose caching.
-- Capture source bytes once and share that capture between cache identity and
-  compilation (never hash then re-read). Reuse standalone/package identity
-  factors (`COMPILER_FINGERPRINT`, provider fingerprint, overflow/artifact
-  policy, logical file identity in cache scope so 50 loose plugins do not collide
-  on one delivery lineage) and reuse `cache/store.rs` locking, ownership, and
-  independent `AdmissionMode::Tooling` verification on hits.
-- Generalize private `SourceState::Captured` to hold captured loose source
-  `(name, Arc<str>)` alongside providers so the first `reload_source(...)`
-  after a cache hit recovers its baseline from the captured text rather than
-  re-reading potentially broken disk files. Keep `reload_changed()` restricted
-  to disk packages.
-
 ### 4. Standalone `.kagari-host` discovery in Analyzer and live LSP
 
 - Reuse `Engine::export_declarations(dir.join(".kagari-host/declarations"))`
@@ -166,13 +147,12 @@ parallel public conversion trait family:
 
 ## Remaining steps and acceptance
 
-Phases **2 and 6** are independent and may proceed in parallel with Phases
+Phase **6** is independent and may proceed in parallel with Phases
 **3–5**.
 
 | Phase | Scope | Acceptance gate |
 | --- | --- | --- |
 
-| **Phase 2 · Loose-file disk cache** | Explicit `Policy::Directory` caching in `Engine::compile_file_with_cancel`; generalized loose `SourceState::Captured`; update `docs/spec/embedding-api.md`. | Cross-engine hit; source/provider/overflow/policy invalidation; `Policy::Workspace` writes nothing beside loose files; debug-server bypass; corrupt entry rebuilds; post-hit `reload_source` succeeds even after disk file & cache deletion; loose `reload_changed` still rejects. |
 | **Phase 3 · `CallbackRoot` & outer calls** | `CallbackRoot<A, R>` (`Clone`, `Send + Sync`), `ProviderIndex` type/storage projection on sealed call traits, SDK `TyKind::Function` validation & rendering, `func_with_ctx` rooting via `root_argument` (`check_parkable`), `Runtime::call_callback*`. | Clone/drop/post-actor-drop & cross-actor (`StaleHandle`) tests; mixed arg ordinals; owned record/array/`Option`/`Result` round-trip; scoped-Host capture escape rejected; `async_func`/`pending_func` rejected; source-free `.kbc` delivery; reload `11 -> 12 -> 22` + named-fn current selection. |
 | **Phase 4 · Reentrant `NativeCtx::call_callback`** | Private shared conversion context for `&mut Vm` and `&mut Execution`; `NativeCtx::call_callback` reusing nested guard & sticky terminal failure rules. | Nested callbacks across scratch growth, GC relocation, and recoverable inner traps; provider cannot swallow cancellation/stack exhaustion; VM & JIT parity with aliased object mutation + GC. |
 | **Phase 5 · Host-bearing callbacks** | Narrow Host-policy admission for callback signatures containing durable `HostRoot<T>` (building on shipped `b3dbc7332`/`70c782ac4`), preserving recursive `requires_host_policy` & storage checks. | `on_save(|buf: Buffer|)` works in source, exported declarations, and source-free `.kbc`; revoked Host handle rejected; scoped escape through closure capture rejected. |

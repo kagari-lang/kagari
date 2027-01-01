@@ -1,4 +1,4 @@
-//! Disk reuse for one source-backed package request. The store never owns
+//! Disk reuse for one source-backed compilation request. The store never owns
 //! an installation, compilation authority or live actor state.
 
 mod identity;
@@ -63,7 +63,30 @@ impl Request {
             Policy::Directory(root) => root,
         };
         let identity = Identity::capture(session, inputs, options, admission)?;
-        let cancel = &options.lowering.cancel;
+        Self::from_identity(root, identity, admission, &options.lowering.cancel)
+    }
+
+    pub(super) fn loose(
+        policy: &Policy,
+        options: &ArtifactOptions,
+        session: &SourceSession,
+        name: &str,
+        text: &str,
+        admission: AdmissionMode,
+    ) -> Result<Option<Self>> {
+        let Policy::Directory(root) = policy else {
+            return Ok(None);
+        };
+        let identity = Identity::loose(session, name, text, options, admission)?;
+        Self::from_identity(root, identity, admission, &options.lowering.cancel)
+    }
+
+    fn from_identity(
+        root: &Path,
+        identity: Identity,
+        admission: AdmissionMode,
+        cancel: &CancellationToken,
+    ) -> Result<Option<Self>> {
         Ok(
             Ticket::open(root, identity.scope, identity.exact, cancel)?.map(|ticket| Self {
                 ticket,

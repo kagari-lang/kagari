@@ -1,12 +1,14 @@
 //! Short-lived checking sessions and immutable inputs for the next publication.
 #[cfg(test)]
 mod host_tests;
+#[cfg(test)]
+mod loose_tests;
 mod package;
 mod patch;
 use super::{
     ArtifactOptions, CheckedModule, SourceSession,
     analysis::SourceAnalysis,
-    cache::Request,
+    cache::{Policy, Request},
     driver::Driver,
     exports,
     inputs::{SourceEdit, copy_source_text, source_error},
@@ -18,12 +20,15 @@ use crate::{
     module,
 };
 use kagari_base::{cancellation::CancellationToken, identity::ModuleIdentity};
-use kagari_bytecode::artifact::{AdmissionMode, CompactArtifact, PackageBytes};
+use kagari_bytecode::{
+    artifact::{AdmissionMode, CompactArtifact, PackageBytes},
+    verify::VerifiedCompactProgram,
+};
 use kagari_compiler::source::admission::Baseline;
 use kagari_mir::passes::OptLevel;
 use kagari_package::path::join;
 use kagari_sema::db::ProjectView;
-use kagari_source::source::{MAX_SOURCE_DOCUMENT_BYTES, SourceFile};
+use kagari_source::source::MAX_SOURCE_DOCUMENT_BYTES;
 #[cfg(all(feature = "debug-server", not(target_family = "wasm")))]
 use kagari_source::source_database::SourceSnapshot;
 use kagari_types::arithmetic::OverflowPolicy;
@@ -43,7 +48,7 @@ enum Origin {
 }
 
 /// Source authority follows one installed revision. Only a hit from the
-/// captured package request can defer checking until the first edit.
+/// captured source request can defer checking until the first edit.
 #[derive(Clone)]
 pub(crate) enum SourceState {
     Checked(Arc<Replay>),
@@ -51,9 +56,50 @@ pub(crate) enum SourceState {
 }
 
 pub(crate) struct Capture {
-    location: Location,
-    inputs: PackageBuildInput,
+    input: CapturedInput,
     providers: Arc<SourceProviders>,
+}
+
+enum CapturedInput {
+    Loose(LooseFile),
+    Package {
+        location: Location,
+        inputs: Box<PackageBuildInput>,
+    },
+}
+
+struct LooseFile {
+    name: String,
+    text: Arc<str>,
+}
+
+impl LooseFile {
+    fn read(path: &Path, cancel: &CancellationToken) -> Result<Self> {
+        cancel.check()?;
+        let path = path::absolute(path)?;
+        let text = String::from_utf8(read_bounded(&path, MAX_SOURCE_DOCUMENT_BYTES, cancel)?)
+            .map_err(|e| Error::Configuration(e.to_string()))?;
+        Ok(Self {
+            name: package::utf8(&path)?.into(),
+            text: text.into(),
+        })
+    }
+
+    fn compile(self, engine: &Engine, cancel: &CancellationToken) -> Result<Program> {
+        let session = engine.source_session(Some("/"))?;
+        let mut cache = Request::loose(
+            engine.cache_policy(),
+            &engine.artifact_options(cancel),
+            &session,
+            &self.name,
+            &self.text,
+            AdmissionMode::Tooling,
+        )?;
+        if let Some(verified) = cache.as_mut().and_then(|entry| entry.load(cancel)) {
+            return engine.install_cached(verified, CapturedInput::Loose(self), cancel);
+        }
+        Candidate::loose(&session, &self.name, &self.text, cancel)?.install(engine, cache, cancel)
+    }
 }
 
 impl SourceState {
@@ -65,9 +111,16 @@ impl SourceState {
 impl Capture {
     pub(crate) fn recover(&self, cancel: &CancellationToken) -> Result<Arc<Replay>> {
         let session = SourceSession::new(Some("/"), self.providers.clone())?;
-        let analysis = Driver::default().analyze_capture(&session, self.inputs.clone(), cancel)?;
-        let mut candidate =
-            Edit::new(analysis, Origin::Package(self.location.clone())).check(cancel)?;
+        let mut candidate = match &self.input {
+            CapturedInput::Loose(file) => {
+                Candidate::loose(&session, &file.name, &file.text, cancel)?
+            }
+            CapturedInput::Package { location, inputs } => {
+                let analysis =
+                    Driver::default().analyze_capture(&session, inputs.as_ref().clone(), cancel)?;
+                Edit::new(analysis, Origin::Package(location.clone())).check(cancel)?
+            }
+        };
         candidate.2 = candidate.2.into_edit_base(cancel)?;
         let admission = candidate
             .0
@@ -128,14 +181,33 @@ impl Engine {
         Ok(SourceSession::new(root, self.0.providers.clone())?)
     }
 
-    fn loose(&self, name: &str, text: String, cancel: &CancellationToken) -> Result<Candidate> {
-        cancel.check()?;
-        let analysis = self
-            .source_session(Some("/"))?
-            .analyze_source(SourceFile::new(name, text), cancel)?;
-        let checked = analysis.check(cancel)?;
-        let origin = Origin::Loose(checked.source_name.clone());
-        Ok(Candidate(checked, origin, analysis.snapshot))
+    fn cache_policy(&self) -> &Policy {
+        // Serialized deliveries cannot carry compiler-authorized local edits.
+        #[cfg(all(feature = "debug-server", not(target_family = "wasm")))]
+        if self.0.debug_server.is_some() {
+            return &Policy::Disabled;
+        }
+        &self.0.cache
+    }
+
+    fn install_cached(
+        &self,
+        verified: VerifiedCompactProgram,
+        input: CapturedInput,
+        cancel: &CancellationToken,
+    ) -> Result<Program> {
+        let inner = self.0.engine.link(verified, cancel)?;
+        let source = SourceState::Captured(Arc::new(Capture {
+            input,
+            providers: self.0.providers.clone(),
+        }));
+        Ok(Program::new(
+            inner,
+            self,
+            Some(source),
+            #[cfg(all(feature = "debug-server", not(target_family = "wasm")))]
+            None,
+        ))
     }
 
     /// Check and link a single in-memory document.
@@ -149,9 +221,10 @@ impl Engine {
     }
 
     fn document(&self, text: &str, cancel: &CancellationToken) -> Result<Candidate> {
-        self.loose(
+        Candidate::loose(
+            &self.source_session(Some("/"))?,
             "memory:///main.kgr",
-            copy_source_text(text, cancel)?,
+            text,
             cancel,
         )
     }
@@ -174,13 +247,7 @@ impl Engine {
         let session = self.source_session(Some("/"))?;
         let name = format!("memory:///{}/main.kgr", path.replace("::", "/"));
         session.bind_module(&name, owner.module().clone())?;
-        let analysis = session.analyze_source(
-            SourceFile::new(name, copy_source_text(text, cancel)?),
-            cancel,
-        )?;
-        let checked = analysis.check(cancel)?;
-        let origin = Origin::Loose(checked.source_name.clone());
-        Candidate(checked, origin, analysis.snapshot).install(self, None, cancel)
+        Candidate::loose(&session, &name, text, cancel)?.install(self, None, cancel)
     }
 
     /// Compile a loose file, preserving its absolute name across replacements.
@@ -194,12 +261,7 @@ impl Engine {
         path: impl AsRef<Path>,
         cancel: &CancellationToken,
     ) -> Result<Program> {
-        cancel.check()?;
-        let path = path::absolute(path)?;
-        let text = String::from_utf8(read_bounded(&path, MAX_SOURCE_DOCUMENT_BYTES, cancel)?)
-            .map_err(|e| Error::Configuration(e.to_string()))?;
-        self.loose(package::utf8(&path)?, text, cancel)?
-            .install(self, None, cancel)
+        LooseFile::read(path.as_ref(), cancel)?.compile(self, cancel)
     }
 
     /// Compile one selected package and its dependencies from disk or a capture.
@@ -240,13 +302,7 @@ impl Engine {
                 .check(cancel)?
                 .install(self, None, cancel);
         };
-        location.cache = self.0.cache.clone();
-        // Serialized deliveries cannot carry compiler-authorized local edits.
-        // Keep the policy on the location so disk reloads also skip this store.
-        #[cfg(all(feature = "debug-server", not(target_family = "wasm")))]
-        if self.0.debug_server.is_some() {
-            location.cache = Default::default();
-        }
+        location.cache = self.cache_policy().clone();
         let inputs = PackageBuildInput::capture(&session, &sources, cancel)?;
         drop(sources);
         let mut cache = Request::open(
@@ -258,19 +314,14 @@ impl Engine {
             AdmissionMode::Tooling,
         )?;
         if let Some(verified) = cache.as_mut().and_then(|entry| entry.load(cancel)) {
-            let inner = self.0.engine.link(verified, cancel)?;
-            let source = SourceState::Captured(Arc::new(Capture {
-                location,
-                inputs,
-                providers: session.source_providers,
-            }));
-            return Ok(Program::new(
-                inner,
-                self,
-                Some(source),
-                #[cfg(all(feature = "debug-server", not(target_family = "wasm")))]
-                None,
-            ));
+            return self.install_cached(
+                verified,
+                CapturedInput::Package {
+                    location,
+                    inputs: Box::new(inputs),
+                },
+                cancel,
+            );
         }
         cancel.check()?;
         let queries = cache
@@ -369,6 +420,19 @@ impl Engine {
 }
 
 impl Candidate {
+    fn loose(
+        session: &SourceSession,
+        name: &str,
+        text: &str,
+        cancel: &CancellationToken,
+    ) -> Result<Self> {
+        cancel.check()?;
+        let analysis = Driver::default().analyze_document(session, name, text, cancel)?;
+        let checked = analysis.check(cancel)?;
+        let origin = Origin::Loose(checked.source_name.clone());
+        Ok(Self(checked, origin, analysis.snapshot))
+    }
+
     fn artifact(self, options: ArtifactOptions) -> Result<CompactArtifact> {
         drop(self.2);
         Ok(exports::export(&self.0, options)?)

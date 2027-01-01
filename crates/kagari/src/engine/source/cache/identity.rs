@@ -5,11 +5,13 @@ use crate::{
     Result,
     engine::{
         packages::PackageBuildInput,
-        source::{ArtifactOptions, SourceSession},
+        source::{ArtifactOptions, SourceSession, standalone},
     },
+    error::EmbeddingError,
 };
 use blake3::Hasher;
 use kagari_bytecode::artifact::AdmissionMode;
+use kagari_compiler::source::COMPILER_FINGERPRINT;
 use kagari_types::arithmetic::OverflowPolicy;
 
 #[derive(Clone, Copy, Debug)]
@@ -44,6 +46,40 @@ impl Identity {
         Ok(Self {
             toolchain,
             scope: *scope.finalize().as_bytes(),
+            exact: *exact.finalize().as_bytes(),
+        })
+    }
+
+    pub(super) fn loose(
+        session: &SourceSession,
+        name: &str,
+        text: &str,
+        options: &ArtifactOptions,
+        admission: AdmissionMode,
+    ) -> Result<Self> {
+        let cancel = &options.lowering.cancel;
+        let name = session
+            .sources
+            .borrow()
+            .source_name(name)
+            .map_err(EmbeddingError::from)?;
+        // One delivery per logical document, not per directory or content digest.
+        let mut scope = Hasher::new_derive_key("kagari SDK loose source scope");
+        scope.update(session.source_providers.fingerprint());
+        scope.update(&options.cache_policy(admission));
+        scope.update(name.as_bytes());
+        let scope = *scope.finalize().as_bytes();
+
+        let toolchain = Self::toolchain(options.lowering.overflow);
+        let mut exact = Hasher::new_derive_key("kagari SDK installed loose source");
+        exact.update(&scope);
+        exact.update(&toolchain);
+        exact.update(COMPILER_FINGERPRINT.as_bytes());
+        exact.update(standalone::environment(session, cancel)?.as_bytes());
+        standalone::fingerprint_text(&mut exact, text, cancel)?;
+        Ok(Self {
+            toolchain,
+            scope,
             exact: *exact.finalize().as_bytes(),
         })
     }

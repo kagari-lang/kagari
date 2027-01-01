@@ -917,21 +917,32 @@ failure is not a passing case.
 
 ### Package compilation cache
 
-SDK package compilation defaults to no disk cache. On `Engine::builder()`,
-choose `with_compile_cache()` for the project's `target/kagari/` or
-`with_compile_cache_dir(path)` for that exact store root. Relative cache
-paths use the working directory at engine construction. The last setting
-wins. Use a directory private to trusted local writers. Loose files,
-explicit exports and artifact loads do not consult this store.
+SDK compilation defaults to no disk cache. On `Engine::builder()`, choose
+`with_compile_cache()` for disk packages in the project's `target/kagari/`
+or `with_compile_cache_dir(path)` for disk packages and `compile_file` in
+that exact store root. Relative cache paths use the working directory at
+engine construction. The last setting wins. Use a directory private to
+trusted local writers. A configured debug server bypasses the cache.
+In-memory compilation, captured packages, explicit exports and artifact
+loads do not consult this store.
 
-Every disk compile captures current source and resolves dependencies. Exact
-reuse verifies the complete package and links the current Host callbacks.
-After an edit the compiler can reuse checked bodies from the last two
-generations. These private records can contain source text.
-Missing or corrupt entries permit a rebuild. Invalid ownership and unsafe
-paths are errors. The program retains its startup inputs for first-edit
-recovery, even if files change or the cache disappears before the edit.
-This source capability belongs only to the compilation request.
+Loose files never create a workspace cache. With an explicit directory,
+each logical absolute filename has its own delivery. `compile_file` and
+`compile_file_with_cancel` read the file once per request. Exact reuse
+requires matching text, providers, compiler and analysis settings, overflow
+and artifact policy. `reload_source` can recover the installed baseline
+from that capture even after the file and cache are removed. It does not
+write edits to the store. `reload_changed` remains disk-package-only.
+
+Every disk package compile captures current source and resolves dependencies.
+After a package edit the compiler can reuse checked bodies from the last
+two generations. These private records can contain source text.
+
+For both inputs, exact reuse verifies the complete delivery and links the
+current Host callbacks. Missing or corrupt entries permit a rebuild. Invalid
+ownership and unsafe paths are errors. The program retains its startup
+inputs for first-edit recovery, even if files change or the cache disappears
+before the edit. This source capability belongs only to the compilation request.
 
 The same host loop works for all three cache settings. A directory
 selects its own `Kagari.toml` without searching ancestors.
