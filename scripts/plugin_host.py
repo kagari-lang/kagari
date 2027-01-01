@@ -12,7 +12,6 @@ from tempfile import TemporaryDirectory
 from threading import Timer
 
 ROOT = Path('target/plugin-host')
-EXE = Path('target/release/examples/plugin_host' + ('.exe' if os.name == 'nt' else ''))
 STAGES = ('engine', 'compile', 'register', 'dispatch', 'collect', 'first_edit', 'reload', 'unload')
 
 
@@ -43,11 +42,31 @@ def memory(child):
     return {'rss': int(rss) * 1024}
 
 
-def sample(mode, directory):
+def build_executable() -> Path:
+    output = subprocess.check_output(
+        ['cargo', 'build', '--release', '--locked', '-p', 'kagari', '--features',
+         'cancellation', '--example', 'plugin_host', '--message-format=json-render-diagnostics'],
+        encoding='utf-8',
+    )
+    executables = []
+    for line in output.splitlines():
+        message = json.loads(line)
+        target = message.get('target', {})
+        if (message.get('reason') == 'compiler-artifact'
+                and target.get('name') == 'plugin_host'
+                and target.get('kind') == ['example']
+                and message.get('executable')):
+            executables.append(Path(message['executable']))
+    if len(executables) != 1:
+        raise ValueError(f'expected one plugin_host example executable artifact, got {len(executables)}')
+    return executables[0].resolve()
+
+
+def sample(executable, mode, directory):
     stages = STAGES[:1] if mode == 'engine' else STAGES
     rows = {}
     with subprocess.Popen(
-        [EXE, '--measure', mode, directory], text=True, stdout=subprocess.PIPE,
+        [executable, '--measure', mode, directory], text=True, stdout=subprocess.PIPE,
         stdin=subprocess.PIPE,
     ) as child:
         # Bound the blocking reads too, not just the wait after the last ACK.
@@ -91,15 +110,15 @@ def deliveries(directory):
     return result
 
 
-def run():
+def run(executable):
     block = {}
     for mode in ('engine', 'one', 'uncached', 'cold'):
         with TemporaryDirectory(dir=ROOT.resolve()) as directory:
             path = Path(directory)
-            block[mode] = sample(mode, path)
+            block[mode] = sample(executable, mode, path)
             if mode == 'cold':
                 before = deliveries(path)
-                block['warm'] = sample('warm', path)
+                block['warm'] = sample(executable, 'warm', path)
                 if deliveries(path) != before:
                     raise RuntimeError('warm process replaced a cached delivery')
             elif (path / 'cache').exists():
@@ -114,12 +133,11 @@ def main():
     if args.runs < 1:
         parser.error('expected at least one run')
     ROOT.mkdir(parents=True, exist_ok=True)
-    subprocess.run(['cargo', 'build', '--release', '-p', 'kagari', '--features',
-                    'cancellation', '--example', 'plugin_host'], check=True)
+    executable = build_executable()
     results = []
     with (ROOT / 'samples.jsonl').open('w', encoding='utf-8') as log:
         for _ in range(args.runs):
-            block = run()
+            block = run(executable)
             print(json.dumps(block), file=log, flush=True)
             results.append(block)
     print('mode stage median_ms rss_MiB private_MiB')
