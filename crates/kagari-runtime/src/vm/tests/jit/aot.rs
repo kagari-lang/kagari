@@ -22,7 +22,7 @@ use crate::{
     code::{Bindings, LinkError, Published, aot::AotAdmissionError, patch::Binary},
     compact::{
         DriveStatus, Engine,
-        jit::{BackendCounts, JitPreparation},
+        jit::{BackendCounts, JitMode, JitPreparation},
     },
     vm::{
         Argument, Fault, RuntimeLimits, SharedProgram, Value, Vm,
@@ -144,8 +144,9 @@ fn image(
 fn aot_required_mount_checks_the_exact_entry_and_rejects_raw_updates() {
     let cancel = CancellationToken::default();
     let unrelated_jit = Arc::new(ScalarShim::new(FunctionRef::new(0), SHIM_STACK_BYTES));
+    // Invalid for ordinary links, but AOT uses only the mount's entry policy.
     let engine = Engine::default()
-        .with_jit(unrelated_jit)
+        .with_jit(JitMode::Tiered, unrelated_jit.clone())
         .require_jit_entry();
     let verified = product(&cancel);
     let expected = verified.program().functions.len();
@@ -174,6 +175,7 @@ fn aot_required_mount_checks_the_exact_entry_and_rejects_raw_updates() {
         unsafe { engine.link_aot(verified, native, UpdateMode::Reloadable, true, &cancel) }
             .unwrap()
             .into_shared();
+    assert_eq!(Arc::strong_count(&unrelated_jit), 2);
     let named = program.bind::<(), i32>("other").unwrap();
     let mut actor = program.runtime(RuntimeLimits::default());
     actor.start_backend_observation();

@@ -3,9 +3,12 @@
 //! Timings include the counting allocator's atomic bookkeeping overhead.
 mod memory;
 
-use kagari::engine::{
-    source::{SourceSession, export},
-    with_jit,
+use kagari::{
+    JitMode,
+    engine::{
+        source::{SourceSession, export},
+        with_jit,
+    },
 };
 use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::{artifact::CompactArtifact, verify::VerifiedCompactProgram};
@@ -154,7 +157,9 @@ fn main() {
         101,
     );
 
-    let jit_engine = with_jit(install_engine()).unwrap().require_jit_entry();
+    let jit_engine = with_jit(install_engine(), JitMode::Eager)
+        .unwrap()
+        .require_jit_entry();
     let mut products = Vec::with_capacity(22);
     // Linking consumes the verified inputs. Exclude their transient storage
     // from the retained-program delta while still keeping decoding off the clock.

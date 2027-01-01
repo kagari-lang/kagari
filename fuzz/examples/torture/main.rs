@@ -13,7 +13,7 @@
 mod cases;
 mod venom;
 
-use kagari::{Engine, ExecutionError, Runtime, RuntimeErrorKind as Kind};
+use kagari::{Engine, ExecutionError, JitMode, Runtime, RuntimeErrorKind as Kind};
 use kagari_base::observe;
 use kagari_runtime::compact::RuntimeLimits;
 use serde_json::{Value, from_str, json};
@@ -111,7 +111,7 @@ fn check(expected: &Expected, actual: Result<i64, ExecutionError>) -> Run {
 
 fn engine(limits: RuntimeLimits, jit: bool) -> Result<Engine, String> {
     let b = Engine::builder().with_runtime_limits(limits);
-    if jit { b.with_jit() } else { b }
+    if jit { b.with_jit(JitMode::Eager) } else { b }
         .build()
         .map_err(|err| format!("engine: {err}"))
 }
@@ -374,7 +374,7 @@ fn tiered(source: &str, limits: RuntimeLimits) -> Run {
         .compile(source)
         .map_err(|e| format!("VM compile: {e:?}"))?;
     let jit = Engine::builder()
-        .with_tiered_jit()
+        .with_jit(JitMode::Tiered)
         .with_runtime_limits(limits)
         .build()
         .and_then(|e| e.compile(source))
@@ -405,7 +405,7 @@ fn wrapping(source: &str, jit: bool, limits: RuntimeLimits) -> Run {
     let b = Engine::builder()
         .with_runtime_limits(limits)
         .with_overflow_checks(false);
-    let p = if jit { b.with_jit() } else { b }
+    let p = if jit { b.with_jit(JitMode::Eager) } else { b }
         .build()
         .and_then(|e| e.compile(source))
         .map_err(|e| format!("compile: {e:?}"))?;
@@ -463,7 +463,7 @@ fn run(spec: &CaseSpec) -> Run {
                     let jit = recovery(engine(limits, true)?, &s, limits)?;
                     let tiered = recovery(
                         Engine::builder()
-                            .with_tiered_jit()
+                            .with_jit(JitMode::Tiered)
                             .with_runtime_limits(limits)
                             .build()
                             .map_err(|e| e.to_string())?,

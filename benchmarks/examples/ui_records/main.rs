@@ -9,7 +9,7 @@ use std::{
 };
 
 use kagari::{
-    ArrayRoot, Engine, Program,
+    ArrayRoot, Engine, JitMode, Program,
     engine::source::{SourceSession, prepare},
 };
 use kagari_base::cancellation::CancellationToken;
@@ -290,7 +290,7 @@ fn main() -> Result<()> {
     }
     let mut engines = [
         (engine, false),
-        (Engine::builder().with_jit().build()?, true),
+        (Engine::builder().with_jit(JitMode::Eager).build()?, true),
     ];
     let mut sizes = [64, 1250];
     if reverse {

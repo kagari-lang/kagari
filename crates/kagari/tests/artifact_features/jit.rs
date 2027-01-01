@@ -1,5 +1,8 @@
 //! Standalone consumer: run a stripped artifact with `jit` and either cancellation policy.
-use kagari::engine::{core_engine, with_jit, with_tiered_jit};
+use kagari::{
+    JitMode,
+    engine::{core_engine, with_jit},
+};
 use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::artifact::CompactArtifact;
 use kagari_exec::abi::native_call::EXECUTION_CANCELLATION;
@@ -26,7 +29,7 @@ fn required_entry_calls_a_native_provider_and_returns_a_root_without_source() {
     let (product, source) = artifact.into_parts();
     assert!(source.is_none());
 
-    let engine = with_jit(core_engine(&cancel).unwrap())
+    let engine = with_jit(core_engine(&cancel).unwrap(), JitMode::Eager)
         .unwrap()
         .require_jit_entry();
     let program = engine.link(product, &cancel).unwrap();
@@ -83,7 +86,7 @@ fn stripped_product_compiles_a_hot_entry_without_a_frontend() {
         .unwrap()
         .into_parts();
     assert!(source.is_none());
-    let program = with_tiered_jit(core_engine(&cancel).unwrap())
+    let program = with_jit(core_engine(&cancel).unwrap(), JitMode::Tiered)
         .unwrap()
         .link(product, &cancel)
         .unwrap();

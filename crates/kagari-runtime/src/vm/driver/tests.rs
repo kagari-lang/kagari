@@ -659,7 +659,7 @@ mod native_return {
             Published,
             tests::{add_body, emit, empty_product, verify},
         },
-        compact::jit::{JitPreparation, JitPreparationConfig, JitPreparationError},
+        compact::jit::{JitMode, JitPreparation, JitPreparationConfig, JitPreparationError},
         vm::{Fault, InstructionObserver, RuntimeLimits, Value, Vm, driver::SliceOutcome},
     };
 
@@ -736,7 +736,7 @@ mod native_return {
             .push(SlotType::Value(Ty::builtin(BuiltinType::I32)));
         emit(body, Opcode::LoadImmI, Operands::Imm { dst: 0, imm: 7 });
         emit(body, Opcode::ReturnUnit, Operands::None);
-        let jit = JitPreparationConfig::eager(Arc::new(ReturnShim), true);
+        let jit = JitPreparationConfig::new(JitMode::Eager, Arc::new(ReturnShim), true);
         let staged =
             Published::link_initial(verify(draft), Default::default(), &jit, &cancel).unwrap();
         let mut vm = Vm::dedicated(staged.revision, RuntimeLimits::default());

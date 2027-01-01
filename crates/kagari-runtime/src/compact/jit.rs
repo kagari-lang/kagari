@@ -117,8 +117,29 @@ pub unsafe trait JitPreparation: Send + Sync {
     ) -> Result<JitImage, JitPreparationError>;
 }
 
+/// Preparation strategy for ordinary links and their updates. No mode means VM.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum JitMode {
+    /// Compile eligible bodies before publication.
+    Eager,
+    /// Interpret first and compile hot bodies on a shared worker.
+    Tiered,
+}
+
+impl JitMode {
+    /// Check the final selection before starting any preparation work.
+    pub fn validate(mode: Option<Self>, require_entry: bool) -> Result<(), JitPreparationError> {
+        if require_entry && mode != Some(Self::Eager) {
+            return Err(JitPreparationError::RequiresEager);
+        }
+        Ok(())
+    }
+}
+
 #[derive(Debug, Error, PartialEq, Eq)]
 pub enum JitPreparationError {
+    #[error("require_jit_entry requires JitMode::Eager")]
+    RequiresEager,
     #[error("Compact JIT preparation cancelled")]
     Cancelled,
     #[error("invalid native body table")]
@@ -146,7 +167,6 @@ pub enum EntryRejection {
 #[derive(Clone, Default)]
 pub(crate) struct JitPreparationConfig {
     compiler: Option<Arc<Compiler>>,
-    tiered: bool,
     pub(crate) require_entry: bool,
 }
 
@@ -154,6 +174,7 @@ pub(crate) struct JitPreparationConfig {
 // Eager installations pay for a worker only when a retained root can
 // benefit. The queue holds weak job destinations, never code leases.
 struct Compiler {
+    mode: JitMode,
     backend: Arc<dyn JitPreparation>,
     queue: Mutex<Option<Queue>>,
 }
@@ -161,39 +182,34 @@ struct Compiler {
 impl fmt::Debug for JitPreparationConfig {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("JitPreparationConfig")
-            .field("tiered", &self.tiered())
-            .field("enabled", &self.enabled())
+            .field("mode", &self.mode())
             .field("require_entry", &self.require_entry)
             .finish()
     }
 }
 
 impl JitPreparationConfig {
-    pub(crate) fn eager(backend: Arc<dyn JitPreparation>, require_entry: bool) -> Self {
+    pub(crate) fn new(
+        mode: JitMode,
+        backend: Arc<dyn JitPreparation>,
+        require_entry: bool,
+    ) -> Self {
         Self {
             compiler: Some(Arc::new(Compiler {
+                mode,
                 backend,
                 queue: Mutex::default(),
             })),
-            tiered: false,
             require_entry,
         }
     }
 
-    pub(crate) fn enable_tiering(&mut self) -> Result<(), JitPreparationError> {
-        if !self.require_entry {
-            self.worker()?;
-            self.tiered = true;
-        }
-        Ok(())
-    }
-
-    pub(crate) fn enabled(&self) -> bool {
-        self.compiler.is_some()
+    pub(crate) fn mode(&self) -> Option<JitMode> {
+        self.compiler.as_ref().map(|compiler| compiler.mode)
     }
 
     pub(crate) fn projection(&self, entry: Option<FunctionRef>) -> Option<ProjectionRequest> {
-        self.enabled().then(|| ProjectionRequest {
+        self.compiler.as_ref().map(|_| ProjectionRequest {
             required: entry.filter(|_| self.require_entry),
             #[cfg(feature = "jit-dump")]
             on_rejection: if jit_metrics::enabled() {
@@ -204,10 +220,6 @@ impl JitPreparationConfig {
             #[cfg(not(feature = "jit-dump"))]
             on_rejection: None,
         })
-    }
-
-    pub(crate) fn tiered(&self) -> bool {
-        self.tiered && !self.require_entry
     }
 
     pub(crate) fn worker(&self) -> Result<Queue, JitPreparationError> {

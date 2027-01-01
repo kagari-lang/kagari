@@ -1,12 +1,12 @@
 //! Run the historical enum workload on Compact with an integrated heap quota.
 use super::stripped::{build, change_instruction, engines, load, standard_editor};
 use crate::edit::editor;
-#[cfg(all(feature = "jit", not(target_family = "wasm")))]
-use kagari::engine::with_jit;
 use kagari::engine::{
     core_engine,
     source::{ArtifactOptions, SourceSession, export},
 };
+#[cfg(all(feature = "jit", not(target_family = "wasm")))]
+use kagari::{JitMode, engine::with_jit};
 use kagari_base::{
     cancellation::CancellationToken,
     identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId},
@@ -335,7 +335,7 @@ fn retained_calls_adapt_the_current_group_transport_in_both_directions() {
         (core_engine(&cancel).unwrap(), false),
         #[cfg(all(feature = "jit", not(target_family = "wasm")))]
         (
-            with_jit(core_engine(&cancel).unwrap())
+            with_jit(core_engine(&cancel).unwrap(), JitMode::Eager)
                 .unwrap()
                 .require_jit_entry(),
             true,

@@ -3,10 +3,13 @@ use super::{
     scratch_for,
 };
 use crate::{edit::editor, patch::replacement};
-use kagari::engine::{
-    core_engine,
-    source::{SourceSession, prepare},
-    with_jit,
+use kagari::{
+    JitMode,
+    engine::{
+        core_engine,
+        source::{SourceSession, prepare},
+        with_jit,
+    },
 };
 use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::{
@@ -161,7 +164,7 @@ fn native_caller_snapshots_outgoing_arguments_and_selects_reloaded_callee() {
     };
     let (combine, through) = (identity("combine"), identity("through"));
     let draft = product.program().clone();
-    let program = with_jit(core_engine(&cancel).unwrap())
+    let program = with_jit(core_engine(&cancel).unwrap(), JitMode::Eager)
         .unwrap()
         .require_jit_entry()
         .link(product, &cancel)
@@ -423,7 +426,10 @@ fn discarded_checked_step_precedes_remainder_and_preserves_the_leaf_pc() {
     let engine = core_engine(&cancel).unwrap();
     let reference = VerifiedCompactProgram::new(product.program().clone(), &cancel).unwrap();
     let interpreted = engine.link(reference, &cancel).unwrap();
-    let program = with_jit(engine).unwrap().link(product, &cancel).unwrap();
+    let program = with_jit(engine, JitMode::Eager)
+        .unwrap()
+        .link(product, &cancel)
+        .unwrap();
     let outer = program.bind::<(i32, i32), i32>("outer").unwrap();
     let mut actor = program.runtime(outer_storage);
     actor.set_public_jit_entries(true);
@@ -482,7 +488,7 @@ fn certified_self_tail_call_reuses_one_native_frame() {
     let subtract = opcode_pc(&product, "rotate", Opcode::SubI32);
     let limits = scratch_for(&product, &["rotate"]);
     assert_eq!(product.self_tail_calls(rotate).unwrap().len(), 1);
-    let program = with_jit(core_engine(&cancel).unwrap())
+    let program = with_jit(core_engine(&cancel).unwrap(), JitMode::Eager)
         .unwrap()
         .link(product, &cancel)
         .unwrap();
@@ -753,7 +759,7 @@ fn native_recursion_checks_the_thread_stack_and_leaves_the_actor_reusable() {
     let entry_only = scratch_for(&product, &["non_tail"]);
     let limits = scratch_for(&product, &["non_tail"; 16]);
     assert!(product.self_tail_calls(function).unwrap().is_empty());
-    let program = with_jit(core_engine(&cancel).unwrap())
+    let program = with_jit(core_engine(&cancel).unwrap(), JitMode::Eager)
         .unwrap()
         .link(product, &cancel)
         .unwrap()
@@ -1033,7 +1039,7 @@ fn native_integer_results_use_the_linked_case_under_either_arithmetic_policy() {
             assert!(source.is_none());
             let engine = core_engine(&cancel).unwrap();
             let engine = if machine {
-                with_jit(engine).unwrap()
+                with_jit(engine, JitMode::Eager).unwrap()
             } else {
                 engine
             };

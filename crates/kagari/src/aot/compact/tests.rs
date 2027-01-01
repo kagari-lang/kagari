@@ -2,10 +2,10 @@ use super::verify_deployment;
 #[cfg(feature = "aot-build")]
 use crate::aot::AotPolicy;
 use crate::aot::{BUILD_CONTRACT, TestDirectory, image_digest};
-#[cfg(feature = "jit")]
-use crate::engine::{with_jit, with_tiered_jit};
 #[cfg(feature = "aot-build")]
 use crate::program::aot::{AotBackend, AotBuild};
+#[cfg(feature = "jit")]
+use crate::{JitMode, engine::with_jit};
 use blake3::hash;
 use kagari_base::{cancellation::CancellationToken, identity::ModuleIdentity};
 use kagari_bytecode::{
@@ -540,8 +540,8 @@ fn native_cards_survive_quota_failure_and_tier_transition() {
     let cancel = CancellationToken::default();
     let bytes = compile(&cancel).to_bytes(&cancel).unwrap();
     for engine in [
-        with_jit(Engine::default()).unwrap(),
-        with_tiered_jit(Engine::default()).unwrap(),
+        with_jit(Engine::default(), JitMode::Eager).unwrap(),
+        with_jit(Engine::default(), JitMode::Tiered).unwrap(),
     ] {
         let (product, _) = CompactArtifact::from_bytes(&bytes, &cancel)
             .unwrap()

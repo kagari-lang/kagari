@@ -13,7 +13,7 @@ use crate::{
     report::Report,
 };
 #[cfg(feature = "jit")]
-use kagari::engine::{with_jit, with_tiered_jit};
+use kagari::{JitMode as RuntimeJitMode, engine::with_jit};
 use kagari::{
     engine::source::{
         CheckedModule, SourceSession, driver::Driver, observer::CompileStage,
@@ -275,10 +275,10 @@ fn link(
     #[cfg(feature = "jit")]
     let engine = match jit {
         JitMode::Off => engine,
-        JitMode::Eager => with_jit(engine)
+        JitMode::Eager => with_jit(engine, RuntimeJitMode::Eager)
             .map_err(|error| CliError::message(1, format!("failed to initialize JIT: {error}")))?
             .require_jit_entry(),
-        JitMode::Tiered => with_tiered_jit(engine).map_err(|error| {
+        JitMode::Tiered => with_jit(engine, RuntimeJitMode::Tiered).map_err(|error| {
             CliError::message(1, format!("failed to initialize tiered JIT: {error}"))
         })?,
     };

@@ -1,5 +1,7 @@
 mod array_loans;
 
+#[cfg(all(feature = "jit", not(target_family = "wasm")))]
+use crate::JitMode;
 use crate::{
     Completion, Engine, Error, HostType, KagariValue, ModuleBuilder, NativeCtx, NativeFault,
     NativeModule, NativeRef, NativeType, Result, RuntimeErrorKind, SharedType,
@@ -248,7 +250,7 @@ fn cross_module_callbacks_use_the_installation_for_source_and_stripped_bytes() -
         // leaves hp unchanged after scoring, so hit detects zero damage.
         (readonly, -1, 82, false),
         #[cfg(all(feature = "jit", not(target_family = "wasm")))]
-        (install()?.with_jit().build()?, 79, 79, true),
+        (install()?.with_jit(JitMode::Eager).build()?, 79, 79, true),
     ] {
         let program = installation.load_bytes(&bytes)?;
         let run = program.bind_scoped::<Player, (), i32>("hit")?;
@@ -311,7 +313,7 @@ fn host_method_conversion_limits_guard_mutation_and_release_the_receiver() -> Re
     let bytes = engine.export_bytes(source)?;
     check_receiver_cleanup(&engine, &bytes, false)?;
     #[cfg(all(feature = "jit", not(target_family = "wasm")))]
-    check_receiver_cleanup(&install()?.with_jit().build()?, &bytes, true)?;
+    check_receiver_cleanup(&install()?.with_jit(JitMode::Eager).build()?, &bytes, true)?;
     Ok(())
 }
 

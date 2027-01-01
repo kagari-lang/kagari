@@ -1,6 +1,6 @@
 //! Cold and warm dispatch with actual actors and API stress requests.
 mod projection;
-use kagari::{Engine, advanced::CancellationToken};
+use kagari::{Engine, JitMode, advanced::CancellationToken};
 use kagari_bytecode::artifact::CompactArtifact;
 use kagari_runtime::compact::{
     gc_stress::{Schedule, Statistics},
@@ -13,7 +13,7 @@ fn exercise(control: &str, policy: &str, count: u64, bytes: &[u8]) -> [u64; 2] {
     let engine = if control == "vm" {
         Engine::builder()
     } else {
-        Engine::builder().with_jit()
+        Engine::builder().with_jit(JitMode::Eager)
     }
     .build()
     .unwrap();

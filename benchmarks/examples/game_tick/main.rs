@@ -1,7 +1,7 @@
 //! State, execution and cold installation for the matched game tick.
 mod rust;
 
-use kagari::{Engine, HostType, Result, Runtime};
+use kagari::{Engine, HostType, JitMode, Result, Runtime};
 use kagari_exec::abi::native_call::EXECUTION_CANCELLATION;
 use std::{env, time::Instant};
 
@@ -118,7 +118,7 @@ impl Work {
         let engine = if mode == "vm" {
             builder
         } else {
-            builder.with_jit()
+            builder.with_jit(JitMode::Eager)
         }
         .build()?;
         eprintln!("engine_ns,{}", setup.elapsed().as_nanos());

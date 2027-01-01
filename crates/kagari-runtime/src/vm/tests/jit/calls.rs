@@ -23,7 +23,7 @@ use crate::{
         Bindings, BodyIndex, Published, Selection,
         tests::{add_body, emit, empty_product, verify},
     },
-    compact::jit::{JitPreparation, JitPreparationConfig, JitPreparationError},
+    compact::jit::{JitMode, JitPreparation, JitPreparationConfig, JitPreparationError},
     heap::GcSlot,
     vm::{Argument, CallFrame, Fault, FaultOrigin, RuntimeLimits, SharedProgram, Value, Vm},
 };
@@ -422,7 +422,7 @@ fn retained_native_calls_keep_exact_helper_current_self_and_transactional_admiss
         let staged = Published::link_initial(
             old,
             Bindings::default(),
-            &JitPreparationConfig::eager(Arc::new(backend), false),
+            &JitPreparationConfig::new(JitMode::Eager, Arc::new(backend), false),
             &cancel,
         )
         .unwrap();

@@ -18,7 +18,10 @@ use std::{
     time::Instant,
 };
 
-use kagari::engine::{core_engine, with_jit};
+use kagari::{
+    JitMode,
+    engine::{core_engine, with_jit},
+};
 use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::{
     native::scalar::Rejection,
@@ -75,7 +78,7 @@ fn fallback_control() {
         matches!(link(reseal(&product, &cancel), Route::Jit, &cancel), Err(LinkError::Jit(JitPreparationError::UnsupportedEntry(EntryRejection::Projection { function, reason: Rejection::Budget("operations") }))) if function == entry),
         "VERIFY controls differential-required-jit-fallback"
     );
-    let program = with_jit(core_engine(&cancel).unwrap())
+    let program = with_jit(core_engine(&cancel).unwrap(), JitMode::Eager)
         .unwrap()
         .link(product, &cancel)
         .unwrap();

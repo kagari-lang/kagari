@@ -12,7 +12,7 @@ use crate::{
             wire_draft,
         },
     },
-    compact::jit::JitPreparationConfig,
+    compact::jit::{JitMode, JitPreparationConfig},
     vm::{RuntimeLimits, Value, Vm, publication::SharedProgram},
 };
 use kagari_bytecode::patch::Function;
@@ -135,8 +135,8 @@ fn captures(image: &Revision) -> usize {
 #[test]
 fn actor_captures_once_per_root_even_without_a_worker_publication() {
     let cancel = CancellationToken::default();
-    let mut config = JitPreparationConfig::eager(Arc::new(ProjectionOnly::default()), false);
-    config.enable_tiering().unwrap();
+    let config =
+        JitPreparationConfig::new(JitMode::Tiered, Arc::new(ProjectionOnly::default()), false);
     let first = Published::link_initial(
         verify(calling_product(i32_constant(-7), false)),
         Bindings::default(),
@@ -251,12 +251,9 @@ unsafe impl JitPreparation for Inputs {
 #[test]
 fn stripped_reference_imports_unmodified_body_in_eager_and_worker_graphs() {
     let cancel = CancellationToken::default();
-    for tiered in [false, true] {
+    for mode in [JitMode::Eager, JitMode::Tiered] {
         let backend = Arc::new(Inputs::default());
-        let mut config = JitPreparationConfig::eager(backend.clone(), false);
-        if tiered {
-            config.enable_tiering().unwrap();
-        }
+        let config = JitPreparationConfig::new(mode, backend.clone(), false);
         let program = calling_product(i32_constant(42), false);
         let helper = program.functions[1].identity.clone();
         let base = Published::link_initial(
@@ -281,7 +278,7 @@ fn stripped_reference_imports_unmodified_body_in_eager_and_worker_graphs() {
             snapshot.body(helper_address).unwrap().id,
             base.revision.code.ordinary(slot).unwrap().id()
         );
-        if tiered {
+        if mode == JitMode::Tiered {
             let root = revision
                 .code
                 .inline_target(revision.entry().unwrap())

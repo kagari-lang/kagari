@@ -1,9 +1,12 @@
 //! Fresh-process startup and steady entry controls for precompiled KAPP.
 //! Run via `uv run python scripts/hot_startup.py` from the workspace root.
-use kagari::engine::{
-    core_engine,
-    source::{SourceSession, export, standalone::SourceMode},
-    with_tiered_jit,
+use kagari::{
+    JitMode,
+    engine::{
+        core_engine,
+        source::{SourceSession, export, standalone::SourceMode},
+        with_jit,
+    },
 };
 use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::artifact::{AdmissionMode, admit};
@@ -154,7 +157,7 @@ fn measure(mode: &str, path: &Path) {
     let eager_entries = Arc::new(AtomicUsize::new(0));
     let engine = match mode {
         "vm" => engine,
-        "tiered" => with_tiered_jit(engine).unwrap(),
+        "tiered" => with_jit(engine, JitMode::Tiered).unwrap(),
         "eager" | "gate" => {
             let backend = Arc::new(Backend {
                 compiler: CraneliftBackend::for_host().unwrap(),
@@ -162,9 +165,9 @@ fn measure(mode: &str, path: &Path) {
                 entries: eager_entries.clone(),
             });
             if mode == "gate" {
-                engine.with_tiered_jit(backend).unwrap()
+                engine.with_jit(JitMode::Tiered, backend)
             } else {
-                engine.require_jit_entry().with_jit(backend)
+                engine.require_jit_entry().with_jit(JitMode::Eager, backend)
             }
         }
         _ => panic!("expected vm, tiered, gate or eager"),

@@ -1,8 +1,14 @@
 //! Per-engine provider selection and actor defaults.
 #[cfg(feature = "source")]
 use super::{source::cache::Policy, source_providers::SourceProviders};
-#[cfg(any(feature = "source", feature = "std-io"))]
+#[cfg(any(
+    feature = "source",
+    feature = "std-io",
+    all(feature = "jit", not(target_family = "wasm"))
+))]
 use crate::Error;
+#[cfg(all(feature = "jit", not(target_family = "wasm")))]
+use crate::JitMode;
 use crate::{
     ModuleBuilder, NativeBundle, NativeModule, Result, RuntimeLimits,
     error::EmbeddingError,
@@ -15,8 +21,6 @@ use crate::{
     module::HostContract,
 };
 use kagari_base::cancellation::CancellationToken;
-#[cfg(all(feature = "jit", not(target_family = "wasm")))]
-use kagari_runtime::compact::LinkError;
 use kagari_runtime::{
     compact::{self, CompactProviders, ConversionLimits},
     native::provider::{AsyncSpawner, BoxFuture, ProviderIndex},
@@ -59,15 +63,6 @@ pub(crate) struct Installation {
     registered_modules: Option<HostContract>,
 }
 
-#[cfg(all(feature = "jit", not(target_family = "wasm")))]
-#[derive(Default)]
-enum Execution {
-    #[default]
-    Interpreter,
-    Eager,
-    Tiered,
-}
-
 /// Configure one engine. Core and Alloc are always present.
 #[derive(Default)]
 #[must_use]
@@ -83,7 +78,9 @@ pub struct EngineBuilder {
     #[cfg(feature = "source")]
     cache: Policy,
     #[cfg(all(feature = "jit", not(target_family = "wasm")))]
-    execution: Execution,
+    jit: Option<JitMode>,
+    #[cfg(all(feature = "jit", not(target_family = "wasm")))]
+    require_jit_entry: bool,
     require_patch_support: bool,
     #[cfg(feature = "std-modules")]
     selection: Selection,
@@ -255,18 +252,18 @@ impl EngineBuilder {
         self
     }
 
-    /// Compile eligible synchronous bodies eagerly when linking programs.
+    /// Select JIT preparation for source and loaded artifacts. Defaults to the VM.
     #[cfg(all(feature = "jit", not(target_family = "wasm")))]
-    pub fn with_jit(mut self) -> Self {
-        self.execution = Execution::Eager;
+    pub fn with_jit(mut self, mode: JitMode) -> Self {
+        self.jit = Some(mode);
         self
     }
 
-    /// Interpret cold calls and compile hot synchronous bodies in the background.
-    /// The last execution selection applies to both source and loaded artifacts.
+    /// Require native code for the ordinary entry and its replacements.
+    /// Building fails unless [`JitMode::Eager`] is selected, in either order.
     #[cfg(all(feature = "jit", not(target_family = "wasm")))]
-    pub fn with_tiered_jit(mut self) -> Self {
-        self.execution = Execution::Tiered;
+    pub fn require_jit_entry(mut self) -> Self {
+        self.require_jit_entry = true;
         self
     }
 
@@ -317,6 +314,9 @@ impl EngineBuilder {
     /// Check for cancellation during installation and backend initialization.
     pub fn build_with_cancel(self, cancel: &CancellationToken) -> Result<Engine> {
         cancel.check()?;
+        #[cfg(all(feature = "jit", not(target_family = "wasm")))]
+        JitMode::validate(self.jit, self.require_jit_entry)
+            .map_err(|error| Error::Configuration(error.to_string()))?;
         #[cfg(feature = "std-io")]
         if self.options.output.is_some() && !self.selection.contains(StdModule::Io) {
             return Err(Error::Configuration(
@@ -381,10 +381,15 @@ impl EngineBuilder {
             (source_providers, None)
         };
         #[cfg(all(feature = "jit", not(target_family = "wasm")))]
-        let engine = match self.execution {
-            Execution::Interpreter => engine,
-            Execution::Eager => super::with_jit(engine)?,
-            Execution::Tiered => super::with_tiered_jit(engine).map_err(LinkError::Jit)?,
+        let engine = if let Some(mode) = self.jit {
+            let engine = super::with_jit(engine, mode)?;
+            if self.require_jit_entry {
+                engine.require_jit_entry()
+            } else {
+                engine
+            }
+        } else {
+            engine
         };
         cancel.check()?;
         Ok(Engine(Arc::new(Installation {

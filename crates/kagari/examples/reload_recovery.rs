@@ -1,7 +1,7 @@
 //! Compare identical stripped endpoints via scripts/hot_reload.py --cases recovery.
 use kagari::{
-    Result, Runtime, TypedFunc,
-    engine::{core_engine, with_tiered_jit},
+    JitMode, Result, Runtime, TypedFunc,
+    engine::{core_engine, with_jit},
 };
 use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::{artifact::CompactArtifact, native::jit::project_image};
@@ -151,7 +151,7 @@ fn main() -> Result<()> {
     let cancel = CancellationToken::default();
     let engine = core_engine(&cancel)?;
     let engine = if tiered {
-        with_tiered_jit(engine).unwrap()
+        with_jit(engine, JitMode::Tiered).unwrap()
     } else {
         engine
     };

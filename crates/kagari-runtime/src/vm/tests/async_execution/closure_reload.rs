@@ -4,7 +4,7 @@ use super::{
 };
 use crate::{
     code::Bindings,
-    compact::jit::{JitPreparation, JitPreparationConfig, JitPreparationError},
+    compact::jit::{JitMode, JitPreparation, JitPreparationConfig, JitPreparationError},
     vm::{Location, tests::core_native},
 };
 use kagari_exec::{
@@ -178,11 +178,12 @@ fn setup(
     events: Option<mpsc::Sender<Batch>>,
     cancel: &CancellationToken,
 ) -> (Arc<SharedProgram>, Vm) {
-    let tiered = events.is_some();
-    let mut config = JitPreparationConfig::eager(Arc::new(Compiler(events)), false);
-    if tiered {
-        config.enable_tiering().unwrap();
-    }
+    let mode = if events.is_some() {
+        JitMode::Tiered
+    } else {
+        JitMode::Eager
+    };
+    let config = JitPreparationConfig::new(mode, Arc::new(Compiler(events)), false);
     let first = Published::link_initial(
         compile(URI, SOURCE, OptLevel::None, cancel),
         Bindings {

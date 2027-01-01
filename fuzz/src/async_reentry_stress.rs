@@ -9,10 +9,13 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-use kagari::engine::{
-    core_engine,
-    source::{ArtifactOptions, SourceSession, export, prepare},
-    with_jit,
+use kagari::{
+    JitMode,
+    engine::{
+        core_engine,
+        source::{ArtifactOptions, SourceSession, export, prepare},
+        with_jit,
+    },
 };
 use kagari_base::{
     cancellation::CancellationToken,
@@ -199,7 +202,7 @@ fn run_async_part(seed: u64, gc_stress: bool, report: &mut AsyncReport) {
         let mut rng = Rng::new(seed ^ if use_jit { 0x1111_2222 } else { 0 });
         let base = core_engine(&cancel).expect("core engine");
         let engine = if use_jit {
-            with_jit(base).expect("cranelift jit")
+            with_jit(base, JitMode::Eager).expect("cranelift jit")
         } else {
             base
         };
@@ -828,7 +831,7 @@ fn run_reentry_part(seed: u64, gc_stress: bool, report: &mut AsyncReport) {
         .unwrap();
         let mut rng = Rng::new(seed ^ if use_jit { 0x5555_AAAA } else { 0x3333_CCCC });
         let engine = if use_jit {
-            with_jit(base_engine).unwrap()
+            with_jit(base_engine, JitMode::Eager).unwrap()
         } else {
             base_engine
         };

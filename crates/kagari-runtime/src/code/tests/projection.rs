@@ -2,7 +2,7 @@
 //! every entry. Observe when the uninstalled image releases its owner.
 use crate::{
     code::{Bindings, LinkError, Published, tests::verify},
-    compact::jit::{JitPreparation, JitPreparationConfig, JitPreparationError},
+    compact::jit::{JitMode, JitPreparation, JitPreparationConfig, JitPreparationError},
     native::bundled::CompactProviders,
 };
 use kagari_base::{cancellation::CancellationToken, identity::PackageId};
@@ -57,7 +57,8 @@ pub(crate) fn link_projected(
     product: kagari_bytecode::verify::VerifiedCompactProgram,
     cancel: &CancellationToken,
 ) -> Result<Published, LinkError> {
-    let config = JitPreparationConfig::eager(Arc::new(ProjectionOnly::default()), false);
+    let config =
+        JitPreparationConfig::new(JitMode::Eager, Arc::new(ProjectionOnly::default()), false);
     Published::link_initial(product, Bindings::default(), &config, cancel)
 }
 
@@ -148,7 +149,7 @@ pub fn uses_interface(reader: Reader) -> i32 {
         )),
         ..Bindings::default()
     };
-    let config = JitPreparationConfig::eager(capture.clone(), false);
+    let config = JitPreparationConfig::new(JitMode::Eager, capture.clone(), false);
     Published::link_initial(verify(compact), bindings, &config, &cancel).unwrap();
     let flags = capture.0.lock().unwrap();
     assert_eq!(flags[pure_len], Some(false));

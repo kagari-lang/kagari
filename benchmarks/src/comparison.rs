@@ -3,7 +3,7 @@ pub(super) mod aot;
 
 use std::{fmt::Display, hint::black_box, time::Instant};
 
-use kagari::engine::with_jit;
+use kagari::{JitMode, engine::with_jit};
 use kagari_base::cancellation::CancellationToken;
 use kagari_exec::{abi::native_call::EXECUTION_CANCELLATION, jit::COUNT_PRIVATE_ENTRIES};
 use kagari_runtime::compact::{
@@ -186,7 +186,7 @@ impl<'a> Comparison<'a> {
         };
         // AOT and interpreter link before JIT configuration consumes the same engine.
         let engine = report.setup("native_backend_init", Backend::Jit, || {
-            with_jit(engine).expect("initialize JIT backend")
+            with_jit(engine, JitMode::Eager).expect("initialize JIT backend")
         });
         let verified = verify_artifact(artifact, cancel);
         let jit = report.setup("native_prepare", Backend::Jit, || {

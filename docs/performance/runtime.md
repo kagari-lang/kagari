@@ -37,7 +37,7 @@ processes. The two exposed paths differed by 6.28% / 3.49% for add and 0.30% /
   (4fe83d837), x86_64 MSVC, LLVM 23.1.8. Workspace release with fat LTO,
   default Cargo parallelism, SDK defaults plus `stdlib,jit`, system allocator,
   no disk compilation cache. A single worker pinned to logical CPU 4.
-  Use the interpreter and eager `with_jit()` separately.
+  Use the interpreter and `with_jit(JitMode::Eager)` separately.
 - Generate `add(n: i32) = n + 1` and a while-loop summing i32 values
   from zero up to an exclusive bound. Verify all four routes with backend
   counts over 100 calls, then turn observation off. For the columns A to D

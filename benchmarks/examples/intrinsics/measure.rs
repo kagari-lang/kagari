@@ -1,4 +1,4 @@
-use kagari::{Engine, Result as KagariResult};
+use kagari::{Engine, JitMode, Result as KagariResult};
 use kagari_runtime::compact::StringRoot;
 #[cfg(feature = "jit-dump")]
 use kagari_runtime::compact::jit::measure_invocation;
@@ -36,7 +36,10 @@ pub(super) fn run() -> Result<(), Box<dyn Error>> {
         include_str!("scalar.kgr")
     };
     let vm = Engine::builder().with_stdlib().build()?;
-    let jit = Engine::builder().with_stdlib().with_jit().build()?;
+    let jit = Engine::builder()
+        .with_stdlib()
+        .with_jit(JitMode::Eager)
+        .build()?;
     let t = Instant::now();
     let b = vm.export_bytes(source)?;
     println!("export {:?} {} B", t.elapsed(), b.len());

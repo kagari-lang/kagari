@@ -1,5 +1,5 @@
 //! Opt-in SDK reproductions for the architecture baseline. See benchmarks/architecture.md.
-use kagari::{Engine, Program, advanced::CancellationToken};
+use kagari::{Engine, JitMode, Program, advanced::CancellationToken};
 use kagari_bytecode::artifact::CompactArtifact;
 
 mod admission;
@@ -14,7 +14,7 @@ fn stripped(source: &str) -> Program {
 fn load(source: &str) -> (Program, Vec<u8>) {
     let setup = Engine::builder();
     #[cfg(jit)]
-    let setup = setup.with_jit();
+    let setup = setup.with_jit(JitMode::Eager);
     let engine = setup.build().unwrap();
     let bytes = engine.export_bytes(source).unwrap();
     let (_, attachment) = CompactArtifact::from_bytes(&bytes, &CancellationToken::default())

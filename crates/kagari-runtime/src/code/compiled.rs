@@ -30,7 +30,8 @@ use kagari_exec::{
 
 use crate::{
     compact::jit::{
-        CompileInput, EntryRejection, JitPreparationConfig, JitPreparationError, TieredStats,
+        CompileInput, EntryRejection, JitMode, JitPreparationConfig, JitPreparationError,
+        TieredStats,
         tier::{Changes, JitCache, MachineCode},
     },
     heap::{GcHeap, GcSlot, storage::NativeTail},
@@ -188,7 +189,7 @@ impl CodePreparation<'_> {
                 // The portable directory and native projection borrow the same seal.
                 // Join before consuming it. The compiler queue may be blocked by
                 // another installation and cannot be part of this join.
-                if matches!(self, Self::Jit(config) if config.tiered()) {
+                if matches!(self, Self::Jit(config) if config.mode() == Some(JitMode::Tiered)) {
                     thread::scope(|scope| {
                         let Ok(job) = Builder::new().spawn_scoped(scope, slots) else {
                             return Ok((slots()?, project()?));
@@ -211,7 +212,8 @@ impl CodePreparation<'_> {
     }
 
     pub(super) fn native(&self) -> bool {
-        matches!(self, Self::Jit(config) if config.enabled()) || matches!(self, Self::Aot(Some(_)))
+        matches!(self, Self::Jit(config) if config.mode().is_some())
+            || matches!(self, Self::Aot(Some(_)))
     }
 
     pub(super) fn prepare(
@@ -220,7 +222,7 @@ impl CodePreparation<'_> {
         link: NativeLink<'_>,
         cancel: &CancellationToken,
     ) -> Result<(CompiledCode, Option<Changes>), LinkError> {
-        let config = match self {
+        let (config, mode) = match self {
             Self::Aot(mount) => {
                 if let Some(code) = &mount {
                     for (i, unit) in link.units.iter().enumerate() {
@@ -235,10 +237,10 @@ impl CodePreparation<'_> {
                 }
                 return Ok((CompiledCode::Aot(mount), None));
             }
-            Self::Jit(config) if !config.enabled() => {
-                return Ok((CompiledCode::Bytecode, None));
-            }
-            Self::Jit(config) => config,
+            Self::Jit(config) => match config.mode() {
+                None => return Ok((CompiledCode::Bytecode, None)),
+                Some(mode) => (config, mode),
+            },
         };
         if config.require_entry && link.entry.is_none() && link.base.is_none() {
             return Err(JitPreparationError::UnsupportedEntry(EntryRejection::Missing).into());
@@ -246,11 +248,11 @@ impl CodePreparation<'_> {
         let target_end = bodies.len();
         if let Some(base) = link.base {
             base.link_references(&mut bodies, link.slots, link.image, cancel)?;
-            if !config.tiered() {
+            if mode == JitMode::Eager {
                 base.expand(&mut bodies, link.image, cancel)?;
             }
         }
-        let image = if config.tiered() {
+        let image = if mode == JitMode::Tiered {
             None
         } else {
             Some((
@@ -272,7 +274,7 @@ impl CodePreparation<'_> {
             image,
             cancel,
         )?;
-        let queue = if config.tiered() {
+        let queue = if mode == JitMode::Tiered {
             Some(config.worker()?)
         } else if link.base.is_some() {
             // Background rebinding is optional even for required eager entry.
@@ -298,7 +300,9 @@ impl CodePreparation<'_> {
         interfaces: &InterfaceTables,
         cancel: &CancellationToken,
     ) -> Result<Option<Vec<bool>>, LinkError> {
-        if projected.is_empty() || !matches!(self, Self::Jit(config) if !config.tiered()) {
+        if projected.is_empty()
+            || !matches!(self, Self::Jit(config) if config.mode() == Some(JitMode::Eager))
+        {
             return Ok(None);
         }
         let mut needed = Vec::new();

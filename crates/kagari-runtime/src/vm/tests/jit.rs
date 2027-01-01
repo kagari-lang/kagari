@@ -54,7 +54,9 @@ use crate::{
         Bindings, LinkError, Published,
         tests::{add_body, emit, empty_product, verify, wire_draft},
     },
-    compact::jit::{BackendCounts, JitPreparation, JitPreparationConfig, JitPreparationError},
+    compact::jit::{
+        BackendCounts, JitMode, JitPreparation, JitPreparationConfig, JitPreparationError,
+    },
     native::binding::{NativeBindings, NativeFault, NativeFn, NativeRef, Script, typed},
     vm::{
         Argument, Fault, Returned, RuntimeLimits, Value, Vm,
@@ -221,7 +223,11 @@ fn link(
     stack_bytes: usize,
     cancel: &CancellationToken,
 ) -> Published {
-    let jit = JitPreparationConfig::eager(Arc::new(ScalarShim::new(target, stack_bytes)), false);
+    let jit = JitPreparationConfig::new(
+        JitMode::Eager,
+        Arc::new(ScalarShim::new(target, stack_bytes)),
+        false,
+    );
     Published::link_initial(verify(draft), bindings, &jit, cancel).unwrap()
 }
 
@@ -244,7 +250,7 @@ fn jit_update_preparation_and_publication_discard_failed_candidates() {
         let (base, target) = update_fixture(10);
         let backend = Arc::new(ScalarShim::new(target, SHIM_STACK_BYTES));
         let program = Engine::default()
-            .with_jit(backend.clone())
+            .with_jit(JitMode::Eager, backend.clone())
             .link(VerifiedCompactProgram::new(base, &cancel).unwrap(), &cancel)
             .unwrap()
             .into_shared();
@@ -399,7 +405,7 @@ fn jit_entry_exclusions_are_actor_local_and_exact_across_publication() {
     let target_identity = base.functions[target.index()].identity.clone();
     let backend = Arc::new(ScalarShim::new(target, SHIM_STACK_BYTES));
     let program = Engine::default()
-        .with_jit(backend.clone())
+        .with_jit(JitMode::Eager, backend.clone())
         .link(VerifiedCompactProgram::new(base, &cancel).unwrap(), &cancel)
         .unwrap()
         .into_shared();
@@ -858,7 +864,8 @@ fn jit_fused_loop_faults_keep_the_step_and_back_edge_source_origins_distinct() {
     let edge_span = span(product.for_loop_back_edge_origin(target, pc).unwrap());
     assert_ne!(step_span, edge_span);
 
-    let jit = JitPreparationConfig::eager(
+    let jit = JitPreparationConfig::new(
+        JitMode::Eager,
         Arc::new(ForLoopFaultShim {
             target,
             parent,

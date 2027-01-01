@@ -1,10 +1,10 @@
 use crate::edit::editor;
-#[cfg(all(feature = "jit", not(target_family = "wasm")))]
-use kagari::engine::with_jit;
 use kagari::engine::{
     core_engine,
     source::{ArtifactOptions, CheckedModule, SourceSession, export},
 };
+#[cfg(all(feature = "jit", not(target_family = "wasm")))]
+use kagari::{JitMode, engine::with_jit};
 use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::{
     artifact::{AdmissionMode, CompactArtifact, admit},
@@ -42,7 +42,7 @@ fn link(checked: &CheckedModule, options: ArtifactOptions, cancel: &Cancellation
     assert!(product.lazy_diagnostics().is_none());
     let engine = core_engine(cancel).unwrap();
     #[cfg(all(feature = "jit", not(target_family = "wasm")))]
-    let engine = with_jit(engine).unwrap();
+    let engine = with_jit(engine, JitMode::Eager).unwrap();
     engine.link(product, cancel).unwrap()
 }
 

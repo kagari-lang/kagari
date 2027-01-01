@@ -10,6 +10,8 @@ mod derive;
 #[cfg(feature = "stdlib")]
 #[path = "compact_jit/effect_calls.rs"]
 mod effect_calls;
+#[path = "compact_jit/entry.rs"]
+mod entry;
 #[path = "compact_jit/fields.rs"]
 mod fields;
 #[path = "compact_jit/host.rs"]
@@ -36,10 +38,13 @@ mod variants;
 #[path = "compact_jit/workloads.rs"]
 mod workloads;
 
-use kagari::engine::{
-    core_engine,
-    source::{SourceSession, prepare},
-    with_jit,
+use kagari::{
+    JitMode,
+    engine::{
+        core_engine,
+        source::{SourceSession, prepare},
+        with_jit,
+    },
 };
 use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::{
@@ -158,11 +163,11 @@ unsafe impl JitPreparation for Omit {
 }
 
 fn mixed_engine(engine: Engine, product: &VerifiedCompactProgram, name: &str) -> Engine {
-    engine.with_jit(Arc::new(Omit(function_ref(product, name))))
+    engine.with_jit(JitMode::Eager, Arc::new(Omit(function_ref(product, name))))
 }
 
 fn link_jit(product: VerifiedCompactProgram, cancel: &CancellationToken) -> Program {
-    with_jit(core_engine(cancel).unwrap())
+    with_jit(core_engine(cancel).unwrap(), JitMode::Eager)
         .unwrap()
         .link(product, cancel)
         .unwrap()
@@ -235,7 +240,7 @@ fn typed_jit_handle_selects_compiled_bodies_through_both_update_routes() {
     let mut interpreter = reference.runtime(Default::default());
     let interpreted_step = reference.bind::<(i32, i32), i32>("step").unwrap();
 
-    let engine = with_jit(core_engine(&cancel).unwrap())
+    let engine = with_jit(core_engine(&cancel).unwrap(), JitMode::Eager)
         .unwrap()
         .require_jit_entry();
     let program = engine.link(original, &cancel).unwrap().into_shared();
@@ -312,7 +317,7 @@ fn native_struct_fields_follow_allocation_epochs_across_publication_and_gc() {
     let cancel = CancellationToken::default();
     let product = compile("memory:///jit-struct.kgr", SOURCE, &cancel);
     let constructor = opcode_pc(&product, "fresh", Opcode::MakeStruct);
-    let program = with_jit(core_engine(&cancel).unwrap())
+    let program = with_jit(core_engine(&cancel).unwrap(), JitMode::Eager)
         .unwrap()
         .link(product, &cancel)
         .unwrap()

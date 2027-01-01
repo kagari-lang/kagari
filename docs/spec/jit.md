@@ -1,7 +1,18 @@
 # Kagari synchronous JIT
 
-With the SDK `jit` feature, `engine::with_jit` opts an existing installation into
-Cranelift preparation. `Engine::link` accepts an independently verified Compact
+With the SDK `jit` feature, `Engine::builder().with_jit(mode)` or
+`engine::with_jit(engine, mode)` selects Cranelift preparation. Runtime owns
+`JitMode`: `Eager` prepares eligible bodies at link and update, while `Tiered`
+starts interpreted and compiles hot bodies in the background. Without a JIT
+selection the engine interprets. Runtime embedders supply `with_jit(mode, backend)`.
+
+`require_jit_entry()` is independent of selection and valid only with `Eager`.
+Validate the final configuration at SDK build or low-level ordinary link, not
+in the setters: requiring the entry before selecting `Eager` is valid. Reject
+VM or `Tiered` with this requirement in either order, without changing modes
+or starting a worker. `link_aot` ignores JIT settings and uses `AotPolicy`.
+
+`Engine::link` accepts an independently verified Compact
 artifact; `--no-default-features --features jit` needs neither source analysis nor
 MIR. Use the same typed handles and actor methods as for interpretation.
 
@@ -18,8 +29,7 @@ the interpreter without requiring an upfront native entry. Select one
 mode for a project, source, KBC or KAPP run. The two compiling modes
 require the `jit` feature, enabled by default for the CLI and opt-in for
 the SDK. An explicit mode conflicts with `--aot`.
-The SDK builder exposes `with_jit()` and `with_tiered_jit()` and
-defaults to the interpreter. [Windows AOT](aot.md) shares the same projection, lowering and
+[Windows AOT](aot.md) shares the same projection, lowering and
 Runtime ingress; it supplies a precompiled image instead of compiling at link.
 See the [backend contract](codegen-backend.md).
 
@@ -111,7 +121,8 @@ This selection grants no proof of repeatability for extended math.
 
 ## Optional background compilation
 
-`engine::with_tiered_jit` starts eligible code in the interpreter.
+`JitMode::Tiered` starts eligible code in the interpreter. The first ordinary
+link starts the shared worker and reports startup failure as a link error.
 Each background request publishes at most one hot synchronous entry.
 Its bounded context may include cold and already compiled dependencies.
 Ordinary calls can independently sample those dependencies. An in-progress activation, including its Host
@@ -163,7 +174,7 @@ count separately in image tables. Tables exclude
 allocator overhead, uncompiled input projections, shared roots and
 superseded pages held by active readers.
 Batch count does not limit publication. Eager and interpreter configurations return no tiered stats.
-`require_jit_entry` forces eager preparation regardless of builder order.
+
 Offline AOT loading never starts a JIT worker.
 
 ### Incremental adoption

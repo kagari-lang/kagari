@@ -1,6 +1,6 @@
 //! Cross a real last-bit callback, refill from the next word in generated
 //! code, then invoke every escaped closure after collection.
-use kagari::Engine;
+use kagari::{Engine, JitMode};
 use kagari_runtime::compact::{
     gc_stress::Schedule,
     jit::{InvocationEntry, measure_invocation},
@@ -8,7 +8,7 @@ use kagari_runtime::compact::{
 use std::num::NonZeroU64;
 
 pub(super) fn run() {
-    let engine = Engine::builder().with_jit().build().unwrap();
+    let engine = Engine::builder().with_jit(JitMode::Eager).build().unwrap();
     let bytes = engine.export_bytes(include_str!("h1.kgr")).unwrap();
     let program = engine.load_bytes(&bytes).unwrap();
     let prepare = program.bind::<(u64,), u64>("prepare").unwrap();

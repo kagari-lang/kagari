@@ -5,10 +5,13 @@ use super::{
     scratch_for, warm_inline_call,
 };
 use crate::edit::editor;
-use kagari::engine::{
-    core_engine,
-    source::{SourceSession, prepare},
-    with_jit,
+use kagari::{
+    JitMode,
+    engine::{
+        core_engine,
+        source::{SourceSession, prepare},
+        with_jit,
+    },
 };
 use kagari_base::{
     cancellation::CancellationToken,
@@ -702,7 +705,7 @@ fn jit_retained_closure_uses_its_literal_and_helper_then_traps_in_current_body()
         .clone();
 
     assert!(closure_ops.iter().any(|op| op.opcode == Opcode::CallDirect));
-    let program = with_jit(core_engine(&cancel).unwrap())
+    let program = with_jit(core_engine(&cancel).unwrap(), JitMode::Eager)
         .unwrap()
         .require_jit_entry()
         .link(product, &cancel)
@@ -1107,7 +1110,7 @@ fn interface_substitution_requires_current_equivalent_methods_after_reload() {
 #[test]
 fn j05_dynamic_and_string_micro_workloads_take_the_jit_path() {
     let cancel = CancellationToken::default();
-    let engine = with_jit(core_engine(&cancel).unwrap()).unwrap();
+    let engine = with_jit(core_engine(&cancel).unwrap(), JitMode::Eager).unwrap();
     for (uri, text, cases) in [
         (
             "memory:///j05-dynamic.kgr",
@@ -1217,7 +1220,10 @@ fn j05_unchanged_source_forms_stage_native_calls_and_hot_effects() {
         },
     )
     .unwrap();
-    let program = with_jit(engine).unwrap().link(product, &cancel).unwrap();
+    let program = with_jit(engine, JitMode::Eager)
+        .unwrap()
+        .link(product, &cancel)
+        .unwrap();
     let mut actor = program.runtime(Default::default());
 
     let (mut state, mut byte, mut sum, mut byte_sum) = (1, 1_u8, 0, 0);

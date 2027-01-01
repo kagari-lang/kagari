@@ -2,7 +2,10 @@ use super::{
     DATA, MICRO_N, MIXED, MIXED_URI, compile, counted_entries, function_ref, instructions,
     link_jit, opcode_pc, scratch_for, source_expression, warm_inline_call,
 };
-use kagari::engine::{core_engine, with_jit};
+use kagari::{
+    JitMode,
+    engine::{core_engine, with_jit},
+};
 use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::word::Opcode;
 use kagari_runtime::{
@@ -185,7 +188,7 @@ fn reference_micro_workloads_and_their_hot_callees_enter_natively() {
         ),
     ];
     let cancel = CancellationToken::default();
-    let engine = with_jit(core_engine(&cancel).unwrap()).unwrap();
+    let engine = with_jit(core_engine(&cancel).unwrap(), JitMode::Eager).unwrap();
     for (uri, source, cases) in suites {
         let product = compile(uri, &source.replace("__N__", &MICRO_N.to_string()), &cancel);
         let program = engine.link(product, &cancel).unwrap();

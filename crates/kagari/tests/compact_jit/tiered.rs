@@ -10,24 +10,22 @@ use crate::patch::replacement;
 #[cfg(feature = "stdlib")]
 use kagari::engine::source::{prepare, standard};
 use kagari::{
-    Engine,
-    engine::{core_engine, with_tiered_jit},
+    Engine, JitMode,
+    engine::{core_engine, with_jit},
 };
 use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::{
-    native::scalar::Rejection,
     patch::{Directory, Function, Part, Patch},
     verify::VerifiedCompactProgram,
-    word::{Opcode, Operands, encode},
+    word::Opcode,
 };
 use kagari_codegen::compact::CompactJitCompiler;
 use kagari_codegen_cranelift::CraneliftBackend;
 use kagari_exec::jit::{JitBody, JitImage};
 use kagari_runtime::{
     compact::{
-        ArrayRoot, DriveStatus, FutureRoot, LinkError, Program, Runtime, TypedFunc,
-        jit::{EntryRejection, JitPreparation, JitPreparationError},
-        patch::Error as PatchError,
+        ArrayRoot, DriveStatus, FutureRoot, Program, Runtime, TypedFunc,
+        jit::{JitPreparation, JitPreparationError},
     },
     error::RuntimeErrorKind,
 };
@@ -108,8 +106,7 @@ fn late_images_cannot_cross_publication_or_survive_their_last_owner() {
     let owner = Arc::downgrade(&backend);
     let program = core_engine(&cancel)
         .unwrap()
-        .with_tiered_jit(backend)
-        .unwrap()
+        .with_jit(JitMode::Tiered, backend)
         .link(compile(URI, BEFORE, &cancel), &cancel)
         .unwrap()
         .into_shared();
@@ -244,7 +241,7 @@ fn independent_loop_coverage_survives_reversed_arrival() {
     let product = compile("memory:///tier-order.kgr", &source, &cancel);
     let mut order: Vec<_> = (0..ROOTS).collect();
     for _ in 0..2 {
-        let engine = with_tiered_jit(core_engine(&cancel).unwrap()).unwrap();
+        let engine = with_jit(core_engine(&cancel).unwrap(), JitMode::Tiered).unwrap();
         let input = VerifiedCompactProgram::new(product.program().clone(), &cancel).unwrap();
         let program = engine.link(input, &cancel).unwrap();
         let mut actor = program.runtime(Default::default());
@@ -299,8 +296,7 @@ fn synchronous_reentry_keeps_the_outer_snapshot_across_publication() {
     let product = prepare(&checked, &release_lowering(&cancel)).unwrap();
     let (backend, receive, release) = gated_backend();
     let program = engine
-        .with_tiered_jit(backend)
-        .unwrap()
+        .with_jit(JitMode::Tiered, backend)
         .link(product, &cancel)
         .unwrap()
         .into_shared();
@@ -359,8 +355,7 @@ fn an_interface_caller_uses_a_method_published_in_a_later_batch() {
     let (backend, receive, release) = gated_backend();
     let program = core_engine(&cancel)
         .unwrap()
-        .with_tiered_jit(backend)
-        .unwrap()
+        .with_jit(JitMode::Tiered, backend)
         .link(product, &cancel)
         .unwrap()
         .into_shared();
@@ -426,8 +421,7 @@ fn late_closure_publication_preserves_capture_banks_aliases_and_trap_origin() {
     let (backend, receive, release) = gated_backend();
     let program = core_engine(&cancel)
         .unwrap()
-        .with_tiered_jit(backend)
-        .unwrap()
+        .with_jit(JitMode::Tiered, backend)
         .link(product, &cancel)
         .unwrap()
         .into_shared();
@@ -471,79 +465,6 @@ fn late_closure_publication_preserves_capture_banks_aliases_and_trap_origin() {
         "items[0] / d"
     );
     assert_eq!(actor.call(read, (&items,)).unwrap(), 23);
-}
-
-#[test]
-fn required_entry_is_already_installed_before_the_first_call() {
-    let cancel = CancellationToken::default();
-    let engine = with_tiered_jit(core_engine(&cancel).unwrap().require_jit_entry()).unwrap();
-    let program = engine.link(compile(URI, BEFORE, &cancel), &cancel).unwrap();
-    assert!(program.native_code_bytes() > 0);
-    assert!(program.tiered_stats().is_none());
-    let program = program.into_shared();
-    let step = program.bind::<(i32, i32), i32>("step").unwrap();
-    let mut actor = program.runtime(Default::default());
-    let check_entry = |actor: &mut Runtime| {
-        actor.start_backend_observation();
-        assert_eq!(actor.run_entry(&cancel).unwrap().scalar::<i32>(), Some(42));
-        let seen = actor.take_backend_observation().unwrap();
-        assert!(seen.jit > 0 && seen.interpreted == 0, "{seen:?}");
-    };
-    check_entry(&mut actor);
-    assert_eq!(actor.call(step, (7, 2)).unwrap(), 9);
-
-    // Only main requires a native entry. Cross the optional operation budget on both patches.
-    let changed = compile(
-        URI,
-        include_str!("../fixtures/embedding/jit/required-entry-patch.kgr"),
-        &cancel,
-    );
-    let replace = |name| {
-        opcode_pc(&changed, name, Opcode::FormatBuiltin);
-        let mut body = changed
-            .function(function_ref(&changed, name))
-            .unwrap()
-            .clone();
-        body.debug = Default::default();
-        let trap = encode(Opcode::Trap, Operands::None).unwrap();
-        body.words.extend(trap.as_words().repeat(131_072));
-        let owner = body.identity.module().clone();
-        let mut part = Part::new(owner.clone());
-        let product = changed.program();
-        part.module.constants = product.modules[product.root.index()].constants.clone();
-        let patch = Patch {
-            modules: vec![part],
-            functions: vec![Function::Replace(body)],
-            ..Default::default()
-        };
-        let base = program.patch_base();
-        let bytes = patch
-            .encode(base.directory().unwrap().predecessor(), &cancel)
-            .unwrap();
-        base.prepare_bytes(&bytes, &HashSet::from([owner]), &cancel)
-    };
-    program.publish(replace("step").unwrap()).unwrap();
-    let before = actor.jit_entries();
-    assert_eq!(actor.call(step, (7, 2)).unwrap(), 5);
-    assert_eq!(actor.jit_entries(), before);
-    check_entry(&mut actor);
-    let Err(error) = replace("main") else {
-        panic!("an interpreted replacement for the required entry was accepted")
-    };
-    assert!(
-        matches!(
-            error,
-            PatchError::Link(LinkError::Jit(JitPreparationError::UnsupportedEntry(
-                EntryRejection::Projection {
-                    reason: Rejection::Budget("operations"),
-                    ..
-                }
-            )))
-        ),
-        "{error:?}"
-    );
-    check_entry(&mut actor);
-    assert_eq!(actor.call(step, (7, 2)).unwrap(), 5);
 }
 
 #[test]
@@ -600,7 +521,7 @@ fn retained_loop_rebinds_only_ordinary_edges_and_retires_their_proofs() {
     release.send(true).unwrap();
     let program = core_engine(&cancel)
         .unwrap()
-        .with_jit(backend)
+        .with_jit(JitMode::Eager, backend)
         .link(compile(FILE, OLD, &cancel), &cancel)
         .unwrap()
         .into_shared();
@@ -850,8 +771,7 @@ fn unrelated_publication_preserves_interpreter_frame_admission() {
     let (backend, receive, release) = gated_backend();
     let program = core_engine(&cancel)
         .unwrap()
-        .with_tiered_jit(backend)
-        .unwrap()
+        .with_jit(JitMode::Tiered, backend)
         .link(product, &cancel)
         .unwrap();
     let mut warm = program.runtime(Default::default());
@@ -915,8 +835,7 @@ fn unrelated_batches_survive_a_patch_on_the_same_page_or_a_shared_worker() {
         let (backend, receive, release) = gated_backend();
         let engine = core_engine(&cancel)
             .unwrap()
-            .with_tiered_jit(backend)
-            .unwrap();
+            .with_jit(JitMode::Tiered, backend);
         let link = || {
             let input = VerifiedCompactProgram::new(initial.program().clone(), &cancel).unwrap();
             engine.link(input, &cancel).unwrap().into_shared()
@@ -1021,8 +940,7 @@ fn patch_and_compilation_publish_in_either_order_without_losing_a_neighbor() {
         let (backend, receive, release) = gated_backend();
         let program = core_engine(&cancel)
             .unwrap()
-            .with_tiered_jit(backend)
-            .unwrap()
+            .with_jit(JitMode::Tiered, backend)
             .link(compile(URI, INITIAL, &cancel), &cancel)
             .unwrap()
             .into_shared();
@@ -1096,9 +1014,13 @@ fn fixed_and_live_actors_keep_interface_closures_and_parked_or_cold_futures() {
     let cancel = CancellationToken::default();
     for jit in [false, true] {
         let builder = Engine::builder();
-        let engine = if jit { builder.with_jit() } else { builder }
-            .build()
-            .unwrap();
+        let engine = if jit {
+            builder.with_jit(JitMode::Eager)
+        } else {
+            builder
+        }
+        .build()
+        .unwrap();
         let program = engine.compile(SOURCE).unwrap();
         let remember = program.bind::<(), ()>("remember").unwrap();
         let saved = program.bind::<(), i32>("read_saved").unwrap();
@@ -1211,7 +1133,7 @@ fn a_loop_keeps_its_call_plan_when_the_leaf_warms_first_or_last() {
         ] {
             let product = VerifiedCompactProgram::new(old.program().clone(), &cancel).unwrap();
             let program = if tiered {
-                with_tiered_jit(core_engine(&cancel).unwrap())
+                with_jit(core_engine(&cancel).unwrap(), JitMode::Tiered)
                     .unwrap()
                     .link(product, &cancel)
                     .unwrap()

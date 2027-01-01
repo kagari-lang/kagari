@@ -4,7 +4,10 @@
 use std::array;
 use std::{num::NonZeroU64, sync::mpsc, thread, time::Duration};
 
-use kagari::engine::{core_engine, with_jit, with_unoptimized_jit};
+use kagari::{
+    JitMode,
+    engine::{core_engine, with_jit, with_unoptimized_jit},
+};
 use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::{
     artifact::CompactArtifact, program::CompactProgram, verify::VerifiedCompactProgram,
@@ -44,10 +47,10 @@ impl Route {
     fn apply(self, engine: Engine) -> Engine {
         match self {
             Self::Vm => engine,
-            Self::Jit => with_jit(engine)
+            Self::Jit => with_jit(engine, JitMode::Eager)
                 .expect("host Cranelift")
                 .require_jit_entry(),
-            Self::Unoptimized => with_unoptimized_jit(engine)
+            Self::Unoptimized => with_unoptimized_jit(engine, JitMode::Eager)
                 .expect("host Cranelift")
                 .require_jit_entry(),
         }

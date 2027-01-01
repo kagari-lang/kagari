@@ -15,7 +15,7 @@ use crate::{
         Bindings, Published,
         tests::projection::{ProjectionOnly, link_projected},
     },
-    compact::jit::JitPreparationConfig,
+    compact::jit::{JitMode, JitPreparationConfig},
     vm::{Argument, RuntimeLimits, SharedProgram, TypedRoot, Vm, tests::assert_idle},
 };
 
@@ -35,8 +35,11 @@ fn releasing_one_generation_cannot_orphan_other_live_closures() {
     let released = Arc::new(AtomicBool::new(false));
     let product = compile_as(URI, SOURCE);
     let ids = ["make", "invoke"].map(|name| identity(&product, name));
-    let config =
-        JitPreparationConfig::eager(Arc::new(ProjectionOnly(Arc::clone(&released))), false);
+    let config = JitPreparationConfig::new(
+        JitMode::Eager,
+        Arc::new(ProjectionOnly(Arc::clone(&released))),
+        false,
+    );
     let first = Published::link_initial(product, Bindings::default(), &config, &cancel).unwrap();
     let root = Arc::downgrade(&first.revision);
     let [make, call] = ids.map(|id| first.bind_named(&id).unwrap());

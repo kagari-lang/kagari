@@ -1,7 +1,7 @@
 //! Isolated surviving-call controls. Compile once, then link the same
 //! stripped artifact in fresh workers with different preparation settings.
 use crate::artifact::{benchmark_sdk, compile_artifact, verify_artifact};
-use kagari::engine::with_jit;
+use kagari::{JitMode, engine::with_jit};
 use kagari_base::cancellation::CancellationToken;
 use kagari_exec::jit::COUNT_PRIVATE_ENTRIES;
 use kagari_runtime::compact::RuntimeLimits;
@@ -32,7 +32,7 @@ pub(super) fn run(checked: bool, args: &[String]) {
     let engine = if vm {
         engine
     } else {
-        with_jit(engine).unwrap()
+        with_jit(engine, JitMode::Eager).unwrap()
     };
     let bytes = fs::read(path).unwrap();
     let start = Instant::now();

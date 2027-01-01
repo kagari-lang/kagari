@@ -3,9 +3,12 @@ use super::{
     DATA, MICRO_N, compile, counted_entries, function_ref, instructions, opcode_pc,
     release_lowering, source_expression,
 };
-use kagari::engine::{
-    source::{SourceSession, prepare},
-    with_jit,
+use kagari::{
+    JitMode,
+    engine::{
+        source::{SourceSession, prepare},
+        with_jit,
+    },
 };
 use kagari_base::{
     cancellation::CancellationToken,
@@ -460,7 +463,10 @@ fn scoped_host_reference_returns_internally_but_cannot_escape_to_rust() {
         &cancel,
     );
     opcode_pc(&product, "array_ref_rw", Opcode::ArraySetRef);
-    let program = with_jit(engine).unwrap().link(product, &cancel).unwrap();
+    let program = with_jit(engine, JitMode::Eager)
+        .unwrap()
+        .link(product, &cancel)
+        .unwrap();
     let array_ref_rw = program.bind::<(), i32>("array_ref_rw").unwrap();
     let mut actor = program.runtime(Default::default());
     actor.register_host::<Player, _>(&schema, 0_i32).unwrap();

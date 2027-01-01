@@ -51,8 +51,27 @@ See the driver in
 | Mode | Cargo feature | Strengths | Best for |
 | --- | --- | --- | --- |
 | **Bytecode interpreter** *(default)* | *(none)* | Runs verified bytecode without a native compiler. | General scripting, WASM/browser, quick iteration |
-| **Cranelift JIT** *(experimental)* | `jit` | Tiered starts interpreted; eager requires a native entry. | Compute-heavy scripts on long-lived hosts |
+| **Cranelift JIT** *(experimental)* | `jit` | Tiered starts interpreted; eager compiles eligible bodies at link. | Compute-heavy scripts on long-lived hosts |
 | **AOT native bundles** *(experimental)* | SDK: `aot-build` / `aot-load`; CLI: `aot` | Compiles trusted native DLL alongside `.kbc` on the build machine (Cranelift or LLVM backend, x86_64 Windows MSVC); zero JIT compiler in production. | Latency-sensitive trusted deployments on Windows x64 |
+
+### Selecting a JIT mode
+
+With the SDK `jit` feature, use `Engine::builder().with_jit(JitMode::Tiered)`
+to compile hot functions in the background, or `JitMode::Eager` to compile
+at link. Both allow interpreter fallback by default. To match `kg run --jit=eager`:
+
+```rust
+use kagari::{Engine, JitMode};
+
+let engine = Engine::builder()
+    .with_jit(JitMode::Eager)
+    .require_jit_entry()
+    .build()?;
+```
+
+The requirement applies only to the normal program entry, including replacements.
+Either setter order works. Without Eager, `build()` rejects the requirement
+before starting a worker. `link_aot` uses its own `AotPolicy`.
 
 ### Loading a trusted AOT bundle
 

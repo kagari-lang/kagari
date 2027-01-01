@@ -25,7 +25,7 @@ use crate::{
             verify,
         },
     },
-    compact::jit::JitPreparationConfig,
+    compact::jit::{JitMode, JitPreparationConfig},
     heap::{GcError, GcHeap, GcSlot},
     vm::{
         Argument, Fault, Returned, RuntimeLimits, Value, Vm,
@@ -558,7 +558,8 @@ fn native_integer_flag_consumers_receive_complete_replies_or_keep_the_old_destin
             .start_pc;
         (identity, pc)
     });
-    let config = JitPreparationConfig::eager(Arc::new(ProjectionOnly::default()), false);
+    let config =
+        JitPreparationConfig::new(JitMode::Eager, Arc::new(ProjectionOnly::default()), false);
     let staged = Published::link_initial(
         product,
         Bindings {

@@ -2,10 +2,13 @@
 use super::{
     MIXED, MIXED_URI, compile, counted_entries, function_ref, instructions, link_jit, opcode_pc,
 };
-use kagari::engine::{
-    core_engine,
-    source::{ArtifactOptions, SourceSession, export},
-    with_jit,
+use kagari::{
+    JitMode,
+    engine::{
+        core_engine,
+        source::{ArtifactOptions, SourceSession, export},
+        with_jit,
+    },
 };
 use kagari_base::cancellation::{CancellationToken, Cancelled};
 use kagari_bytecode::{artifact::CompactArtifact, native::jit, word::Opcode};
@@ -43,7 +46,7 @@ fn linked_buffer_variants_share_the_original_allocation_across_calls() {
         assert!(sources.is_none());
         let engine = core_engine(&cancel).unwrap();
         let engine = if jit {
-            with_jit(engine).unwrap()
+            with_jit(engine, JitMode::Eager).unwrap()
         } else {
             engine
         };
@@ -250,7 +253,7 @@ fn check_buffer_elements(
 #[test]
 fn native_result_propagation_and_explicit_protocol_preserve_the_payload() {
     let cancel = CancellationToken::default();
-    let engine = with_jit(core_engine(&cancel).unwrap())
+    let engine = with_jit(core_engine(&cancel).unwrap(), JitMode::Eager)
         .unwrap()
         .require_jit_entry();
     // Both enter main and produce. Only explicit calls enter branch and from_residual.

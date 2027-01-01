@@ -1,7 +1,10 @@
 use super::{counted_entries, release_lowering, warm_inline_call};
-use kagari::engine::{
-    source::{prepare, standard},
-    with_jit,
+use kagari::{
+    JitMode,
+    engine::{
+        source::{prepare, standard},
+        with_jit,
+    },
 };
 use kagari_base::cancellation::CancellationToken;
 use kagari_source::source::SourceFile;
@@ -19,7 +22,9 @@ fn benchmark_observation_preserves_native_call_routes() {
     let cancel = CancellationToken::default();
     // Use the benchmark's Std source profile so its implicit imports are unchanged.
     let (session, engine) = standard(io::bindings(|_, _| Ok(())), None, &cancel).unwrap();
-    let engine = with_jit(engine).unwrap().require_jit_entry();
+    let engine = with_jit(engine, JitMode::Eager)
+        .unwrap()
+        .require_jit_entry();
     let lowering = release_lowering(&cancel);
 
     for (name, source, n, expected, entries) in [
@@ -107,6 +112,7 @@ fn benchmark_observation_preserves_native_call_routes() {
         standard(io::bindings(|_, _| Ok(())), None, &cancel)
             .unwrap()
             .1,
+        JitMode::Eager,
     )
     .unwrap();
     for (product, cases) in [

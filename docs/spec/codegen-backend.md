@@ -269,8 +269,11 @@ frame admission and helper ABI as JIT.
 
 ## Preparation, installation and execution
 
-`engine::with_jit` adds eager JIT preparation to normal SDK linking and both
-update preparation APIs. CLI JIT uses the same path. The optional
+`engine::with_jit(engine, JitMode::Eager)` selects eager preparation for
+ordinary links and both update APIs. Only this mode accepts `require_jit_entry`;
+reject incompatible configurations before worker startup, never by promoting
+them to Eager. AOT admission uses its own entry policy. CLI JIT uses the same
+Runtime modes and requires the entry only for `--jit=eager`. The optional
 [tiered mode](jit.md#optional-background-compilation) submits immutable
 subsets of the linked projection on a worker. The JIT request preserves
 local indices, including holes. Only bodies below `target_end` can be

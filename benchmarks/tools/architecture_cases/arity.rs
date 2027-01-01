@@ -1,4 +1,4 @@
-use kagari::{Engine, HostType, Value, advanced::CancellationToken, module::HostContract};
+use kagari::{Engine, HostType, JitMode, Value, advanced::CancellationToken, module::HostContract};
 use kagari_bytecode::artifact::CompactArtifact;
 
 #[derive(HostType)]
@@ -55,7 +55,7 @@ macro_rules! arities {
                 })
             }).expect("method registration");
             #[cfg(jit)]
-            let registration = registration.with_jit();
+            let registration = registration.with_jit(JitMode::Eager);
             let engine = registration.build().expect("engine installation");
             let source = concat!("use game::Report; pub fn run(r: Report) -> i32 { r.score(",
                 stringify!($($num),*), ") }");
@@ -74,7 +74,7 @@ macro_rules! arities {
                 })
             }).expect("method registration");
             #[cfg(jit)]
-            let registration = registration.with_jit();
+            let registration = registration.with_jit(JitMode::Eager);
             let engine = registration.build().expect("engine installation");
             let source = concat!("use game::Report; pub fn run(r: Report) -> i32 { r.score(",
                 stringify!($($val),*), ") }");
