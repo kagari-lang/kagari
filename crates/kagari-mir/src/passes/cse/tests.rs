@@ -110,7 +110,7 @@ fn run(module: MirModule, sweep: bool) -> VerifiedMirModule {
     let cancel = CancellationToken::default();
     let mut raw = verify_mir(module, &cancel).unwrap().into_unverified();
     let mut work = Work::checked(&cancel, true);
-    apply(&mut raw.functions, &mut work).unwrap();
+    apply(&mut raw.functions[0], None, &mut work).unwrap();
     let verified = verify_mir(raw, &cancel).unwrap();
     if !sweep {
         return verified;
@@ -319,7 +319,9 @@ fn checks_cancellation() {
     let mut work = Work::checked(&cancel, true);
     cancel.cancel();
     assert_eq!(
-        apply(&mut raw.functions, &mut work).unwrap_err().kind,
+        apply(&mut raw.functions[0], None, &mut work)
+            .unwrap_err()
+            .kind,
         Error::Cancelled
     );
 }

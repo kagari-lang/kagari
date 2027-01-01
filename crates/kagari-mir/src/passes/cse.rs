@@ -25,19 +25,19 @@ mod tests;
 /// Edit previously verified SSA. DCE removes bypassed moves after rewriting
 /// uses. Discard the raw module on failure and reverify before deriving facts.
 pub(super) fn apply(
-    functions: &mut [MirFunction],
+    function: &mut MirFunction,
+    dominance: Option<BlockDominance>,
     work: &mut Work<'_>,
 ) -> Result<(), MirVerificationError> {
     work.check()?;
-    for function in functions {
-        eliminate(function, work)?;
-    }
-    Ok(())
-}
-
-fn eliminate(function: &mut MirFunction, work: &mut Work<'_>) -> Result<(), MirVerificationError> {
-    let tree = BlockDominance::compute(function.entry, &function.blocks, || work.check())?;
     let mut values = Available::default();
+    if let [block] = function.blocks.as_mut_slice() {
+        return values.visit(block, &function.semantic, work);
+    }
+    let tree = match dominance {
+        Some(tree) => tree,
+        None => BlockDominance::compute(function.entry, &function.blocks, || work.check())?,
+    };
     let mut pending = vec![Visit::Enter(function.entry)];
     while let Some(visit) = pending.pop() {
         work.check()?;
