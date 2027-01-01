@@ -1671,6 +1671,9 @@ pub struct JitVmCtx {
     /// Copy a checked UTF-8 range into existing storage without collection.
     /// Null leaves the claim untouched. Root a hit before any transfer.
     pub copy_slice: Option<unsafe extern "C" fn(*mut c_void, *const u8, usize) -> *mut u8>,
+    /// Active JIT only. Repeat a canonical scalar word for the original u64
+    /// count without collection. Null consumes nothing. Root a hit immediately.
+    pub repeat_scalar: Option<unsafe extern "C" fn(*mut c_void, ArrayKind, u64, u64) -> *mut u8>,
 }
 
 /// Arguments and result pointers carry scalar bits only. Reference

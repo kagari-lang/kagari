@@ -863,6 +863,20 @@ The linker can encode a struct's [inline allocation epoch](../architecture/runti
 in the initialized header. Overflowing epochs use the ordinary struct
 allocator. Reference arrays and boxed variants never require this record.
 
+`ArrayRepeatScalar` can use a non-collecting Runtime leaf for every scalar
+kind and length. Pass the exact element kind, canonical seed bits and original
+u64 count. Reject an unrepresentable length before polling; never truncate it.
+A hit returns fresh, completely initialized storage, including for empty and
+zero-stride arrays. Publish it before any transfer. Both hits and clean misses
+renew the writable heap loan, with no credit while `full_required` is set.
+The short reference-repeat table is not used for scalars.
+
+A collecting preflight publishes both evaluated scalar operands, even on
+last use. Reload both from their current homes after the stop. A miss after
+preflight completes at the same PC with those inputs without polling again;
+an unsplit miss uses the ordinary effect. Neither edge consumes unrelated
+staged arguments.
+
 A generated closure requires a live binding in the actor's weak callable
 table or room to install one before exposing the initialized object.
 Instances of the same tagged body in the same selection may share a binding.

@@ -322,6 +322,163 @@ fn preflight_reloads_last_use_repeat_inputs_from_relocated_banks() {
 }
 
 #[test]
+fn scalar_repeat_reloads_separate_homes_and_preserves_a_staged_root() {
+    if !ENABLED {
+        return;
+    }
+
+    #[derive(Debug, PartialEq, Eq)]
+    enum Event {
+        Probe(bool, ArrayKind, u64),
+        Stop(usize, usize, [u64; 3], *mut c_void),
+        Repeat(ArrayKind, u64, u64),
+    }
+
+    #[repr(C)]
+    struct Trace {
+        banks: JitBanks,
+        fresh_roots: *mut *mut c_void,
+        fresh_scalars: *mut u64,
+        hit: bool,
+        events: Vec<Event>,
+    }
+
+    unsafe extern "C" fn probe(
+        runtime: *mut c_void,
+        shape: Shape,
+        kind: ArrayKind,
+        count: u64,
+    ) -> usize {
+        // SAFETY: the entry owns its trace throughout the invocation.
+        let trace = unsafe { &mut *runtime.cast::<Trace>() };
+        trace
+            .events
+            .push(Event::Probe(matches!(shape, Shape::Array), kind, count));
+        0
+    }
+
+    unsafe extern "C" fn stop(runtime: *mut c_void, pc: usize, bytes: usize) -> i32 {
+        // SAFETY: both banks contain three words. Root 2 is an unrelated
+        // staged argument. Only the completion edge defines root 1.
+        unsafe {
+            let trace = &mut *runtime.cast::<Trace>();
+            let roots = trace.banks.roots;
+            let words = trace.banks.scalars.cast::<[u64; 3]>();
+            trace
+                .events
+                .push(Event::Stop(pc, bytes, words.read(), roots.add(2).read()));
+            if bytes == READY {
+                roots.add(1).write(trace.banks.heap);
+            } else {
+                words.write([UNWRITTEN; 3]);
+                roots.add(2).write(ptr::null_mut());
+                trace.banks.roots = trace.fresh_roots;
+                trace.banks.scalars = trace.fresh_scalars;
+                trace.banks.stress_traced = size_of::<usize>();
+            }
+        }
+        JIT_STATUS_OK
+    }
+
+    unsafe extern "C" fn repeat(
+        runtime: *mut c_void,
+        kind: ArrayKind,
+        seed: u64,
+        count: u64,
+    ) -> *mut u8 {
+        // SAFETY: the trace owns the event log and borrows the opaque result.
+        let trace = unsafe { &mut *runtime.cast::<Trace>() };
+        trace.events.push(Event::Repeat(kind, seed, count));
+        if trace.hit {
+            trace.banks.heap.cast()
+        } else {
+            ptr::null_mut()
+        }
+    }
+
+    let mut body = repeat_body(false);
+    body.param_count = 3;
+    body.slots = vec![U64, I64, I32];
+    body.ssa.homes = Box::new([Scalar(0), Scalar(1), Scalar(2), Root(0), Root(1)]);
+    body.refs[1] = SlotType::Value(Ty::array(Box::new(Ty::builtin(BuiltinType::I8))));
+    body.outgoing_refs = 1;
+    body.blocks[0].instructions = vec![
+        StageRoot { dst: 2, src: 3 },
+        ArrayRepeat {
+            pc: 7,
+            storage: ArrayStorage::plain(ArrayKind::I8),
+            requires_host_check: false,
+            dst: 4,
+            value: JitSlot::Scalar(2),
+            count: 0,
+        },
+    ];
+    body.blocks[0].terminator = Return {
+        pc: 8,
+        value: JitSlot::Root(4),
+    };
+    let image = CraneliftBackend::for_host()
+        .unwrap()
+        .compile_jit(&[Some(body)], 1, &CancellationToken::default())
+        .unwrap();
+    let entry = image.entry(0).unwrap().select(true);
+    for hit in [true, false] {
+        let mut item = 0u64;
+        let mut result = [0u8; 17];
+        let staged = ptr::from_mut(&mut item).cast::<c_void>();
+        let slot = result.as_mut_ptr().cast();
+        let null = ptr::null_mut();
+        let mut old = [staged, null, null];
+        let mut fresh = [staged, null, staged];
+        let mut before = [UNWRITTEN; 3];
+        // Neither poisoned old homes nor original SSA values match this stop.
+        let mut after = [17, UNWRITTEN, (-37i8) as u64];
+        let mut trace = Trace {
+            banks: JitBanks {
+                roots: old.as_mut_ptr(),
+                scalars: before.as_mut_ptr(),
+                heap: slot,
+                ..Default::default()
+            },
+            fresh_roots: fresh.as_mut_ptr(),
+            fresh_scalars: after.as_mut_ptr(),
+            hit,
+            events: Vec::with_capacity(4),
+        };
+        let mut ctx = isolated_context(ptr::from_mut(&mut trace).cast());
+        ctx.repeat_scalar = Some(repeat);
+        ctx.stress_probe = Some(probe);
+        ctx.stress_stop = Some(stop);
+        let mut out = UNWRITTEN;
+        let args = [8, 42, (-12i8) as u64];
+        // SAFETY: the entry uses these banks and opaque roots only until return.
+        assert_eq!(
+            unsafe { entry.invoke(&mut ctx, args.as_ptr(), &mut out) },
+            JIT_STATUS_OK
+        );
+        let mut expected = vec![
+            Event::Probe(true, ArrayKind::I8, 8),
+            Event::Stop(7, 0, [8, UNWRITTEN, (-12i8) as u64], staged),
+            Event::Repeat(ArrayKind::I8, (-37i8) as u64, 17),
+        ];
+        if !hit {
+            expected.push(Event::Stop(
+                7,
+                READY,
+                [17, UNWRITTEN, (-37i8) as u64],
+                staged,
+            ));
+        }
+        assert_eq!(trace.events, expected);
+        assert_eq!(trace.banks.stress_hits, [0, usize::from(hit)]);
+        assert_eq!(trace.banks.stress_uncovered, 0);
+        assert_eq!(before, [UNWRITTEN; 3]);
+        assert_eq!(old[1], null);
+        assert_eq!(fresh[1..], [slot, staged]);
+    }
+}
+
+#[test]
 fn reused_struct_constructor_reads_selection_before_reserving() {
     unsafe extern "C" fn reserve(runtime: *mut c_void, _: usize) -> *mut u8 {
         // SAFETY: this invocation lends one slot for the entire empty struct.

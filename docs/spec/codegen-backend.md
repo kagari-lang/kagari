@@ -300,8 +300,11 @@ remainder uses an ABI leaf helper. The JIT can substitute [admitted calls](jit.m
 Eligible direct calls and checked generated callbacks can also link to a body in the same immutable
 JIT image, subject to [frame and root publication](../architecture/runtime/calls.md#same-image-machine-calls).
 Runtime specializes sealed primitives only after authenticating and
-relocating the installed adapter. Fixed allocation may use the
-[non-collecting reservation](jit.md#non-collecting-reservation).
+relocating the installed adapter. Fixed allocation and dynamic scalar array
+repeats may use the [non-collecting reservation](jit.md#non-collecting-reservation).
+For a scalar repeat the active JIT passes the physical scalar kind, not the
+wider register carrier, and preserves the seed and count as independent
+scalar inputs. Without the leaf, retain the original collecting effect.
 The in-process compiler receives the
 completed projection in wire body order, with gaps for unsupported bodies.
 Other Script, closure, interface and Native calls enter Runtime for

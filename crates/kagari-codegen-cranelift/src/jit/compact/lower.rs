@@ -649,6 +649,18 @@ impl<'a> BodyLowering<'a> {
             JitInstruction::ArrayRepeat {
                 pc,
                 dst,
+                value: JitSlot::Scalar(seed),
+                count,
+                storage,
+                ..
+            } if self.plan.may_reserve
+                && !matches!(storage.logical(), ArrayKind::Ref | ArrayKind::Never) =>
+            {
+                self.repeat_scalar(pc, dst, storage.physical(), seed, count)?
+            }
+            JitInstruction::ArrayRepeat {
+                pc,
+                dst,
                 value: JitSlot::Root(src),
                 count,
                 storage,

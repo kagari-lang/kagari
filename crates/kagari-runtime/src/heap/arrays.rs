@@ -100,6 +100,25 @@ impl GcHeap {
         unsafe { self.try_array(kind, u32::try_from(count).ok()?, None, ceiling) }
     }
 
+    /// Fill an existing slot only. Even a zero-length repeat needs a valid
+    /// element and a fresh header. Root the result before any safepoint.
+    #[inline]
+    pub(crate) fn try_repeat_scalar(
+        &mut self,
+        kind: ArrayKind,
+        bits: u64,
+        count: u64,
+        ceiling: usize,
+    ) -> Option<*mut u8> {
+        let count = u32::try_from(count).ok()?;
+        if !admits(kind, bits) {
+            return None;
+        }
+        let init = ArrayInit::RepeatScalar(kind, bits, count);
+        // SAFETY: the exact scalar layout and checked seed introduce no edges.
+        unsafe { self.try_array(kind, count, Some(init), ceiling) }
+    }
+
     /// # Safety
     /// The input must be a live, storable reference or immediate of the
     /// verified element type. Root the fresh result before any safepoint.

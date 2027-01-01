@@ -312,6 +312,9 @@ jobs:
       - name: Run Compact machine-code ABI tests
         run: cargo test --locked -p kagari-codegen-cranelift --lib jit::compact --no-fail-fast
 
+      - name: Check allocation preflight with moving banks
+        run: cargo test --locked -p kagari-codegen-cranelift --features kagari-exec/gc-stress --lib jit::compact::tests::allocation --no-fail-fast
+
       - name: Run SDK differential and reload tests
         run: cargo test --locked -p kagari --no-default-features --features source,stdlib,jit --test compact_jit --no-fail-fast
 

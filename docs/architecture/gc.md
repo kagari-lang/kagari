@@ -106,6 +106,12 @@ claim. Fill the complete tail before publishing the destination. The last
 bit still belongs to the allocator. A clean miss after stress preflight
 continues without scheduling the operation again.
 
+Scalar repeats use `GcHeap::try_repeat_scalar` instead of the reference table.
+The leaf checks the seed and count before borrowing an existing page slot and
+uses the ordinary array initializer. A post-poll miss reconstructs the kind
+from the linked destination and the inputs from the two scalar homes, not an
+outgoing call window. Large allocations remain with the ordinary allocator.
+
 Installed direct String slices check both unsigned bounds and character
 boundaries before borrowing the input. After a collecting preflight,
 reacquire the input from the rooted window. A short page fill checks

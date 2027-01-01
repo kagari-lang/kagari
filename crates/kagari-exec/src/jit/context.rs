@@ -57,6 +57,7 @@ impl JitVmCtx {
             short_text: ptr::null(),
             copy_slice: None,
             repeat_ref: None,
+            repeat_scalar: None,
             repeat_slots: ptr::null(),
             direct_entries: 0,
             entry_fp: 0,

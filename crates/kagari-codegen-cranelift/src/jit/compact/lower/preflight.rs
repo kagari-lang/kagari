@@ -20,7 +20,8 @@ use crate::jit::compact::banks::offset;
 #[derive(Clone, Copy)]
 pub(super) enum Inputs {
     Window(CallArgs),
-    Repeat(u32),
+    // Unlike a constructor window, seed and count may have unrelated homes.
+    Repeat([Option<u32>; 2]),
 }
 
 pub(super) struct Claim {
@@ -125,16 +126,18 @@ impl BodyLowering<'_> {
         self.enter_local(rooted);
         self.stress_transfer(pc, inputs, bytes)?;
         self.refresh_inputs(pc)?;
-        if let Inputs::Repeat(id) = inputs {
+        if let Inputs::Repeat(ids) = inputs {
             let bank = self.scalar_bank();
-            let home = u32::from(self.flow.scalar_home(id)?);
-            let bits = self.builder.ins().load(
-                types::I64,
-                MemFlagsData::trusted(),
-                bank,
-                offset(home, 8)?,
-            );
-            self.write_bits(id, bits)?;
+            for id in ids.into_iter().flatten() {
+                let home = u32::from(self.flow.scalar_home(id)?);
+                let bits = self.builder.ins().load(
+                    types::I64,
+                    MemFlagsData::trusted(),
+                    bank,
+                    offset(home, 8)?,
+                );
+                self.write_bits(id, bits)?;
+            }
         }
         let traced = self.header_word(self.runtime, offset_of!(JitBanks, stress_traced));
         self.builder.ins().jump(attempt, &[traced.into()]);
@@ -156,7 +159,9 @@ impl BodyLowering<'_> {
         self.publish_roots(pc)?;
         match inputs {
             Inputs::Window(args) => self.consumer_inputs(args.scalars)?,
-            Inputs::Repeat(id) => self.effect_inputs([Some(ScalarGroup::One([id])), None])?,
+            Inputs::Repeat(ids) => {
+                self.effect_inputs(ids.map(|src| src.map(|id| ScalarGroup::One([id]))))?
+            }
         }
         let callback = self.header_word(self.vmctx, offset_of!(JitVmCtx, stress_stop));
         let sig = abi::import_callback(

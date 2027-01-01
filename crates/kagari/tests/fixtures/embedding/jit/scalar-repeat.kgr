@@ -1,0 +1,68 @@
+use core::array;
+
+pub fn repeat_i8(seed: i8, count: u64) -> [i8] {
+    [seed; count]
+}
+
+pub fn repeat_i16(seed: i16, count: u64) -> [i16] {
+    [seed; count]
+}
+
+pub fn repeat_i32(seed: i32, count: u64) -> [i32] {
+    [seed; count]
+}
+
+pub fn repeat_i64(seed: i64, count: u64) -> [i64] {
+    [seed; count]
+}
+
+pub fn repeat_u8(seed: u8, count: u64) -> [u8] {
+    [seed; count]
+}
+
+pub fn repeat_u16(seed: u16, count: u64) -> [u16] {
+    [seed; count]
+}
+
+pub fn repeat_u32(seed: u32, count: u64) -> [u32] {
+    [seed; count]
+}
+
+pub fn repeat_u64(seed: u64, count: u64) -> [u64] {
+    [seed; count]
+}
+
+pub fn repeat_f32(seed: f32, count: u64) -> [f32] {
+    [seed; count]
+}
+
+pub fn repeat_f64(seed: f64, count: u64) -> [f64] {
+    [seed; count]
+}
+
+pub fn last_bool(seed: bool, count: u64) -> bool {
+    val values = [seed; count];
+    values[count - 1u64]
+}
+
+pub fn last_char(seed: char, count: u64) -> char {
+    val values = [seed; count];
+    values[count - 1u64]
+}
+
+pub fn units(count: u64) -> u64 {
+    [(); count].len()
+}
+
+fn consume(values: [i32], spare: [i32]) -> i32 {
+    spare[0] - values[values.len() - 1u64]
+}
+
+fn repeat_with_spare(token: i32, seed: i32, count: u64) -> i32 {
+    val spare = [token];
+    consume([seed; count], spare)
+}
+
+pub fn staged_scalar(token: i32, seed: i32, count: u64) -> i32 {
+    repeat_with_spare(token, seed, count)
+}

@@ -11,7 +11,7 @@ use kagari_exec::{
 
 use super::{
     Invocation, JIT_STATUS_ENGINE_FAULT, JIT_STATUS_OK, JIT_STATUS_TAIL, Stopped, new_buffer,
-    release_guards, repeat_ref, reserve, text::copy_slice,
+    release_guards, repeat_ref, repeat_scalar, reserve, text::copy_slice,
 };
 use crate::{
     code::{
@@ -197,6 +197,47 @@ fn repeat_buffer_and_guard_return_each_allow_another_claim() {
             assert_eq!(heap.live_bytes(), 96);
             assert_eq!(heap.array_ref(roots[1], 0), Ok(roots[0]));
             assert_eq!(heap.array_len(roots[3]), Ok(1));
+        }
+    });
+}
+
+#[test]
+fn scalar_repeat_renews_the_heap_on_hits_and_clean_misses() {
+    with_index(|state, _, layout| {
+        let image = state.execution.image.image_id();
+        let mut roots = [GcSlot::NULL; 8];
+        let seed = (-17i32) as u64;
+        // SAFETY: the anchor opened class 16. Claims use the renewed loan,
+        // and all successful allocations are rooted before collection.
+        unsafe {
+            let raw = reserve(ptr::from_mut(state).cast(), layout.request as usize);
+            publish(raw, layout.header, 17, &mut roots[7]);
+            for (root, (kind, bits, n)) in roots[..5].iter_mut().zip([
+                (ArrayKind::Bool, 2, 1),
+                (ArrayKind::I8, 128, 0),
+                (ArrayKind::I32, seed, (1 << 32) + 2),
+                (ArrayKind::I32, seed, 17),   // cold class
+                (ArrayKind::I32, seed, 1024), // large allocation
+            ]) {
+                state.banks.heap = ptr::null_mut();
+                assert!(repeat_scalar(ptr::from_mut(state).cast(), kind, bits, n).is_null());
+                assert!(!state.banks.heap.is_null());
+                claim(&state.banks, layout, image, 2, root);
+            }
+            state.banks.heap = ptr::null_mut();
+            let array = repeat_scalar(ptr::from_mut(state).cast(), ArrayKind::I32, seed, 2);
+            assert!(!array.is_null());
+            ptr::from_mut(&mut roots[5]).cast::<*mut u8>().write(array);
+            assert!(!state.banks.heap.is_null());
+            claim(&state.banks, layout, image, 2, &mut roots[6]);
+            let heap = &mut *state.execution.heap;
+            assert_eq!(heap.live_bytes(), 9 * 16);
+            heap.collect(&roots).unwrap();
+            assert_eq!(heap.live_bytes(), 8 * 16);
+            assert_eq!(heap.array_len(roots[5]), Ok(2));
+            for i in 0..2 {
+                assert_eq!(heap.array_scalar(roots[5], i), Ok(seed));
+            }
         }
     });
 }
