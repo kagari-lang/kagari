@@ -11,6 +11,8 @@ use self::{flow::Dominance, values::Values};
 use super::{check_cancel, guards::Guards, invalid};
 use crate::diagnostic::BackendCompileError;
 use kagari_base::cancellation::CancellationToken;
+#[cfg(feature = "jit-call-controls")]
+use kagari_exec::jit::timing;
 use kagari_exec::{
     abi::{native_call::EXECUTION_CANCELLATION, representation::ValueType},
     jit::{
@@ -301,7 +303,11 @@ impl<'a> Graph<'a> {
             check_cancel(cancel)?;
             let mut budget = Budget::new(config);
             let analysis = if let Some(body) = source {
-                check::projection(body, cancel)?;
+                {
+                    #[cfg(feature = "jit-call-controls")]
+                    let _verification = timing::nested("verification");
+                    check::projection(body, cancel)?;
+                }
                 let (work, bytes) = footprint(body);
                 let result = budget
                     .spend(work, bytes)
@@ -336,7 +342,13 @@ impl<'a> Graph<'a> {
         cancel: &CancellationToken,
     ) -> Result<Self, BackendCompileError> {
         let mut graph = Self::new(input, config, cancel)?;
-        graph.expand(binding, cancel)?;
+        {
+            #[cfg(feature = "jit-call-controls")]
+            let _expansion = timing::nested("expansion");
+            graph.expand(binding, cancel)?;
+        }
+        #[cfg(feature = "jit-call-controls")]
+        let _memory = timing::nested("memory");
         graph.memory(binding, cancel)?;
         Ok(graph)
     }

@@ -10,6 +10,8 @@ use super::{
 };
 use crate::diagnostic::BackendCompileError as Error;
 use kagari_base::cancellation::CancellationToken;
+#[cfg(feature = "jit-call-controls")]
+use kagari_exec::jit::timing;
 use kagari_exec::{
     abi::representation::builtin_representation,
     jit::{
@@ -457,6 +459,8 @@ pub(super) fn replace(
     budget: &mut Budget,
     cancel: &CancellationToken,
 ) -> Result<(bool, BTreeSet<usize>), Error> {
+    #[cfg(feature = "jit-call-controls")]
+    let _escape = timing::nested("escape");
     let mut sinks = BTreeSet::new();
     if !has_candidates(body) {
         return Ok((false, sinks));

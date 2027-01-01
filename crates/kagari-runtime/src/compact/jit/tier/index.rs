@@ -8,6 +8,8 @@ use crate::code::{
     patch::{ChangedFacts, Dependency},
 };
 use kagari_base::cancellation::CancellationToken;
+#[cfg(feature = "jit-call-controls")]
+use kagari_exec::jit::timing;
 use kagari_exec::jit::{Assumption, JitLeafBinding, LeafExport};
 use rpds::{HashTrieMapSync, HashTrieSetSync};
 use rustc_hash::FxBuildHasher;
@@ -586,6 +588,8 @@ impl JitSnapshot {
                 .expect("projected destination");
             let facts = self.dependencies(body, &installed, cancel)?;
             if facts.is_none() {
+                #[cfg(feature = "jit-call-controls")]
+                timing::count("proof_rejected", 1);
                 // A worker with no admissible proof would only pin text
                 // without reverse edges through which to release it.
                 if batch.generation != 0 {

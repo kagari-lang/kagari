@@ -10,6 +10,8 @@ use kagari_bytecode::{
     program::contract::Row,
 };
 use kagari_exec::ids::FunctionRef;
+#[cfg(feature = "jit-call-controls")]
+use kagari_exec::jit::timing;
 
 use super::{
     AdmittedNatives, BodyId, BodyIndex, BodyRef, Catalog, ClosureTags, Descriptors, Draft,
@@ -133,6 +135,8 @@ impl Published {
         code: CodePreparation<'_>,
         cancel: &CancellationToken,
     ) -> Result<Draft, Error> {
+        #[cfg(feature = "jit-call-controls")]
+        let _patch = timing::span("patch");
         let VerifiedPatch {
             bodies,
             slots,

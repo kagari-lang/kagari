@@ -28,9 +28,9 @@ use kagari_codegen::{
     compact::{CompactJitCompiler, check_cancel},
     diagnostic::BackendCompileError,
 };
-use kagari_exec::jit::{JitBody, JitEntry, JitEntryFn, JitImage, JitInstruction, JitLeafFn};
 #[cfg(feature = "jit-call-controls")]
-use std::{env, time::Instant};
+use kagari_exec::jit::timing;
+use kagari_exec::jit::{JitBody, JitEntry, JitEntryFn, JitImage, JitInstruction, JitLeafFn};
 use std::{
     mem,
     sync::{Arc, Mutex, atomic::Ordering},
@@ -52,12 +52,16 @@ unsafe impl CompactJitCompiler for CraneliftBackend {
             return Err(internal_error("JIT target range exceeds input"));
         }
         #[cfg(feature = "jit-call-controls")]
-        let started = env::var_os("KAGARI_JIT_PLAN_TIMES").map(|_| Instant::now());
-        let config = OptConfig::default();
-        let graph = if self.optimize_jit {
-            Graph::optimized(bodies, config, Binding::Current, cancel)?
-        } else {
-            Graph::new(bodies, config, cancel)?
+        let _compile = timing::span("compile_jit");
+        let graph = {
+            #[cfg(feature = "jit-call-controls")]
+            let _graph = timing::span("graph");
+            let config = OptConfig::default();
+            if self.optimize_jit {
+                Graph::optimized(bodies, config, Binding::Current, cancel)?
+            } else {
+                Graph::new(bodies, config, cancel)?
+            }
         };
         #[cfg(feature = "jit-dump")]
         let projected = bodies;
@@ -79,11 +83,11 @@ unsafe impl CompactJitCompiler for CraneliftBackend {
         let module = &mut unsafe { Recording::new(module) }
             .map_err(|e| internal_error(format!("open diagnostic image {e}")))?;
         let mut entries = vec![None; bodies.len()];
-        #[cfg(feature = "jit-call-controls")]
-        let planning = started.map(|_| Instant::now());
-        let compilation = plan::prepare(module, &graph, target_end, self.optimize_jit, cancel)?;
-        #[cfg(feature = "jit-call-controls")]
-        let planned = planning.map(|clock| clock.elapsed());
+        let compilation = {
+            #[cfg(feature = "jit-call-controls")]
+            let _scheduling = timing::span("scheduling");
+            plan::prepare(module, &graph, target_end, self.optimize_jit, cancel)?
+        };
         // Definitions are serial. Reset between bodies and adapters, then
         // release allocator storage before finalizing the image.
         let mut context = module.make_context();
@@ -111,18 +115,30 @@ unsafe impl CompactJitCompiler for CraneliftBackend {
                     u32::try_from(i).map_err(|_| internal_error("JIT body index overflow"))?;
                 maps.runtime_body = u32::try_from(JitBody::runtime_origin(bodies, i))
                     .map_err(|_| internal_error("JIT runtime body index overflow"))?;
-                let current = lower::define_linked(
-                    module,
-                    Output::Image(&mut maps),
-                    body,
-                    cancel,
-                    plan,
-                    &mut context,
-                    &compilation,
-                )?;
+                let current = {
+                    // A linked core and its C adapter are two separate definitions,
+                    // not an additional standalone current entry.
+                    #[cfg(feature = "jit-call-controls")]
+                    let _current = plan.core.is_none().then(|| timing::span("current"));
+                    lower::define_linked(
+                        module,
+                        Output::Image(&mut maps),
+                        body,
+                        cancel,
+                        plan,
+                        &mut context,
+                        &compilation,
+                    )?
+                };
+                #[cfg(feature = "jit-call-controls")]
+                if plan.core.is_none() {
+                    timing::count("current_bytes", current.code_bytes as usize);
+                }
                 let base = general
                     .then(|| {
                         check_cancel(cancel)?;
+                        #[cfg(feature = "jit-call-controls")]
+                        let _general = timing::span("general");
                         lower::define_linked(
                             module,
                             Output::Image(&mut maps),
@@ -144,6 +160,10 @@ unsafe impl CompactJitCompiler for CraneliftBackend {
                         )
                     })
                     .transpose()?;
+                #[cfg(feature = "jit-call-controls")]
+                if let Some(base) = base {
+                    timing::count("general_bytes", base.code_bytes as usize);
+                }
                 #[cfg(feature = "jit-dump")]
                 module
                     .body(
@@ -159,6 +179,8 @@ unsafe impl CompactJitCompiler for CraneliftBackend {
             }
         }
         drop(context);
+        #[cfg(feature = "jit-call-controls")]
+        let _finalize = timing::span("finalize");
         let Compilation {
             plans, stack_table, ..
         } = compilation;
@@ -248,14 +270,7 @@ unsafe impl CompactJitCompiler for CraneliftBackend {
             .collect::<Result<Vec<_>, BackendCompileError>>()?;
         check_cancel(cancel)?;
         let functions = maps.resolve(|id| module.get_finalized_function(id).addr());
-        #[cfg(feature = "jit-call-controls")]
-        if let Some((total, plan)) = started.zip(planned) {
-            eprintln!(
-                "JIT_PLAN_NS,{},{}",
-                plan.as_nanos(),
-                total.elapsed().as_nanos()
-            );
-        }
+
         // SAFETY: entries are in body order. Each range uses the finalized
         // address and exact text and return offsets of its own definition.
         Ok(unsafe {

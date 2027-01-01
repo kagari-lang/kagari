@@ -22,6 +22,8 @@ use kagari_codegen::{
     },
     diagnostic::BackendCompileError,
 };
+#[cfg(feature = "jit-call-controls")]
+use kagari_exec::jit::timing;
 use kagari_exec::{
     abi::{native_call::JIT_STATUS_OK, representation::ValueType},
     jit::{
@@ -261,6 +263,8 @@ pub(super) fn adapter(
     cancel: &CancellationToken,
     context: &mut Context,
 ) -> Result<(FuncId, u32), BackendCompileError> {
+    #[cfg(feature = "jit-call-controls")]
+    let _adapter = timing::span("adapter");
     module.clear_context(context);
     context.func.signature = signature(module);
     let id = module
@@ -342,6 +346,8 @@ pub(super) fn adapter(
     b.seal_all_blocks();
     b.finalize(module.target_config());
     let wrapper = emit(module, context, id, output, Part::Adapter)?;
+    #[cfg(feature = "jit-call-controls")]
+    timing::count("adapter_bytes", wrapper as usize);
     let code_bytes = inner_bytes
         .checked_add(wrapper)
         .ok_or_else(|| internal_error("adapter text bound overflow"))?;
@@ -358,18 +364,26 @@ pub(super) fn emit(
     // With per-pass diagnostics enabled Cranelift verifies the input
     // on entry. Otherwise check it here, after any explicit e-graph pass.
     if !module.isa().flags().enable_verifier() {
+        #[cfg(feature = "jit-call-controls")]
+        let _verify = timing::nested("clif_verification");
         context
             .verify(module.isa())
             .map_err(|error| internal_error(format!("verify Compact native body: {error}")))?;
     }
-    if let Some(maps) = output.maps()
-        && maps.label.is_some()
     {
-        module.define_loop(id, context, maps)
-    } else {
-        module.define_function(id, context).map_err(Box::new)
+        // JITModule compiles and installs bytes together; include the equivalent
+        // explicit compile + byte definition for loop-aligned functions.
+        #[cfg(feature = "jit-call-controls")]
+        let _machine = timing::nested("machine_compile");
+        if let Some(maps) = output.maps()
+            && maps.label.is_some()
+        {
+            module.define_loop(id, context, maps)
+        } else {
+            module.define_function(id, context).map_err(Box::new)
+        }
+        .map_err(|e| internal_error(format!("define Compact native body: {e:?}")))?;
     }
-    .map_err(|e| internal_error(format!("define Compact native body: {e:?}")))?;
     let code = context
         .compiled_code()
         .ok_or_else(|| internal_error("compiled Compact native code unavailable"))?;

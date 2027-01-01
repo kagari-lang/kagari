@@ -14,6 +14,8 @@ use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::native::{jit::ProjectionRequest, scalar::Rejection};
 #[cfg(feature = "jit-dump")]
 use kagari_bytecode::word::Opcode;
+#[cfg(feature = "jit-call-controls")]
+use kagari_exec::jit::timing;
 use kagari_exec::{
     ids::FunctionRef,
     jit::{Assumption, JitBody, JitImage, LeafExport},
@@ -254,6 +256,8 @@ impl CompileInput<'_> {
         let result = backend.prepare(self.bodies, self.target_end, cancel);
         cancel.check().map_err(|_| JitPreparationError::Cancelled)?;
         let image = result?;
+        #[cfg(feature = "jit-call-controls")]
+        let _validate = timing::span("image_verification");
         validate(&image, self.bodies, self.target_end, self.slots, cancel)?;
         if let Some(id) = self.required
             && image.entry(id.index()).is_none()

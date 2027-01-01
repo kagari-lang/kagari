@@ -45,6 +45,8 @@ use kagari_codegen::{
     diagnostic::BackendCompileError,
     object::ObjectBody,
 };
+#[cfg(feature = "jit-call-controls")]
+use kagari_exec::jit::timing;
 use kagari_exec::{
     abi::{native_call::JIT_STATUS_OK, representation::ValueType},
     heap::ArrayKind,
@@ -119,6 +121,8 @@ pub(super) fn define_linked(
 ) -> Result<Definition, BackendCompileError> {
     let _stage = observe::span("jit.define");
     let declared = plan.core;
+    #[cfg(feature = "jit-call-controls")]
+    let core_stage = declared.and_then(|_| timing::span("core"));
     module.clear_context(context);
     lower_context(
         module,
@@ -144,6 +148,11 @@ pub(super) fn define_linked(
     };
     let bytes = abi::emit(module, context, id, &mut output, part)?;
     let (id, code_bytes) = if let Some(core) = declared {
+        #[cfg(feature = "jit-call-controls")]
+        {
+            drop(core_stage);
+            timing::count("core_bytes", bytes as usize);
+        }
         check_cancel(cancel)?;
         abi::adapter(module, body, core, bytes, &mut output, cancel, context)?
     } else {
@@ -302,6 +311,8 @@ fn lower_context(
         && module.isa().flags().opt_level() == OptLevel::None
         && (plan.installed || body.has_loop() || !body.ssa.working.scopes.is_empty())
     {
+        #[cfg(feature = "jit-call-controls")]
+        let _egraph = timing::nested("egraph");
         optimize_graph(context, module.isa())
             .map_err(|e| internal_error(format!("Cranelift e-graph: {e}")))?;
         check_cancel(cancel)?;

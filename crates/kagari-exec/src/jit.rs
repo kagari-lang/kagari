@@ -9,6 +9,8 @@ pub mod origins;
 pub mod preflight;
 pub mod rename;
 pub mod text;
+#[cfg(feature = "jit-call-controls")]
+pub mod timing;
 pub mod working;
 
 use self::working::WorkingSet;

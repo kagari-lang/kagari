@@ -14,6 +14,8 @@ use kagari_bytecode::{
     native::{jit::ProjectionFacts, scalar::ProjectionError},
     verify::{VerifiedCompactParts, VerifiedCompactProgram, layout::EnumStorage},
 };
+#[cfg(feature = "jit-call-controls")]
+use kagari_exec::jit::timing;
 use kagari_exec::{
     declarations::native::BufferMethod,
     heap::ArrayKind,
@@ -178,7 +180,11 @@ impl CodePreparation<'_> {
                 let patchable = self.patchable();
                 let slots =
                     || SlotPlan::new(product, patchable, providers.library_modules(), cancel);
-                let project = || ProjectionFacts::prepare(product, jit, aot, cancel);
+                let project = || {
+                    #[cfg(feature = "jit-call-controls")]
+                    let _projection = timing::span("projection");
+                    ProjectionFacts::prepare(product, jit, aot, cancel)
+                };
                 // The portable directory and native projection borrow the same seal.
                 // Join before consuming it. The compiler queue may be blocked by
                 // another installation and cannot be part of this join.

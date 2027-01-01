@@ -15,6 +15,8 @@ use std::{
 use crate::code::{BodyId, Revision, patch::ChangedFacts, units::Unit};
 use kagari_base::cancellation::CancellationToken;
 use kagari_exec::ids::FunctionRef;
+#[cfg(feature = "jit-call-controls")]
+use kagari_exec::jit::timing;
 use kagari_exec::jit::{JitBody, JitEntry, JitImage, JitInstruction, ScalarTerminator};
 use rpds::{RedBlackTreeMapSync, VectorSync};
 
@@ -534,6 +536,8 @@ impl Changes {
         mut next: JitSnapshot,
         cancel: &CancellationToken,
     ) -> Result<(JitSnapshot, Reset), JitPreparationError> {
+        #[cfg(feature = "jit-call-controls")]
+        let _publication = timing::span("publication");
         let failure = |_| match cancel.check() {
             Ok(()) => JitPreparationError::InvalidImage,
             Err(_) => JitPreparationError::Cancelled,
@@ -878,6 +882,8 @@ impl CompileRequest {
     }
 
     fn run(self, backend: &dyn JitPreparation, clock: &AtomicU64) {
+        #[cfg(feature = "jit-call-controls")]
+        let _worker = timing::span("worker");
         self.waiting.fetch_sub(1, Ordering::Relaxed);
         let cancel = CancellationToken::default();
         let (destination, selection) = {
@@ -1113,6 +1119,8 @@ impl CompileRequest {
         {
             return postpone(reason, 0, current);
         }
+        #[cfg(feature = "jit-call-controls")]
+        let _publication = timing::span("publication");
         let mut next = (*previous).clone();
         let exact = if kind == Kind::Exact {
             let Some(root) = self.root.upgrade() else {
