@@ -32,6 +32,10 @@ mod map_entry_record;
 mod language;
 
 #[cfg(feature = "stdlib")]
+#[path = "compact_composition/ergonomics.rs"]
+mod ergonomics;
+
+#[cfg(feature = "stdlib")]
 #[path = "compact_composition/enum_storage.rs"]
 mod enum_storage;
 

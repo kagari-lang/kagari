@@ -1,0 +1,161 @@
+use std::collections::{HashMap, MutableMap};
+
+use std::hash::Hash;
+
+struct Key {
+    val id: i32,
+}
+
+static var HASHES: i32 = 0;
+static var COMPARISONS: i32 = 0;
+
+impl Hash for Key {
+    fn hash(self) -> i64 {
+        HASHES += 1;
+        7
+    }
+}
+
+impl PartialEq for Key {
+    fn eq(self, other: Self) -> bool {
+        COMPARISONS += 1;
+        self.id == other.id
+    }
+}
+
+impl Eq for Key {}
+
+// Each measured probe encounters exactly one occupied bucket with the same hash.
+fn single_probe() {
+    assert_eq(HASHES, 1);
+    assert_eq(COMPARISONS, 1);
+    HASHES = 0;
+    COMPARISONS = 0;
+}
+
+fn check_probes() {
+    val first = Key { id: 1 };
+    val original = Key { id: 2 };
+    val equal = Key { id: 2 };
+    val map: HashMap<Key, i32> = HashMap::new();
+    map.insert(first, 10);
+    HASHES = 0;
+    COMPARISONS = 0;
+    var calls = 0;
+    val make = || {
+        calls += 1;
+        assert_eq(map.len(), 1u64);
+        20
+    };
+    assert_eq(map.get_or_insert_with(original, make), 20);
+    single_probe();
+    assert_eq(calls, 1);
+
+    // The equal key is beyond a tombstone, not at the first reusable bucket.
+    assert_eq(map.remove(first), Some(10));
+    single_probe();
+    val keys = map.keys();
+    val values = map.values();
+    assert_eq(map.get_or_insert_with(equal, make), 20);
+    single_probe();
+    assert_eq(calls, 1);
+    val changed =
+        map.update(equal, |old| {
+            calls += 1;
+            old.unwrap() + 2
+        });
+    single_probe();
+    assert_eq(changed, 22);
+    assert_eq(calls, 2);
+    val (stored, value) = map.get_key_value(equal).unwrap();
+    single_probe();
+    assert(stored === original && keys.next().unwrap() === original);
+    assert_eq(value, 22);
+    assert_eq(values.next(), Some(22));
+    assert(map.get_key_value(first).is_none());
+    single_probe();
+    val added =
+        map.update(first, |old| {
+            calls += 1;
+            assert(old.is_none());
+            30
+        });
+    single_probe();
+    assert_eq(calls, 3);
+    assert_eq(added, 30);
+    assert_eq(map.get(first), Some(30));
+    assert_eq(map.len(), 2u64);
+}
+
+pub fn check() -> bool {
+    check_probes();
+    val map = HashMap::from_entries([(1, 10), (2, 20), (3, 30)]);
+    val keys = map.keys();
+    val values = map.values();
+    map.reserve(32);
+    map.update(2, |old| {
+        assert_eq(old, map.get(2));
+        old.unwrap() + 1
+    });
+    for (key, value) in map {
+        assert_eq(keys.next(), Some(key));
+        assert_eq(values.next(), Some(value));
+    }
+    assert(keys.next().is_none() && values.next().is_none());
+    map.clear();
+    assert_eq(map.get_or_insert_with(2, || 42), 42);
+    assert(keys.next().is_none() && values.next().is_none());
+    map.clear();
+    map.update(2, |old| old.unwrap_or(17)) == 17 && map.get_key_value(2) == Some((2, 17))
+}
+
+static val TABLE: HashMap<i32, i32> = HashMap::from_entries([(1, 10)]);
+static var SAVED: Option<Iterator<Item = i32>> = None;
+static var EFFECTS: i32 = 0;
+
+fn fail(write: bool) -> i32 {
+    val alias: MutableMap<i32, i32> = TABLE;
+    assert_eq(alias.get(1), Some(10));
+    assert(TABLE.get_key_value(2).is_none());
+    EFFECTS += 1;
+    if write {
+        alias[1] = 99;
+        return 99;
+    }
+    panic("map callback failed")
+}
+
+pub fn attempt(update_existing: bool, write: bool) {
+    TABLE[1] = 10;
+    SAVED = Some(TABLE.values());
+    EFFECTS = 0;
+    if update_existing {
+        TABLE.update(1, |old| {
+            assert_eq(old, Some(10));
+            fail(write)
+        });
+    } else {
+        TABLE.get_or_insert_with(2, || fail(write));
+    }
+}
+
+pub fn recover() -> bool {
+    EFFECTS == 1 &&
+        TABLE.len() == 1 &&
+        TABLE.get(2).is_none() &&
+        TABLE.insert(1, 42) == Some(10) &&
+        SAVED.unwrap().next() == Some(42)
+}
+
+pub fn invalidated(keys: bool) {
+    val map = HashMap::from_entries([(1, 10)]);
+    if keys {
+        val cursor = map.keys();
+        map.get_or_insert_with(2, || 20);
+        cursor.next();
+    } else {
+        val cursor = map.values();
+        map.update(2, |old| old.unwrap_or(20));
+        cursor.next();
+    }
+}

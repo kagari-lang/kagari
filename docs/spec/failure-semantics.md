@@ -18,6 +18,15 @@ marks a branch excluded by a program invariant. Both use `panic`, reporting
 `ScriptPanic` with `not yet implemented` and `entered unreachable code`
 respectively. Neither permits the optimizer to assume the call cannot be reached.
 
+`core::panic::assert_approx_eq(left: f64, right: f64, abs: f64, rel: f64)`
+requires finite nonnegative tolerances. Invalid tolerances trap even for equal
+operands. Exact equality includes same-sign infinities and both signed zeros.
+NaN never compares equal. Otherwise both operands must be finite and their
+absolute difference must not exceed `abs` or their difference relative to
+the larger magnitude must not exceed `rel`. The Std `approx_eq` methods use
+the same rule at the receiver width. A failed assertion uses the ordinary
+assertion reporting path.
+
 Assertions remain active in Release. Evaluate operands once in source order
 and compare once using PartialEq. A failed comparison does not format
 operands implicitly. `assert_with`, `assert_eq_with` and `assert_ne_with`

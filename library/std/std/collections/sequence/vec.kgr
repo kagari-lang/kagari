@@ -12,7 +12,7 @@ use alloc::buffer::{Buffer, Guard};
 
 use alloc::string::{String, StringBuilder};
 
-use core::cmp::{Eq, Less, Ord, Ordering, PartialEq};
+use core::cmp::{Eq, Greater, Less, Ord, Ordering, PartialEq};
 
 use core::fmt::Debug;
 
@@ -21,6 +21,8 @@ use core::iter::{FromIterator, Iterable, Iterator};
 use core::ops::{CollectionLiteral, FromElements, FromRepeat, Index, IndexSet};
 
 use core::option::{Option, Some, None};
+
+use core::result::{Result, Ok, Err};
 
 /// A shared sequence with zero-based `u64` indices. Grows as items are appended.
 ///
@@ -134,6 +136,12 @@ impl<T> Vec<T> {
         Vec<T> { buffer, length, revision: 0u64, guard: Guard::new() }
     }
 
+    /// Copies the live elements into independent array slots. Referenced objects stay shared.
+    pub fn to_array(self) -> [T] {
+        self.guard.check_read();
+        self.buffer.to_array(self.length)
+    }
+
     /// Returns the number of elements.
     pub fn len(self) -> u64 {
         self.size()
@@ -195,6 +203,70 @@ impl<T> Vec<T> {
         }
     }
 
+    /// Tests elements in order until one compares equal. Comparisons may read but not edit this vector.
+    pub fn contains(self, value: T) -> bool where T: PartialEq {
+        self.guard.probe();
+        var index = 0u64;
+        while index < self.length {
+            if self.buffer.read(index) == value {
+                self.guard.leave();
+                return true;
+            }
+            index += 1u64;
+        }
+        self.guard.leave();
+        false
+    }
+
+    /// Searches a sorted vector for any match, returning its index or the insertion position on a miss.
+    pub fn binary_search(self, value: T) -> Result<u64, u64> where T: Ord {
+        self.binary_search_by(|item| item.cmp(value))
+    }
+
+    /// Compares each probed element to the target. The comparator may read but not edit this vector.
+    pub fn binary_search_by(self, compare: fn(T) -> Ordering) -> Result<u64, u64> {
+        self.guard.probe();
+        var low = 0u64;
+        var high = self.length;
+        while low < high {
+            val middle = low + (high - low) / 2u64;
+            val order = compare(self.buffer.read(middle));
+            if val Less = order {
+                low = middle + 1u64;
+            } else if val Greater = order {
+                high = middle;
+            } else {
+                self.guard.leave();
+                return Ok(middle);
+            }
+        }
+        self.guard.leave();
+        Err(low)
+    }
+
+    /// Searches by ascending projected key, computing keys only for probed elements.
+    pub fn binary_search_by_key<K: Ord>(self, key: K, project: fn(T) -> K) -> Result<u64, u64> {
+        self.binary_search_by(|item| project(item).cmp(key))
+    }
+
+    /// Finds the first false after a true prefix, or the length if all elements pass.
+    /// The predicate may read but not edit this vector.
+    pub fn partition_point(self, predicate: fn(T) -> bool) -> u64 {
+        self.guard.probe();
+        var low = 0u64;
+        var high = self.length;
+        while low < high {
+            val middle = low + (high - low) / 2u64;
+            if predicate(self.buffer.read(middle)) {
+                low = middle + 1u64;
+            } else {
+                high = middle;
+            }
+        }
+        self.guard.leave();
+        low
+    }
+
     /// Appends one value and grows the buffer if needed. The length changes,
     /// so previously created cursors will trap on their next read.
     ///
@@ -210,6 +282,14 @@ impl<T> Vec<T> {
     pub fn push(self, value: T) {
         self.guard.check_write();
         self.add_at(self.length, value);
+    }
+
+    /// Appends in encounter order. Completed pushes survive a later failure of the source.
+    pub fn extend<M: Iterable<Item = T>>(self, source: M) {
+        self.guard.check_write();
+        for item in source {
+            self.push(item);
+        }
     }
 
     /// Removes the last element. On an empty vector it returns `None` without an edit.
@@ -285,6 +365,48 @@ impl<T> Vec<T> {
             self.buffer.swap(left, right);
             self.revision = revision;
         }
+    }
+
+    /// Reverses the vector in place. The first swap invalidates live cursors.
+    pub fn reverse(self) {
+        self.guard.check_write();
+        val length = self.length;
+        if length < 2u64 {
+            return;
+        }
+        val revision = self.revision + 1u64;
+        if revision == 0u64 {
+            core::iter::fail_overflow();
+        }
+        var left = 0u64;
+        while left < length / 2u64 {
+            self.buffer.swap(left, length - 1u64 - left);
+            self.revision = revision;
+            left += 1u64;
+        }
+    }
+
+    /// Removes the element at `index` and fills its place with the last element.
+    /// An invalid index traps. If interrupted after the swap, the reordered vector stays intact.
+    pub fn swap_remove(self, index: u64) -> T {
+        self.guard.check_write();
+        if index >= self.length {
+            alloc::buffer::fail_bounds();
+        }
+        val last = self.length - 1u64;
+        val revision = self.revision + 1u64;
+        if revision == 0u64 {
+            core::iter::fail_overflow();
+        }
+        val item = self.buffer.read(index);
+        if index != last {
+            self.buffer.swap(index, last);
+            self.revision = revision;
+        }
+        self.buffer.release(last, 1u64);
+        self.length = last;
+        self.revision = revision;
+        item
     }
 
     /// Removes and returns the element at `index`, shifting later elements left.

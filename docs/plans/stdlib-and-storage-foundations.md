@@ -68,7 +68,7 @@ library (`S1`–`S3`) plus reloadable ordinary domain packages (`S4`).
 ## Key decisions and invariants
 
 
-### Collection contracts & data-structure invariants (`C2`/`C3`, `S1`–`S4`)
+### Collection contracts & data-structure invariants (`C2`/`C3`, `S2`–`S4`)
 
 - **`HashTable` `ctrl: [u8]` (`C2`):** replaces `positions`/`slots` (`7m → 1m`:
   `0x00` empty, `0x01` deleted, `0x80 | h7` occupied) with: (a) **mandatory
@@ -85,9 +85,8 @@ library (`S1`–`S3`) plus reloadable ordinary domain packages (`S4`).
   `Buffer.shift_right` (100% permutation-on-failure preserved).
 - **Layout honesty & naming:** `GROUP_WORDS = 3` (`Duration(2)`,
   `SlotMap::Key(2)`, `Vec2(2)`, `Vec3(3)`, scalar `HashRow<i64, i64>(3)`);
-  `Vec4`/`Quat`/`Mat3`/`Mat4` spill on VM and require VM+JIT benchmarks. Use
-  guarded synchronous `get_or_insert_with`/`update` (no escaping `Entry`, off
-  dynamic `Map`). Resolve `IndexSet` collision with `core::ops::IndexSet<K, V>`.
+  `Vec4`/`Quat`/`Mat3`/`Mat4` spill on VM and require VM+JIT benchmarks.
+  Resolve `IndexSet` collision with `core::ops::IndexSet<K, V>`.
   Defer lazy `HashMap::new()`.
 
 ## Remaining steps and acceptance
@@ -98,7 +97,7 @@ Core/Std sources change; never bump format/ABI versions).
 
 | Step | Scope | Key deliverables & exit criteria |
 | :-: | :--- | :--- |
-| **8** | **`S1` high-ROI ergonomics** | `Vec` (`to_array`, `extend`, `reverse`, `swap_remove`, `contains`, `binary_search*` → `Result<u64, u64>`, `partition_point`); `HashMap` (`keys`, `values`, `get_key_value`, guarded `get_or_insert_with`/`update`); `VecDeque` (`extend`, `rotate_left`/`rotate_right`); `Iterator`/`String`/`Option`/`Result` (`join`, `try_collect`, `partition`, `unzip`, `to_utf8`, `eq_ignore_ascii_case`, `splitn`, `map_or`/`map_or_else`); `core::num` (`count_ones`, `leading_zeros`, `trailing_zeros`), `assert_approx_eq`, `math` (`inv_lerp`/`remap`/`smoothstep`/`move_towards`/`approx_eq`), `random` (`range_u64`/`next_u32`/`next_f32`/`choose`). |
+
 | **9** | **`C3` compaction & sort trials** | Independently benchmark & land: (a) two-pointer `Buffer.swap` + deferred suffix `release` vs lazy scratch on `retain`/`dedup` (including `[1,2,3,4]` → `[2,1,3,4]` trap witness & allocating-callback quota); (b) direct `Ord::cmp` + atomic `Buffer.shift_right` small-run insertion sort. |
 | **10** | **`HashMap` 2×2 trial (`C2` + `value HashRow`)** | Benchmark all 4 arms `{RefRow, value HashRow} × {dense positions/slots, ctrl:[u8]}` on VM+JIT, cancel off/on, collisions, 128-stride, tombstones, singleton erase/reinsert, sparse vs dense scans, rebuild peak quota and forced-GC release; land winning configuration(s). |
 | **11** | **Remaining `S2` micro-trials** | Independently test `from_entries`/`HashSet::from` pre-alloc, `Vec`/`VecDeque` `0 → 4` initial growth, `hash_bucket` mixing / H2 extraction, and `Buffer<Product>` JIT hit rates; land only wins with clean negative controls. |

@@ -41,10 +41,52 @@ use core::iter::{Iterable, Iterator};
 
 use core::ops::{Index, IndexSet};
 
-use core::option::Option;
+use core::option::{Option, Some};
+
+use core::result::{Result, Ok};
 
 // Buffer extents (including the one-past-end cursor) fit u32.
 const FUSED_INDEX: u64 = !0u64;
+
+/// Static cursor consumers that build vectors from the remaining items.
+pub trait CollectExt: Iterator {
+    /// Splits items into matches and non-matches, preserving order within each vector.
+    fn partition(self, predicate: fn(Self::Item) -> bool) -> (Vec<Self::Item>, Vec<Self::Item>) {
+        val yes: Vec<Self::Item> = Vec::new();
+        val no: Vec<Self::Item> = Vec::new();
+        while val Some(item) = self.next() {
+            if predicate(item) {
+                yes.push(item);
+            } else {
+                no.push(item);
+            }
+        }
+        (yes, no)
+    }
+
+    /// Separates the first and second components of each pair in order.
+    fn unzip<A, B>(self) -> (Vec<A>, Vec<B>) where Self: Iterator<Item = (A, B)> {
+        val left: Vec<A> = Vec::new();
+        val right: Vec<B> = Vec::new();
+        while val Some(pair) = self.next() {
+            val (a, b) = pair;
+            left.push(a);
+            right.push(b);
+        }
+        (left, right)
+    }
+
+    /// Collects successes in order, stopping immediately after the first error.
+    fn try_collect<T, E>(self) -> Result<Vec<T>, E> where Self: Iterator<Item = Result<T, E>> {
+        val values: Vec<T> = Vec::new();
+        while val Some(item) = self.next() {
+            values.push(item?);
+        }
+        Ok(values)
+    }
+}
+
+impl<I: Iterator> CollectExt for I {}
 
 /// A read-only sequence view. Another alias can edit the same sequence.
 /// Use `get` for a position that may be absent. Indexing outside the sequence traps.

@@ -236,6 +236,8 @@ Option<T> {
     is_none(self) -> bool
     is_some_and(self, predicate: fn(T) -> bool) -> bool
     map<U>(self, transform: fn(T) -> U) -> Option<U>
+    map_or<U>(self, default: U, map: fn(T) -> U) -> U
+    map_or_else<U>(self, fallback: fn() -> U, map: fn(T) -> U) -> U
     and_then<U>(self, transform: fn(T) -> Option<U>) -> Option<U>
     filter(self, predicate: fn(T) -> bool) -> Option<T>
     or_else(self, fallback: fn() -> Option<T>) -> Option<T>
@@ -262,6 +264,8 @@ Result<T, E> {
     is_ok_and(self, predicate: fn(T) -> bool) -> bool
     is_err_and(self, predicate: fn(E) -> bool) -> bool
     map<U>(self, transform: fn(T) -> U) -> Result<U, E>
+    map_or<U>(self, default: U, map: fn(T) -> U) -> U
+    map_or_else<U>(self, fallback: fn(E) -> U, map: fn(T) -> U) -> U
     map_err<F>(self, transform: fn(E) -> F) -> Result<T, F>
     and_then<U>(self, transform: fn(T) -> Result<U, E>) -> Result<U, E>
     or_else<F>(self, recover: fn(E) -> Result<T, F>) -> Result<T, F>
@@ -285,7 +289,7 @@ ControlFlow<B, C> {
 ```
 
 Fallback values are eager arguments; fallback callbacks are lazy. Callbacks run
-only for the selected branch, once.
+only for the [selected branch](spec/builtins.md#branch-selection-and-conversion), once.
 A standard Error display/source-chain protocol remains a separate design choice.
 
 ## 3. Numbers and booleans
@@ -321,6 +325,9 @@ I {
     saturating_pow(self, exponent: u32) -> I
     rotate_left(self, count: u32) -> I
     rotate_right(self, count: u32) -> I
+    count_ones(self) -> u32
+    leading_zeros(self) -> u32
+    trailing_zeros(self) -> u32
 }
 S {
     abs(self) -> S
@@ -384,12 +391,21 @@ FloatMath for F {
     to_radians(self) -> F
     to_degrees(self) -> F
     lerp(self, target: F, t: F) -> F
+    inv_lerp(self, target: F, value: F) -> F
+    remap(self, from: F, to: F, out_min: F, out_max: F) -> F
+    smoothstep(self, low: F, high: F) -> F
+    move_towards(self, target: F, max_delta: F) -> F
+    approx_eq(self, other: F, abs: F, rel: F) -> bool
 }
 std::math {
     gcd(left: i64, right: i64) -> u64
     lcm(left: i64, right: i64) -> u64
 }
 ```
+
+`approx_eq` uses the [tolerance rules](spec/failure-semantics.md#explicit-script-failures)
+of `core::panic::assert_approx_eq(left: f64, right: f64, abs: f64, rel: f64)`
+at the receiver's width.
 
 The width-specific `std::math::f32` and `std::math::f64` modules supply `PI`,
 `TAU`, `E`, `FRAC_PI_2`, `FRAC_PI_4`, `SQRT_2`, `LN_2` and `LN_10`.
@@ -406,10 +422,7 @@ I {
     checked_div_euclid(self, rhs: I) -> Option<I>
     checked_rem_euclid(self, rhs: I) -> Option<I>
     checked_ilog(self, base: I) -> Option<u32>
-    count_ones(self) -> u32
     count_zeros(self) -> u32
-    leading_zeros(self) -> u32
-    trailing_zeros(self) -> u32
     swap_bytes(self) -> I
     to_le_bytes(self) -> [u8]
     to_be_bytes(self) -> [u8]
@@ -453,9 +466,10 @@ rational types are optional candidates, not automatic arithmetic promotion.
 ## 4. Strings, characters and bytes
 
 **Implemented** — [`alloc::string`](../library/core/alloc/string.kgr) owns
-immutable UTF-8 `String`, `Utf8Error`, `StringBuilder` and six lazy cursors.
-See the [text and traversal contracts](spec/builtins.md#primitive-operations-and-formatting)
-for search, checked slicing, UTF-8 construction, case mapping and traversal.
+immutable UTF-8 `String`, `Utf8Error`, `StringBuilder` and six lazy cursor types.
+See [text operations](spec/builtins.md#primitive-operations-and-formatting) and
+[explicit traversal](spec/builtins.md#explicit-string-traversal) for search,
+checked slicing, UTF-8 conversion, case mapping and splitting.
 Length/search/slice offsets are in bytes; `char_count` counts Unicode scalars.
 String itself has neither implicit `Iterable` nor indexing.
 
@@ -484,11 +498,14 @@ concatenation in a loop can still copy a growing prefix on each iteration; this
 is not a substitute for `StringBuilder`. No special compiler operator
 or GC container mechanism is required beyond the selected Add implementation.
 
-**Implemented** — parsing and character operations:
+**Implemented** — parsing, text and character operations:
 
 ```text
 String {
     parse<T: FromStr>(self) -> Result<T, T::Err>
+    to_utf8(self) -> [u8]
+    eq_ignore_ascii_case(self, other: String) -> bool
+    splitn(self, limit: u64, sep: String) -> Split
 }
 char {
     is_ascii(self) -> bool
@@ -519,8 +536,7 @@ Unicode case mapping can expand into several scalars, hence String results
 for character mappings. Invalid digits and radices return None.
 
 **Draft — gap** — `String::from_utf8_lossy<I: Iterable<Item = u8>>(bytes: I) -> String`.
-A bounded `splitn` extension should compose with the current lazy cursors,
-not introduce parallel eager containers. Beyond [static format suffixes](spec/syntax.md#interpolated-strings),
+Beyond [static format suffixes](spec/syntax.md#interpolated-strings),
 dynamic formatting and a writer abstraction need separate selection. `[u8]` and
 compact `Vec<u8>` already provide byte storage; `String::bytes()` exposes a
 cursor, not a byte container. Checked byte readers, endian access and codecs
@@ -586,6 +602,10 @@ Map/Set interfaces do **not** require Hash or Ord; concrete storage selects its
 membership requirements. [Mutation results](spec/collection-access.md#shared-interface-surface)
 agree across concrete types and their mutable interfaces.
 
+Searches on `Vec` and projections, stored-key lookup and guarded updates on
+`HashMap` are [concrete methods](spec/collection-access.md#concrete-std-surface),
+not requirements of `List`, `Map` or their mutable counterparts.
+
 **Draft — gap** — shared conveniences; final default-method versus extension
 ownership is not selected:
 
@@ -593,21 +613,10 @@ ownership is not selected:
 List<T> {
     first(self) -> Option<T>
     last(self) -> Option<T>
-    binary_search(self, value: T) -> Result<u64, u64> where T: Ord
-    binary_search_by(self, compare: fn(T) -> Ordering) -> Result<u64, u64>
-    binary_search_by_key<K: Ord>(self, key: K, project: fn(T) -> K)
-        -> Result<u64, u64>
-    partition_point(self, predicate: fn(T) -> bool) -> u64
     chunks(self, size: u64) -> Iterator<List<T>>
     windows(self, size: u64) -> Iterator<List<T>>
 }
-Map<K, V> {
-    keys(self) -> Iterator<K>
-    values(self) -> Iterator<V>
-    get_key_value(self, key: K) -> Option<(K, V)>
-}
 MutableMap<K, V> {
-    get_or_insert_with(self, key: K, make: fn() -> V) -> V
     retain(self, keep: fn(K, V) -> bool) -> ()
     extend<I: Iterable<Item = (K, V)>>(self, source: I) -> ()
 }
@@ -626,10 +635,9 @@ In **draft blocks only**, `Iterator<T>` abbreviates a result implementing
 `Iterator<Item = T>`; it is not a new generic form of the installed Iterator trait.
 The eventual declaration may name a concrete adapter or a checked interface.
 
-Binary search's Ok is a found position, Err an insertion position, not an engine
-failure. Sorted/partitioned input is required. Draft chunks/windows copy each
-emitted container structure, sharing elements; zero size would be rejected. This
-is not a zero-copy view or a promise of O(1) work per copied window.
+Draft chunks/windows copy each emitted container structure, sharing elements;
+zero size would be rejected. This is not a zero-copy view or a promise of O(1)
+work per copied window.
 
 Draft set algebra is lazy, using the participating sets' membership semantics;
 union emits the left traversal then right-only items, intersection/difference use
@@ -684,21 +692,34 @@ Vec<T> {
     last(self) -> Option<T>
     new() -> Vec<T>
     from(array: [T]) -> Vec<T>
+    to_array(self) -> [T]
     from_iter<I: Iterable<Item = T>>(source: I) -> Vec<T>
     iter(self) -> VecIter<T>
+    contains(self, value: T) -> bool where T: PartialEq
+    binary_search(self, value: T) -> Result<u64, u64> where T: Ord
+    binary_search_by(self, compare: fn(T) -> Ordering) -> Result<u64, u64>
+    binary_search_by_key<K: Ord>(self, key: K, project: fn(T) -> K)
+        -> Result<u64, u64>
+    partition_point(self, predicate: fn(T) -> bool) -> u64
     reserve(self, additional: u64) -> ()
     reserve_exact(self, additional: u64) -> ()
 
     push(self, value: T) -> ()
+    extend<I: Iterable<Item = T>>(self, source: I) -> ()
     insert(self, index: u64, value: T) -> ()
     set(self, index: u64, value: T) -> ()
     swap(self, left: u64, right: u64) -> ()
+    swap_remove(self, index: u64) -> T
+    reverse(self) -> ()
     clear(self) -> ()
 }
 ```
 
-`from(array)` is inherent, not an implementation of `From<[T]>`. Vec implements `Default` and conditional `Eq`. Concrete and interface `push` and `insert` return unit. Read/removal methods have
-the signatures in section 5.
+`from(array)` is inherent, not an implementation of `From<[T]>`. Vec implements
+`Default` and conditional `Eq`. Concrete and interface `push` and `insert` return
+unit. Unlike `remove` in section 5, `swap_remove` traps on an invalid index.
+See the [concrete collection contract](spec/collection-access.md#concrete-std-surface)
+for search preconditions, insertion positions and cursor invalidation on `extend`.
 
 **Draft — gap**:
 
@@ -709,17 +730,14 @@ Vec<T> {
     shrink_to(self, minimum_capacity: u64) -> ()
     resize(self, len: u64, value: T) -> ()
     resize_with(self, len: u64, make: fn() -> T) -> ()
-    extend<I: Iterable<Item = T>>(self, source: I) -> ()
     append(self, source: Vec<T>) -> ()
     split_off(self, at: u64) -> Vec<T>
-    swap_remove(self, index: u64) -> Option<T>
 }
 ```
 
-ReserveError is proposed. Proposed mutators above return unit. Draft append moves
-source elements and empties the source; self-append and overlapping extend require
-an explicit alias rule, not accidental infinite iteration. Resize with one object
-shares that object; resize_with invokes a generator for each new element.
+ReserveError is proposed. Draft append moves source elements and empties the
+source; self-append needs an explicit alias rule. Resize with one object shares
+that object; resize_with invokes a generator for each new element.
 
 ### HashMap and HashSet: unordered membership
 
@@ -741,6 +759,11 @@ HashMap<K: Eq + Hash, V> {
     insert(self, key: K, value: V) -> Option<V>
     clear(self) -> ()
     iter(self) -> HashMapIter<K, V>
+    keys(self) -> MapIterator<HashMapIter<K, V>, K>
+    values(self) -> MapIterator<HashMapIter<K, V>, V>
+    get_key_value(self, key: K) -> Option<(K, V)>
+    get_or_insert_with(self, key: K, make: fn() -> V) -> V
+    update(self, key: K, change: fn(Option<V>) -> V) -> V
 }
 HashSet<T: Eq + Hash> {
     default() -> HashSet<T>
@@ -931,6 +954,9 @@ VecDeque<T> {
     get(self, index: u64) -> Option<T>
     push_front(self, value: T) -> ()
     push_back(self, value: T) -> ()
+    extend<I: Iterable<Item = T>>(self, source: I) -> ()
+    rotate_left(self, count: u64) -> ()
+    rotate_right(self, count: u64) -> ()
     pop_front(self) -> Option<T>
     pop_back(self) -> Option<T>
     clear(self) -> ()
@@ -1078,26 +1104,30 @@ map_content_equal<K: Eq, V: PartialEq>(left: Map<K, V>, right: Map<K, V>) -> boo
   concrete Vec in its declaration. Sorting is stable.
 - Key selectors run during comparisons, not through a hidden cached-key prepass.
 - Generic `reversed`, `distinct`, `reverse`, `retain`, and `dedup` remain
-  deferred. Concrete `Vec.retain` and `Vec.dedup` are available; `dedup` removes
-  only consecutive equal elements.
+  deferred. Concrete `Vec.reverse`, `Vec.retain` and `Vec.dedup` are available;
+  `dedup` removes only consecutive equal elements.
 - A struct needs Ord for sort(), but sort_by can supply a comparator directly.
   Hash containers require Eq + Hash, trees Ord; merely storing a struct in Vec
   or applying for_each/retain does not require those protocols.
 
 ### Additional adapters and consumers
 
-**Draft — gap** — result iterator notation follows section 5:
+The following signatures target [iterator cursors](spec/builtins.md#iteration-protocols),
+not containers. `std::collections` owns the three `Vec`-producing extensions.
+
+| Cursor item | Consumer | Result |
+| --- | --- | --- |
+| `String` | `join(separator: String)` | `String` |
+| `T` | `partition(predicate: fn(T) -> bool)` | `(Vec<T>, Vec<T>)` |
+| `(A, B)` | `unzip()` | `(Vec<A>, Vec<B>)` |
+| `Result<T, E>` | `try_collect()` | `Result<Vec<T>, E>` |
+
+**Draft — gap** — a destination-generic `try_collect<C>` remains open.
+Other proposals use the result iterator notation from section 5:
 
 ```text
 Iterable<Item = T> {
     step_by(self, step: u64) -> Iterator<T>
-    partition(self, predicate: fn(T) -> bool) -> (Vec<T>, Vec<T>)
-}
-Iterable<Item = (A, B)> {
-    unzip(self) -> (Vec<A>, Vec<B>)
-}
-Iterable<Item = Result<T, E>> {
-    try_collect<C: FromIterator<T>>(self) -> Result<C, E>
 }
 Iterable<Item = Option<T>> {
     collect_option<C: FromIterator<T>>(self) -> Option<C>
@@ -1106,8 +1136,7 @@ Iterable<Item = Option<T>> {
 
 The implemented fallible consumers return Result and stop at the first Err.
 Extrema retain the first tied item and evaluate keys once per item.
-Fallible collection still needs a single owner. Step size zero also needs
-an explicit contract.
+Step size zero still needs an explicit contract.
 
 **Draft — gap** — global grouping and aggregation:
 
@@ -1117,9 +1146,6 @@ Iterable<Item = T> {
     count_by<K: Eq + Hash>(self, key: fn(T) -> K) -> IndexMap<K, u64>
     associate_by<K: Eq + Hash>(self, key: fn(T) -> K) -> IndexMap<K, T>
     chunk_by(self, same_group: fn(T, T) -> bool) -> Iterator<Vec<T>>
-}
-Iterable<Item = String> {
-    join(self, separator: String) -> String
 }
 ```
 
@@ -1235,9 +1261,13 @@ new types and services are proposals.
 Rng {
     from_seed(seed: u64) -> Rng
     next_u64(self) -> u64
+    next_u32(self) -> u32
     next_f64(self) -> f64
+    next_f32(self) -> f32
     next_bool(self) -> bool
     range_i64(self, min: i64, max: i64) -> i64
+    range_u64(self, min: u64, max: u64) -> u64
+    choose<T>(self, values: Vec<T>) -> Option<T>
 }
 shuffle<T>(rng: Rng, values: Vec<T>) -> ()
 ```

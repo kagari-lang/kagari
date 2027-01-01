@@ -16,7 +16,7 @@ use core::hash::Hash;
 
 use core::fmt::Debug;
 
-use core::iter::{FromIterator, Iterable, Iterator};
+use core::iter::{FromIterator, Iterable, Iterator, IteratorExt, MapIterator};
 
 use core::ops::{CollectionLiteral, FromEntries, Index, IndexSet};
 
@@ -145,6 +145,18 @@ impl<K, V> HashMap<K, V> where K: Eq + Hash {
         entries.to_array(length)
     }
 
+    /// Yields the stored keys in the same order as `iter`. Structural edits
+    /// invalidate the cursor until it has returned `None`.
+    pub fn keys(self) -> MapIterator<HashMapIter<K, V>, K> {
+        self.iter().map(|entry| entry[0])
+    }
+
+    /// Yields values in entry order. Replacing a value before its turn is
+    /// visible to this cursor, just as it is to `iter`.
+    pub fn values(self) -> MapIterator<HashMapIter<K, V>, V> {
+        self.iter().map(|entry| entry[1])
+    }
+
     /// Returns the total number of entries guaranteed to fit before another
     /// rebuild. Deleted buckets can reduce the available space.
     pub fn capacity(self) -> u64 {
@@ -195,6 +207,24 @@ impl<K, V> HashMap<K, V> where K: Eq + Hash {
     /// ```
     pub fn get(self, key: K) -> Option<V> {
         self.table.get(key)
+    }
+
+    /// Returns the original stored key and its current value, or `None` on a miss.
+    pub fn get_key_value(self, key: K) -> Option<(K, V)> {
+        self.table.get_key_value(key)
+    }
+
+    /// Returns the stored value, calling `make` once only if the key is missing.
+    /// `make` may read this map but not write to it. A trap leaves the key absent.
+    pub fn get_or_insert_with(self, key: K, make: fn() -> V) -> V {
+        self.table.get_or_insert_with(key, make)
+    }
+
+    /// Calls `change` once with the old value or `None`, then stores and returns
+    /// its result. An equal key keeps the original key and live cursors.
+    /// `change` may read this map but not write to it. A trap skips the edit.
+    pub fn update(self, key: K, change: fn(Option<V>) -> V) -> V {
+        self.table.update(key, change)
     }
 
     /// Tests membership using the key's hash and equality protocols.

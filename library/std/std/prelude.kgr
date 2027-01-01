@@ -44,6 +44,7 @@ pub use core::panic::{
     assert,
     assert_eq,
     assert_ne,
+    assert_approx_eq,
     assert_with,
     assert_eq_with,
     assert_ne_with,

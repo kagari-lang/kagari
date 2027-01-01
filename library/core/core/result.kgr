@@ -237,6 +237,40 @@ impl<T, E> Result<T, E> {
         }
     }
 
+    /// Map a successful value or return `default`. The caller evaluates `default` even on `Ok`.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// fn main() {
+    ///     val name: Result<String, i32> = Ok("tea");
+    ///     assert_eq(name.map_or(0u64, |s| s.len()), 3u64);
+    /// }
+    /// ```
+    pub fn map_or<U>(self, default: U, map: fn(T) -> U) -> U {
+        match self {
+            Ok(value) => map(value),
+            Err(_) => default,
+        }
+    }
+
+    /// Call `map` with the successful value or `fallback` with the error, never both.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// fn main() {
+    ///     val saved: Result<i32, String> = Err("busy");
+    ///     assert_eq(saved.map_or_else(|e| e, |n| "saved {n}"), "busy");
+    /// }
+    /// ```
+    pub fn map_or_else<U>(self, fallback: fn(E) -> U, map: fn(T) -> U) -> U {
+        match self {
+            Ok(value) => map(value),
+            Err(error) => fallback(error),
+        }
+    }
+
     /// Transforms only the error. Use this to add context or translate error
     /// types at a module boundary before applying `?`.
     ///

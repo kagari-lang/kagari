@@ -244,9 +244,9 @@ The linked Script declarations define the signatures. Import these types from
 
 | Type | Construction | Cursor from `Iterable::iter` | Inherent operations |
 | --- | --- | --- | --- |
-| [`Vec<T>`](../../library/std/std/collections/sequence/vec.kgr) | `new`, `from([T])`, `from_fn(length, make)` | `VecIter<T>` | `first`, `last`, `truncate(length)`, `swap(left, right)`, `sort`, `sort_by_key`, `retain`, `dedup` |
-| [`VecDeque<T>`](../../library/std/std/collections/sequence/deque.kgr) | `new` | `DequeIter<T>` | `len`, `is_empty`, `get`, `front`, `back`, `push_front`, `push_back`, `pop_front`, `pop_back`, `clear` |
-| [`HashMap<K, V>`](../../library/std/std/collections/hash/map.kgr) | `new`, `from_entries([(K, V)])` | `HashMapIter<K, V>` | `to_entries()` |
+| [`Vec<T>`](../../library/std/std/collections/sequence/vec.kgr) | `new`, `from([T])`, `from_fn(length, make)` | `VecIter<T>` | `first`, `last`, `truncate(length)`, `swap(left, right)`, `sort`, `sort_by_key`, `retain`, `dedup`, `to_array`, `extend`, `reverse`, `swap_remove`, `contains`, `binary_search`, `binary_search_by`, `binary_search_by_key`, `partition_point` |
+| [`VecDeque<T>`](../../library/std/std/collections/sequence/deque.kgr) | `new` | `DequeIter<T>` | `len`, `is_empty`, `get`, `front`, `back`, `push_front`, `push_back`, `pop_front`, `pop_back`, `clear`, `extend`, `rotate_left`, `rotate_right` |
+| [`HashMap<K, V>`](../../library/std/std/collections/hash/map.kgr) | `new`, `from_entries([(K, V)])` | `HashMapIter<K, V>` | `to_entries()`, `keys`, `values`, `get_key_value`, `get_or_insert_with`, `update` |
 | [`HashSet<T>`](../../library/std/std/collections/hash/set.kgr) | `new`, `from([T])` | `HashSetIter<T>` | — |
 
 All four implement `FromIterator`, `Iterable`, and conditional `PartialEq`
@@ -301,7 +301,39 @@ publishes no vector and preserves earlier callback effects. `first` and
 `last` return None on empty input. `truncate(length)` removes the suffix
 and invalidates live cursors only when shortening the vector. It retains capacity.
 
-There is no `try_reserve`, `shrink_to_fit`, `Vec::reverse` or `Vec::distinct`, no generic list
+`Vec.to_array()` copies the live prefix into independent fixed storage.
+`Vec` and `VecDeque` `extend(source)` consume one iterable in encounter order,
+appending at the back. Each push commits independently. Extending from the
+same live collection can therefore invalidate the source after one push.
+`Vec.swap_remove(index)` removes and returns the item, filling its position
+with the former last element; invalid positions trap like indexed access.
+It takes constant storage operations. If interrupted between swapping and
+releasing the last slot, the swap stands, the length and full multiset are
+preserved, and existing live cursors are invalidated.
+`Vec.reverse()` and deque `rotate_left(count)` / `rotate_right(count)` reorder
+in place. Counts through the length are valid, larger counts trap. A no-op
+preserves cursors; completed swaps preserve the multiset on interruption and
+the first reorder invalidates live cursors.
+
+`Vec.contains(value)` uses `PartialEq`. On sorted input `binary_search(value)`,
+`binary_search_by(compare)` and `binary_search_by_key(key, project)` return
+`Result<u64, u64>`: `Ok` at a match or `Err` at its insertion position.
+Comparisons order the element against the target. `partition_point(predicate)`
+finds the first false in a true-then-false partition, or the length. These
+searches take logarithmically many probes. Comparison and predicate callbacks
+permit nested reads but not mutations of the searched sequence.
+
+`HashMap.keys()` and `values()` are live cursor projections in entry order.
+`get_key_value(key)` returns the stored key and current value as an optional
+pair. `get_or_insert_with(key, make)` returns the current value or computes
+and inserts a missing value once. `update(key, change: fn(Option<V>) -> V)`
+computes and stores a new value once, returning it. Both synchronous callbacks
+run under the table probe guard: nested reads are legal, same-table writes
+trap, and a failed callback leaves the pending edit unapplied. Equal keys
+retain the original representative. Neither method adds a dynamic `Map`
+slot or exposes an entry borrow.
+
+There is no `try_reserve`, `shrink_to_fit` or `Vec::distinct`, no generic list
 `dedup`, `reverse` or `retain`, and no installed windows/chunks, set algebra,
 joining or grouping helpers on these interfaces. See the
 [Std follow-up inventory](../standard-library-inventory.md#6-array-vec-hashmap-and-hashset)

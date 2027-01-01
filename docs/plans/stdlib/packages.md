@@ -20,8 +20,8 @@ These sketches identify the smallest useful unit for each owner.
 | `std::unicode` | `normalize(text, form)`, `graphemes(text)`, `boundaries(text)` | Pin the Unicode data version. Return UTF-8 byte boundaries. Existing String length stays byte-based. |
 | `std::diff` | `lines(before, after)`, `unified(edits, context)` | Deterministic edits. Define tie order and return an explicit resource failure for unbounded work. |
 | `std::collections` | [IndexMap and IndexSet](../../standard-library-inventory.md#7-indexmap-and-indexset), [BTreeMap and BTreeSet](../../standard-library-inventory.md#8-btreemap-and-btreeset), [BinaryHeap](../../standard-library-inventory.md#binaryheap), `Lru::new(capacity)`, `get`, `peek`, `put`, `remove` | Reuse the agreed insertion results. Preserve insertion, sorted or priority order as appropriate. LRU get promotes, peek does not. Do not add an internal runtime cache. |
-| Collection algorithms | `join(separator)`, `partition(predicate)`, `unzip()`, `try_collect()`, `rev()` | Keep Vec outputs in Std. Choose one fallible collection protocol. Reverse requires a double-ended cursor. Do not collect silently just to reverse. |
-| Numeric utilities | Integer extrema, sign tests, bit counts, checked logarithms, endian and radix conversion in the [numeric inventory](../../standard-library-inventory.md#3-numbers-and-booleans) | Coordinate with binary codecs. Select a supported constant owner for MIN and MAX. Do not change literal inference or arithmetic policy. |
+| Iterator adapters | `rev()` | Require a double-ended cursor. Do not collect silently just to reverse. |
+| Numeric utilities | Integer extrema, sign tests, `count_zeros`, checked logarithms, endian and radix conversion in the [numeric inventory](../../standard-library-inventory.md#3-numbers-and-booleans) | Coordinate with binary codecs. Select a supported constant owner for MIN and MAX. Do not change literal inference or arithmetic policy. |
 
 The [process adapter](io.md#tools-and-later-adapters) enters with utilities.
 [`kg test`](../../spec/toolchain-tools.md#script-testing) already runs selected

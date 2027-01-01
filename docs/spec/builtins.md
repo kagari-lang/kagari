@@ -34,7 +34,7 @@ identities, including associated members, constructors, documentation and naviga
 | `core::cmp` | PartialEq, Eq, PartialOrd, Ord and Ordering |
 | `core::hash` | Hash |
 | `core::fmt` | Debug, Display, Number, Radix and Real |
-| `core::panic` | `panic`, `todo`, `unreachable`, `assert`, `assert_eq`, `assert_ne`, `assert_with`, `assert_eq_with` and `assert_ne_with`. See [explicit failures](failure-semantics.md#explicit-script-failures). |
+| `core::panic` | `panic`, `todo`, `unreachable`, `assert`, `assert_eq`, `assert_ne`, `assert_approx_eq`, `assert_with`, `assert_eq_with` and `assert_ne_with`. See [explicit failures](failure-semantics.md#explicit-script-failures). |
 | `core::convert` | From, Into, TryFrom and TryInto |
 | `core::iter` | Iterator, Iterable, IteratorExt, FromIterator, Sum, Product and authored lazy adapter types |
 | `core::str` | FromStr |
@@ -47,7 +47,7 @@ identities, including associated members, constructors, documentation and naviga
 | `core::task` | Task, TaskScope, SpawnError and cold two-input join/try_join |
 | `alloc::buffer` | `Buffer<T>` and `Guard` for Script-owned storage and synchronous access control |
 | `alloc::string` | String scalar declaration, default, text operations, UTF-8 errors, cursors and StringBuilder |
-| `std::collections` | List/MutableList, Map/MutableMap and Set/MutableSet interfaces; Vec, VecDeque, HashMap, HashSet and their cursors |
+| `std::collections` | List/MutableList, Map/MutableMap and Set/MutableSet interfaces; Vec, VecDeque, HashMap, HashSet, their cursors and CollectExt |
 | `std::math` | `FloatMath` for `f32` and `f64`, width-specific constants, `gcd` and `lcm` |
 | `std::random` | Explicitly seeded `Rng` and in-place `shuffle` |
 | [`std::debug`](error-reporting.md#explicit-script-backtraces) | `Backtrace::capture()` saves the current script stack as text; import `Backtrace` explicitly |
@@ -68,13 +68,14 @@ project and loose client packages. The SDK bundle convenience API makes that
 source selection alongside, but independently of, Rust execution bindings. The editor
 selects embedded sources through the [optional profile](packages.md#editor-declaration-exports).
 With no profile the editor offers the full inventory. The following list
-describes the full prelude. Collections supplies `Vec` and Math supplies
+describes the full prelude. Collections supplies `Vec` and `CollectExt`, and Math supplies
 `FloatMath` only when their respective groups are selected.
 
 `std::prelude` explicitly exports Vec, Iterator, Iterable, IteratorExt, FromIterator, PartialEq,
 Eq, PartialOrd, Ord, From, Into, TryFrom, TryInto, Default, Fn, Option, Result, Some, None,
 Ok, Err, String, Future, Task, TaskScope, SpawnError, FloatMath, panic, todo, unreachable, assert,
-assert_eq, assert_ne, assert_with, assert_eq_with and assert_ne_with. `join` and `try_join`
+assert_eq, assert_ne, assert_approx_eq, assert_with, assert_eq_with, assert_ne_with and
+CollectExt. The task functions `join` and `try_join`
 require an explicit import or qualified call. Iterable is a retained Kagari extension.
 The selected prelude participates as a module dependency. Its public type and value
 names are weak private bindings, not written imports or implicit re-exports. Local
@@ -140,12 +141,12 @@ cycle checks, bounds, shared Task waits and cancellation ownership.
 ## Foundation trait inventory
 
 Core supplies 44 traits without optional stdlib. The table also lists the six
-Std collection interfaces and `FloatMath`. Declaration availability does not
+Std collection interfaces, `CollectExt` and `FloatMath`. Declaration availability does not
 by itself imply a matching executable binding.
 
 | Family | Traits |
 | --- | --- |
-| Optional std library | List, MutableList, Map, MutableMap, Set, MutableSet, FloatMath |
+| Optional std library | List, MutableList, Map, MutableMap, Set, MutableSet, CollectExt, FloatMath |
 | Iteration | Iterator, Iterable, IteratorExt |
 | Equality and hashing | PartialEq, Eq, Hash |
 | Ordering | PartialOrd, Ord |
@@ -163,8 +164,8 @@ by itself imply a matching executable binding.
 
 The [foundation ownership partition](../architecture.md#core-trait-inventory) has
 31 compiler-recognized core traits, thirteen ordinary core traits and six optional
-collection interfaces. `FloatMath` is an ordinary std extension trait, not a
-language role. Sema checks role identity and shape on the authored declarations.
+collection interfaces. `CollectExt` and `FloatMath` are ordinary Std extension
+traits, not language roles. Sema checks role identity and shape on the authored declarations.
 Providers can reference these traits and supply closed Native implementations
 where permitted, but cannot redefine them. Algorithms and additional containers
 remain separate from trait declarations. Try, FromResidual and ControlFlow require
@@ -467,6 +468,10 @@ never on the other. Arguments to `unwrap_or` and `ok_or` are eager, while
 `unwrap_or_else` and `ok_or_else` defer the computation. `unwrap_or_default`
 requires a default for the success payload and calls it only on absence or failure.
 
+`map_or(default, map)` evaluates the default eagerly and maps only `Some`
+or `Ok`. `map_or_else(fallback, map)` invokes only the selected callback;
+the fallback takes no arguments for `None` and receives the error for `Err`.
+
 `flatten` removes one layer of the same carrier, with the same error type
 on both Result layers. `transpose` exchanges Option and Result, mapping
 `None` to `Ok(None)`, `Some(Err(e))` to `Err(e)` and `Some(Ok(x))` to
@@ -635,6 +640,7 @@ String traversal uses explicit lazy `Iterator`/`Iterable` cursors:
 | `text.bytes()` | `u8` | UTF-8 encoded bytes in order |
 | `text.lines()` | `String` | Lines delimited by LF or CRLF; the final terminator adds no empty item |
 | `text.split(sep)` | `String` | Fields separated by a literal substring, including empty fields |
+| `text.splitn(limit, sep)` | `String` | At most `limit: u64` fields; zero yields none, one returns the entire input, and the last allowed field keeps the unsplit remainder |
 | `text.split_whitespace()` | `String` | Nonempty fields separated by Unicode whitespace |
 
 `"|é||🙂|".split("|")` yields `""`, `"é"`, `""`, `"🙂"`, `""`. An empty
@@ -642,6 +648,10 @@ separator splits at every scalar boundary, so `"é".split("")` yields `""`,
 `"é"`, `""`, and `"".split("")` yields two empty fields. Empty input with a
 nonempty separator yields one empty field. `lines` and `split_whitespace`
 yield no items on empty input. A lone CR is not a `lines` delimiter.
+
+`text.to_utf8()` copies the encoded bytes into a fresh `[u8]` without a
+terminator. `text.eq_ignore_ascii_case(other)` compares the bytes after folding
+only ASCII letters. All non-ASCII bytes must match exactly.
 
 For `"aé🙂"`, chars yields `'a'`, `'é'`, `'🙂'`; char_indices yields
 `(0, 'a')`, `(1, 'é')`, `(3, '🙂')`; bytes yields seven bytes. A Unicode scalar
@@ -708,6 +718,7 @@ unsigned types.
 | `checked_pow` | `exponent: u32` | `Option<T>` |
 | `wrapping_pow`, `saturating_pow` | `exponent: u32` | `T` |
 | `rotate_left`, `rotate_right` | `count: u32` | `T`, count modulo bit width |
+| `count_ones`, `leading_zeros`, `trailing_zeros` | None | `u32` count in the receiver's fixed-width bit pattern; both zero runs on zero equal the width |
 | `wrapping_add_signed` (unsigned only) | `rhs: i8/i16/i32/i64` for receiver `u8/u16/u32/u64`, respectively | Unsigned receiver type |
 
 Ordinary operators follow the [script policy](value-semantics.md#explicit-integer-arithmetic).
@@ -751,6 +762,11 @@ not inherent on the primitive types.
 | `sinh`, `cosh`, `tanh`, `asinh`, `acosh`, `atanh` | None | `F` |
 | `signum`, `to_radians`, `to_degrees` | None | `F` |
 | `lerp` | `target: F`, `t: F` | `F` |
+| `inv_lerp` | `target: F`, `value: F` | `(value - self) / (target - self)` |
+| `remap` | `from: F`, `to: F`, `out_min: F`, `out_max: F` | Interpolate the output endpoints at `from.inv_lerp(to, self)` without clamping |
+| `smoothstep` | `low: F`, `high: F` | Clamp `low.inv_lerp(high, self)` to `[0, 1]`, then evaluate `t*t*(3-2*t)` |
+| `move_towards` | `target: F`, `max_delta: F` | Move by at most the nonnegative delta without overshooting; negative or NaN delta traps |
+| `approx_eq` | `other: F`, `abs: F`, `rel: F` | `bool`, using the [approximate assertion rule](failure-semantics.md#explicit-script-failures) |
 
 The modules `std::math::f32` and `std::math::f64` each declare scalar constants
 `PI`, `TAU`, `E`, `FRAC_PI_2`, `FRAC_PI_4`, `SQRT_2`, `LN_2` and `LN_10`.
@@ -774,6 +790,10 @@ is used. These generators are not cryptographic.
 | Method on `Rng` | Result |
 | --- | --- |
 | `next_u64()` | One word |
+| `next_u32()` | The high 32 bits of one word |
+| `next_f32()` | The high 24 bits of one word scaled by `2^-24`, in `[0, 1)` |
+| `range_u64(min: u64, max: u64)` | An unbiased `u64` in `[min, max)` |
+| `choose<T>(values: Vec<T>)` | `None` without drawing on empty input, otherwise `Some` at one uniformly sampled index |
 | `next_f64()` | The high 53 bits of one word scaled by `2^-53`, in `[0, 1)` |
 | `next_bool()` | Whether bit 63 of one word is set |
 | `range_i64(min: i64, max: i64)` | An unbiased `i64` in `[min, max)` |
@@ -1046,6 +1066,7 @@ In the table `I` is the receiver's static cursor type and `T = I::Item`.
 | `zip<R: Iterable>(R)` | `ZipIterator<I, R::Iter>`, Item = `(T, R::Item)` |
 | `chain<R: Iterable<Item = T>>(R)` | `ChainIterator<I, R::Iter>` |
 | `collect<C: FromIterator<T>>()` | C |
+| `join(separator: String)` where `T = String` | String |
 | `fold<A>(A, fn(A, T) -> A)` | A |
 | `sum<S: Sum<T>>()` / `product<P: Product<T>>()` | S / P |
 | `nth(u64)` / `last()` / `reduce(fn(T, T) -> T)` | Option<T> |
@@ -1059,6 +1080,17 @@ In the table `I` is the receiver's static cursor type and `T = I::Item`.
 | `find(fn(T) -> bool)` | Option<T> |
 | `any(fn(T) -> bool)` / `all(fn(T) -> bool)` | bool |
 | `for_each(fn(T) -> ())` | () |
+
+`join` concatenates the remaining strings in order, inserting the separator
+only between adjacent items. Empty input yields the empty string.
+
+With Collections selected, `std::collections::CollectExt` adds three static
+consumers to the prelude. `partition(predicate)` calls the predicate once per
+item and returns `(Vec<T>, Vec<T>)` in stable order, true items first.
+`unzip()` separates `(A, B)` pairs into `(Vec<A>, Vec<B>)` in input order.
+For `Result<A, E>` items, `try_collect()` returns `Ok(Vec<A>)` at exhaustion
+or propagates the first `Err` without pulling another item. All four consumers
+start at the current cursor position; failure does not undo successful pulls.
 
 The adapters in [core::iter](../../library/core/core/iter.kgr) are shared Script
 objects. Each stores its upstream cursor as `I`. Zip and Chain store

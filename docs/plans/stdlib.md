@@ -17,12 +17,12 @@ The everyday APIs (`64e855c21`) and [application foundations](stdlib/essentials.
 
 ### Remaining API decisions
 
-Keep [conversions, approximate assertions and Host usability](stdlib/essentials.md#follow-ups-outside-the-gate)
+Keep [conversions, fixtures and Host usability](stdlib/essentials.md#follow-ups-outside-the-gate)
 separate from [collection drafts](../standard-library-inventory.md#5-collection-interfaces).
 Capacity and conditional Eq already exist. Content Hash, set algebra,
-`get_or_insert_with`, general list `dedup`/`reverse`/`retain` and Vec
-`reverse`/`distinct` need their own decisions. Do not infer interface methods
-from concrete Vec `dedup` and `retain`.
+general list `dedup`/`reverse`/`retain` and `Vec.distinct` remain open.
+[Concrete Vec and HashMap methods](../spec/collection-access.md#concrete-std-surface)
+do not add requirements to the shared interfaces.
 
 **Compiler follow-up.** During image generation a separate constrained
 `impl<T: Default> Option<T>` and corresponding Result impl beside the

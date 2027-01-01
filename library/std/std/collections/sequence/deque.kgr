@@ -195,6 +195,70 @@ impl<T> VecDeque<T> {
         self.push_end(value, false)
     }
 
+    /// Appends in encounter order. Completed pushes survive a later failure of the source.
+    pub fn extend<M: Iterable<Item = T>>(self, source: M) {
+        self.guard.check_write();
+        for item in source {
+            self.push_back(item);
+        }
+    }
+
+    /// Moves the first `count` items to the back. Counts above the length trap.
+    pub fn rotate_left(self, count: u64) {
+        self.rotate(count, false);
+    }
+
+    /// Moves the last `count` items to the front. Counts above the length trap.
+    pub fn rotate_right(self, count: u64) {
+        self.rotate(count, true);
+    }
+
+    fn rotate(self, count: u64, right: bool) {
+        self.guard.check_write();
+        val length = self.length;
+        if count > length {
+            alloc::buffer::fail_bounds();
+        }
+        if count == 0u64 || count == length {
+            return;
+        }
+        val revision = self.revision + 1u64;
+        if revision == 0u64 {
+            core::iter::fail_overflow();
+        }
+        val left = if right {
+            length - count
+        } else {
+            count
+        };
+        val capacity = self.buffer.capacity();
+        if length == capacity {
+            self.head = deque_slot(self.head, left, capacity);
+            self.revision = revision;
+            return;
+        }
+        // Move the shorter run one endpoint at a time. Swap with the adjacent spare
+        // slot so each step retires the old edge and commits before the next poll.
+        var steps = left.min(length - left);
+        val backwards = steps != left;
+        while steps > 0u64 {
+            val next = if backwards {
+                deque_slot(self.head, capacity - 1u64, capacity)
+            } else {
+                deque_slot(self.head, 1u64, capacity)
+            };
+            val first = if backwards {
+                next
+            } else {
+                self.head
+            };
+            self.buffer.swap(first, deque_slot(first, length, capacity));
+            self.head = next;
+            self.revision = revision;
+            steps -= 1u64;
+        }
+    }
+
     /// Removes the first item or returns `None` on an empty deque.
     /// An empty pop leaves the cursor revision unchanged.
     ///
