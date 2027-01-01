@@ -4,7 +4,7 @@ static var bad_global: i32 = {
     BadLocal
 };
 
-#[tool::allow("non_upper_case_globals", "unused_binding", "unnecessary_var")]
+#[allow(non_upper_case_globals, unused_binding, unnecessary_var)]
 static val quiet_global: i32 = {
     var unused = 2;
     3

@@ -104,6 +104,12 @@ kg lint --list-rules
 kg explain unnecessary_var
 ```
 
+Use `#[allow(unused_parameter)]`, `#[warn(unused_binding)]` or
+`#[deny(non_snake_case)]` on a declaration. Rule names are unquoted.
+`#[expect(unused_parameter, reason = "Callback signature")]` suppresses the
+finding and warns when the expectation goes stale. Qualified attributes
+such as `#[codec::rename("id")]` belong to their tools and never change lint levels.
+
 Override rule severity per invocation with `-A RULE` (allow), `-W RULE` (warn),
 `-D RULE` (deny), or `-D warnings` (deny all warnings). Required compiler errors
 can never be silenced.

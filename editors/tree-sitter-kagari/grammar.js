@@ -102,7 +102,7 @@ module.exports = grammar({
     enum_item: $ => seq(repeat($.attribute), optional($.visibility), 'enum',
       field('name', $.type_identifier), optional($.generic_parameters),
       optional($.where_clause), '{', commaSep($.enum_variant), '}'),
-    enum_variant: $ => seq(field('name', $.identifier), optional(choice(
+    enum_variant: $ => seq(repeat($.attribute), field('name', $.identifier), optional(choice(
       seq('(', commaSep($._type), ')'), seq('{', commaSep($.variant_field), '}')))),
     variant_field: $ => seq(field('name', $.identifier), ':', field('type', $._type)),
     trait_item: $ => seq(repeat($.attribute), optional($.visibility), 'trait',

@@ -116,6 +116,7 @@ use std::io::println;
 
 enum Command {
     Quit,
+    #[codec::rename("move")]
     Move { x: i32, y: i32 },
     Say(String),
 }
@@ -133,6 +134,12 @@ fn main() {
     println(describe(Command::Say("ready")));
 }
 ```
+
+Place an attribute before a variant to annotate only that variant. Here
+`#[codec::rename("move")]` lets a tool read a wire name for `Move`.
+Construction and matching still use `Command::Move`. Unit and tuple
+variants support the same syntax. Individual payload fields such as `x`
+and `y` cannot carry attributes.
 
 ## Tuples
 

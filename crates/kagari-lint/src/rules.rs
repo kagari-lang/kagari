@@ -193,7 +193,8 @@ fn derived_hash(
             out.push(Finding {
                 kind: FindingKind::Rule {
                     rule,
-                    source_level: None,
+                    source: None,
+                    unfulfilled: None,
                 },
                 span: Some(span),
                 message: rule.rationale.into(),
@@ -248,7 +249,8 @@ fn push(id: LintId, span: FileSpan, message: String, out: &mut Vec<Finding>) {
     out.push(Finding {
         kind: FindingKind::Rule {
             rule: id.rule(),
-            source_level: None,
+            source: None,
+            unfulfilled: None,
         },
         span: Some(span),
         message,

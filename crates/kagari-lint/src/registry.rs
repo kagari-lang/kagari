@@ -12,6 +12,7 @@ pub enum LintId {
     NonUpperCaseGlobals,
     DerivedHashWithManualEq,
     SuspiciousPattern,
+    UnfulfilledLintExpectations,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -31,7 +32,7 @@ pub struct Rule {
     pub limitation: &'static str,
 }
 
-pub const RULES: [Rule; 8] = [
+pub const RULES: [Rule; 9] = [
     Rule {
         default_level: Level::Warn,
         id: LintId::UnusedBinding,
@@ -111,6 +112,16 @@ pub const RULES: [Rule; 8] = [
         scope: "Irrefutable `if val` and `while val` conditions, field shorthand selecting a constructor, and bare match arms hiding a constant. A bare binding never compares a constant.",
         example: "With `struct Token;`, `Box { Token }` binds nothing. Use `Box { Token: saved }` to bind the field or `Box { Token: self::Token }` to match explicitly.",
         limitation: "Choose whether to bind, discard or test the value explicitly. No automatic rewrite is suggested.",
+    },
+    Rule {
+        default_level: Level::Warn,
+        id: LintId::UnfulfilledLintExpectations,
+        name: "unfulfilled_lint_expectations",
+        stage: Stage::Semantic,
+        rationale: "An expected lint did not occur in its scope.",
+        scope: "One expectation per rule on a checked declaration or module.",
+        example: "Warn: #[expect(unused_parameter)] fn f() {}",
+        limitation: "Remove stale expectations. Skipped checks cannot disprove an expectation.",
     },
 ];
 

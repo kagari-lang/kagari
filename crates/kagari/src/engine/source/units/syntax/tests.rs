@@ -7,7 +7,7 @@ fn replay_preserves_grammatical_operators_and_significant_gaps() {
     let source = SourceFile::new(
         "input.kgr",
         concat!(
-            "#[meta(api:: /* gap */ tag)] static val f: fn(i32) -> i32 = /* omit */ |x| x >> 1;",
+            "#[demo::tag(api:: /* gap */ tag)] static val f: fn(i32) -> i32 = /* omit */ |x| x >> 1;",
             "static val n: Outer<Inner<i32>> = make();",
             "static val label: String = \"value={n:?}\";",
         ),
@@ -21,7 +21,7 @@ fn replay_preserves_grammatical_operators_and_significant_gaps() {
     assert_eq!(
         rendered.text(),
         concat!(
-            "# [ meta ( api:: /* gap */ tag ) ] static val f : fn ( i32 ) -> i32 = | x | x >> 1 ; ",
+            "# [ demo :: tag ( api:: /* gap */ tag ) ] static val f : fn ( i32 ) -> i32 = | x | x >> 1 ; ",
             "static val n : Outer < Inner < i32 > > = make ( ) ; ",
             "static val label : String = \"value={n:?}\" ;",
         )

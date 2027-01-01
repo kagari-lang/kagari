@@ -501,6 +501,10 @@ pub struct Variant<'a> {
 }
 
 impl<'a> Variant<'a> {
+    pub fn owner(self) -> Declaration<'a> {
+        self.owner
+    }
+
     pub fn name(self) -> &'a str {
         &self.variant.name
     }
@@ -519,9 +523,13 @@ impl<'a> Variant<'a> {
             })
     }
 
+    /// Outer attributes on this variant in source order.
+    pub fn attributes(self) -> Attributes<'a> {
+        Attributes::new(self.owner.module, AttributeTarget::Variant(self.variant.id))
+    }
+
     pub fn span(self) -> FileSpan {
-        let module = self.owner.module;
-        module.location(module.hir().variant_site(self.variant.id).full)
+        self.attributes().owner_span()
     }
 }
 

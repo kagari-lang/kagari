@@ -1,6 +1,6 @@
 fn outer(unused: i32) -> i32 {
     val abandoned = 0;
-    #[tool::allow("non_snake_case", "unused_parameter")]
+    #[allow(non_snake_case, unused_parameter)]
     fn QuietHelper(Unused: i32) -> i32 {
         40
     }

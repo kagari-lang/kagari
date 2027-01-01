@@ -1,13 +1,10 @@
 //! Completion of registered compiler attributes and lint policy spellings.
 
 use super::{CompletionCandidate, CompletionKind, context::CompletionSite};
-use kagari_lint::{
-    policy::{POLICY_ATTRIBUTES, POLICY_NAMESPACE, attribute_level},
-    registry::RULES,
-};
+use kagari_lint::registry::{LintId, RULES};
 use kagari_sema::{
     db::ModuleView,
-    language::{DERIVABLE, SOURCE_ATTRIBUTES},
+    language::{DERIVABLE, LintAttribute, SOURCE_ATTRIBUTES},
 };
 use kagari_syntax::{ast::visit::NodeRef, token::TokenKind};
 use kagari_types::language::is_language_module;
@@ -38,6 +35,10 @@ pub(super) fn candidates(
     site: &CompletionSite<'_>,
 ) -> Vec<CompletionCandidate> {
     let attribute = |name: &str| CompletionCandidate::plain(name, CompletionKind::Attribute);
+    let member = site
+        .enclosing
+        .iter()
+        .any(|node| matches!(node, NodeRef::FieldList(_) | NodeRef::VariantList(_)));
     match segments {
         [] => {
             let roles = is_language_module(module.identity());
@@ -50,7 +51,8 @@ pub(super) fn candidates(
                 .iter()
                 .copied()
                 .filter(|name| match *name {
-                    "lang" => roles,
+                    "derive" => !member,
+                    "lang" => roles && !member,
                     "test" => marker && !arguments,
                     "cfg" => condition,
                     _ => true,
@@ -63,7 +65,7 @@ pub(super) fn candidates(
                     candidate
                 })
                 .collect::<Vec<_>>();
-            result.push(attribute(POLICY_NAMESPACE));
+            result.extend(LintAttribute::ALL.map(|(name, _)| attribute(name)));
             result
         }
         ["cfg"]
@@ -74,7 +76,7 @@ pub(super) fn candidates(
         {
             vec![attribute("test")]
         }
-        ["derive"] => {
+        ["derive"] if !member => {
             let args = site.enclosing.iter().rev().find_map(|node| match node {
                 NodeRef::AttributeArgs(args) => Some(*args),
                 _ => None,
@@ -97,18 +99,45 @@ pub(super) fn candidates(
             }
             available
         }
-        [POLICY_NAMESPACE] => POLICY_ATTRIBUTES
-            .iter()
-            .map(|(name, _)| attribute(name))
-            .collect(),
-        [namespace, name] if attribute_level(namespace, name).is_some() => RULES
-            .iter()
-            .map(|rule| {
-                let mut candidate = attribute(rule.name);
-                candidate.insertion = Some(format!("\"{}\"", rule.name));
-                candidate
-            })
-            .collect(),
+        [name] if LintAttribute::parse(name).is_some() => {
+            if !site.previous.is_some_and(|token| {
+                matches!(token.lexical_kind(), TokenKind::LParen | TokenKind::Comma)
+            }) {
+                return Vec::new();
+            }
+            let mut available: Vec<_> = RULES
+                .iter()
+                .filter(|rule| *name != "expect" || rule.id != LintId::UnfulfilledLintExpectations)
+                .map(|rule| attribute(rule.name))
+                .collect();
+            let mut reason = false;
+            let mut earlier = false;
+            for node in &site.enclosing {
+                if let NodeRef::AttributeArgs(args) = node {
+                    for arg in args
+                        .arguments()
+                        .filter(|arg| arg.body_span() != site.replacement)
+                    {
+                        let before = arg.body_span().end <= site.replacement.start;
+                        if arg.data().key.is_some() {
+                            if before {
+                                return Vec::new();
+                            }
+                            reason = true;
+                        } else {
+                            earlier |= before;
+                            available.retain(|item| item.label != arg.source_text());
+                        }
+                    }
+                }
+            }
+            if earlier && !reason && site.following != Some(TokenKind::Comma) {
+                let mut key = attribute("reason");
+                key.insertion = Some("reason = \"\"".into());
+                available.push(key);
+            }
+            available
+        }
         _ => Vec::new(),
     }
 }

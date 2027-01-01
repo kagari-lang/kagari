@@ -66,11 +66,11 @@ const supportedCaptures = new Set(['variable', 'variable.parameter', 'type', 'fu
   'punctuation.delimiter', 'punctuation.special']);
 
 test('declaration/type captures and bracket pairs use syntax, not name guesses', () => {
-  const text = '#[meta(tag = "demo")] struct Point { pub var x: i32 } impl Point { pub async fn run(self, n: i32) { "x={n}" } }';
+  const text = '#[allow(unused_parameter)] struct Point { pub var x: i32 } impl Point { pub async fn run(self, n: i32) { "x={n}" } }';
   const tree = parse(text);
   assert.equal(tree.rootNode.hasError, false, tree.rootNode.toString());
   const found = captures(text);
-  for (const [name, value] of [['attribute', 'meta'], ['type', 'Point'], ['property', 'x'],
+  for (const [name, value] of [['attribute', 'allow'], ['type', 'Point'], ['property', 'x'],
     ['function', 'run'], ['variable.parameter', 'n:']]) {
     assert.equal(effectiveCapture(found, text.indexOf(value)), name, `${name}: ${value}`);
   }

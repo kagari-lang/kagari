@@ -1,8 +1,5 @@
 use super::*;
-use crate::{
-    registry::{LintId, RULES},
-    usage::binding_usage,
-};
+use crate::{policy::Level, registry::RULES, usage::binding_usage};
 
 use kagari_base::identity::{MAX_IDENTITY_PATH_BYTES, ModuleIdentity, PackageId};
 use kagari_core_source::include_foundation;
@@ -180,11 +177,11 @@ fn policy_inherits_external_and_inline_modules_and_validates_even_when_allowed()
         &[
             (
                 "root",
-                r#"#[tool::allow("unused_parameter")] mod child; #[tool::allow("unused_parameter")] mod inline { fn quiet(value:i32){} #[tool::warn("unused_parameter")] fn loud(value:i32){} }"#,
+                r#"#[allow(unused_parameter)] mod child; #[allow(unused_parameter)] mod inline { fn quiet(value:i32){} #[warn(unused_parameter)] fn loud(value:i32){} }"#,
             ),
             (
                 "child",
-                r#"fn quiet(value:i32){} #[tool::warn("unused_parameter")] fn loud(value:i32){} #[tool::deny("unknown")] fn invalid(value:i32){}"#,
+                r#"fn quiet(value:i32){} #[warn(unused_parameter)] fn loud(value:i32){} #[deny(unknown)] fn invalid(value:i32){}"#,
             ),
         ],
         100,
@@ -200,7 +197,7 @@ fn policy_inherits_external_and_inline_modules_and_validates_even_when_allowed()
         .unwrap()
         .replay(&Policy::default(), &cancel)
         .unwrap();
-    // Ordinary language checking treats tool metadata as opaque.
+    // Ordinary language checking leaves policy validation to lint.
     snapshot.check_program(root, &Default::default()).unwrap();
     let evidence = lint(&snapshot, root, &cancel).unwrap();
     let records = evidence.replay(&Policy::default(), &cancel).unwrap();
@@ -327,6 +324,92 @@ fn derived_hash_uses_unopened_sibling_headers_and_policy_at_the_request() {
 }
 
 #[test]
+fn expectations_replay_reasons_and_cli_overrides_without_a_snapshot() {
+    let source = include_str!("../tests/fixtures/rules/expectations.kgr");
+    let (_, _, snapshot, root) = analyze(&[("root", source)], 100);
+    let cancel = CancellationToken::default();
+    snapshot.check_program(root, &cancel).unwrap();
+    let evidence = lint(&snapshot, root, &cancel).unwrap();
+    drop(snapshot);
+    let mut policy = Policy::default();
+    policy
+        .configured
+        .insert(LintId::UnusedBinding, Level::Allow);
+    let records = evidence.replay(&policy, &cancel).unwrap();
+    let [missing, strict, ordinary, field, variant] = records.as_slice() else {
+        panic!("{records:?}");
+    };
+    assert_eq!(missing.code, "unfulfilled_lint_expectations");
+    assert_eq!(missing.severity, Severity::Warning);
+    assert!(missing.message.contains("unused_binding"));
+    assert!(missing.message.contains("Keep callback signature"));
+    assert_eq!(missing.span.unwrap().range.start, 0);
+    assert_eq!(strict.code, "unused_parameter");
+    assert_eq!(strict.severity, Severity::Error);
+    assert!(strict.notes.iter().any(|s| s == "Use all arguments"));
+    assert_eq!(ordinary.code, "unused_parameter");
+    assert!(ordinary.message.contains("argument"));
+    assert_eq!(field.code, "non_snake_case");
+    assert!(field.message.contains("SecondField"));
+    assert_eq!(variant.code, "non_upper_camel_case");
+    let range = variant.span.unwrap().range;
+    assert_eq!(&source[range.start..range.end], "third_status");
+    policy.deny_warnings = true;
+    assert_eq!(
+        evidence.replay(&policy, &cancel).unwrap()[0].severity,
+        Severity::Error
+    );
+    policy.overrides.insert(LintId::UnusedBinding, Level::Deny);
+    policy
+        .overrides
+        .insert(LintId::UnusedParameter, Level::Warn);
+    let forced = evidence.replay(&policy, &cancel).unwrap();
+    assert_eq!(codes(&forced, "unfulfilled_lint_expectations"), 0);
+    assert_eq!(codes(&forced, "unused_parameter"), 3);
+}
+
+#[test]
+fn invalid_attributes_never_apply_a_valid_prefix() {
+    let source = include_str!("../tests/fixtures/rules/invalid-attributes.kgr");
+    let (_, _, snapshot, root) = analyze(&[("root", source)], 100);
+    snapshot.check_program(root, &Default::default()).unwrap();
+    let records = default_records(&snapshot, root);
+    assert_eq!(codes(&records, "KG_LINT_POLICY"), 8, "{records:?}");
+    assert_eq!(codes(&records, "unused_parameter"), 6);
+    assert_eq!(records.len(), 14);
+}
+
+#[test]
+fn skipped_bodies_and_unopened_modules_do_not_disprove_expectations() {
+    let (_, sources, snapshot, root) = analyze(
+        &[
+            (
+                "root",
+                include_str!("../tests/fixtures/rules/expect-root.kgr"),
+            ),
+            (
+                "child",
+                include_str!("../tests/fixtures/rules/expect-child.kgr"),
+            ),
+        ],
+        100,
+    );
+    let cancel = CancellationToken::default();
+    assert!(snapshot.check_program(root, &cancel).is_err());
+    for file in [root, sources.file_id("child.kgr").unwrap()] {
+        let records = lint_files(&snapshot, [file], &cancel)
+            .unwrap()
+            .replay(&Policy::default(), &cancel)
+            .unwrap();
+        assert!(records.is_empty(), "{records:?}");
+    }
+    let records = default_records(&snapshot, root);
+    assert_eq!(records.len(), 1, "{records:?}");
+    assert_eq!(records[0].code, "unfulfilled_lint_expectations");
+    assert_eq!(records[0].span.unwrap().range.start, 0);
+}
+
+#[test]
 fn recovered_policy_payload_is_rejected_without_suppressing_findings() {
     let source = include_str!("../tests/fixtures/recovered-policy.kgr");
     let (_, _, snapshot, root) = analyze(&[("root", source)], 100);
@@ -343,12 +426,12 @@ fn recovered_policy_payload_is_rejected_without_suppressing_findings() {
     assert_eq!(error.severity, Severity::Error);
     assert_eq!(
         error.message,
-        "tool::allow expects one or more positional string rule IDs"
+        "allow expects one or more lint names and an optional trailing string reason"
     );
     let span = error.span.as_ref().unwrap();
     assert_eq!(
         &source[span.range.start..span.range.end],
-        "#[tool::allow(\"non_upper_camel_case\" \"unused_binding\")]"
+        "#[allow(non_upper_camel_case unused_binding)]"
     );
 }
 
@@ -414,10 +497,10 @@ fn pre_cancelled_lint_returns_no_findings() {
 
 #[rstest]
 #[case::unknown("tool::unknown", false)]
-#[case::policy("tool::allow", true)]
+#[case::policy("allow", true)]
 fn external_module_policy_reports_unrepresentable_child(#[case] name: &str, #[case] policy: bool) {
     let path = "x".repeat(MAX_IDENTITY_PATH_BYTES);
-    let source = format!(r#"#[{name}("non_upper_camel_case")] mod child; struct bad_type {{}}"#);
+    let source = format!(r#"#[{name}(non_upper_camel_case)] mod child; struct bad_type {{}}"#);
     let (_, _, snapshot, root) = analyze(&[(&path, &source)], 100);
     let result = lint(&snapshot, root, &Default::default());
     if policy {

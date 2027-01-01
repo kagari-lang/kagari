@@ -322,7 +322,7 @@ fn unused_suppression(
         .declaration_name()
         .and_then(|name| name.text())
         .unwrap_or_default();
-    let insertion = format!("#[tool::allow(\"{rule}\")]");
+    let insertion = format!("#[allow({rule})]");
     let after_attributes = owner
         .attributes()
         .last()

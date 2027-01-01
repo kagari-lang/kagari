@@ -8,8 +8,8 @@ mod rules;
 mod usage;
 
 use crate::{
-    policy::{Level, Policy},
-    registry::Rule,
+    policy::{Policy, SourcePolicy},
+    registry::{LintId, Rule},
 };
 use kagari_base::{
     cancellation::{CancellationToken, Cancelled},
@@ -71,7 +71,8 @@ impl Error for LintError {
 enum FindingKind {
     Rule {
         rule: &'static Rule,
-        source_level: Option<Level>,
+        source: Option<SourcePolicy>,
+        unfulfilled: Option<LintId>,
     },
     InvalidPolicy,
 }
@@ -188,17 +189,18 @@ fn lint_modules(
         scopes.extend(policy::scopes(file, Some(&mut findings), cancel)?);
     }
     policy::order_scopes(&mut scopes);
-    for file in selected {
+    for file in &selected {
         cancel.check()?;
         let start = findings.len();
-        rules::collect(snapshot, &file, &mut findings, cancel)?;
+        rules::collect(snapshot, file, &mut findings, cancel)?;
         policy::apply_source(
-            &scopes,
+            &mut scopes,
             file.source().module_identity(),
             &mut findings[start..],
             cancel,
         )?;
     }
+    policy::finish_expectations(&mut scopes, &selected, &mut findings, cancel)?;
     let location = |finding: &Finding| {
         finding.span.map(|span| {
             (

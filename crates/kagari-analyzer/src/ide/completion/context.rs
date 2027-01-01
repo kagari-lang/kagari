@@ -191,40 +191,7 @@ impl<'a> CompletionSite<'a> {
         let left = split
             .checked_sub(1)
             .and_then(|index| body.tokens().nth(index));
-        if let Some(literal) = left.filter(|token| blocks_completion(*token, offset)) {
-            if literal.text().starts_with('"')
-                && !literal.text().contains(['\r', '\n'])
-                && (literal.lexical_kind() == TokenKind::String
-                    || literal.lexical_kind() == TokenKind::Unknown
-                        && literal.text()[1..]
-                            .bytes()
-                            .all(|b| b == b'_' || b.is_ascii_alphanumeric()))
-            {
-                let replacement = literal.span();
-                let [enclosing] = enclosing_nodes(body, [Some(replacement)], cancel)?;
-                let segments = if let Some(path) = argument_context(&enclosing, offset, true) {
-                    Some(path)
-                } else {
-                    attribute::first_argument(
-                        body,
-                        previous_token(body, split - 1, cancel)?,
-                        true,
-                        cancel,
-                    )?
-                };
-                if let Some(segments) = segments {
-                    return Ok(Some(Self {
-                        kind: SiteKind::Attribute { segments },
-                        prefix: &text[replacement.start + 1..offset],
-                        replacement,
-                        following: None,
-                        needs_separator: false,
-                        neighbor: Neighbor::Unknown,
-                        previous: None,
-                        enclosing,
-                    }));
-                }
-            }
+        if left.is_some_and(|token| blocks_completion(token, offset)) {
             return Ok(None);
         }
         let word = left
@@ -403,7 +370,7 @@ fn classify<'a>(
             || previous.is_some_and(|(_, token)| {
                 matches!(token.lexical_kind(), TokenKind::LParen | TokenKind::Comma)
             }))
-            && let Some(segments) = argument_context(enclosing, offset, false)
+            && let Some(segments) = argument_context(enclosing, offset)
         {
             return Ok(Some(SiteKind::Attribute { segments }));
         }
@@ -411,7 +378,7 @@ fn classify<'a>(
             return Ok(None);
         };
         let span = path.body_span();
-        // In `#[tool::]` the attribute owns the trailing separator, not its path.
+        // In `#[rpc::]` the attribute owns the trailing separator, not its path.
         let trailing_separator = replacement.start == replacement.end
             && cursor.following == Some(TokenKind::RBracket)
             && qualifier.is_some_and(|name| name.span().end == span.end);
@@ -428,7 +395,7 @@ fn classify<'a>(
     }
     // A malformed attribute can lose its typed node when item lookahead fails.
     if let Some(segments) = attribute_head(body, previous, cancel)?
-        .or(attribute::first_argument(body, previous, false, cancel)?)
+        .or(attribute::first_argument(body, previous, cancel)?)
     {
         return Ok(Some(SiteKind::Attribute { segments }));
     }

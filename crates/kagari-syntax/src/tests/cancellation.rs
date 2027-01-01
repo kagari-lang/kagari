@@ -86,7 +86,7 @@ fn cancelled_parses_never_return_a_partial_success() {
     cancelled_at(
         Checkpoint::Lookahead,
         2,
-        &format!("#[meta({})] fn f() {{}}", "1,".repeat(4096)),
+        &format!("#[demo::tag({})] fn f() {{}}", "1,".repeat(4096)),
     );
     cancelled_at(Checkpoint::Publish, 1, "fn f() { 1 }");
     assert_eq!(retained.text(), "mod child { fn saved() {} }");

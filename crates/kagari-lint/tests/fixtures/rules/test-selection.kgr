@@ -1,5 +1,5 @@
 #[cfg(test)]
-#[tool::deny("unknown")]
+#[deny(unknown)]
 struct hidden_type {
     val BadField: i32,
 }

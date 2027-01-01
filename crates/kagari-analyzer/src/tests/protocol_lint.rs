@@ -1,7 +1,7 @@
 use super::harness::{Scratch, TestLspClient, file_uri};
 use lsp_types::{
-    Diagnostic, DiagnosticTag, DidChangeConfigurationParams, DidChangeWatchedFilesParams,
-    FileChangeType, FileEvent, NumberOrString, Position, Range,
+    Diagnostic, DiagnosticSeverity, DiagnosticTag, DidChangeConfigurationParams,
+    DidChangeWatchedFilesParams, FileChangeType, FileEvent, NumberOrString, Position, Range,
     notification::{DidChangeConfiguration, DidChangeWatchedFiles},
 };
 use serde_json::json;
@@ -86,7 +86,25 @@ fn open_file_lint_merges_with_sema_and_can_be_toggled_live() {
         .iter()
         .filter(|item| item.source.as_deref() == Some("kagari-lint"))
         .collect::<Vec<_>>();
-    assert_eq!(lint.len(), 5, "{merged:?}");
+    assert_eq!(lint.len(), 7, "{merged:?}");
+    let variant = lint.iter().find(|item| {
+        matches!(&item.code, Some(NumberOrString::String(code)) if code == "non_upper_camel_case")
+    }).unwrap();
+    assert_eq!(variant.severity, Some(DiagnosticSeverity::ERROR));
+    assert!(variant.message.contains("Use public spelling"));
+    let line = CHILD
+        .lines()
+        .position(|line| line.contains("second_status"))
+        .unwrap() as u32;
+    assert_eq!(
+        variant.range,
+        Range::new(Position::new(line, 4), Position::new(line, 17))
+    );
+    assert!(lint.iter().any(|item| {
+        matches!(&item.code, Some(NumberOrString::String(code)) if code == "unfulfilled_lint_expectations")
+            && item.message.contains("Check callback locals")
+            && item.tags.is_none()
+    }));
     let pattern = lint.iter().find(|item| {
         matches!(&item.code, Some(NumberOrString::String(code)) if code == "suspicious_pattern")
     }).unwrap();
@@ -109,6 +127,10 @@ fn open_file_lint_merges_with_sema_and_can_be_toggled_live() {
             })
             .unwrap();
         assert!(item.message.contains(name));
+        assert_eq!(
+            item.message.contains("Audit callback parameters"),
+            rule == "unused_parameter"
+        );
         assert_eq!(
             item.range,
             Range::new(

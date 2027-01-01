@@ -600,7 +600,7 @@ fn malformed_text_literals_are_not_formatted(#[case] literal: &str) {
     "fn outer()->i32{val result=inner(41);/* helper */ fn inner(value:i32)->i32{// body\nvalue+1}/* tail */result}"
 )]
 #[case::local_function_attribute_and_async_closure(
-    "fn outer(){#[tool::allow(\"unused_parameter\")] async fn inner(value:i32)->i32{value}val closure=async || 42;}"
+    "fn outer(){#[allow(unused_parameter)] async fn inner(value:i32)->i32{value}val closure=async || 42;}"
 )]
 #[case::whitespace_only("  \n\t")]
 #[case::semantic_error_is_formattable("fn f()->i32{true}")]

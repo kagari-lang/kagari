@@ -5,7 +5,7 @@ pub struct Key<T> {
     val label: T,
 }
 
-#[tool::allow("derived_hash_with_manual_eq")]
+#[allow(derived_hash_with_manual_eq)]
 #[derive(Hash)]
 pub struct Allowed {}
 

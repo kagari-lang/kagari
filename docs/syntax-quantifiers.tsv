@@ -58,8 +58,11 @@ enum_decl	2	?	where_clause
 enum_decl	3	?	variant_list
 variant_list	1	*	("," variant)
 variant_list	2	?	(",")
-variant	1	?	type_list
-variant	2	?	payload_field_list
+variant	1	*	attribute
+variant	2	*	attribute
+variant	3	?	type_list
+variant	4	*	attribute
+variant	5	?	payload_field_list
 payload_field_list	1	*	("," payload_field)
 payload_field_list	2	?	(",")
 trait_decl	1	?	generic_param_clause

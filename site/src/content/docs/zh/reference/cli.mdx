@@ -90,6 +90,12 @@ kg lint --list-rules
 kg explain unnecessary_var
 ```
 
+在声明上写 `#[allow(unused_parameter)]`、`#[warn(unused_binding)]` 或
+`#[deny(non_snake_case)]` 即可调整规则级别。规则名不加引号。
+`#[expect(unused_parameter, reason = "保留回调签名")]` 会抑制预期的提示。
+如果检查后发现参数已经被使用，lint 会提醒你移除过时的预期。
+`#[codec::rename("id")]` 这类带命名空间的属性由对应工具解释，不影响 lint 级别。
+
 可用 `-A RULE`（允许）、`-W RULE`（警告）、`-D RULE`（拒绝）或 `-D warnings` 临时调整单次运行的规则级别；必选编译错误无法被静默。
 
 在项目或工作区根目录添加 `Kagari.tools.toml`，即可持久化团队共享的格式化参数（`indent_width`、`indent_style`、`max_width`、`newline`）与 Lint 级别。`kg fmt` 还支持通过 `--stdin`（或 `-`）从标准输入格式化。

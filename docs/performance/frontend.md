@@ -507,7 +507,7 @@ correctness hooks remain test-only.
 Recipes: an 8 MiB ASCII block comment, cancellation after byte 4096; an array with
 131,072 `1,` entries in `fn f() { val xs = [...]; }`, requested after grammar
 checkpoint 16 or 65,536 (physical record 43 or 131,083); and an attribute
-`#[meta(...)] fn f() {}` with 131,072 `1,` entries, requested after lookahead record
+argument list on `fn f() {}` with 131,072 `1,` entries, requested after lookahead record
 1024. All requests follow real scanning/parsing work and all returns are cancelled.
 
 | Input / request point | Observation median / p95 / max µs | Return median / p95 / max µs |

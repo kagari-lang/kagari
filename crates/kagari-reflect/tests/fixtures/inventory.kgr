@@ -9,8 +9,12 @@ struct Row<T: Reader> {
 }
 
 enum Entry<T> {
+    #[codec::rename("empty")]
     Empty,
+    #[codec::rename("value")]
     Value(T),
+    #[codec::rename("pair")]
+    #[editor::hidden]
     Pair {
         key: i32,
         item: T,

@@ -1,6 +1,6 @@
 fn quiet(ignored: i32) {}
 
-#[tool::warn("unused_parameter")]
+#[warn(unused_parameter, reason = "Audit callback parameters")]
 fn loud(visible: i32) {
     var unused = tick();
     val _call = |arg: i32| tick();
@@ -28,3 +28,13 @@ fn declaration() {
 }
 
 fn parameter(Token: i32) {}
+
+#[expect(unused_binding, reason = "Check callback locals")]
+fn checked() {}
+
+enum Status {
+    #[allow(non_upper_camel_case)]
+    first_status,
+    #[deny(non_upper_camel_case, reason = "Use public spelling")]
+    second_status(i32),
+}

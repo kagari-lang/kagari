@@ -106,6 +106,7 @@ use std::io::println;
 
 enum Command {
     Quit,
+    #[codec::rename("move")]
     Move { x: i32, y: i32 },
     Say(String),
 }
@@ -123,6 +124,8 @@ fn main() {
     println(describe(Command::Say("ready")));
 }
 ```
+
+属性写在变体名前，只作用于该变体。上例中的 `#[codec::rename("move")]` 让工具可以读取 `Move` 的序列化名称，构造和匹配时仍然使用 `Command::Move`。单元变体和元组变体也支持这种写法。载荷中的 `x`、`y` 等字段不能单独添加属性。
 
 ## 元组
 

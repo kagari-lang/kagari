@@ -410,7 +410,7 @@ Notes:
   binders, parents and required member shapes; installed Rust bindings are irrelevant.
 - Only outer `#[...]` attributes are supported. The legacy `@...` form and
   inner `#![...]` attributes are rejected. This syntax does not introduce macros.
-- `#[meta(...)]` and every qualified attribute path are preserved as
+- Every qualified attribute path is preserved as
   structured metadata with source locations. The first path segment names
   the tool and the remaining segments name an operation within that tool.
   For example, `#[codec::rename("x")]` and `#[editor::panel::hidden]` can
@@ -420,12 +420,13 @@ Notes:
   Each tool interprets its own names, arguments and targets. Only an exact
   name can select a built-in behavior. For example, `#[codec::derive(Hash)]`
   requests no implementation. The [linter](toolchain-tools.md#configuration-and-precedence)
-  interprets `tool::allow`, `tool::warn` and `tool::deny` and ignores
-  `rpc::allow`. Invalid lint policy never suppresses required diagnostics.
+  interprets only bare `allow`, `warn`, `deny` and `expect`. Qualified
+  names such as `rpc::allow` and `tool::allow` have no lint effect.
+  Invalid lint policy never suppresses required diagnostics.
   [Built-in derive](#built-in-derive) supplies standard trait implementations.
   `#[reflect]` is reserved and diagnosed until its behavior is implemented.
   Legacy `#[requires]` and `#[profile]` remain rejected; they do not establish
-  runtime permissions. Other unqualified names are diagnosed as unknown.
+  runtime permissions. Other unqualified names, including `meta`, are diagnosed as unknown.
 - `pub`, `pub(super)` and `pub(crate)` are the explicit visibility markers in the source syntax
 - unmarked declarations are private in their containing scope
 - public top-level items form the module's public interface
@@ -590,8 +591,8 @@ trait aliases. `type` is used for aliases and associated types, not for nominal
 struct declarations. Transparent aliases reject `builtin_type` and `lang`
 attributes; those attributes cannot discard the target or grant it a new Native
 identity. `native` is a reserved keyword, not an attribute
-name or an ordinary identifier. Aliases allow `meta` and qualified tool
-attributes under the ordinary metadata rules. Rust-side registration aliases are
+name or an ordinary identifier. Aliases accept lint controls and qualified tool
+attributes under the ordinary attribute rules. Rust-side registration aliases are
 not this source-language feature. See [module alias names and visibility](modules.md#transparent-alias-names)
 and [enforced alias bounds and interface values](traits.md#type-alias-bounds-and-interface-values).
 
@@ -726,15 +727,23 @@ enum_decl       ::= "enum" IDENT generic_param_clause? where_clause? "{" variant
 
 variant_list    ::= variant ("," variant)* (",")? ;
 
-variant         ::= IDENT
-                  | IDENT "(" type_list? ")"
-                  | IDENT "{" payload_field_list? "}" ;
+variant         ::= attribute* IDENT
+                  | attribute* IDENT "(" type_list? ")"
+                  | attribute* IDENT "{" payload_field_list? "}" ;
 
 payload_field_list ::= payload_field ("," payload_field)* (",")? ;
 payload_field   ::= IDENT ":" type ;
 
 type_list       ::= type ("," type)* (",")? ;
 ```
+
+Outer attributes before a unit, positional or named variant belong to
+that variant alone. As on struct fields, the frontend preserves their
+order, arguments and source locations. For example, a generator can read
+`#[codec::rename("failure")] Failed { code: i32 }` without changing the
+constructor name or the pattern `Response::Failed { code }`. Payload
+elements and labels cannot carry attributes. Item-only controls such as
+`derive`, `test` and `cfg(test)` are invalid on a variant.
 
 #### Unit-like Script structs
 

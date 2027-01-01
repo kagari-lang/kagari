@@ -135,7 +135,7 @@ fn string_literal_only_contexts_admit_raw_and_no_hole_cooked_text() {
         let source = SourceFile::new(
             "literal.kgr",
             format!(
-                "#[meta(name = {literal})] const TEXT: String = {literal}; fn main(s: String) {{ match s {{ {literal} => 1, _ => 0 }} }}"
+                "#[demo::tag(name = {literal})] const TEXT: String = {literal}; fn main(s: String) {{ match s {{ {literal} => 1, _ => 0 }} }}"
             ),
         );
         let parsed = parse(&source, ParseOptions::default(), &Default::default())
@@ -152,7 +152,7 @@ fn string_literal_only_contexts_admit_raw_and_no_hole_cooked_text() {
         );
     }
     for text in [
-        r#"#[meta(name = "{name}")] fn main() {}"#,
+        r#"#[demo::tag(name = "{name}")] fn main() {}"#,
         r#"fn main(s: String) { match s { "{name}" => 1, _ => 0 } }"#,
     ] {
         assert!(

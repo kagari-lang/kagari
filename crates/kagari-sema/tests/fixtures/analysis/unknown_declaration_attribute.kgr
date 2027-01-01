@@ -3,5 +3,5 @@ fn healthy() -> i32 {
     42
 }
 
-#[unknown(reason = "test")]
+#[meta(reason = "test")]
 fn annotated() {}

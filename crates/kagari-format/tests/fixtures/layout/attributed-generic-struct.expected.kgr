@@ -1,4 +1,4 @@
-#[tool::allow("unused_parameter")]
+#[allow(unused_parameter)]
 #[derive(Hash, /* keep order */ Debug,)]
 struct Boxed<T> {
     var value: T,

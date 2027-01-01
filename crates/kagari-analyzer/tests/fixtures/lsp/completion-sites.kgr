@@ -21,7 +21,7 @@ trait Check {
 
 impl Check for Point {}
 
-#[tool::allow("unused_parameter")]
+#[allow(unused_parameter)]
 fn focus<T>(point: Point) -> i32 where T: Check {
     val count: i32 = crate::nested::query();
     val pair = Point { x: count, y: tally() };

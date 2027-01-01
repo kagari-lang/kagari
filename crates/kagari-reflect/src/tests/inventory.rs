@@ -63,6 +63,32 @@ fn inventory_preserves_written_types_and_member_ownership_without_resolution() {
     assert_eq!(fields[1].ty().text(), "i32");
 
     let variants = items[2].variants().collect::<Vec<_>>();
+    assert_eq!(variants.len(), 3);
+    assert!(items[2].attributes().iter().next().is_none());
+    for (variant, expected) in variants.iter().zip(["empty", "value", "pair"]) {
+        assert_eq!(variant.owner().span(), items[2].span());
+        let attrs = variant.attributes();
+        let rename = attrs.one("codec::rename").unwrap().unwrap();
+        assert_eq!(rename.positional::<String>(0).unwrap(), expected);
+        assert_eq!(
+            text(rename.span()),
+            format!(r#"#[codec::rename("{expected}")]"#)
+        );
+        assert_eq!(attrs.owner_span(), variant.span());
+        assert!(text(variant.span()).starts_with(text(rename.span())));
+        assert_eq!(
+            attrs.in_namespace("editor").count(),
+            usize::from(expected == "pair")
+        );
+    }
+    assert_eq!(
+        variants[2]
+            .attributes()
+            .iter()
+            .map(|a| a.path())
+            .collect::<Vec<_>>(),
+        ["codec::rename", "editor::hidden"]
+    );
     assert_eq!(variants[0].payload().len(), 0);
     assert_eq!(variants[1].payload().next().unwrap().0, None);
     assert_eq!(variants[2].name(), "Pair");

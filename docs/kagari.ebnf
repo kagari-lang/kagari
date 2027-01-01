@@ -114,9 +114,9 @@ enum_decl           ::= "enum" IDENT generic_param_clause? where_clause? "{" var
 
 variant_list        ::= variant ("," variant)* (",")? ;
 
-variant             ::= IDENT
-                      | IDENT "(" type_list? ")"
-                      | IDENT "{" payload_field_list? "}" ;
+variant             ::= attribute* IDENT
+                      | attribute* IDENT "(" type_list? ")"
+                      | attribute* IDENT "{" payload_field_list? "}" ;
 
 payload_field_list  ::= payload_field ("," payload_field)* (",")? ;
 

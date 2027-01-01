@@ -545,8 +545,13 @@ fn positional_attribute_arguments_survive_a_missing_close() {
         ("#[cfg(te¦)] mod tests {}", "test"),
         ("#[derive(Debug, ¦)] struct S {}", "Eq"),
         ("#[derive(¦", "Eq"),
-        ("#[tool::allow(¦", "unused_parameter"),
-        ("#[tool::allow(\"unused_¦", "unused_parameter"),
+        ("#[allow(¦", "unused_parameter"),
+        ("#[expect(unused_¦", "unused_parameter"),
+        ("#[deny(unused_binding, ¦)] fn f() {}", "reason"),
+        (
+            "#[warn(unused_binding, unused_¦)] fn f() {}",
+            "unused_parameter",
+        ),
     ] {
         let list = complete(source).unwrap_or_else(|| panic!("missing completion at {source}"));
         assert!(
@@ -563,11 +568,33 @@ fn positional_attribute_arguments_survive_a_missing_close() {
 }
 
 #[test]
+fn fields_and_variants_complete_member_policy_without_item_controls() {
+    for source in [
+        "struct S { #[¦allow(non_snake_case)] val value: i32 }",
+        "enum E { #[¦allow(non_upper_camel_case)] Item(i32) }",
+    ] {
+        let list = complete(source).unwrap();
+        let labels = list
+            .candidates
+            .iter()
+            .map(|item| item.label.as_str())
+            .collect::<Vec<_>>();
+        assert_eq!(labels, ["allow", "deny", "expect", "warn"], "{source}");
+    }
+    let list = complete("enum E { First, #[expect(non_upper_c¦)] second { code: i32 } }").unwrap();
+    assert!(
+        list.candidates
+            .iter()
+            .any(|item| item.label == "non_upper_camel_case")
+    );
+}
+
+#[test]
 fn test_controls_follow_the_module_item_and_preserve_existing_arguments() {
     for (source, test, cfg) in [
-        ("mod m { #[¦meta] fn f() {} }", true, Some("cfg(test)")),
+        ("mod m { #[¦derive] fn f() {} }", true, Some("cfg(test)")),
         ("#[¦cfg(test)] mod tests {}", false, Some("cfg")),
-        ("trait T { #[¦meta] fn f(); }", false, None),
+        ("trait T { #[¦derive] fn f(); }", false, None),
     ] {
         let list = complete(source).unwrap();
         let candidate = |name: &str| list.candidates.iter().find(|item| item.label == name);
@@ -590,7 +617,8 @@ fn trivia_and_string_boundaries_never_fall_back_to_names() {
         "fn f() { \"text¦{x}\"",
         "fn f() { \"{x}¦\"",
         "fn f() { \"{x:¦?}\"",
-        "#[tool::allow(\"unused_¦\r\nparameter\")] fn f() {}",
+        "#[allow(\"unused_¦\")] fn f() {}",
+        "#[deny(unused_binding, reason = \"unused_¦\r\nparameter\")] fn f() {}",
     ] {
         assert!(complete(source).is_none(), "{source}");
     }

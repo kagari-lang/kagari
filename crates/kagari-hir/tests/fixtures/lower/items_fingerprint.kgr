@@ -12,7 +12,7 @@ fn seed() -> i32 {
     3
 }
 
-#[meta(tags = [api::tag, "two words"])]
+#[demo::tag(tags = [api::tag, "two words"])]
 pub fn inspect<T: Reader<i32, Item = bool>, F: Fn (i32) -> bool>(
     value: <T as api::Family<i32>>::Entry<bool>, callback: F,
 ) where T::Entry: api::Ready {}
@@ -31,7 +31,7 @@ enum Choice<T> {
 type Callback = fn([i32], (bool, i64)) -> bool;
 
 trait Contract: api::Parent<i32> {
-    #[meta]
+    #[demo::tag]
     const LIMIT: i32 = 4;
     type Item<T: api::Ready>: api::Parent<T>;
 

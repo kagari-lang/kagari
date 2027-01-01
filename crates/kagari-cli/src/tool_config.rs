@@ -30,6 +30,7 @@ pub(crate) struct LintConfig {
     pub non_upper_case_globals: Option<Level>,
     pub derived_hash_with_manual_eq: Option<Level>,
     pub suspicious_pattern: Option<Level>,
+    pub unfulfilled_lint_expectations: Option<Level>,
 }
 
 impl LintConfig {
@@ -46,6 +47,10 @@ impl LintConfig {
                 self.derived_hash_with_manual_eq,
             ),
             (LintId::SuspiciousPattern, self.suspicious_pattern),
+            (
+                LintId::UnfulfilledLintExpectations,
+                self.unfulfilled_lint_expectations,
+            ),
         ] {
             if let Some(level) = level {
                 policy.configured.insert(id, level);
@@ -78,13 +83,17 @@ mod tests {
     #[test]
     fn config_is_strict_and_style_only() {
         let config = ToolConfig::parse(
-            "[format]\nindent_width=2\nnewline='crlf'\n[lint]\nunused_binding='deny'\nderived_hash_with_manual_eq='allow'",
+            "[format]\nindent_width=2\nnewline='crlf'\n[lint]\nunused_binding='deny'\nderived_hash_with_manual_eq='allow'\nunfulfilled_lint_expectations='deny'",
         )
         .unwrap();
         assert_eq!(config.format.indent_width, 2);
         assert!(matches!(config.lint.unused_binding, Some(Level::Deny)));
         let mut policy = Policy::default();
         config.lint.apply(&mut policy);
+        assert_eq!(
+            policy.configured[&LintId::UnfulfilledLintExpectations],
+            Level::Deny
+        );
         assert_eq!(
             policy.configured[&LintId::DerivedHashWithManualEq],
             Level::Allow

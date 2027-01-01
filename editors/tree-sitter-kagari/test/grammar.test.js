@@ -50,6 +50,12 @@ for (const name of [...selected, ...representative]) {
   test(`shared syntax fixture: ${name}`, () => {
     const file = path.join(__dirname, '../../../examples/syntax', `${name}.kgr`);
     const tree = valid(fs.readFileSync(file, 'utf8'));
+    if (name === 'attributes') {
+      const variants = nodes(tree.rootNode, 'enum_variant');
+      assert.deepEqual(variants.map(v => v.childForFieldName('name').text), ['Empty', 'Value', 'Failed']);
+      assert.deepEqual(variants.map(v => nodes(v, 'attribute').map(a => a.childForFieldName('name').text)),
+        [['codec::rename'], ['codec::rename'], ['codec::rename', 'editor::hidden']]);
+    }
     if (name === 'callables') {
       const locals = nodes(tree.rootNode, 'function_item').filter(n => n.parent.type === 'block');
       assert.deepEqual(locals.map(n => n.childForFieldName('name').text),

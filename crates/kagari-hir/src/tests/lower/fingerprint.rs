@@ -54,7 +54,7 @@ fn items_fingerprint_ignores_bodies_even_when_they_allocate_local_headers() {
     let text = edit(
         SOURCE,
         "    3\n",
-        "    #[meta]\n    fn local<U: Different>(x: U) -> U { x }\n    local(30)\n",
+        "    #[demo::tag]\n    fn local<U: Different>(x: U) -> U { x }\n    local(30)\n",
     );
     let text = edit(&text, "BASE: i32 = 1", "BASE: i32 = 10");
     let text = edit(&text, "COUNTER: i32 = 2", "COUNTER: i32 = seed()");
@@ -149,8 +149,20 @@ fn items_fingerprint_changes_with_order_and_header_metadata() {
     }
 
     // Moving the same attribute across members changes its target, not its payload/order.
-    let text = edit(SOURCE, "    #[meta]\n    const LIMIT", "    const LIMIT");
-    let text = edit(&text, "    type Item<T:", "    #[meta]\n    type Item<T:");
+    let empty = edit(SOURCE, "    Empty,", "    #[codec::skip]\n    Empty,");
+    let full = edit(SOURCE, "    Full(T),", "    #[codec::skip]\n    Full(T),");
+    assert_ne!(fingerprint(&empty), fingerprint(&full));
+
+    let text = edit(
+        SOURCE,
+        "    #[demo::tag]\n    const LIMIT",
+        "    const LIMIT",
+    );
+    let text = edit(
+        &text,
+        "    type Item<T:",
+        "    #[demo::tag]\n    type Item<T:",
+    );
     assert_ne!(expected, fingerprint(&text));
 }
 

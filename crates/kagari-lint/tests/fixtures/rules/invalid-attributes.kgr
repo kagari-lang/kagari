@@ -1,0 +1,23 @@
+#[allow(unused_parameter, unused_parameter)]
+fn duplicate(a: i32) {}
+
+#[allow(unused_parameter, reason = "why", unused_binding)]
+fn misplaced(b: i32) {}
+
+#[allow(unused_parameter, reason = 123)]
+fn invalid(c: i32) {}
+
+#[allow(unused_parameter, reason = "x", reason = "y")]
+fn repeated(d: i32) {}
+
+#[allow(unused_parameter, other::unused_binding)]
+fn unknown(e: i32) {}
+
+#[expect(unfulfilled_lint_expectations)]
+fn recursive() {}
+
+#[allow("unused_parameter")]
+fn quoted(f: i32) {}
+
+#[deny(reason = "missing rule")]
+fn missing() {}

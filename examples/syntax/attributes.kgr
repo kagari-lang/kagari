@@ -1,21 +1,31 @@
 // Custom attributes are retained as compile-time metadata.
-#[meta(name = "answer", tags = [1, true, sample::tag])]
+#[demo::tag(name = "answer", tags = [1, true, sample::tag])]
 fn main() -> i32 { 42 }
 
-#[tool::syntax("model")]
+#[codec::schema("model")]
 struct Tagged {
-    #[meta(readable = true)]
+    #[demo::tag(readable = true)]
     val value: i32,
 }
 
-#[meta(kind = sample::method)]
+#[demo::tag(kind = sample::method)]
 impl Tagged {
-    #[meta("getter")]
+    #[demo::tag("getter")]
     fn read(self) -> i32 { self.value }
 }
 
-#[meta]
+#[demo::tag]
 trait Inspect {
-    #[meta("trait member")]
+    #[demo::tag("trait member")]
     fn inspect(self) -> i32;
+}
+
+enum Response {
+    #[codec::rename("empty")]
+    Empty,
+    #[codec::rename("value")]
+    Value(i32),
+    #[codec::rename("failure")]
+    #[editor::hidden]
+    Failed { code: i32 },
 }

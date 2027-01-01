@@ -204,7 +204,7 @@ markers!(
     DotDot,
     /// The `..=` token spelling an inclusive range operator.
     DotDotEq,
-    /// The `#` token introducing an attribute such as `#[meta]`.
+    /// The `#` token introducing an attribute such as `#[demo::tag]`.
     Hash,
     /// The `?` token used for propagation or the debug format marker in `"{value:?}"`.
     Question,

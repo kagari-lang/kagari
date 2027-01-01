@@ -532,6 +532,7 @@ fn attributes_preserve_structured_metadata_and_typed_targets() {
                 index: 0
             },
             AttributeTarget::Item(Item::Function(implementation.methods[0].function)),
+            AttributeTarget::Variant(module.headers.enums[0].variants[1].id),
         ]
     );
     let starts: Vec<_> = module.attributes().map(|(_, span)| span.start).collect();
@@ -567,10 +568,13 @@ fn attributes_preserve_structured_metadata_and_typed_targets() {
     );
     assert_eq!(module.headers.imports[1].local_name(), Some("other"));
     for (fact, expected) in [
-        (&rest[0], "#[meta]\nuse sample::{ first, second as other };"),
-        (&rest[2], "#[meta]\n    const REQUIRED: i32;"),
-        (&rest[3], "#[meta]\n    type Output;"),
-        (&rest[4], "#[meta]\n    fn method(self);"),
+        (
+            &rest[0],
+            "#[demo::tag]\nuse sample::{ first, second as other };",
+        ),
+        (&rest[2], "#[demo::tag]\n    const REQUIRED: i32;"),
+        (&rest[3], "#[demo::tag]\n    type Output;"),
+        (&rest[4], "#[demo::tag]\n    fn method(self);"),
     ] {
         let range = lowered.module.attribute_target_span(fact.target);
         assert_eq!(&source[range.start..range.end], expected);
@@ -582,20 +586,20 @@ fn attributes_preserve_structured_metadata_and_typed_targets() {
         AttributeForm::Value(AttributeValue::List(Vec::new()))
     );
     for fact in &lowered.module.headers.attributes {
-        assert_eq!(fact.name, "meta");
+        assert_eq!(fact.name, "demo::tag");
     }
     assert_eq!(bare.target, attribute.target);
     assert_eq!(empty_args.target, attribute.target);
     let field_span = lowered.module.attribute_target_span(empty_list.target);
     assert_eq!(
         &source[field_span.start..field_span.end],
-        "#[meta =[]]\n    val value: i32"
+        "#[demo::tag =[]]\n    val value: i32"
     );
     let (_, site) = module.attribute_sites().nth(2).unwrap();
     let span = site.full;
     assert_eq!(
         &source[span.start..span.end],
-        "#[meta(name = \"answer\", tags = [1, true, sample:: /* qualifier */ tag])]"
+        "#[demo::tag(name = \"answer\", tags = [1, true, sample:: /* qualifier */ tag])]"
     );
     assert!(site.arguments.iter().map(|s| &source[s.start..s.end]).eq([
         "name = \"answer\"",
@@ -746,9 +750,9 @@ fn attributes_preserve_structured_metadata_and_typed_targets() {
         }
     );
     let (_, span) = lowered.module.attributes().next().unwrap();
-    assert_eq!(&source.text()[span.start..span.end], "#[meta = ]");
+    assert_eq!(&source.text()[span.start..span.end], "#[demo::tag = ]");
     let (_, span) = lowered.module.attributes().nth(5).unwrap();
-    assert_eq!(&source.text()[span.start..span.end], "#[meta(1]");
+    assert_eq!(&source.text()[span.start..span.end], "#[demo::tag(1]");
     assert_eq!(lowered.module.headers.structs[0].fields.len(), 4);
     for (fact, field) in [
         unclosed_args,
@@ -800,7 +804,7 @@ fn attributes_preserve_structured_metadata_and_typed_targets() {
     assert!(lowered.module.use_site(recovered.id).tree.is_none());
     assert!(lowered.module.headers.imports.is_empty());
     let range = lowered.module.attribute_target_span(recovered_use.target);
-    assert_eq!(&source.text()[range.start..range.end], "#[meta]\nuse");
+    assert_eq!(&source.text()[range.start..range.end], "#[demo::tag]\nuse");
 }
 
 #[test]
@@ -1045,7 +1049,7 @@ pub const VERSION: i32 = 1;
 fn inline_ast_lowering_owns_only_its_items_and_attributes() {
     let source = Arc::new(SourceFile::new(
         "inline.kgr",
-        "// π\r\n#[meta] mod a { #[meta] fn f() {} mod b { #[meta] fn g() {} } }",
+        "// π\r\n#[demo::tag] mod a { #[demo::tag] fn f() {} mod b { #[demo::tag] fn g() {} } }",
     ));
     let parsed = parser::parse(&source, ParseOptions::default(), &Default::default())
         .expect("fresh cancellation token");
@@ -1078,9 +1082,12 @@ fn inline_ast_lowering_owns_only_its_items_and_attributes() {
         AttributeTarget::Item(Item::Function(lowered.module.headers.functions[0].id))
     );
     let range = lowered.module.attribute_target_span(child_attribute.target);
-    assert_eq!(&source.text()[range.start..range.end], "#[meta] fn f() {}");
+    assert_eq!(
+        &source.text()[range.start..range.end],
+        "#[demo::tag] fn f() {}"
+    );
     let (_, span) = lowered.module.attributes().next().unwrap();
-    assert_eq!(&source.text()[span.start..span.end], "#[meta]");
+    assert_eq!(&source.text()[span.start..span.end], "#[demo::tag]");
     assert!(Arc::ptr_eq(&source, &lowered.source));
     assert_eq!(lowered.module.headers.functions.len(), 1);
     assert_eq!(lowered.module.headers.functions[0].name, "f");

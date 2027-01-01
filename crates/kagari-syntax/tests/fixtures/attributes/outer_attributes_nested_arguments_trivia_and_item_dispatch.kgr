@@ -1,18 +1,18 @@
 /// Tagged module.
 #[tool::syntax("text with ) and ]", tags = [[1, true], sample::tag],)]
-# /* between delimiters */ [meta]
+# /* between delimiters */ [demo::tag]
 pub mod model {
-    #[meta = [[item]]] pub struct Item { #[meta(readable = true)] val value: i32 }
-    #[meta] pub enum State { Ready }
-    #[meta] pub trait Inspect {
-        #[meta] type Output;
-        #[meta] const DEFAULT: i32;
-        #[meta] fn read(self) -> Self::Output;
+    #[demo::tag = [[item]]] pub struct Item { #[demo::tag(readable = true)] val value: i32 }
+    #[demo::tag] pub enum State { #[codec::id(1)] Ready, #[codec::id(2)] Value(i32), #[editor::hidden] Error { code: i32 } }
+    #[demo::tag] pub trait Inspect {
+        #[demo::tag] type Output;
+        #[demo::tag] const DEFAULT: i32;
+        #[demo::tag] fn read(self) -> Self::Output;
     }
-    #[meta] impl Inspect for Item {
-        #[meta] type Output = i32;
-        #[meta] const DEFAULT: i32 = 7;
-        #[meta] fn read(self) -> i32 { self.value }
+    #[demo::tag] impl Inspect for Item {
+        #[demo::tag] type Output = i32;
+        #[demo::tag] const DEFAULT: i32 = 7;
+        #[demo::tag] fn read(self) -> i32 { self.value }
     }
-    #[meta] pub(super) fn make() -> i32 { 42 }
+    #[demo::tag] pub(super) fn make() -> i32 { 42 }
 }

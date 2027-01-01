@@ -120,28 +120,31 @@ fn absent_placeholder_only_suppresses_method_stubs() {
 #[test]
 fn lint_policy_names_and_rule_ids_fill_only_attribute_positions() {
     let (view, file) = snapshot(SOURCE);
-    let attribute = SOURCE.find("tool::allow").unwrap();
-    let names = candidates(&view, file, attribute + "tool::".len());
-    assert_eq!(
+    let attribute = SOURCE.find("allow(").unwrap();
+    let names = candidates(&view, file, attribute);
+    let has = |name: &str| {
         names
             .candidates
             .iter()
-            .map(|candidate| candidate.label.as_str())
-            .collect::<Vec<_>>(),
-        ["allow", "deny", "warn"]
-    );
-    let rule = SOURCE.find("\"unused_parameter\"").unwrap();
-    let rules = candidates(&view, file, rule + "\"unused_".len());
+            .any(|candidate| candidate.label == name)
+    };
+    assert!(["allow", "warn", "deny", "expect"].into_iter().all(has));
+    assert!(!has("meta") && !has("tool"));
+    let rule = SOURCE.find("unused_parameter").unwrap();
+    let rules = candidates(&view, file, rule + "unused_".len());
     let selected = rules
         .candidates
         .iter()
         .find(|candidate| candidate.label == "unused_parameter")
         .unwrap();
     assert_eq!(selected.kind, CompletionKind::Attribute);
-    assert_eq!(selected.insertion.as_deref(), Some("\"unused_parameter\""));
+    assert_eq!(
+        selected.insertion.as_deref().unwrap_or(&selected.label),
+        "unused_parameter"
+    );
     assert_eq!(
         &SOURCE[rules.replacement.start..rules.replacement.end],
-        "\"unused_parameter\""
+        "unused_parameter"
     );
     for prefix in ["#[rpc::allow(", "val text = "] {
         let start = SOURCE.find(prefix).unwrap() + prefix.len();

@@ -251,7 +251,7 @@ fn authored_foundation_roles_and_forwarders_control_application() {
     }
 
     let (incomplete, _) = edit_source(&sources, &ops, |text| {
-        text.replace("#[lang = \"add\"]", "#[meta = \"add\"]")
+        text.replace("#[lang = \"add\"]", "#[demo::tag = \"add\"]")
     });
     let rejected = db.snapshot(incomplete, &cancel).unwrap();
     assert!(rejected.modules().flat_map(|file| file.analyze(&Default::default()).unwrap().diagnostics()).any(|diagnostic| matches!(&diagnostic.kind, DiagnosticKind::InvalidLanguageRole { role, reason } if role == "add" && reason.contains("missing required"))));

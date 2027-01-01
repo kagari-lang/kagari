@@ -55,7 +55,7 @@ fn missing_duplicate_unknown_and_malformed_roles_are_rejected() {
     for (from, to, reason) in [
         (
             "#[lang = \"eq\"]",
-            "#[meta = \"eq\"]",
+            "#[demo::tag = \"eq\"]",
             "missing required role",
         ),
         (

@@ -1,11 +1,12 @@
 struct HTTPServer {
-    #[tool::allow("non_upper_camel_case")]
-    val _field: i32
+    #[allow(non_snake_case)]
+    val BadField: i32,
 }
 
 trait Contract {
     type Item;
     const LIMIT: i32;
+
     fn method(self, BadParameter: i32);
 }
 
@@ -15,18 +16,21 @@ fn choose<T>(value: T) -> i32 {
     val _intent = value;
     val closure = |unused: i32| 1;
     match (1, 2) {
-        (first, second) => first + closure(1)
+        (first, second) => first + closure(1),
     }
 }
 
-#[tool::allow()]
+#[allow("unused_parameter")]
+fn quoted() {}
+
+#[allow()]
 fn empty() {}
 
-#[tool::allow(rule = "unused_binding")]
+#[allow(rule = "unused_binding")]
 fn named() {}
 
-#[tool::allow(1)]
+#[allow(1)]
 fn number() {}
 
-#[tool::allow = "unused_binding"]
+#[allow = "unused_binding"]
 fn assigned() {}

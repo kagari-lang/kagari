@@ -21,9 +21,9 @@ use_tree	3	witnessed	examples/imported-traits/generic-consumer.kgr	-	path "::" u
 use_tree	4	witnessed	examples/syntax/grammar-witnesses.kgr	-	use_tree_group
 field_binding	1	witnessed	examples/syntax/data-model.kgr	-	"val"
 field_binding	2	witnessed	examples/syntax/data-model.kgr	-	"var"
-variant	1	witnessed	examples/syntax/data-model.kgr	-	IDENT
-variant	2	witnessed	examples/syntax/data-model.kgr	-	IDENT "(" type_list? ")"
-variant	3	witnessed	examples/syntax/named-variants.kgr	-	IDENT "{" payload_field_list? "}"
+variant	1	witnessed	examples/syntax/attributes.kgr	-	attribute* IDENT
+variant	2	witnessed	examples/syntax/attributes.kgr	-	attribute* IDENT "(" type_list? ")"
+variant	3	witnessed	examples/syntax/attributes.kgr	-	attribute* IDENT "{" payload_field_list? "}"
 trait_member	1	witnessed	examples/syntax/associated-types.kgr	-	attribute* trait_method
 trait_member	2	witnessed	examples/syntax/associated-types.kgr	-	attribute* associated_type_decl
 type	1	witnessed	examples/syntax/data-model.kgr	-	path generic_args?

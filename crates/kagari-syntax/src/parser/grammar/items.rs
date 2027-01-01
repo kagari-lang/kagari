@@ -504,10 +504,6 @@ impl Parser<'_> {
         }
     }
 
-    fn variant_starts(&self) -> bool {
-        self.at(TokenKind::Ident)
-    }
-
     fn parse_payload_field(&mut self) -> Built<PayloadField> {
         let mark = self.begin();
         let name = self.parse_name(DiagnosticKind::ExpectedFieldName);
@@ -527,6 +523,7 @@ impl Parser<'_> {
 
     fn parse_variant(&mut self) -> Built<Variant> {
         let mark = self.begin();
+        let attributes = self.parse_attributes(Target::Nested);
         let name = self.parse_name(DiagnosticKind::ExpectedVariantName);
         let payload = if self.at(TokenKind::LParen) {
             let payload_mark = self.begin();
@@ -551,7 +548,7 @@ impl Parser<'_> {
             let open = self.take();
             let (fields, _) = self.list(
                 TokenKind::RBrace,
-                Self::variant_starts,
+                |parser| parser.at(TokenKind::Ident),
                 Self::parse_payload_field,
                 1,
                 0,
@@ -571,7 +568,7 @@ impl Parser<'_> {
         Built::present(
             Variant {
                 site,
-                attributes: Default::default(),
+                attributes,
                 name,
                 payload,
             },
@@ -591,7 +588,7 @@ impl Parser<'_> {
         let open = self.expect(TokenKind::LBrace, DiagnosticKind::ExpectedEnumBodyStart);
         let (variants, _) = self.list(
             TokenKind::RBrace,
-            Self::variant_starts,
+            |parser| parser.at_any(&[TokenKind::Hash, TokenKind::Ident]),
             Self::parse_variant,
             1,
             0,

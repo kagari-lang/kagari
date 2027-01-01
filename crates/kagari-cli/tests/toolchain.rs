@@ -704,7 +704,8 @@ fn lint_cli_policy_required_errors_and_rule_help() {
     let list = project.run(&["lint", "--list-rules"]);
     assert!(list.status.success());
     let rules = String::from_utf8(list.stdout).unwrap();
-    assert_eq!(rules.lines().count(), 8);
+    assert_eq!(rules.lines().count(), 9);
+    assert!(rules.contains("unfulfilled_lint_expectations (default: Warn, stage: Semantic)"));
     assert!(rules.contains("suspicious_pattern (default: Warn, stage: Semantic)"));
     assert!(rules.contains("derived_hash_with_manual_eq (default: Warn, stage: Semantic)"));
     assert!(!project.0.join("target").exists());
@@ -744,7 +745,7 @@ fn lint_identity_overflow_is_reported_as_a_source_error() {
     let child = "x".repeat(MAX_IDENTITY_PATH_BYTES + 1);
     project.write(
         "script.kgr",
-        &format!(r#"#[tool::allow("unused_parameter")] mod {child};"#),
+        &format!(r#"#[allow(unused_parameter)] mod {child};"#),
     );
     let output = project.run(&["lint", "script.kgr", "--message-format", "json"]);
     assert_eq!(output.status.code(), Some(1));
@@ -772,7 +773,7 @@ fn lint_project_scope_and_configuration_precedence() {
     );
     project.write(
         "src/lib.kgr",
-        r#"#[tool::warn("unused_parameter")] fn good(value:i32){val unused=dep::answer();}"#,
+        r#"#[warn(unused_parameter)] fn good(value:i32){val unused=dep::answer();}"#,
     );
     project.write("dep/Kagari.toml", "[package]\nname='dep'\nversion='1.0.0'");
     project.write("dep/src/lib.kgr", "pub fn answer()->i32{val not_used=1;42}");

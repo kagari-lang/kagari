@@ -1,4 +1,4 @@
-#[tool::allow("suspicious_pattern")]
+#[allow(suspicious_pattern)]
 fn acknowledged() {
     if val _ = 42 {}
 }

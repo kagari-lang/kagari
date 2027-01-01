@@ -4,6 +4,7 @@ use crate::{
     DiagnosticBuffer,
     aggregates::{CatalogView, implementations::ImplementationSearchError},
     declarations::Declarations,
+    language::LintAttribute,
     resolver::resolved::ResolvedName,
     typeck::{
         GenericBounds, ModuleSignatures, applications, associated, constraints, interfaces,
@@ -80,7 +81,8 @@ pub(crate) fn prepare(
         .module
         .item_attributes(Item::TypeAlias(alias.id))
         .find(|attribute| {
-            !matches!(attribute.name.as_str(), "meta" | "derive")
+            attribute.name != "derive"
+                && LintAttribute::parse(&attribute.name).is_none()
                 && attribute.qualified_name().is_none()
         });
     let error = if let Some(attribute) = invalid_attribute {

@@ -9,7 +9,7 @@ use crate::{
 
 #[test]
 fn async_callable_syntax_contract() {
-    let source = "#[meta(tag = \"async\")] pub async fn run<T>(x: T) -> T { async |y: T| { y.await?.field[0].await } }";
+    let source = "#[demo::tag(tag = \"async\")] pub async fn run<T>(x: T) -> T { async |y: T| { y.await?.field[0].await } }";
     let module = common::parse_ok(source);
     let function = common::first_function(&module);
     assert!(function.is_async());
@@ -167,7 +167,7 @@ fn rejects_receiver_modifiers() {
 
 #[test]
 fn local_function_syntax_preserves_recovery_and_offsets() {
-    let text = "// 中文😀\r\nfn outer() { #[meta(tag = \"local\")] fn inner<T>(x: T) -> T { x } async fn task() {} inner(42) }";
+    let text = "// 中文😀\r\nfn outer() { #[demo::tag(tag = \"local\")] fn inner<T>(x: T) -> T { x } async fn task() {} inner(42) }";
     let module = common::parse_ok(text);
     assert_eq!(module.text().to_owned(), text);
     let body = common::first_function(&module).body().unwrap();
@@ -177,7 +177,7 @@ fn local_function_syntax_preserves_recovery_and_offsets() {
     };
     assert_eq!(inner.name_text().as_deref(), Some("inner"));
     assert!(task.is_async());
-    assert_eq!(inner.body_span().start, text.find("#[meta").unwrap());
+    assert_eq!(inner.body_span().start, text.find("#[demo::tag").unwrap());
     assert!(matches!(body.tail_expr(), Some(ExprView::CallExpr(_))));
     for text in [
         "fn outer() { fn broken() { val x = ; } fn next() {} next() }",

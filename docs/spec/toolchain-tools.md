@@ -679,6 +679,7 @@ unnecessary_var = "warn"
 non_snake_case = "warn"
 non_upper_camel_case = "warn"
 non_upper_case_globals = "warn"
+unfulfilled_lint_expectations = "warn"
 ```
 
 Indent style accepts `spaces` or `tabs`. Indent width accepts 1–16 and sets the
@@ -707,22 +708,37 @@ Each rule accepts `allow`, `warn` or `deny`. Levels apply in this order:
 4. `-D warnings` promotes remaining warnings; allowed findings remain suppressed.
 
 ```text
-#[tool::allow("unused_parameter")]
+#[allow(unused_parameter, unnecessary_var, reason = "Generated bindings")]
 mod child;
 ```
 
-The module annotation applies to `child` and descendants, including external
-files. A declaration inside `child` can override it with
-`#[tool::warn("unused_parameter")]`. Multiple positional string IDs are accepted.
-Empty lists, unknown IDs, named arguments, non-string arguments and assigned-value
-forms are invalid. Invalid policy is reported as `KG_LINT_POLICY` and is not applied.
-Targets are existing supported declarations (functions/methods, types/traits/impls,
-constants, modules and uses); no statement attributes or new syntax are introduced.
+Bare `allow`, `warn` and `deny` select the corresponding level. Write one
+or more distinct, unquoted registry names and optionally a final
+`reason = "..."`. When a source warning or error is emitted, its reason
+appears in the diagnostic. The linter rejects an empty list, unknown rule,
+duplicate rule, string rule ID, invalid reason, other named argument or
+assigned-value form as `KG_LINT_POLICY`. It discards the entire invalid
+directive. Qualified attributes are opaque, including `tool::allow`.
 
-The linter owns this validation. Ordinary check/build and direct SDK checking
-preserve `tool::` metadata opaquely, so malformed optional policy does not become a
-language error in those paths. Other tool metadata remains opaque. Required parser,
-resolution, typing, declaration and boundary diagnostics never enter lint policy.
+Policies attach to declarations, including aliases, local functions, uses,
+associated members, struct fields and enum variants. A policy on one
+variant leaves its siblings unchanged. Payload fields, statements and
+expressions cannot carry policy. A module policy covers descendants
+across files. A declaration inside `child` can override the example with
+`#[warn(unused_parameter)]`. Later controls at the same scope win.
+
+`#[expect(unused_parameter)]` suppresses matching findings in its scope.
+Each listed rule must produce at least one finding governed by that expectation.
+If an eligible check ran without a match, `unfulfilled_lint_expectations`
+points to the attribute and includes its reason. Skipped bodies and unopened
+modules provide no evidence of a missing finding. An expectation cannot
+target `unfulfilled_lint_expectations` itself. Use `allow`, `warn` or `deny`
+to control that diagnostic. An explicit CLI level for the expected rule
+replaces the expectation on replay, even if the project configured `allow`.
+
+Ordinary check/build and direct SDK checking preserve lint attributes for
+tools. The linter owns policy validation. Required parser, resolution, typing,
+declaration and boundary diagnostics never enter lint policy.
 
 ## Lint rules
 
@@ -739,6 +755,7 @@ reported compiler rule or lint.
 
 | Rule | Scope and rationale | Warn / accepted example | Limits and exemptions |
 | --- | --- | --- | --- |
+| `unfulfilled_lint_expectations` | An expected lint did not occur | `#[expect(unused_parameter)] fn f() {}` / `#[expect(unused_parameter)] fn f(x: i32) {}` | Checks only eligible scopes. |
 | `derived_hash_with_manual_eq` | A derived Hash overlaps handwritten PartialEq in the same package. Equal keys must hash alike. | Manual comparison ignores a field but derived hashing includes it / derive both or implement both consistently | Uses coherence overlap, including sibling modules and generic receivers. Does not prove bound satisfiability or inspect method bodies. |
 | `suspicious_pattern` | An irrefutable binding condition, a constructor selected by field shorthand, or a bare match arm hiding a constant | `if val x = n {}` / `val x = n;` | Uses checked patterns, not capitalization. No automatic rewrite. |
 | `unused_binding` | Local and pattern bindings with no resolved reads; distinct shadowed identities stay distinct | `val unused = record_event();` / `val _unused = record_event();` | Closure reads count; writes alone do not. An initializer may have effects, so deletion is never suggested. |

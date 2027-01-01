@@ -3413,6 +3413,10 @@
           "named": true
         },
         {
+          "type": "attribute",
+          "named": true
+        },
+        {
           "type": "function_type",
           "named": true
         },

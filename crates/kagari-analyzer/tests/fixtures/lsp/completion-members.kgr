@@ -27,7 +27,7 @@ impl Measure for Reader {
     }
 }
 
-#[tool::allow("unused_parameter")]
+#[allow(unused_parameter)]
 fn fields(point: Point<i32>, y: i32) {
     val copy = Point { x: 1, ..point };
     match point {

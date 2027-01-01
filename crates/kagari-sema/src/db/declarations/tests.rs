@@ -233,9 +233,9 @@ fn declaration_attribute_errors_are_shared_header_diagnostics() {
         (
             include_str!("../../../tests/fixtures/analysis/unknown_declaration_attribute.kgr"),
             "healthy",
-            "#[unknown(reason = \"test\")]",
+            "#[meta(reason = \"test\")]",
             DiagnosticKind::UnknownAttribute {
-                name: "unknown".into(),
+                name: "meta".into(),
             },
         ),
     ] {

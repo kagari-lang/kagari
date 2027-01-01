@@ -1,2 +1,2 @@
-#[meta]
+#[demo::tag]
 use sample;

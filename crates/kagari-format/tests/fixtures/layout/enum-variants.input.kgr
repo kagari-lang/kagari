@@ -1,1 +1,1 @@
-enum Value{Empty,Number(i32),}
+enum Value{#[codec::rename("empty")]Empty,#[allow(non_upper_camel_case)]number(i32),#[codec::rename("pair")]#[editor::hidden]Pair{key:i32,value:i32},}

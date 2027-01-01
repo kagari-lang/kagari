@@ -59,16 +59,16 @@ fn typed_sites_keep_import_groups_field_keys_and_value_positions_distinct() {
         SiteKind::ImplMember(_)
     ));
     assert!(matches!(
-        at(&syntax, "#[tool::al").kind,
-        SiteKind::Attribute { segments } if segments == ["tool"]
+        at(&syntax, "#[al").kind,
+        SiteKind::Attribute { segments } if segments.is_empty()
     ));
-    let lint = at(&syntax, "allow(\"unused_pa");
+    let lint = at(&syntax, "allow(unused_pa");
     assert!(matches!(lint.kind, SiteKind::Attribute { segments }
-        if segments == ["tool", "allow"]));
+        if segments == ["allow"]));
     assert_eq!(lint.prefix, "unused_pa");
     assert_eq!(
         &SITES[lint.replacement.start..lint.replacement.end],
-        "\"unused_parameter\""
+        "unused_parameter"
     );
     assert!(
         matches!(at(&syntax, "point.").kind, SiteKind::Member(anchor)
@@ -151,10 +151,10 @@ fn missing_roles_recover_without_substituting_an_unrelated_scope() {
         NameRole::Import,
     );
 
-    let syntax = parsed(&SITES.replacen("#[tool::allow(\"unused_parameter\")]", "#[tool::]", 1));
+    let syntax = parsed(&SITES.replacen("#[allow(unused_parameter)]", "#[rpc::]", 1));
     assert!(
-        matches!(at(&syntax, "#[tool::").kind, SiteKind::Attribute { segments }
-        if segments == ["tool"])
+        matches!(at(&syntax, "#[rpc::").kind, SiteKind::Attribute { segments }
+        if segments == ["rpc"])
     );
 
     let syntax = parsed(SITES);

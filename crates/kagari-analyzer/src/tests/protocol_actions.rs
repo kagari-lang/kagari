@@ -152,11 +152,7 @@ fn code_actions_apply_import_trait_lint_and_organization_edits() {
     let suppressed = resolve_and_apply(&mut client, &file, &implemented, action);
     assert_eq!(
         suppressed,
-        implemented.replacen(
-            "fn noisy",
-            "#[tool::allow(\"unused_parameter\")]\nfn noisy",
-            1
-        )
+        implemented.replacen("fn noisy", "#[allow(unused_parameter)]\nfn noisy", 1)
     );
 
     client.change(&file, 6, &suppressed);

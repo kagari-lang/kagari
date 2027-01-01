@@ -36,7 +36,7 @@ when a member has metadata. Keep three decisions separate:
 
 ## RF1 — Export descriptions and publication
 
-A `#[meta(...)]` edit that changes no executable body is the distinguishing
+A `#[editor::label("Score")]` edit that changes no executable body is the distinguishing
 case. An old function name still resolving does not prove that a field's
 new annotation reached the actor. Address every stage:
 

@@ -92,7 +92,7 @@ Use `modules()` for per-module queries.
 | Where was this written? | `Module::identity`, `source` and the member's `span()` locate a half-open UTF-8 byte range in the physical file revision. Inline modules share that file. |
 | Which names does a grouped import introduce? | `Module::imports()` yields one group per `use`. Each group has shared attributes and `leaves()` with separate sites. |
 | What kind of declaration is this? | Match `Declaration::kind()` for modules, structs, enums, host and native types, aliases, functions, traits, impls, constants and statics. Names and visibility can be absent, for example on an impl. |
-| What data is present? | `fields()` includes private fields, their visibility, writeability and types. `variants()` yields enum variants with positional or named `payload()` entries. |
+| What data is present? | `fields()` includes private fields, their visibility, writeability and types. `variants()` yields each variant with its own `attributes()` and positional or named `payload()` entries. |
 | What does a method inherit? | Walk `methods()` on the trait or impl. `owner()` identifies the parent. `parameters()` includes a receiver with no written type. `generics()` contains the local parameters and predicates. |
 | What does a trait require? | Read `supertraits()`, `associated_types()`, `associated_consts()` and each method's implementation kind. Initializer sites allow source inspection without evaluation. |
 
@@ -108,11 +108,17 @@ and branches removed by configuration are outside the inventory.
 
 The [attribute grammar](../spec/syntax.md#module-structure) reserves bare
 names for Kagari and official tools. A qualified name uses its first
-segment as an open tool namespace. No registration, `use` or `meta`
-wrapper is needed. The existing `meta` attribute remains available.
-Only the exact lint policy paths `tool::allow`, `tool::warn` and
-`tool::deny` affect lint levels. `rpc::allow` cannot suppress a warning.
+segment as an open tool namespace. Consumers read the complete path
+directly, without registration or imports. The linter recognizes only
+[bare policy attributes](../spec/toolchain-tools.md#configuration-and-precedence).
+A generator can read `rpc::allow` without affecting lint levels.
 A typo in an open namespace may have no consumer to diagnose it.
+
+For a [variant annotation](../../examples/syntax/attributes.kgr), use
+`variant.attributes().one("codec::rename")?`. Each variant owns its
+ordered attributes through its HIR `VariantId`. The full `variant.span()`
+includes the annotations, and `variant.owner()` returns the enclosing
+enum. Reading these sites requires no signature or body analysis.
 
 ```text
 #[rpc::handler(id = 7, auth = true)]

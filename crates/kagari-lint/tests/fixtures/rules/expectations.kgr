@@ -1,0 +1,30 @@
+#[expect(unused_parameter, unused_binding, reason = "Keep callback signature")]
+fn callback(input: i32) {}
+
+#[deny(unused_parameter, reason = "Use all arguments")]
+fn strict(value: i32) {}
+
+#[allow(unfulfilled_lint_expectations)]
+#[expect(unused_binding)]
+fn quiet() {}
+
+#[tool::allow("unused_parameter")]
+#[rpc::allow(unused_parameter)]
+fn ordinary(argument: i32) {}
+
+struct Example {
+    #[allow(non_snake_case)]
+    val FirstField: i32,
+    val SecondField: i32,
+}
+
+enum Status {
+    #[allow(non_upper_camel_case)]
+    first_status,
+    #[expect(non_upper_camel_case)]
+    second_status(i32),
+    #[codec::allow(non_upper_camel_case)]
+    third_status {
+        code: i32,
+    },
+}

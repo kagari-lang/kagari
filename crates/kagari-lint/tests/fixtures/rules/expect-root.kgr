@@ -1,0 +1,7 @@
+#[expect(unused_parameter)]
+mod child;
+
+#[expect(unused_parameter)]
+fn broken(value: i32) -> i32 {
+    true
+}

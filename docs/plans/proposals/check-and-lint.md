@@ -14,8 +14,9 @@ The [registry](../../../crates/kagari-lint/src/registry.rs) owns current rules.
 new semantic check. CLI project configuration is not automatic LSP parity:
 [open diagnostics](../../../crates/kagari-analyzer/src/main_loop/publication.rs)
 use default policy. The [editor suppression action](../../../crates/kagari-analyzer/src/ide/code_actions.rs)
-uses `#[tool::allow("unused_parameter")]`-style syntax. Only exact
-`tool::allow`, `tool::warn` and `tool::deny` paths are lint controls.
+inserts `#[allow(unused_parameter)]`. The
+[source policy contract](../../spec/toolchain-tools.md#configuration-and-precedence)
+covers all four bare attributes, reasons and expectation replay.
 An IDE repair is not a batch `--fix` implementation.
 
 **Everything below is proposed.** No new syntax, rule defaults, CLI flags,
@@ -23,14 +24,8 @@ cache guarantees or scheduling changes are authorized by this document.
 
 ## CL1 — Policy, attributes and invalidation
 
-Consider replacing those three paths with bare `#[allow(...)]`, `warn`,
-`deny` and `expect` together across syntax, Sema, lint, completion, fixes,
-`kg explain`, specifications and fixtures. Require one or more positional
-rule/group paths and at most one trailing `reason = "..."`. Reject unknown
-IDs, named keys, duplicates and missing targets as `KG_LINT_POLICY`. Keep
-opaque qualified attributes distinct. Consider fields and variants, not
-payload fields, statements, expressions or inner attributes. Use project
-configuration for root policy; finer standalone control remains open.
+Consider rule groups and finer standalone control. Include registered groups
+in policy completion and reject unknown groups alongside unknown rules.
 
 Share a strict `Kagari.tools.toml` reader with Analyzer. Test live edits,
 removal, malformed input and republication. Proposed precedence, lowest to
@@ -41,13 +36,8 @@ source policy from outer to inner and CLI overrides in argument order.
 Finally `-D warnings` promotes only remaining warnings, not allowed or
 fulfilled findings. Check same-level conflicts and group expansion.
 
-Keep `expect` replayable without retaining a snapshot. Record its span,
-relative path, scope, targeted rules, **executed and eligible** subset and
-matching finding indices. A group is satisfied by any in-scope match. No
-eligible execution means no unfulfilled warning: test a skipped style rule,
-a broken body, an unopened `mod child;` and a package pass skipped on edit.
-A lower config `allow` cannot erase the expectation. Higher CLI `-A`, `-W`
-or `-D` overrides it. Permit suppression of `unfulfilled_expectation`.
+For group expectations, require any in-scope match among executed members.
+Test partial CLI overrides, skipped style checks and package passes skipped on edit.
 
 Measure invalidation at [HIR fingerprints](../../../crates/kagari-hir/src/hir/item/fingerprint.rs),
 header equality, body reuse and patch selection before changing any key.

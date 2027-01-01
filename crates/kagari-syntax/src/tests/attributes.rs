@@ -13,6 +13,8 @@ use kagari_source::{diagnostic::DiagnosticKind, source::SourceFile};
 #[test]
 fn test_controls_are_checked_inside_inactive_inline_syntax() {
     for (item, invalid) in [
+        ("enum State { #[test] Ready }", "#[test]"),
+        ("enum State { #[cfg(test)] Ready }", "#[cfg(test)]"),
         ("#[test()] fn f() {}", "#[test()]"),
         ("#[test] #[test] fn f() {}", "#[test]"),
         ("#[test] mod other;", "#[test]"),
@@ -71,7 +73,7 @@ fn outer_attributes_preserve_nested_arguments_trivia_and_item_dispatch() {
             _ => None,
         })
         .collect::<Vec<_>>();
-    assert_eq!(attributes.len(), 14);
+    assert_eq!(attributes.len(), 17);
     assert_eq!(
         attributes[0].path().unwrap().text().unwrap(),
         "tool::syntax"
@@ -102,23 +104,70 @@ fn outer_attributes_preserve_nested_arguments_trivia_and_item_dispatch() {
 }
 
 #[test]
+fn variant_attributes_recover_at_member_boundaries_and_exclude_payload_fields() {
+    for (body, error, second_attributes) in [
+        (
+            "First #[rpc::id(2)] Second",
+            DiagnosticKind::UnexpectedToken,
+            1,
+        ),
+        (
+            "#[rpc::id(1)], Second",
+            DiagnosticKind::ExpectedVariantName,
+            0,
+        ),
+        ("#[rpc::] First, Second", DiagnosticKind::ExpectedPath, 0),
+    ] {
+        let source = SourceFile::new("recovery.kgr", format!("enum State {{ {body} }}"));
+        let parsed = parse(&source, ParseOptions::default(), &Default::default()).unwrap();
+        assert!(
+            parsed.diagnostics().iter().any(|d| d.kind == error),
+            "{body}"
+        );
+        let module = parsed.module();
+        assert_eq!(module.text().to_owned(), source.text());
+        let last = NodeRef::ModuleBody(module.body())
+            .descendants()
+            .filter_map(|node| match node {
+                NodeRef::Variant(variant) => Some(variant),
+                _ => None,
+            })
+            .last()
+            .unwrap();
+        assert_eq!(last.name_text().as_deref(), Some("Second"));
+        assert_eq!(NodeRef::from(last).attributes().count(), second_attributes);
+    }
+    let source = SourceFile::new(
+        "payload.kgr",
+        "enum State { Error { #[rpc::id(1)] code: i32 } }",
+    );
+    let parsed = parse(&source, ParseOptions::default(), &Default::default()).unwrap();
+    assert!(
+        parsed
+            .diagnostics()
+            .iter()
+            .any(|d| matches!(d.kind, DiagnosticKind::ExpectedFieldName))
+    );
+}
+
+#[test]
 fn invalid_attribute_forms_are_rejected_and_following_functions_survive() {
     for prefix in [
-        "@meta",
-        "@meta(name = 1)",
-        "#meta",
-        "#![meta]",
-        "#[meta",
-        "#[meta(1)] ]",
-        "#[meta(1]",
-        "#[meta(tags = [1, 2)]",
-        "#[meta = [Eq]",
+        "@demo::tag",
+        "@demo::tag(name = 1)",
+        "#demo::tag",
+        "#![demo::tag]",
+        "#[demo::tag",
+        "#[demo::tag(1)] ]",
+        "#[demo::tag(1]",
+        "#[demo::tag(tags = [1, 2)]",
+        "#[demo::tag = [Eq]",
         "#[derive = [host]",
         "#[]",
     ] {
         let source = SourceFile::new(
             "invalid-attribute.kgr",
-            format!("{prefix}\nfn healthy() -> i32 {{ 42 }}\n#[meta] native struct N;"),
+            format!("{prefix}\nfn healthy() -> i32 {{ 42 }}\n#[demo::tag] native struct N;"),
         );
         let parsed = parse(&source, ParseOptions::default(), &Default::default())
             .expect("fresh cancellation token");
@@ -134,8 +183,8 @@ fn invalid_attribute_forms_are_rejected_and_following_functions_survive() {
         );
     }
     for text in [
-        "#[meta = [Eq]\nhost struct H;",
-        "#[meta = Eq,\nnative struct N;",
+        "#[demo::tag = [Eq]\nhost struct H;",
+        "#[demo::tag = Eq,\nnative struct N;",
     ] {
         let source = SourceFile::new("modifier.kgr", text);
         let parsed = parse(&source, ParseOptions::default(), &Default::default()).unwrap();
@@ -149,14 +198,14 @@ fn invalid_attribute_forms_are_rejected_and_following_functions_survive() {
         );
     }
     for tail in [
-        "#[meta = [1 @]]",
+        "#[demo::tag = [1 @]]",
         "#[derive = [Eq]",
-        "#[meta = sample::]",
+        "#[demo::tag = sample::]",
         "#[tool::]",
     ] {
         let source = SourceFile::new(
             "separator.kgr",
-            format!("{}{tail} fn healthy() {{}}", "#[meta]".repeat(64)),
+            format!("{}{tail} fn healthy() {{}}", "#[demo::tag]".repeat(64)),
         );
         let parsed = parse(&source, ParseOptions::default(), &Default::default()).unwrap();
         assert_eq!(parsed.diagnostics().len(), 1);

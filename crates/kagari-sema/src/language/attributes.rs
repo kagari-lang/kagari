@@ -1,6 +1,6 @@
 //! Classify outer attributes before assigning implementation occurrences.
 
-use super::{DERIVABLE, SOURCE_ATTRIBUTES};
+use super::{DERIVABLE, LintAttribute, SOURCE_ATTRIBUTES};
 use kagari_base::{
     cancellation::{CancellationToken, Cancelled},
     span::Span,
@@ -38,7 +38,10 @@ pub(crate) fn classify(
         cancel.check()?;
         let kind = match attribute.name.as_str() {
             "derive" => None,
-            name if SOURCE_ATTRIBUTES.contains(&name) || attribute.qualified_name().is_some() => {
+            name if SOURCE_ATTRIBUTES.contains(&name)
+                || LintAttribute::parse(name).is_some()
+                || attribute.qualified_name().is_some() =>
+            {
                 continue;
             }
             "reflect" | "requires" | "profile" => Some(DiagnosticKind::UnsupportedAttribute {

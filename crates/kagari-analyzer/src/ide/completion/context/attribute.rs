@@ -2,7 +2,7 @@
 
 use super::{attribute_head, previous_token};
 use kagari_base::cancellation::{CancellationToken, Cancelled};
-use kagari_lint::policy::attribute_level;
+use kagari_sema::language::LintAttribute;
 use kagari_syntax::{
     ast::visit::{ElementRef, LexicalToken, NodeRef},
     token::TokenKind,
@@ -13,7 +13,6 @@ use kagari_syntax::{
 pub(super) fn first_argument<'a>(
     body: NodeRef<'a>,
     previous: Option<(usize, LexicalToken<'a>)>,
-    quoted: bool,
     cancel: &CancellationToken,
 ) -> Result<Option<Vec<&'a str>>, Cancelled> {
     let Some((open, token)) = previous else {
@@ -32,21 +31,17 @@ pub(super) fn first_argument<'a>(
         return Ok(None);
     };
     path.push(name.text());
-    Ok(argument_path(&path, quoted).then_some(path))
+    Ok(argument_path(&path).then_some(path))
 }
 
-fn argument_path(path: &[&str], quoted: bool) -> bool {
-    match path {
-        ["derive" | "cfg"] => !quoted,
-        [namespace, name] => attribute_level(namespace, name).is_some(),
-        _ => false,
-    }
+fn argument_path(path: &[&str]) -> bool {
+    matches!(path, ["derive" | "cfg"])
+        || matches!(path, [name] if LintAttribute::parse(name).is_some())
 }
 
 pub(super) fn argument_context<'a>(
     enclosing: &[NodeRef<'a>],
     offset: usize,
-    quoted: bool,
 ) -> Option<Vec<&'a str>> {
     let (index, attribute) = enclosing
         .iter()
@@ -75,7 +70,7 @@ pub(super) fn argument_context<'a>(
         })
         .take(3)
         .collect();
-    if !argument_path(&path, quoted) {
+    if !argument_path(&path) {
         return None;
     }
     let args = attribute.args()?;

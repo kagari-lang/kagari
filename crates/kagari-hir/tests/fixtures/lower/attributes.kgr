@@ -1,36 +1,42 @@
-#[meta]
-#[meta()]
-#[meta(name = "answer", tags = [1, true, sample:: /* qualifier */ tag])]
+#[demo::tag]
+#[demo::tag()]
+#[demo::tag(name = "answer", tags = [1, true, sample:: /* qualifier */ tag])]
 fn main() -> i32 {
     42
 }
 
 struct Example {
-    #[meta =[]]
+    #[demo::tag =[]]
     val value: i32
 }
 
-#[meta]
+#[demo::tag]
 use sample::{ first, second as other };
 
-#[meta]
+#[demo::tag]
 trait Contract {
-    #[meta]
+    #[demo::tag]
     const REQUIRED: i32;
-    #[meta]
+    #[demo::tag]
     type Output;
-    #[meta]
+    #[demo::tag]
     fn method(self);
-    #[meta]
+    #[demo::tag]
     const DEFAULT: i32 = 1;
 }
 
-#[meta]
+#[demo::tag]
 impl Contract for Example {
-    #[meta]
+    #[demo::tag]
     type Output = i32;
-    #[meta]
+    #[demo::tag]
     const REQUIRED: i32 = 2;
-    #[meta]
+    #[demo::tag]
     fn method(self) {}
+}
+
+enum ResultCode {
+    Plain,
+    #[demo::tag]
+    Data(i32),
 }
