@@ -2,7 +2,7 @@
 
 [std::collections](../../library/std/std/collections.kgr) defines six collection
 interfaces and re-exports `Vec<T>`, `VecDeque<T>`, `HashMap<K, V>`, `HashSet<T>`,
-`BinaryHeap<T>`, `BitSet` and their cursors. The containers are shared Script structs with private fields. They use
+`IndexMap<K, V>`, `OrderedSet<T>`, `BinaryHeap<T>`, `BitSet` and their cursors. The containers are shared Script structs with private fields. They use
 [Alloc storage and guards](builtins.md#backing-storage-and-guards), not a Rust
 layout selected by an interface. Custom Script collections can implement Core's
 `Index`, `IndexSet`, `Iterable`, `Iterator` and `FromIterator` without Std. See also
@@ -47,7 +47,8 @@ requires `K: Eq + Hash`; `HashSet` requires `T: Eq + Hash`. These concrete types
 promise neither insertion order nor sorted traversal. Equal map keys keep the
 original key and the last inserted value; sets keep the original member on
 duplicate insertion. Stored key equality and hashes must remain stable, including
-changes through aliases. Ordered hash and tree containers are not installed by Std.
+changes through aliases. The same key obligations apply to insertion-ordered
+hash containers.
 
 Probing uses the selected Kagari `Hash` and `PartialEq` implementations under
 `Eq`. The [key contract](value-semantics.md#hash-containers-and-user-obligations)
@@ -69,7 +70,7 @@ insertion and missed removal do not invalidate cursors.
 
 ## Stored key protocols across reload
 
-HashMap and HashSet carry the key type and checked Hash/Eq selection
+HashMap, HashSet, IndexMap and OrderedSet carry the key type and checked Hash/Eq selection
 relationships, not construction-time callback bodies. Lookup, insertion
 and removal select the current callback implementations through ordinary call
 routes, even when the table predates publication. Existing signatures, key types
@@ -367,6 +368,30 @@ runs in front-to-back order into a new buffer before replacing the old one.
 Both allocations count toward peak quota. Removed managed slots are released
 so the backing buffer does not retain their objects.
 
+### Insertion-ordered hash containers
+
+`IndexMap<K, V>` and `OrderedSet<T>` implement `MutableMap` and `MutableSet`
+respectively, with the same `Eq + Hash` key, probe guard, reload and insertion
+results as HashMap and HashSet. `OrderedSet` is a collection, distinct from
+`core::ops::IndexSet`. `new`, `Default`, `with_capacity` and `FromIterator`
+build independent storage. New keys append. Overwriting an equal key keeps
+its original object and position; duplicate members do nothing. Removing and
+reinserting appends at the end.
+
+`get_index`, `first` and `last` return optional stored pairs or members;
+`index_of_key` (map) and `index_of` (set) return optional zero-based `u64`
+positions. Positions are not stable handles. Subscripts always address keys.
+`remove` (including via an interface) and `shift_remove` preserve order by
+shifting the suffix. `swap_remove` fills the gap with the last entry instead.
+`remove_index` and `swap_remove_index` perform the corresponding edits by
+position and return the removed pair or member, or `None` out of range.
+
+Iteration is live in storage order and fused. Insertions of new keys, successful
+removals and clear invalidate live cursors. Misses and replacements preserve
+progress. Failure preparing the result or probing a key leaves the edit pending
+and unapplied. Once a shift commits, cancellation does not undo removal; both
+positional and keyed access must observe the same survivors and order.
+
 ### Priority queues and bit sets
 
 [`BinaryHeap<T>`](../../library/std/std/collections/heap.kgr) requires `Ord`.
@@ -399,8 +424,8 @@ missed removals and duplicate insertions do not.
 
 ## Content protocols and helpers
 
-These are the collection content contracts. Array and the concrete Std
-collections provide `PartialEq` under the listed bounds. All four Std collections also implement
+Array and the four Std collections listed below provide `PartialEq` under
+the listed bounds. Those four Std collections also implement
 `Eq` when the same bounds hold with `Eq` in place of `PartialEq`. None
 implements content `Hash`. Key membership still requires `Eq + Hash`.
 
@@ -500,7 +525,7 @@ The protocol names themselves require the usual imports when written as bounds.
 
 | Form | Required protocol | Operation | Std targets |
 | --- | --- | --- | --- |
-| `C::[]` | `CollectionLiteral` | `begin_literal(0u64)` | All four |
+| `C::[]` | `CollectionLiteral` | `begin_literal(0u64)` | Vec, VecDeque, HashSet, HashMap |
 | `C::[x, y]` | `FromElements: CollectionLiteral` | Begin, then `append` each `Element` | Vec, VecDeque, HashSet |
 | `M::[k: v]` | `FromEntries: CollectionLiteral` | Begin, then `put` each `Key` and `Value` | HashMap |
 | `C::[x; n]` | `FromRepeat: FromElements` | `from_repeat(x, n)` with inherited `Element` | Vec |

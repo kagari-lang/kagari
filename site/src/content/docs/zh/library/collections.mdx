@@ -17,6 +17,7 @@ Kagari 将**具体存储结构**（`[T]`、`Vec`、`VecDeque`、`HashMap`、`Has
 | 两端高效入队出队 | `VecDeque<T>` | 双端队列。 |
 | 键值查找 | `HashMap<K, V>` | 要求 `K: Eq + Hash`；不保证遍历顺序。 |
 | 去重集合 | `HashSet<T>` | 要求 `T: Eq + Hash`。 |
+| 按键查找并保留插入顺序 | `IndexMap<K, V>`、`OrderedSet<T>` | `get_index` 按位置读。`remove` 保序；`swap_remove` 用末项填补空位。 |
 | 最高优先级先出 | `BinaryHeap<T>` | 要求 `T: Ord`。按优先级取值用 `pop`，不要依赖遍历顺序。 |
 | 稠密整数集合 | `BitSet` | 按升序遍历，存储空间取决于最大索引。 |
 | 零拷贝只读视图 | `List<T>`、`Map<K, V>`、`Set<T>` | 指向底层容器的实时接口视图。 |
@@ -95,6 +96,23 @@ fn main() {
 
 <LibraryExamples owner="HashMap" path="library/std/std/collections/hash/map.kgr" methods={['from_entries', 'insert', 'get', 'remove']} />
 <LibraryExamples owner="HashSet" path="library/std/std/collections/hash/set.kgr" methods={['insert', 'contains', 'remove']} />
+
+### 保留插入顺序
+
+覆盖已有键不会改变它的位置。删除后再插入则会排在末尾。需要长期引用时，请保存键而非位置。
+
+```kagari
+use std::collections::IndexMap;
+
+fn main() {
+    val jobs = IndexMap<i32, i32>::from_iter([(30, 1), (10, 2), (20, 3)]);
+    jobs[10] = 4;
+    assert_eq(jobs.get_index(1), Some((10, 4)));
+    jobs.shift_remove(10);
+    jobs.insert(10, 5);
+    assert_eq(jobs.last(), Some((10, 5)));
+}
+```
 
 ### 优先队列与已访问索引
 

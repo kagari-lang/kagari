@@ -962,6 +962,14 @@ cursor on exhaustion. Only a fused cursor bypasses collection read checks.
   An equal-key update writes one replacement row through the same checked
   Buffer store as insertion. The original key and revision survive. A callback
   trap prevents the pending edit, not completed effects elsewhere.
+- [Ordered tables](../../library/std/std/collections/hash/ordered.kgr) share
+  probe arithmetic with HashMap but own dense optional rows and a separate
+  bucket-to-position index. Rows remember their bucket. A single overlap-safe
+  array move, tail clear and scalar stores commit a shift removal before any
+  loop or call. `indexed` bounds the prefix with current bucket positions.
+  Finish pending suffix repairs before probing or deleting by position;
+  positional reads need only the dense rows. A cancellation during repair
+  cannot expose a stale bucket to a lookup. Swap removal updates one position.
 - [BinaryHeap](../../library/std/std/collections/heap.kgr) owns a private Vec
   and an exclusive comparison guard. Mark order dirty before editing and
   clear the flag only after sifting completes. Floyd heapification repairs

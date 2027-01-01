@@ -1,0 +1,269 @@
+//! Use `IndexMap` for key lookup and traversal in insertion order.
+
+use super::OrderedTable;
+
+use crate::collections::{FUSED_INDEX, Map, MutableMap};
+
+use core::cmp::Eq;
+
+use core::hash::Hash;
+
+use core::iter::{FromIterator, Iterable, Iterator};
+
+use core::ops::{Index, IndexSet};
+
+use core::option::{Option, Some, None};
+
+/// A shared map that appends new keys and replaces values in place.
+/// Keep key equality and hashes stable while stored. Subscripts address keys,
+/// even for integer keys. Use `get_index` for positions, which can change on removal.
+///
+/// # Examples
+///
+/// ```kgr
+/// use std::collections::IndexMap;
+///
+/// fn main() {
+///     val prices = IndexMap<i32, i32>::from_iter([(30, 3), (10, 1), (20, 2)]);
+///     prices[10] = 5;
+///     assert_eq(prices.get_index(1), Some((10, 5)));
+///     assert_eq(prices.remove(10), Some(5));
+///     prices.insert(10, 7);
+///     assert_eq(prices.index_of_key(20), Some(1u64));
+///     assert_eq(prices.last(), Some((10, 7)));
+/// }
+/// ```
+pub struct IndexMap<K, V> where K: Eq + Hash {
+    val table: OrderedTable<K, V>,
+}
+
+/// A live cursor over stored pairs. Structural edits invalidate it, but a
+/// replacement before a key's turn is visible. After `None` it stays exhausted.
+pub struct IndexMapIter<K, V> where K: Eq + Hash {
+    val table: OrderedTable<K, V>,
+    var index: u64,
+    val revision: u64,
+}
+
+impl<K, V> IndexMap<K, V> where K: Eq + Hash {
+    /// Creates an empty map.
+    pub fn new() -> Self {
+        IndexMap::with_capacity(0u64)
+    }
+
+    /// Creates an empty map with room for `capacity` distinct keys.
+    pub fn with_capacity(capacity: u64) -> Self {
+        val table: OrderedTable<K, V> = OrderedTable::with_capacity(capacity);
+        IndexMap<K, V> { table }
+    }
+
+    /// Counts distinct keys.
+    pub fn len(self) -> u64 {
+        self.table.len()
+    }
+
+    /// Returns whether the map contains no entries.
+    pub fn is_empty(self) -> bool {
+        self.table.len() == 0u64
+    }
+
+    /// Tests whether an equal key is present.
+    pub fn contains_key(self, key: K) -> bool {
+        self.table.index_of(key).is_some()
+    }
+
+    /// Returns the current value for an equal key, or `None` on a miss.
+    pub fn get(self, key: K) -> Option<V> {
+        self.lookup(key)
+    }
+
+    fn lookup(self, key: K) -> Option<V> {
+        match self.table.index_of(key) {
+            Some(index) => Some(self.table.row(index).value),
+            None => None,
+        }
+    }
+
+    /// Returns the zero-based position of an equal key, or `None` on a miss.
+    pub fn index_of_key(self, key: K) -> Option<u64> {
+        self.table.index_of(key)
+    }
+
+    /// Reads the stored pair at a zero-based position, or `None` out of range.
+    pub fn get_index(self, index: u64) -> Option<(K, V)> {
+        if index >= self.table.len() {
+            return None;
+        }
+        val row = self.table.row(index);
+        Some((row.key, row.value))
+    }
+
+    /// Returns the first pair in iteration order, or `None` if empty.
+    pub fn first(self) -> Option<(K, V)> {
+        self.get_index(0u64)
+    }
+
+    /// Returns the last pair in iteration order, or `None` if empty.
+    pub fn last(self) -> Option<(K, V)> {
+        val length = self.table.len();
+        if length == 0u64 {
+            return None;
+        }
+        val row = self.table.row(length - 1u64);
+        Some((row.key, row.value))
+    }
+
+    /// Appends a new key or returns the previous value without moving the stored key.
+    pub fn insert(self, key: K, value: V) -> Option<V> {
+        self.table.insert(key, value, true)
+    }
+
+    /// Removes an equal key, preserving order. A miss returns `None`.
+    pub fn remove(self, key: K) -> Option<V> {
+        self.shift_remove(key)
+    }
+
+    /// Like `remove`, shifts later pairs left and returns the removed value.
+    pub fn shift_remove(self, key: K) -> Option<V> {
+        self.table.remove(key, false)
+    }
+
+    /// Returns the removed value and fills the gap with the last pair, if needed.
+    pub fn swap_remove(self, key: K) -> Option<V> {
+        self.table.remove(key, true)
+    }
+
+    /// Removes a pair by position, preserving order. Returns `None` out of range.
+    pub fn remove_index(self, index: u64) -> Option<(K, V)> {
+        self.remove_at(index, false)
+    }
+
+    /// Removes a pair by position and moves the last pair into the gap, if needed.
+    pub fn swap_remove_index(self, index: u64) -> Option<(K, V)> {
+        self.remove_at(index, true)
+    }
+
+    fn remove_at(self, index: u64, swap: bool) -> Option<(K, V)> {
+        self.table.guard.check_write();
+        // Build the optional pair before committing the removal.
+        val result = self.get_index(index);
+        if result.is_some() {
+            self.table.erase(index, swap);
+        }
+        result
+    }
+
+    /// Removes all pairs and invalidates live cursors.
+    pub fn clear(self) {
+        self.table.clear();
+    }
+}
+
+impl<K, V> Iterator for IndexMapIter<K, V> where K: Eq + Hash {
+    type Item = (K, V);
+
+    fn next(self) -> Option<(K, V)> {
+        if self.index == FUSED_INDEX {
+            return None;
+        }
+        if self.index >= self.table.checked_length(self.revision) {
+            val end: Option<(K, V)> = None;
+            self.index = FUSED_INDEX;
+            return end;
+        }
+        val row = self.table.row(self.index);
+        val item = Some((row.key, row.value));
+        self.index += 1u64;
+        item
+    }
+}
+
+impl<K, V> Iterable for IndexMapIter<K, V> where K: Eq + Hash {
+    type Item = (K, V);
+    type Iter = Self;
+
+    fn iter(self) -> Self {
+        self
+    }
+}
+
+impl<K, V> Iterable for IndexMap<K, V> where K: Eq + Hash {
+    type Item = (K, V);
+    type Iter = IndexMapIter<K, V>;
+
+    /// Opens a new live cursor in position order.
+    fn iter(self) -> IndexMapIter<K, V> {
+        self.table.guard.check_read();
+        IndexMapIter<K, V> { table: self.table, index: 0u64, revision: self.table.revision }
+    }
+}
+
+impl<K, V> Index<K> for IndexMap<K, V> where K: Eq + Hash {
+    type Output = V;
+
+    /// Looks up a key and traps if it is absent.
+    fn index(self, key: K) -> V {
+        match self.lookup(key) {
+            Some(value) => value,
+            None => core::panic::panic("map key not found"),
+        }
+    }
+}
+
+impl<K, V> IndexSet<K, V> for IndexMap<K, V> where K: Eq + Hash {
+    fn index_set(self, key: K, value: V) {
+        self.insert(key, value);
+    }
+}
+
+impl<K, V> Map<K, V> for IndexMap<K, V> where K: Eq + Hash {
+    fn dyn_iter(self) -> Iterator<Item = (K, V)> {
+        self.iter()
+    }
+
+    fn len(self) -> u64 {
+        self.table.len()
+    }
+
+    fn is_empty(self) -> bool {
+        self.table.len() == 0u64
+    }
+
+    fn get(self, key: K) -> Option<V> {
+        self.lookup(key)
+    }
+
+    fn contains_key(self, key: K) -> bool {
+        self.table.index_of(key).is_some()
+    }
+}
+
+impl<K, V> MutableMap<K, V> for IndexMap<K, V> where K: Eq + Hash {
+    fn insert(self, key: K, value: V) -> Option<V> {
+        self.table.insert(key, value, true)
+    }
+
+    fn remove(self, key: K) -> Option<V> {
+        self.shift_remove(key)
+    }
+
+    fn clear(self) {
+        self.table.clear();
+    }
+}
+
+impl<K, V> FromIterator<(K, V)> for IndexMap<K, V> where K: Eq + Hash {
+    fn from_iter<I: Iterable<Item = (K, V)>>(source: I) -> Self {
+        val values: IndexMap<K, V> = IndexMap::new();
+        for (key, value) in source {
+            values.insert(key, value);
+        }
+        values
+    }
+}
+
+impl<K, V> core::default::Default for IndexMap<K, V> where K: Eq + Hash {
+    fn default() -> Self {
+        IndexMap::new()
+    }
+}

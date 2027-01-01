@@ -63,7 +63,7 @@ sketches, not existing declarations.
 4. [Strings, characters and bytes](#4-strings-characters-and-bytes)
 5. [Collection interfaces](#5-collection-interfaces)
 6. [Array, Vec, HashMap and HashSet](#6-array-vec-hashmap-and-hashset)
-7. [IndexMap and IndexSet](#7-indexmap-and-indexset)
+7. [IndexMap and OrderedSet](#7-indexmap-and-orderedset)
 8. [BTreeMap and BTreeSet](#8-btreemap-and-btreeset)
 9. [VecDeque and other collections](#9-vecdeque-and-other-collections)
 10. [Iteration, algorithms and grouping](#10-iteration-algorithms-and-grouping)
@@ -808,17 +808,11 @@ Capacity is a concrete-storage capability, not a universal Map/Set requirement.
 Concrete Vec, HashMap and HashSet support conditional content PartialEq
 and Eq. None supplies content Hash. See the [bounds](spec/collection-access.md#content-protocols-and-helpers).
 
-## 7. IndexMap and IndexSet
+## 7. IndexMap and OrderedSet
 
-`IndexSet<T>` here means a proposed insertion-ordered **collection**. The
-installed [`core::ops::IndexSet<K, V>`](spec/builtins.md#indexing-protocols)
-(and its `std::ops` re-export) is a two-parameter **write trait**: it permits
-`map[key] = value`, not `IndexSet::new()` or ordered traversal. Std exports
-neither ordered collection. The proposed name must not obscure the trait.
-
-**Draft — requested**, not implemented. Implement MutableMap/MutableSet and
-Iterable, reusing the shared signatures rather than adding Runtime container cases.
-Both the Index and BTree drafts use the [shipped insertion results](spec/collection-access.md#shared-interface-surface).
+**Implemented** in [ordered storage](../library/std/std/collections/hash/ordered.kgr).
+Both implement `Iterable` and the corresponding `MutableMap` or `MutableSet`
+interface. `IndexSet<K, V>` remains the Core write trait.
 
 ```text
 IndexMap<K: Eq + Hash, V> {
@@ -828,52 +822,40 @@ IndexMap<K: Eq + Hash, V> {
     from_iter<I: Iterable<Item = (K, V)>>(source: I) -> IndexMap<K, V>
     insert(self, key: K, value: V) -> Option<V>
     clear(self) -> ()
-    iter(self) -> Iterator<(K, V)>
+    iter(self) -> IndexMapIter<K, V>
     get_index(self, index: u64) -> Option<(K, V)>
     index_of_key(self, key: K) -> Option<u64>
     first(self) -> Option<(K, V)>
     last(self) -> Option<(K, V)>
     remove(self, key: K) -> Option<V>
+    shift_remove(self, key: K) -> Option<V>
     remove_index(self, index: u64) -> Option<(K, V)>
     swap_remove(self, key: K) -> Option<V>
     swap_remove_index(self, index: u64) -> Option<(K, V)>
 }
-IndexSet<T: Eq + Hash> {
-    new() -> IndexSet<T>
-    default() -> IndexSet<T>
-    with_capacity(capacity: u64) -> IndexSet<T>
-    from_iter<I: Iterable<Item = T>>(source: I) -> IndexSet<T>
+OrderedSet<T: Eq + Hash> {
+    new() -> OrderedSet<T>
+    default() -> OrderedSet<T>
+    with_capacity(capacity: u64) -> OrderedSet<T>
+    from_iter<I: Iterable<Item = T>>(source: I) -> OrderedSet<T>
     insert(self, value: T) -> bool
     clear(self) -> ()
-    iter(self) -> Iterator<T>
+    iter(self) -> OrderedSetIter<T>
     get_index(self, index: u64) -> Option<T>
     index_of(self, value: T) -> Option<u64>
     first(self) -> Option<T>
     last(self) -> Option<T>
     remove(self, value: T) -> bool
+    shift_remove(self, value: T) -> bool
     remove_index(self, index: u64) -> Option<T>
     swap_remove(self, value: T) -> bool
     swap_remove_index(self, index: u64) -> Option<T>
 }
 ```
 
-Proposed behavior:
-
-- New keys append; overwriting a value/duplicate insertion keeps the position and
-  originally stored equal key/member. Remove then reinsert appends.
-- Ordinary remove preserves order and may shift O(n) entries. Swap removal explicitly
-  sacrifices order. Positions are not stable handles; get_index avoids ambiguity
-  when K itself is an integer.
-- Example: insert keys 30,10,20; replace 10; remove/reinsert 10. Orders are 30,10,20;
-  30,10,20; then 30,20,10.
-- Capacity/keys/values/retain/set algebra should follow the suitable shared drafts;
-  sorting/move_index/swap_indices are later optional APIs, not initial requirements.
-- Prefer order-independent content equality/hash; positional equality needs a
-  distinct name. Cursor invalidation on replacement versus structural edits must
-  be specified. These are decisions to approve, not current runtime guarantees.
-
-The indexmap layout is a reference, not an installed Rust backing store or
-evidence that ordinary Rust Hash/Eq callbacks support Script reentry.
+See [insertion order and cursor invalidation](spec/collection-access.md#insertion-ordered-hash-containers).
+For example, replacing key 10 in 30,10,20 keeps its position. Removing and
+reinserting it gives 30,20,10.
 
 ## 8. BTreeMap and BTreeSet
 

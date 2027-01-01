@@ -19,6 +19,7 @@ Kagari separates **concrete storage** (`[T]`, `Vec`, `VecDeque`, `HashMap`,
 | Push/pop at both ends | `VecDeque<T>` | Double-ended queue. |
 | Key-value lookup | `HashMap<K, V>` | Requires `K: Eq + Hash`; iteration order is unspecified. |
 | Unique membership | `HashSet<T>` | Requires `T: Eq + Hash`. |
+| Insertion order and keyed lookup | `IndexMap<K, V>`, `OrderedSet<T>` | `get_index` reads a position. `remove` keeps order; `swap_remove` fills the gap from the end. |
 | Highest priority first | `BinaryHeap<T>` | Requires `T: Ord`. Use `pop`, not iteration, for priority order. |
 | Dense integer membership | `BitSet` | Iterates in ascending order. Storage scales with the highest index. |
 | Read-only view without copying | `List<T>`, `Map<K, V>`, `Set<T>` | Live interface view over an existing container. |
@@ -102,6 +103,24 @@ directly from the standard library source.
 
 <LibraryExamples owner="HashMap" path="library/std/std/collections/hash/map.kgr" methods={['from_entries', 'insert', 'get', 'remove']} />
 <LibraryExamples owner="HashSet" path="library/std/std/collections/hash/set.kgr" methods={['insert', 'contains', 'remove']} />
+
+### Keeping insertion order
+
+Replacing an existing key leaves it in position. Removing it and inserting it
+again appends it. Use a key rather than a position for a long-lived reference.
+
+```kagari
+use std::collections::IndexMap;
+
+fn main() {
+    val jobs = IndexMap<i32, i32>::from_iter([(30, 1), (10, 2), (20, 3)]);
+    jobs[10] = 4;
+    assert_eq(jobs.get_index(1), Some((10, 4)));
+    jobs.shift_remove(10);
+    jobs.insert(10, 5);
+    assert_eq(jobs.last(), Some((10, 5)));
+}
+```
 
 ### Priority queues and visited indices
 

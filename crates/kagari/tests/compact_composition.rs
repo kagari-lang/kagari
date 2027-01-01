@@ -40,6 +40,10 @@ mod ergonomics;
 mod enum_storage;
 
 #[cfg(feature = "stdlib")]
+#[path = "compact_composition/ordered.rs"]
+mod ordered;
+
+#[cfg(feature = "stdlib")]
 #[path = "compact_composition/priority.rs"]
 mod priority;
 

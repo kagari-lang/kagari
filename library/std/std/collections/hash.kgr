@@ -2,9 +2,13 @@
 
 mod map;
 
+mod ordered;
+
 mod set;
 
 pub use self::map::{HashMap, HashMapIter};
+
+pub use self::ordered::{IndexMap, IndexMapIter, OrderedSet, OrderedSetIter};
 
 pub use self::set::{HashSet, HashSetIter};
 

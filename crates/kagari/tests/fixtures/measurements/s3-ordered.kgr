@@ -1,0 +1,287 @@
+use core::future::Future;
+
+use std::collections::{IndexMap, Map, MutableMap, MutableSet, OrderedSet, Set};
+
+use std::hash::Hash;
+
+use std::io::print;
+
+struct Key {
+    val id: i32,
+}
+
+fn key(id: i32) -> Key {
+    Key { id }
+}
+
+static var TABLE: IndexMap<Key, i32> = IndexMap::new();
+static var MEMBERS: OrderedSet<Key> = OrderedSet::new();
+static var ENTRIES: Iterator<Item = (Key, i32)> = TABLE.iter();
+static var ITEMS: Iterator<Item = Key> = MEMBERS.iter();
+static var FAULT: i32 = 0;
+static var IN_SET: bool = false;
+
+impl Hash for Key {
+    fn hash(self) -> i64 {
+        if FAULT == 1 {
+            FAULT = 0;
+            panic("ordered hash");
+        }
+        7
+    }
+}
+
+impl PartialEq for Key {
+    fn eq(self, other: Self) -> bool {
+        if FAULT != 0 && self.id == other.id {
+            val fault = FAULT;
+            FAULT = 0;
+            if fault == 2 {
+                panic("ordered equality");
+            }
+            if fault == 4 {
+                print("cancel");
+            }
+            // The nested read is a cancellation checkpoint. Returning from it
+            // must not release the enclosing probe's guard.
+            if IN_SET {
+                val alias: MutableSet<Key> = MEMBERS;
+                assert(alias.contains(key(20)));
+                if fault == 3 {
+                    alias.clear();
+                }
+            } else {
+                val alias: MutableMap<Key, i32> = TABLE;
+                assert(alias.get(key(20)) == Some(-20));
+                if fault == 3 {
+                    alias.clear();
+                }
+            }
+        }
+        self.id == other.id
+    }
+}
+
+impl Eq for Key {}
+
+fn append(id: i32) {
+    val item = key(id);
+    assert(TABLE.insert(item, -id).is_none() && MEMBERS.insert(item));
+}
+
+fn verify(ids: [i32]) {
+    val n = ids.len();
+    assert(TABLE.len() == n && MEMBERS.len() == n);
+    assert(TABLE.get_index(n).is_none() && MEMBERS.get_index(n).is_none());
+    assert(TABLE.first() == TABLE.get_index(0) && MEMBERS.first() == MEMBERS.get_index(0));
+    if n > 0u64 {
+        assert(TABLE.last() == TABLE.get_index(n - 1u64));
+        assert(MEMBERS.last() == MEMBERS.get_index(n - 1u64));
+    } else {
+        assert(TABLE.last().is_none() && MEMBERS.last().is_none());
+    }
+    val entries = TABLE.iter();
+    val items = MEMBERS.iter();
+    for i in 0u64..n {
+        val probe = key(ids[i]);
+        val (stored, value) = TABLE.get_index(i).unwrap();
+        val (seen, current) = entries.next().unwrap();
+        assert(stored.id == probe.id && value == -probe.id);
+        assert(seen === stored && current == value);
+        assert(MEMBERS.get_index(i).unwrap() === stored && items.next().unwrap() === stored);
+        assert(TABLE.index_of_key(probe) == Some(i) && MEMBERS.index_of(probe) == Some(i));
+        assert(TABLE.get(probe) == Some(value) && MEMBERS.contains(probe));
+    }
+    assert(entries.next().is_none() && items.next().is_none());
+}
+
+fn interfaces() {
+    val a = key(30);
+    val b = key(10);
+    val c = key(20);
+    val equal = key(10);
+    TABLE = IndexMap<Key, i32>::from_iter([(a, -30), (b, 1), (c, -20), (equal, 2)]);
+    MEMBERS = OrderedSet<Key>::from_iter([a, b, c, equal]);
+    val map: MutableMap<Key, i32> = TABLE;
+    val set: MutableSet<Key> = MEMBERS;
+    val read: Map<Key, i32> = map;
+    val view: Set<Key> = set;
+    val entries = read.iter();
+    val items = view.iter();
+    assert(entries.next() == Some((a, -30)) && items.next().unwrap() === a);
+    assert(map.insert(equal, 3) == Some(2) && !set.insert(equal));
+    map[equal] = -10;
+    assert(read.contains_key(b) && read[b] == -10 && view.contains(b));
+    assert(map.remove(key(99)).is_none() && !set.remove(key(99)));
+    assert(TABLE.swap_remove(key(99)).is_none() && !MEMBERS.swap_remove(key(99)));
+    assert(TABLE.remove_index(3).is_none() && MEMBERS.remove_index(3).is_none());
+    assert(TABLE.swap_remove_index(!0u64).is_none() && MEMBERS.swap_remove_index(!0u64).is_none());
+    val (stored, value) = entries.next().unwrap();
+    assert(stored === b && value == -10 && items.next().unwrap() === b);
+    assert(entries.next() == Some((c, -20)) && items.next().unwrap() === c);
+    assert(entries.next().is_none() && items.next().is_none());
+    verify([30, 10, 20]);
+    assert(map.remove(equal) == Some(-10) && set.remove(equal));
+    assert(TABLE.index_of_key(b).is_none() && MEMBERS.index_of(b).is_none());
+    assert(map.insert(equal, -10).is_none() && set.insert(equal));
+    verify([30, 20, 10]);
+    val (last, _) = TABLE.last().unwrap();
+    assert(last === equal && MEMBERS.last().unwrap() === equal);
+    map.clear();
+    set.clear();
+    assert(read.is_empty() && view.is_empty());
+    assert(entries.next().is_none() && items.next().is_none());
+}
+
+pub fn check() {
+    verify([]);
+    val numbers = IndexMap<u64, i32>::default();
+    val distinct = OrderedSet<u64>::default();
+    numbers[1] = 42;
+    numbers[0] = 7;
+    assert(numbers[0] == 7 && numbers.get_index(0) == Some((1u64, 42)));
+    assert(distinct.insert(1) && distinct.index_of(1) == Some(0u64));
+    interfaces();
+
+    TABLE = IndexMap::with_capacity(1);
+    MEMBERS = OrderedSet::with_capacity(1);
+    val expected: Vec<i32> = Vec::new();
+    for id in 0..32 {
+        append(id);
+        expected.push(id);
+    }
+    verify(expected.to_array());
+    for round in 0..4 {
+        for offset in 0..8 {
+            val id = round * 8 + offset;
+            val (removed, value) = TABLE.remove_index(0).unwrap();
+            assert(removed.id == id && value == -id && MEMBERS.remove_index(0).unwrap() === removed);
+            assert(expected.remove(0) == Some(id));
+            assert(TABLE.get(removed).is_none() && !MEMBERS.contains(removed));
+        }
+        verify(expected.to_array());
+        // An equal key beyond deleted buckets must win over a reusable slot.
+        val tail = MEMBERS.last().unwrap();
+        assert(TABLE.insert(key(tail.id), -tail.id) == Some(-tail.id));
+        assert(!MEMBERS.insert(key(tail.id)) && MEMBERS.last().unwrap() === tail);
+        for offset in 0..8 {
+            val id = 32 + round * 8 + offset;
+            append(id);
+            expected.push(id);
+        }
+        verify(expected.to_array());
+    }
+    assert(TABLE.swap_remove(key(33)) == Some(-33) && MEMBERS.swap_remove(key(33)));
+    assert(expected.swap_remove(1) == 33);
+    verify(expected.to_array());
+    val (removed, value) = TABLE.swap_remove_index(2).unwrap();
+    assert(removed.id == 34 && value == -34 && MEMBERS.swap_remove_index(2).unwrap() === removed);
+    assert(expected.swap_remove(2) == 34);
+    verify(expected.to_array());
+}
+
+fn seed() {
+    TABLE.clear();
+    MEMBERS.clear();
+    for id in [30, 10, 20, 40] {
+        append(id);
+    }
+    ENTRIES = TABLE.iter();
+    ITEMS = MEMBERS.iter();
+    assert(ENTRIES.next() == Some((key(30), -30)) && ITEMS.next().unwrap().id == 30);
+}
+
+pub fn edit(mode: i32) {
+    seed();
+    if mode == 0 {
+        append(50);
+    } else if mode == 1 {
+        assert(TABLE.remove(key(10)) == Some(-10) && MEMBERS.remove(key(10)));
+        verify([30, 20, 40]);
+    } else if mode == 2 {
+        TABLE.swap_remove_index(1);
+        MEMBERS.swap_remove_index(1);
+        verify([30, 40, 20]);
+    } else {
+        TABLE.clear();
+        MEMBERS.clear();
+    }
+}
+
+pub fn stale(set: bool) {
+    if set {
+        ITEMS.next();
+    } else {
+        ENTRIES.next();
+    }
+}
+
+pub fn attempt(set: bool, fault: i32) {
+    seed();
+    IN_SET = set;
+    if fault != 5 {
+        FAULT = fault;
+    }
+    if set {
+        assert(MEMBERS.shift_remove(key(10)));
+    } else {
+        assert(TABLE.shift_remove(key(10)) == Some(-10));
+    }
+    if fault == 5 {
+        print("cancel");
+        assert(TABLE.len() + MEMBERS.len() == 7u64);
+    }
+}
+
+pub async fn interrupt_shift(set: bool) {
+    attempt(set, 0);
+}
+
+pub fn recover(set: bool, removed: bool) {
+    assert(FAULT == 0);
+    if !removed {
+        verify([30, 10, 20, 40]);
+    }
+    if !removed || set {
+        assert(ENTRIES.next() == Some((key(10), -10)));
+        assert(TABLE.shift_remove(key(10)) == Some(-10));
+    }
+    if !removed || !set {
+        assert(ITEMS.next().unwrap().id == 10);
+        assert(MEMBERS.shift_remove(key(10)));
+    }
+    verify([30, 20, 40]);
+    assert(TABLE.index_of_key(key(10)).is_none() && MEMBERS.index_of(key(10)).is_none());
+    append(10);
+    verify([30, 20, 40, 10]);
+}
+
+static val LARGE: IndexMap<u64, [u8]> = IndexMap::new();
+
+pub fn release(clear: bool) {
+    if clear {
+        LARGE.clear();
+        return;
+    }
+    for id in 0u64..8u64 {
+        LARGE.insert(id, [id as u8; 4096]);
+    }
+    for id in 0u64..3u64 {
+        assert_eq(LARGE.shift_remove(id).unwrap()[4095], id as u8);
+    }
+    for id in 3u64..6u64 {
+        assert_eq(LARGE.swap_remove(id).unwrap()[4095], id as u8);
+    }
+}
+
+pub fn pressure(size: u64, expected: u64) {
+    val bytes = [42u8; size];
+    assert_eq(LARGE.len(), expected);
+    for index in 0u64..expected {
+        val (id, data) = LARGE.get_index(index).unwrap();
+        assert_eq(id, 7u64 - index);
+        assert_eq(data[4095], id as u8);
+        assert(LARGE[id] === data);
+    }
+    assert_eq(bytes[size - 1u64], 42u8);
+}

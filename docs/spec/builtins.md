@@ -12,8 +12,8 @@ a binding. Runtime obtains the core/alloc contracts from its
 stdlib and application providers still require explicit installation.
 
 Core supplies array and bounded integer range iteration. Alloc owns text
-traversal and backing storage. Optional Std defines `Vec`, `VecDeque`, `HashMap`,
-`HashSet` and their cursors as ordinary Script structs. See
+traversal and backing storage. Optional Std defines its collections
+and their cursors as ordinary Script structs. See
 [collection access](collection-access.md). The [language-owned contracts](standard-declarations.md#language-owned-contracts)
 for arrays, tasks, Futures and Alloc storage are not a generic provider API.
 
@@ -47,7 +47,7 @@ identities, including associated members, constructors, documentation and naviga
 | `core::task` | Task, TaskScope, SpawnError and cold two-input join/try_join |
 | `alloc::buffer` | `Buffer<T>` and `Guard` for Script-owned storage and synchronous access control |
 | `alloc::string` | String scalar declaration, default, text operations, UTF-8 errors, cursors and StringBuilder |
-| `std::collections` | List/MutableList, Map/MutableMap and Set/MutableSet interfaces; Vec, VecDeque, HashMap, HashSet, their cursors and CollectExt |
+| `std::collections` | List/MutableList, Map/MutableMap and Set/MutableSet interfaces; Vec, VecDeque, HashMap, HashSet, IndexMap, OrderedSet, BinaryHeap, BitSet, their cursors and CollectExt |
 | `std::math` | `FloatMath` for `f32` and `f64`, width-specific constants, `gcd` and `lcm` |
 | `std::random` | Explicitly seeded `Rng` and in-place `shuffle` |
 | [`std::debug`](error-reporting.md#explicit-script-backtraces) | `Backtrace::capture()` saves the current script stack as text; import `Backtrace` explicitly |
@@ -191,7 +191,8 @@ The trait is static-only, not an interface value type. Core implements it for
 supply scalar defaults. Unit, false, numeric zero (positive zero for floats)
 and the [character default](#character-scalar) are ordinary Core trait bodies.
 String construction returns an empty string under the usual allocation rules. Std supplies fresh empty `Vec<T>`, `VecDeque<T>`,
-`HashMap<K, V>` and `HashSet<T>` values under their normal construction bounds.
+`HashMap<K, V>`, `HashSet<T>`, `IndexMap<K, V>`, `OrderedSet<T>`, `BinaryHeap<T>`
+and `BitSet` values under their normal construction bounds.
 Other types need an explicit implementation. No tuple/array,
 Result, host/view or implicit user-struct implementations are supplied.
 Default does not zero-initialize arbitrary types or enable derive or enum default
@@ -212,7 +213,7 @@ The language and explicitly installed library together expose:
 - builtin fixed-length `[T]` arrays
 - Alloc backing storage `Buffer<T>` and `Guard`
 - optional Std `List<T>`, `Map<K, V>`, `Set<T>` and their mutable interfaces
-- optional Std Script structs `Vec<T>`, `VecDeque<T>`, `HashMap<K, V>` and `HashSet<T>`
+- optional Std [collection structs](collection-access.md)
 - tuples
 - user-defined structs and enums
 - trait/interface value types
@@ -370,11 +371,13 @@ Std supplies both the interfaces and concrete Script implementations. Arrays
 are fixed length and independent of Std. `Vec` implements `MutableList`;
 `VecDeque` has a separate double-ended API. `HashMap` and `HashSet` implement
 `MutableMap` and `MutableSet` without promising insertion or sorted traversal
-order. No compiler or VM dispatch recognizes these collection names.
+order. `IndexMap` and `OrderedSet` implement the same interfaces with
+[insertion order](collection-access.md#insertion-ordered-hash-containers).
+No compiler or VM dispatch recognizes these collection names.
 
 The [equality and hashing contract](value-semantics.md#equality-and-hashing)
 defines conditional implementations, explicit Struct/enum implementations and user obligations for
-mutable keys. Default HashMap keys and HashSet elements require the
+mutable keys. Keys and elements of both families of hash tables require the
 checked `Eq + Hash` contracts; Map/Set interfaces do not:
 
 - unit, bool, char, integers and String use value equality and hashing;
@@ -1017,8 +1020,8 @@ A Script destination can implement any of these contracts without stdlib. The
 multiply in encounter order at the declared scalar width. Empty sums return
 zero and empty products return one. Integer operations follow the script policy. Floating operations
 retain their ordinary rounding and exceptional values. Completed iterator
-effects survive failure. Std supplies `FromIterator` for Vec, VecDeque, HashSet
-and HashMap.
+effects survive failure. Std supplies `FromIterator` for Vec, VecDeque, BinaryHeap, HashSet,
+HashMap, OrderedSet and IndexMap.
 
 The standard prelude re-exports `core::iter::{Iterator, Iterable, IteratorExt}`:
 

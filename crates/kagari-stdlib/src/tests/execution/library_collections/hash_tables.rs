@@ -438,12 +438,15 @@ fn hash_nc03_committed_structural_edits_invalidate_only_live_cursors() {
 
 #[test]
 fn hash_nc03_growth_quota_preserves_entries_and_the_old_cursor() {
+    const SOURCE: &str =
+        include_str!("../../../../tests/fixtures/collections/hash-growth-quota.kgr");
+    check_growth_quota(SOURCE, 5 * 1024);
+    check_growth_quota(&SOURCE.replace("HashMap", "IndexMap"), 6 * 1024);
+}
+
+fn check_growth_quota(source: &str, max_heap_bytes: usize) {
     let cancel = CancellationToken::default();
-    let program = linked_compact(
-        "hash-growth-quota.kgr",
-        include_str!("../../../../tests/fixtures/collections/hash-growth-quota.kgr"),
-        &cancel,
-    );
+    let program = linked_compact("hash-growth-quota.kgr", source, &cancel);
     let start = program.bind::<(), u64>("start").unwrap();
     let grow = program.bind::<(), ()>("grow").unwrap();
     let entries_match = program.bind::<(bool,), bool>("entries_match").unwrap();
@@ -452,7 +455,7 @@ fn hash_nc03_growth_quota_preserves_entries_and_the_old_cursor() {
     // The live 48 rows fit; adding row 49 needs 128 rather than 64 buckets.
     // Reads must still fit while the old index survives a failed staged rebuild.
     let mut limited = program.runtime(RuntimeLimits {
-        max_heap_bytes: 5 * 1024,
+        max_heap_bytes,
         ..RuntimeLimits::default()
     });
     assert_eq!(limited.call_with_cancel(start, (), &cancel).unwrap(), 48);
@@ -490,19 +493,28 @@ fn hash_nc03_growth_quota_preserves_entries_and_the_old_cursor() {
 
 #[test]
 fn hash_nc03_reload_selects_current_callbacks_and_retains_the_old_literal_key() {
-    const NAME: &str = "hash-reload.kgr";
     const SOURCE: &str = include_str!("../../../../tests/fixtures/collections/hash-reload.kgr");
+    check_reload(SOURCE);
+    check_reload(
+        &SOURCE
+            .replace("HashMap", "IndexMap")
+            .replace("HashSet", "OrderedSet"),
+    );
+}
+
+fn check_reload(source: &str) {
+    const NAME: &str = "hash-reload.kgr";
     const OLD_LITERAL: &str = "old image only: 魏";
     let cancel = CancellationToken::default();
     // Change the selected Hash/Eq bodies, not the key relation or a helper they call.
     for old in ["HASH_EFFECT |= 1;", "EQ_EFFECT |= 1;", OLD_LITERAL] {
-        assert_eq!(SOURCE.matches(old).count(), 1, "{old}");
+        assert_eq!(source.matches(old).count(), 1, "{old}");
     }
-    let replacement = SOURCE
+    let replacement = source
         .replace("HASH_EFFECT |= 1;", "HASH_EFFECT |= 2;")
         .replace("EQ_EFFECT |= 1;", "EQ_EFFECT |= 2;")
         .replace(OLD_LITERAL, "replacement literal");
-    let (shared, update) = edited_compact(NAME, SOURCE, &replacement, &cancel);
+    let (shared, update) = edited_compact(NAME, source, &replacement, &cancel);
     let start = shared.bind::<(), ()>("start").unwrap();
     let lookup = shared.bind::<(), ValueRoot<Option<i32>>>("lookup").unwrap();
     let effects = shared.bind::<(), ValueRoot<(i32, i32)>>("effects").unwrap();

@@ -86,6 +86,8 @@ pub fn type_owner(name: &str) -> ModuleIdentity {
         "VecDeque" | "DequeIter" => module("std", "collections::sequence::deque"),
         "HashMap" | "HashMapIter" => module("std", "collections::hash::map"),
         "HashSet" | "HashSetIter" => module("std", "collections::hash::set"),
+        "IndexMap" | "IndexMapIter" => module("std", "collections::hash::ordered::map"),
+        "OrderedSet" | "OrderedSetIter" => module("std", "collections::hash::ordered::set"),
         _ => panic!("unknown bundled type {name}"),
     }
     .expect("bundled type module path fits")
