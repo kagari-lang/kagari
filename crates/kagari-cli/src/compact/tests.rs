@@ -80,6 +80,16 @@ fn build(dir: &Directory, text: &str) -> CompactArtifact {
     CompactArtifact::from_bytes(&bytes, &Default::default()).unwrap()
 }
 
+#[cfg(feature = "full-stdlib")]
+#[test]
+fn pure_std_images_supply_script_bodies_without_native_adapters() {
+    let dir = Directory::new();
+    let image = build(&dir, include_str!("../../tests/fixtures/std-in-memory.kgr"));
+    assert_groups(image.program(), &[]);
+    let path = dir.0.join("main.kbc");
+    assert_eq!(cli(&["run".as_ref(), path.as_os_str()]).unwrap(), 42);
+}
+
 #[test]
 fn artifact_groups_close_random_over_collections() {
     let dir = Directory::new();

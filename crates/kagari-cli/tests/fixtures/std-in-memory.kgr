@@ -1,0 +1,16 @@
+use std::time::Duration;
+
+use std::binary::{Endian, Reader, Writer};
+
+use std::hex;
+
+fn main() -> i32 {
+    val delay = Duration::from_millis(1250);
+    val writer = Writer::new(Endian::Big);
+    writer.write_u32(delay.subsec_nanos());
+    val bytes = writer.finish();
+    assert_eq(hex::encode(bytes), "0ee6b280");
+    val reader = Reader::new(bytes, Endian::Big);
+    assert_eq(reader.read_u32().unwrap(), 250000000u32);
+    42
+}

@@ -19,6 +19,33 @@ For `std::log`, build the CLI with `full-stdlib`. In Rust, `stdlib` plus
 `.with_stdlib()` selects the six standard groups; logging needs `std-log`
 and `.with_log_sink(...)` separately.
 
+## Durations and byte codecs
+
+Build `kg` with `full-stdlib` for these examples. Rust hosts enable `std-time`
+and `std-bytes` and select `StdModule::Time` and `StdModule::Bytes` with
+`.with_std_modules(...)`. Neither group needs a clock, filesystem or I/O sink.
+
+```kagari
+use std::time::Duration;
+use std::binary::{Endian, Reader, Writer};
+use std::hex;
+
+fn main() {
+    val delay = Duration::from_millis(1250);
+    val writer = Writer::new(Endian::Big);
+    writer.write_u32(delay.subsec_nanos());
+    val bytes = writer.finish();
+    assert_eq(hex::encode(bytes), "0ee6b280");
+    val reader = Reader::new(bytes, Endian::Big);
+    assert_eq(reader.read_u32().unwrap(), 250000000u32);
+}
+```
+
+`std::bytes::Buffer` grows as you append. `to_array()` and `Writer.finish()`
+return independent copies. A failed read leaves the cursor unchanged.
+`std::base64` requires an explicit alphabet and padding policy; decoding
+reports a UTF-8 byte offset instead of skipping invalid characters.
+
 ## What is in the prelude?
 
 With the standard prelude active, everyday types and traits are available

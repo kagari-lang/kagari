@@ -11,12 +11,10 @@ ending the cooldown. Test these changes independently.
 
 ## Durations and clocks
 
+Build clock operations on [Duration](../../spec/builtins.md#durations).
+
 ```text
 std::time
-  Duration::from_secs(n: u64), Duration::from_millis(n: u64) -> Duration
-  Duration::new(seconds: u64, nanos: u32) -> Result<Duration, TimeError>
-  Duration { as_secs() -> u64, subsec_nanos() -> u32
-             checked_add(other: Duration), checked_sub(other: Duration) -> Option<Duration> }
   Instant.checked_duration_since(earlier: Instant) -> Result<Duration, TimeError>
   Timestamp::from_unix(seconds: i64, nanos: u32) -> Result<Timestamp, TimeError>
   Timestamp { unix_seconds() -> i64, subsec_nanos() -> u32

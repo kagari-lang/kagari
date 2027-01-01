@@ -1,6 +1,10 @@
 //! One CLI process owns one debuggee and one DAP session.
 
-use crate::{CliError, compact::entry, current_dir};
+use crate::{
+    CliError,
+    compact::{entry, script_groups},
+    current_dir,
+};
 use kagari::{Engine, Error, Runtime};
 use kagari_base::cancellation::CancellationToken;
 use kagari_dap::{Adapter, Launch, Notifications, Target, transport};
@@ -84,7 +88,7 @@ fn prepare(path: &Path, listen: SocketAddr) -> Result<(Target, Actor), String> {
     let sink = output.clone();
     let engine = Engine::builder()
         .with_debug_server(listen)
-        .with_stdlib()
+        .with_std_modules(script_groups().iter())
         .with_output(move |text, suffix| {
             let notices = sink
                 .get()

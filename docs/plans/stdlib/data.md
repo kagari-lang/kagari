@@ -81,24 +81,11 @@ memory cost. Report malformed UTF-8 rather than replacing it silently.
 
 ## Bytes, codecs and matching
 
+Use [in-memory byte codecs](../../spec/builtins.md#in-memory-byte-codecs)
+for owned buffers, binary numbers, hex and Base64. A future stream reader
+must report consumed bytes separately from its error.
+
 ```text
-std::bytes
-  Buffer::new(), Buffer::with_capacity(n: u64) -> Buffer
-  Buffer { len() -> u64, push(byte: u8), extend(bytes: [u8]), clear()
-           copy_range(start: u64, end: u64) -> Result<[u8], BoundsError>
-           to_array() -> [u8] }
-std::binary
-  Endian = Little | Big
-  Reader::new(bytes: [u8], order: Endian) -> Reader
-  Reader { position() -> u64, remaining() -> u64
-           read_u32() -> Result<u32, BinaryError>
-           read_var_u64() -> Result<u64, BinaryError>
-           read_bytes(count: u64) -> Result<[u8], BinaryError> }
-  Writer::new(order: Endian) -> Writer
-  Writer { write_u32(u32), write_var_u64(u64), write_bytes([u8]), finish() -> [u8] }
-std::hex       encode([u8]) -> String             decode(String) -> Result<[u8], DecodeError>
-std::base64    encode([u8], Alphabet, Padding) -> String
-               decode(String, Alphabet, Padding) -> Result<[u8], DecodeError>
 std::regex     Regex::compile(pattern: String) -> Result<Regex, RegexError>
   Regex { is_match(text) -> bool, find(text) -> Option<Match>
           find_all(text) -> Iterator<Match>, captures(text) -> Option<Captures>
@@ -108,16 +95,7 @@ std::regex     Regex::compile(pattern: String) -> Result<Regex, RegexError>
   Captures.get(index: u64) -> Option<Match>
 ```
 
-* Build on packed byte storage, with an owned result for each copy.
-  Review whether the existing Vec and Cursor already cover Buffer before
-  adding a public wrapper. Keep internal GC storage operations private.
-* Provide fixed-width signed and unsigned integers and f32/f64 bit
-  representations. Use explicit byte order and canonical unsigned LEB128.
-  Reject truncation, overlong input and overflow without advancing a
-  memory reader on failure. The stream reader reports consumed bytes.
-* Hex emits lowercase and accepts either case. Base64 chooses standard
-  or URL-safe alphabet and required or omitted padding. Reject mixed
-  alphabets, stray whitespace and noncanonical tails with byte offsets.
+
 * Compile a bounded regex once. First support regular patterns without
   backreferences or lookaround. Return UTF-8 byte offsets on scalar
   boundaries. Advance by one scalar after an empty match and emit at

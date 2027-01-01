@@ -1,0 +1,90 @@
+//! Nonnegative spans with nanosecond precision. No clock or timer is installed.
+
+use core::cmp::{PartialEq, Eq};
+
+use core::option::{Option, Some, None};
+
+use core::result::{Result, Ok, Err};
+
+/// Invalid components supplied to a time constructor.
+pub enum TimeError {
+    InvalidNanos,
+}
+
+/// Whole seconds and a fractional second, copied together as a value.
+pub value struct Duration {
+    val seconds: u64,
+    val nanos: u32,
+}
+
+impl Duration {
+    /// Reject a fraction of a billion nanoseconds or more.
+    pub fn new(seconds: u64, nanos: u32) -> Result<Self, TimeError> {
+        if nanos >= 1000000000u32 {
+            return Err(TimeError::InvalidNanos);
+        }
+        Ok(Duration { seconds, nanos })
+    }
+
+    /// Construct a whole number of seconds.
+    pub fn from_secs(n: u64) -> Self {
+        Duration { seconds: n, nanos: 0u32 }
+    }
+
+    /// Split milliseconds without overflowing even for the largest input.
+    pub fn from_millis(n: u64) -> Self {
+        Duration { seconds: n / 1000u64, nanos: ((n % 1000u64) as u32) * 1000000u32 }
+    }
+
+    /// Return the number of whole seconds.
+    pub fn as_secs(self) -> u64 {
+        self.seconds
+    }
+
+    /// Return the fractional part in nanoseconds.
+    pub fn subsec_nanos(self) -> u32 {
+        self.nanos
+    }
+
+    /// Return `None` if the sum would exceed the seconds field.
+    pub fn checked_add(self, other: Self) -> Option<Self> {
+        if other.seconds > !0u64 - self.seconds {
+            return None;
+        }
+        var seconds = self.seconds + other.seconds;
+        var nanos = self.nanos + other.nanos;
+        if nanos >= 1000000000u32 {
+            if seconds == !0u64 {
+                return None;
+            }
+            seconds += 1u64;
+            nanos -= 1000000000u32;
+        }
+        Some(Duration { seconds, nanos })
+    }
+
+    /// Return `None` if the difference would be negative.
+    pub fn checked_sub(self, other: Self) -> Option<Self> {
+        if other.seconds > self.seconds {
+            return None;
+        }
+        var seconds = self.seconds - other.seconds;
+        var nanos = self.nanos;
+        if nanos < other.nanos {
+            if seconds == 0u64 {
+                return None;
+            }
+            seconds -= 1u64;
+            nanos += 1000000000u32;
+        }
+        Some(Duration { seconds, nanos: nanos - other.nanos })
+    }
+}
+
+impl PartialEq for Duration {
+    fn eq(self, other: Self) -> bool {
+        self.seconds == other.seconds && self.nanos == other.nanos
+    }
+}
+
+impl Eq for Duration {}

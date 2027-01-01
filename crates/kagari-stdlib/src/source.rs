@@ -34,6 +34,10 @@ fn register(
     _options: &mut InstallationOptions,
 ) -> NativeResult<()> {
     match group {
+        #[cfg(feature = "time")]
+        StdModule::Time => Ok(()),
+        #[cfg(feature = "bytes")]
+        StdModule::Bytes => Ok(()),
         #[cfg(feature = "collections")]
         StdModule::Collections => {
             collections::register(_module);

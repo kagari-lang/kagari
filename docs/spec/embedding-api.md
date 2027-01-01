@@ -82,6 +82,8 @@ under their respective features.
 | `std-io` | `StdModule::Io` | |
 | `stdlib` | `with_stdlib()` | All six groups above |
 | `std-log` | `with_log_sink(sink)` | Selects Log and supplies the destination |
+| `std-time` | `StdModule::Time` | Pure duration arithmetic |
+| `std-bytes` | `StdModule::Bytes` | Includes binary, hex and base64; no Collections dependency |
 
 A host implements [`kagari::log::Sink`](../../crates/kagari-stdlib/src/log.rs).
 The sink is shared by that installation. `enabled` filters by level and

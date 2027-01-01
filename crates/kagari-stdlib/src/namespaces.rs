@@ -80,6 +80,11 @@ pub fn type_owner(name: &str) -> ModuleIdentity {
         | "SkipIterator" | "EnumerateIterator" | "ZipIterator" | "ChainIterator" => {
             module("core", "iter")
         }
+        "Duration" | "TimeError" => module("std", "time"),
+        "Buffer" | "BoundsError" => module("std", "bytes"),
+        "Reader" | "Writer" | "Endian" | "BinaryError" => module("std", "binary"),
+        "DecodeError" => module("std", "hex"),
+        "Alphabet" | "Padding" => module("std", "base64"),
         "BinaryHeap" | "BinaryHeapIter" => module("std", "collections::heap"),
         "BitSet" | "BitSetIter" => module("std", "collections::bit_set"),
         "Vec" | "VecIter" => module("std", "collections::sequence::vec"),

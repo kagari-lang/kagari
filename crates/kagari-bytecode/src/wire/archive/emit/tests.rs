@@ -98,6 +98,17 @@ fn supplier_index_cannot_skip_outer_section_framing() {
 }
 
 #[test]
+fn byte_codec_siblings_borrow_from_the_same_platform_but_never_from_self() {
+    for name in ["bytes", "binary", "hex", "base64"] {
+        let owner = ModuleIdentity::root("kagari-std").child(name).unwrap();
+        assert_eq!(Delivery::Package.supplier(&owner), Some("bytes"));
+        assert_eq!(Delivery::Platform("bytes").supplier(&owner), None);
+        let other = ModuleIdentity::root("application").child(name).unwrap();
+        assert_eq!(Delivery::Package.supplier(&other), None);
+    }
+}
+
+#[test]
 fn installed_caller_checks_relocated_operands_and_transitive_local_tables() {
     let cancel = CancellationToken::default();
     let original = application(&cancel);

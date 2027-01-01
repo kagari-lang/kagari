@@ -59,6 +59,12 @@ pub const LIBRARY: LibrarySource = LibrarySource {
         alias: Some("std"),
         ordinary_modules: &[
             module!("std", "array"),
+            #[cfg(feature = "bytes")]
+            module!("std", "base64"),
+            #[cfg(feature = "bytes")]
+            module!("std", "binary"),
+            #[cfg(feature = "bytes")]
+            module!("std", "bytes"),
             module!("std", "char"),
             module!("std", "cmp"),
             #[cfg(feature = "collections")]
@@ -96,6 +102,8 @@ pub const LIBRARY: LibrarySource = LibrarySource {
             module!("std", "fmt"),
             module!("std", "future"),
             module!("std", "hash"),
+            #[cfg(feature = "bytes")]
+            module!("std", "hex"),
             module!("std", "iter"),
             #[cfg(feature = "json")]
             module!("std", "json"),
@@ -116,6 +124,8 @@ pub const LIBRARY: LibrarySource = LibrarySource {
             module!("std", "str"),
             module!("std", "string"),
             module!("std", "task"),
+            #[cfg(feature = "time")]
+            module!("std", "time"),
         ],
         offered_prelude: Some(ModuleSource {
             text: prelude(cfg!(feature = "collections"), cfg!(feature = "math")),

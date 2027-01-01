@@ -155,10 +155,11 @@ modules = ["json"]
 
 This includes Collections and `Vec` because JSON depends on Collections.
 Math and `FloatMath` are absent. The names are `collections`, `math`, `json`,
-`random`, `debug`, `io` and `log`. Random also requires Collections.
+`random`, `debug`, `io`, `log`, `time` and `bytes`. Random also requires Collections.
+Bytes includes `std::binary`, `std::hex` and `std::base64`.
 `modules = []` leaves only Core and Alloc. An absent profile enables all
-seven groups in the editor. The SDK's `stdlib` selection includes six groups
-and leaves Log opt-in. A profile only changes tooling visibility. It cannot
+available groups in the editor. The SDK's `stdlib` selection includes six groups
+and leaves Log, Time and Bytes opt-in. A profile only changes tooling visibility. It cannot
 install services, authorize calls or change executable package resolution.
 
 The SDK marks generated profiles and records a digest over the selected

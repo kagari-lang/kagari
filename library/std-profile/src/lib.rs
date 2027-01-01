@@ -14,8 +14,22 @@ macro_rules! std_groups {
             Debug => "debug",
             Io => "io",
             Log => "log",
+            Time => "time",
+            Bytes => "bytes",
         }
     };
+}
+
+/// Additional top-level modules selected with `bytes`, not profile names.
+pub const BYTE_CODECS: &[&str] = &["binary", "hex", "base64"];
+
+/// Match authored module roots to the group that owns their documents.
+pub fn group_name(root: &str) -> &str {
+    if BYTE_CODECS.contains(&root) {
+        "bytes"
+    } else {
+        root
+    }
 }
 
 /// Compute transitive selections once per consumer, in installation order.

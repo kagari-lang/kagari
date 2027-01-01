@@ -1,0 +1,278 @@
+//! Fixed-width numbers, canonical unsigned LEB128 and unframed bytes in memory.
+
+use crate::bytes::Buffer;
+
+use core::array as _;
+
+use core::num as _;
+
+use core::result::{Err, Ok, Result};
+
+/// Byte order for fixed-width numbers only.
+pub enum Endian {
+    Little,
+    Big,
+}
+
+impl Endian {
+    fn shift(self, index: u64, width: u64) -> u64 {
+        match self {
+            Endian::Little => index * 8u64,
+            Endian::Big => (width - 1u64 - index) * 8u64,
+        }
+    }
+}
+
+/// A rejected read leaves the cursor at the start of the item.
+pub enum BinaryError {
+    /// The input ended before the item was complete.
+    Truncated,
+
+    /// A multi-byte varint ended with a redundant zero group.
+    NonCanonical,
+
+    /// The tenth varint byte requested another group.
+    Overlong,
+
+    /// The final varint group set bits beyond bit 63.
+    Overflow,
+}
+
+/// A shared cursor over a live array. Writes through input aliases remain visible.
+pub struct Reader {
+    val bytes: [u8],
+    val order: Endian,
+    var offset: u64,
+}
+
+impl Reader {
+    /// Start at byte zero without copying the input.
+    pub fn new(bytes: [u8], order: Endian) -> Self {
+        Reader { bytes, order, offset: 0u64 }
+    }
+
+    /// Return the offset of the next unread byte.
+    pub fn position(self) -> u64 {
+        self.offset
+    }
+
+    /// Return the number of unread bytes.
+    pub fn remaining(self) -> u64 {
+        self.bytes.len() - self.offset
+    }
+
+    fn commit<T>(self, value: T, count: u64) -> Result<T, BinaryError> {
+        // Even constructing Ok can exhaust the quota. Leave no calls after the store.
+        val result: Result<T, BinaryError> = Ok(value);
+        self.offset += count;
+        result
+    }
+
+    fn read_fixed<T>(self, width: u64, decode: fn(u64) -> T) -> Result<T, BinaryError> {
+        if width > self.remaining() {
+            return Err(BinaryError::Truncated);
+        }
+        var bits = 0u64;
+        var i = 0u64;
+        while i < width {
+            val byte = self.bytes[self.offset + i];
+            bits |= (byte as u64) << self.order.shift(i, width);
+            i += 1u64;
+        }
+        self.commit(decode(bits), width)
+    }
+
+    /// Read one unsigned byte.
+    pub fn read_u8(self) -> Result<u8, BinaryError> {
+        self.read_fixed(1u64, |bits| bits as u8)
+    }
+
+    /// Read one signed byte.
+    pub fn read_i8(self) -> Result<i8, BinaryError> {
+        self.read_fixed(1u64, |bits| bits as i8)
+    }
+
+    /// Read an unsigned 16-bit integer.
+    pub fn read_u16(self) -> Result<u16, BinaryError> {
+        self.read_fixed(2u64, |bits| bits as u16)
+    }
+
+    /// Read a signed 16-bit integer.
+    pub fn read_i16(self) -> Result<i16, BinaryError> {
+        self.read_fixed(2u64, |bits| bits as i16)
+    }
+
+    /// Read an unsigned 32-bit integer.
+    pub fn read_u32(self) -> Result<u32, BinaryError> {
+        self.read_fixed(4u64, |bits| bits as u32)
+    }
+
+    /// Read a signed 32-bit integer.
+    pub fn read_i32(self) -> Result<i32, BinaryError> {
+        self.read_fixed(4u64, |bits| bits as i32)
+    }
+
+    /// Read an unsigned 64-bit integer.
+    pub fn read_u64(self) -> Result<u64, BinaryError> {
+        self.read_fixed(8u64, |bits| bits)
+    }
+
+    /// Read a signed 64-bit integer.
+    pub fn read_i64(self) -> Result<i64, BinaryError> {
+        self.read_fixed(8u64, |bits| bits as i64)
+    }
+
+    /// Read an IEEE 754 binary32 bit pattern without numeric conversion.
+    pub fn read_f32(self) -> Result<f32, BinaryError> {
+        self.read_fixed(4u64, |bits| f32::from_bits(bits as u32))
+    }
+
+    /// Read an IEEE 754 binary64 bit pattern without numeric conversion.
+    pub fn read_f64(self) -> Result<f64, BinaryError> {
+        self.read_fixed(8u64, |bits| f64::from_bits(bits))
+    }
+
+    /// Copy the next `count` bytes into a fresh array.
+    pub fn read_bytes(self, count: u64) -> Result<[u8], BinaryError> {
+        if count > self.remaining() {
+            return Err(BinaryError::Truncated);
+        }
+        val bytes = [0u8; count];
+        var i = 0u64;
+        while i < count {
+            bytes[i] = self.bytes[self.offset + i];
+            i += 1u64;
+        }
+        self.commit(bytes, count)
+    }
+
+    /// Read one canonical unsigned LEB128 value, independent of byte order.
+    pub fn read_var_u64(self) -> Result<u64, BinaryError> {
+        val remaining = self.remaining();
+        var bits = 0u64;
+        var i = 0u64;
+        while i < remaining {
+            val byte = self.bytes[self.offset + i];
+            // Only one payload bit fits in the tenth group. Check before shifting.
+            if i == 9u64 {
+                if byte >= 0x80u8 {
+                    return Err(BinaryError::Overlong);
+                }
+                if byte > 1u8 {
+                    return Err(BinaryError::Overflow);
+                }
+            }
+            bits |= ((byte & 0x7fu8) as u64) << (7u64 * i);
+            if byte < 0x80u8 {
+                if i != 0u64 && byte == 0u8 {
+                    return Err(BinaryError::NonCanonical);
+                }
+                return self.commit(bits, i + 1u64);
+            }
+            i += 1u64;
+        }
+        Err(BinaryError::Truncated)
+    }
+}
+
+/// A shared output sequence. Each write appends one complete item.
+pub struct Writer {
+    val buffer: Buffer,
+    val order: Endian,
+}
+
+impl Writer {
+    /// Start with empty output.
+    pub fn new(order: Endian) -> Self {
+        Writer { buffer: Buffer::new(), order }
+    }
+
+    fn write_fixed(self, bits: u64, width: u64) {
+        val bytes = [0u8; width];
+        var i = 0u64;
+        while i < width {
+            bytes[i] = (bits >> self.order.shift(i, width)) as u8;
+            i += 1u64;
+        }
+        self.buffer.extend(bytes);
+    }
+
+    /// Append one unsigned byte.
+    pub fn write_u8(self, value: u8) {
+        self.buffer.push(value);
+    }
+
+    /// Append one signed byte.
+    pub fn write_i8(self, value: i8) {
+        self.buffer.push(value as u8);
+    }
+
+    /// Append an unsigned 16-bit integer.
+    pub fn write_u16(self, value: u16) {
+        self.write_fixed(value as u64, 2u64);
+    }
+
+    /// Append a signed 16-bit integer.
+    pub fn write_i16(self, value: i16) {
+        self.write_fixed(value as u64, 2u64);
+    }
+
+    /// Append an unsigned 32-bit integer.
+    pub fn write_u32(self, value: u32) {
+        self.write_fixed(value as u64, 4u64);
+    }
+
+    /// Append a signed 32-bit integer.
+    pub fn write_i32(self, value: i32) {
+        self.write_fixed(value as u64, 4u64);
+    }
+
+    /// Append an unsigned 64-bit integer.
+    pub fn write_u64(self, value: u64) {
+        self.write_fixed(value, 8u64);
+    }
+
+    /// Append a signed 64-bit integer.
+    pub fn write_i64(self, value: i64) {
+        self.write_fixed(value as u64, 8u64);
+    }
+
+    /// Append the exact IEEE 754 binary32 bits, including any NaN payload.
+    pub fn write_f32(self, value: f32) {
+        self.write_u32(value.to_bits());
+    }
+
+    /// Append the exact IEEE 754 binary64 bits, including any NaN payload.
+    pub fn write_f64(self, value: f64) {
+        self.write_u64(value.to_bits());
+    }
+
+    /// Append a copy without a length prefix.
+    pub fn write_bytes(self, bytes: [u8]) {
+        self.buffer.extend(bytes);
+    }
+
+    /// Append canonical unsigned LEB128, independent of byte order.
+    pub fn write_var_u64(self, value: u64) {
+        if value < 0x80u64 {
+            self.buffer.push(value as u8);
+            return;
+        }
+        val width = (64u64 - value.leading_zeros() as u64 + 6u64) / 7u64;
+        val bytes = [0u8; width];
+        var rest = value;
+        var i = 0u64;
+        while rest >= 0x80u64 {
+            bytes[i] = (rest as u8) | 0x80u8;
+            rest = rest >> 7;
+            i += 1u64;
+        }
+        bytes[i] = rest as u8;
+        self.buffer.extend(bytes);
+    }
+
+    /// Return a fresh snapshot without resetting or closing the writer.
+    pub fn finish(self) -> [u8] {
+        self.buffer.to_array()
+    }
+}

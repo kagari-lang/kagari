@@ -269,9 +269,11 @@ code generation. The `source` feature adds `SourceSession`, verified preparation
 and artifact export. The `native` feature adds optional trusted scalar codegen.
 Platform AOT loading is independently gated. The embedded Core/Alloc pair supports
 artifact-only execution. Each optional Std group has a product and binding map.
-JSON and Random import Collections. The all-in-one selection uses those same
-six groups. For a platform record the packer consults the installed image for
-the supplying group. Reuse requires matching bytes, policy and resolved
+JSON and Random import Collections. The `stdlib` selection retains the original
+six groups. Time and Bytes are opt-in Script groups. The Bytes image supplies
+`std::bytes`, `std::binary`, `std::hex` and `std::base64` without changing
+their distinct module identities. For a platform record the packer consults
+the installed image for the supplying group. Reuse requires matching bytes, policy and resolved
 bindings through the dependency graph. A matching pool digest alone
 cannot authorize a different operation.
 

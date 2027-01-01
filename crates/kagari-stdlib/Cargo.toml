@@ -15,6 +15,8 @@ random = ["kagari-image-data/random", "collections", "kagari-std-source?/random"
 debug = ["kagari-image-data/debug", "kagari-std-source?/debug"]
 log = ["kagari-image-data/log", "kagari-std-source?/log"]
 io = ["kagari-image-data/io", "kagari-std-source?/io"]
+time = ["kagari-image-data/time", "kagari-std-source?/time"]
+bytes = ["kagari-image-data/bytes", "kagari-std-source?/bytes"]
 source = ["dep:kagari-std-source", "dep:kagari-source"]
 cancellation = ["kagari-runtime/cancellation", "kagari-exec/cancellation"]
 

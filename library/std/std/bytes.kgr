@@ -1,0 +1,101 @@
+//! Growable byte sequences with independent array snapshots.
+
+use core::array as _;
+
+use core::num as _;
+
+use core::result::{Err, Ok, Result};
+
+/// The requested half-open range is reversed or exceeds the buffer length.
+pub value struct BoundsError {}
+
+/// A shared byte sequence. Only the prefix up to `len()` is visible.
+pub struct Buffer {
+    var bytes: [u8],
+    var length: u64,
+}
+
+fn copy_bytes(source: [u8], start: u64, target: [u8], offset: u64, count: u64) {
+    var i = 0u64;
+    while i < count {
+        target[offset + i] = source[start + i];
+        i += 1u64;
+    }
+}
+
+impl Buffer {
+    /// Start empty with no reserved storage.
+    pub fn new() -> Self {
+        Buffer::with_capacity(0u64)
+    }
+
+    /// Reserve space for `n` bytes without changing the initial length.
+    pub fn with_capacity(n: u64) -> Self {
+        Buffer { bytes: [0u8; n], length: 0u64 }
+    }
+
+    /// Return the number of bytes in the sequence.
+    pub fn len(self) -> u64 {
+        self.length
+    }
+
+    // Never expose the backing array. An interrupted append may only modify
+    // spare bytes or an unpublished replacement, never the visible prefix.
+    fn storage(self, needed: u64) -> [u8] {
+        val capacity = self.bytes.len();
+        if needed <= capacity {
+            return self.bytes;
+        }
+        // Array lengths fit u32. Clamp speculative growth, not the request.
+        val size = (capacity * 2u64).min(0xffff_ffffu64).max(needed);
+        val grown = [0u8; size];
+        copy_bytes(self.bytes, 0u64, grown, 0u64, self.length);
+        grown
+    }
+
+    /// Append one byte.
+    pub fn push(self, byte: u8) {
+        val needed = self.length + 1u64;
+        val storage = self.storage(needed);
+        storage[self.length] = byte;
+        self.bytes = storage;
+        self.length = needed;
+    }
+
+    /// Append a copy of the entire input as one edit.
+    pub fn extend(self, bytes: [u8]) {
+        val count = bytes.len();
+        if count == 0u64 {
+            return;
+        }
+        val needed = self.length + count;
+        val storage = self.storage(needed);
+        copy_bytes(bytes, 0u64, storage, self.length, count);
+        self.bytes = storage;
+        self.length = needed;
+    }
+
+    /// Discard all bytes, retaining capacity for reuse.
+    pub fn clear(self) {
+        self.length = 0u64;
+    }
+
+    fn snapshot(self, start: u64, count: u64) -> [u8] {
+        val result = [0u8; count];
+        copy_bytes(self.bytes, start, result, 0u64, count);
+        result
+    }
+
+    /// Copy `start..end` into a fresh array, including for an empty range.
+    pub fn copy_range(self, start: u64, end: u64) -> Result<[u8], BoundsError> {
+        if start > end || end > self.length {
+            return Err(BoundsError {});
+        }
+        Ok(self.snapshot(start, end - start))
+    }
+
+    /// Copy all current bytes into a fresh array.
+    pub fn to_array(self) -> [u8] {
+        self.snapshot(0u64, self.length)
+    }
+}

@@ -20,7 +20,7 @@ for the ready-to-use CLI.
 | Write business rules and explain failures | [Collection results](spec/collection-access.md#shared-interface-surface), [assertions](spec/failure-semantics.md#explicit-script-failures), [formatting](spec/syntax.md#interpolated-strings), [logs](spec/builtins.md#structured-logs) | [Carriers](#2-option-result-and-controlflow), [collection interfaces](#5-collection-interfaces) |
 | Read files and build CLI tools | [Paths](plans/stdlib/io.md#paths), [streams](plans/stdlib/io.md#byte-streams-and-terminals), [mounted files](plans/stdlib/io.md#mounted-files), [environment and processes](plans/stdlib/io.md#tools-and-later-adapters) | [Text output](#14-host-services-and-tooling) |
 | Schedule a daily job | [Clocks](plans/stdlib/time.md#durations-and-clocks), [calendar](plans/stdlib/time.md#calendar-and-zones), [timers and fan-in](plans/stdlib/time.md#timers-and-composition) | [Task and Future](#existing-task-foundation) |
-| Import and validate data | [Shared conversion](plans/stdlib/data.md#shared-conversion-model), [JSON, CSV, TOML and INI](plans/stdlib/data.md#text-formats), [binary, Base64, hex and regex](plans/stdlib/data.md#bytes-codecs-and-matching) | [JSON](spec/json.md), [text and bytes](#4-strings-characters-and-bytes) |
+| Import and validate data | [Shared conversion](plans/stdlib/data.md#shared-conversion-model), [JSON, CSV, TOML and INI](plans/stdlib/data.md#text-formats), [binary, Base64, hex and regex](plans/stdlib/data.md#bytes-codecs-and-matching) | [JSON](spec/json.md), [text and bytes](#4-strings-characters-and-bytes), [byte codecs](spec/builtins.md#in-memory-byte-codecs) |
 | Call an API and store results | [URL and UUID](plans/stdlib/services.md#url-and-identifiers), [HTTP](plans/stdlib/services.md#http-client), [SQL and SQLite](plans/stdlib/services.md#sql-and-sqlite) | [Typed providers](spec/embedding-api.md#registering-asynchronous-native-functions) |
 | Serve requests and stream data | [Networks and drivers](plans/stdlib/services.md#networks-and-drivers), [channels and streams](plans/stdlib/time.md#channels-and-asynchronous-streams) | [Structured waits](spec/execution.md#structured-two-input-composition) |
 | Export or reuse a package | [Utilities](plans/stdlib/packages.md#utilities), [official packages](plans/stdlib/packages.md#official-packages) | [Package contract](spec/packages.md) |
@@ -1237,9 +1237,9 @@ current lifecycle. The proposed ordered outputs use fixed arrays.
 
 ### Pure time values and explicit providers
 
-[Time and tasks](plans/stdlib/time.md) separates pure Duration, Timestamp and
-calendar values from installed clocks, timers and rule databases. The
-new types and services are proposals.
+[Duration](spec/builtins.md#durations) is an opt-in value type.
+[Time and tasks](plans/stdlib/time.md) proposes timestamps, calendar values,
+installed clocks, timers and rule databases.
 
 ### Randomness
 

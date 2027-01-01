@@ -15,6 +15,28 @@ Kagari 的库体系分为三层，方便嵌入式 Rust 宿主按需裁剪脚本�
 
 `kg` 默认提供集合、数学、随机数、JSON、调试与 I/O 六组模块。需要 `std::log` 时，构建 CLI 要加 `full-stdlib`。Rust 宿主使用 `stdlib` 配合 `.with_stdlib()` 选中上述六组；日志需另开 `std-log` 并调用 `.with_log_sink(...)`。
 
+## 时长与字节编解码
+
+以下示例需要用 `full-stdlib` 构建 `kg`。Rust 宿主开启 `std-time` 和 `std-bytes`，通过 `.with_std_modules(...)` 选择 `StdModule::Time` 和 `StdModule::Bytes`。这两组都不需要时钟、文件系统或 I/O 接口。
+
+```kagari
+use std::time::Duration;
+use std::binary::{Endian, Reader, Writer};
+use std::hex;
+
+fn main() {
+    val delay = Duration::from_millis(1250);
+    val writer = Writer::new(Endian::Big);
+    writer.write_u32(delay.subsec_nanos());
+    val bytes = writer.finish();
+    assert_eq(hex::encode(bytes), "0ee6b280");
+    val reader = Reader::new(bytes, Endian::Big);
+    assert_eq(reader.read_u32().unwrap(), 250000000u32);
+}
+```
+
+`std::bytes::Buffer` 随追加自动扩容。`to_array()` 与 `Writer.finish()` 返回独立副本。读取失败不会推进游标。`std::base64` 要求显式选择字母表和填充策略；解码遇到非法字符会报告 UTF-8 字节偏移，不会跳过。
+
 ## 默认 Prelude 包含什么？
 
 启用标准 Prelude 后，最常用的类型与 Trait 无需显式 `use` 即可使用：

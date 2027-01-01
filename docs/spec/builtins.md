@@ -50,6 +50,8 @@ identities, including associated members, constructors, documentation and naviga
 | `std::collections` | List/MutableList, Map/MutableMap and Set/MutableSet interfaces; Vec, VecDeque, HashMap, HashSet, IndexMap, OrderedSet, BinaryHeap, BitSet, their cursors and CollectExt |
 | `std::math` | `FloatMath` for `f32` and `f64`, width-specific constants, `gcd` and `lcm` |
 | `std::random` | Explicitly seeded `Rng` and in-place `shuffle` |
+| `std::time` | [Nonnegative durations](#durations); no clock or scheduler |
+| `std::bytes`, `std::binary`, `std::hex`, `std::base64` | [In-memory byte codecs](#in-memory-byte-codecs) |
 | [`std::debug`](error-reporting.md#explicit-script-backtraces) | `Backtrace::capture()` saves the current script stack as text; import `Backtrace` explicitly |
 | [`std::json`](json.md) | Bounded JSON DOM, parser, formatter and explicit conversion traits |
 | [`std::log`](embedding-api.md#build-features-and-installation) | Structured events for an explicitly installed sink |
@@ -317,6 +319,36 @@ interpolates.
 See [byte literal syntax](syntax.md#byte-literals) for escapes, delimiters and
 multiline rules, and [collection contracts](collection-access.md) for array access.
 Use `String::from_utf8` for [explicit decoding](#primitive-operations-and-formatting).
+
+## In-memory byte codecs
+
+The Bytes group requires only Core and Alloc. `std::bytes::Buffer` is a shared
+append-only byte sequence, distinct from internal Alloc storage. `new()` and
+`with_capacity(n)` start empty; `len()` counts bytes. `push(byte)` and
+`extend(bytes)` copy into the sequence. `clear()` resets the length.
+`to_array()` and successful `copy_range(start, end)` return fresh arrays;
+the latter returns `Err(BoundsError)` unless `start <= end <= len()`.
+A failed append does not expose a partial suffix.
+
+`std::binary::Reader::new(bytes, order)` retains the input array (including
+subsequent alias writes). `position()` and `remaining()` count bytes.
+`Writer::new(order)` starts empty; `finish()` snapshots its contents.
+For `Endian::Little` and `Endian::Big`, `read_` and `write_` methods cover
+`u8/i8`, `u16/i16`, `u32/i32`, `u64/i64`, `f32/f64` (raw IEEE bits),
+`bytes` (read a count into a fresh array or append a copy) and `var_u64`
+(canonical unsigned LEB128 independent of order). Reads return `Result<T,
+BinaryError>`; reject truncation, redundant final zero groups, continuation
+past ten bytes and overflow. Construct the result before advancing. A failed
+read leaves the cursor unchanged. Writes commit one complete item at a time.
+
+`std::hex::encode(bytes)` emits lowercase; `decode(text)` accepts either case
+and requires complete pairs. `std::base64::encode(bytes, alphabet, padding)`
+and `decode(text, alphabet, padding)` use RFC 4648 `Alphabet::Standard` or
+`Alphabet::UrlSafe` and `Padding::Required` or `Padding::Omitted`. Require
+exact padding and zero unused tail bits. Neither decoder skips whitespace,
+accepts another alphabet or replaces malformed input. Both return a fresh
+`Ok([u8])` or `Err(DecodeError)` with a zero-based UTF-8 byte `offset`;
+missing bytes point one past the input. Empty input round-trips.
 
 ## Backing storage and guards
 
@@ -779,6 +811,17 @@ for NaN-ignoring min/max, permitted equal-zero sign variation, clamp-bound
 `ScriptTrap`, exact bit transport, power guards and the correctly rounded sqrt
 versus unspecified extended-math precision boundary. Native associated constants
 and compile-time evaluation of these native calls are not implemented.
+
+## Durations
+
+`std::time::Duration` is a two-field value struct with nonnegative `u64`
+seconds and a `u32` fraction in nanoseconds. `new(seconds, nanos)` returns
+`Err(TimeError::InvalidNanos)` for `nanos >= 1_000_000_000`, otherwise
+`Ok(duration)`. `from_secs(n)` and `from_millis(n)` are total for `u64`.
+`as_secs()` returns whole seconds; `subsec_nanos()` returns the remainder.
+Equality compares both components. `checked_add` and `checked_sub` normalize
+carry or borrow and return `None` on seconds overflow or a negative result.
+No clock, timer or Host capability is involved.
 
 ## Deterministic random streams
 

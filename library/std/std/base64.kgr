@@ -1,0 +1,123 @@
+//! Strict RFC 4648 Base64 with an explicit alphabet and padding policy.
+
+pub use crate::hex::DecodeError;
+
+use alloc::string::String;
+
+use core::array as _;
+
+use core::option as _;
+
+use core::result::{Err, Ok, Result};
+
+/// Select `+/` or `-_` for digits 62 and 63.
+pub enum Alphabet {
+    Standard,
+    UrlSafe,
+}
+
+/// Require exactly enough `=` bytes to complete the final quartet, or forbid them.
+pub enum Padding {
+    Required,
+    Omitted,
+}
+
+fn symbols(alphabet: Alphabet) -> [u8] {
+    match alphabet {
+        Alphabet::Standard => b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/",
+        Alphabet::UrlSafe => b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_",
+    }
+}
+
+/// Encode bytes without line breaks.
+pub fn encode(bytes: [u8], alphabet: Alphabet, padding: Padding) -> String {
+    val table = symbols(alphabet);
+    val length = bytes.len();
+    val tail = length % 3u64;
+    val suffix = if tail == 0u64 {
+        0u64
+    } else {
+        match padding {
+            Padding::Required => 4u64,
+            Padding::Omitted => tail + 1u64,
+        }
+    };
+    val output = [b'='; length / 3u64 * 4u64 + suffix];
+    var index = 0u64;
+    var written = 0u64;
+    var bits = 0u16;
+    var pending = 0u32;
+    while index < length {
+        bits = (bits << 8) | (bytes[index] as u16);
+        pending += 8u32;
+        while pending >= 6u32 {
+            pending -= 6u32;
+            output[written] = table[((bits >> pending) & 63u16) as u64];
+            written += 1u64;
+        }
+        index += 1u64;
+    }
+    if pending != 0u32 {
+        output[written] = table[((bits << (6u32 - pending)) & 63u16) as u64];
+    }
+    String::from_utf8(output).unwrap()
+}
+
+/// Decode only canonical input. Nonzero unused bits point to the last data digit.
+pub fn decode(text: String, alphabet: Alphabet, padding: Padding) -> Result<[u8], DecodeError> {
+    val length = text.len();
+    val digits = text.find("=").unwrap_or(length);
+    val tail = digits % 4u64;
+    val output = [0u8; digits / 4u64 * 3u64 + tail * 3u64 / 4u64];
+    val input = text.to_utf8();
+    val table = symbols(alphabet);
+    val plus = table[62u64];
+    val slash = table[63u64];
+    var offset = 0u64;
+    var written = 0u64;
+    var bits = 0u16;
+    var pending = 0u32;
+    while offset < digits {
+        val byte = input[offset];
+        val digit = if byte >= b'A' && byte <= b'Z' {
+            byte - b'A'
+        } else if byte >= b'a' && byte <= b'z' {
+            byte - b'a' + 26u8
+        } else if byte >= b'0' && byte <= b'9' {
+            byte - b'0' + 52u8
+        } else if byte == plus {
+            62u8
+        } else if byte == slash {
+            63u8
+        } else {
+            return Err(DecodeError { offset });
+        };
+        bits = (bits << 6) | (digit as u16);
+        pending += 6u32;
+        if pending >= 8u32 {
+            pending -= 8u32;
+            output[written] = (bits >> pending) as u8;
+            written += 1u64;
+        }
+        offset += 1u64;
+    }
+    // A single digit needs another data digit, never padding.
+    if tail == 1u64 {
+        return Err(DecodeError { offset });
+    }
+    if val Padding::Required = padding {
+        while offset % 4u64 != 0u64 {
+            if offset == length || input[offset] != b'=' {
+                return Err(DecodeError { offset });
+            }
+            offset += 1u64;
+        }
+    }
+    if offset != length {
+        return Err(DecodeError { offset });
+    }
+    if (bits & ((1u16 << pending) - 1u16)) != 0u16 {
+        return Err(DecodeError { offset: digits - 1u64 });
+    }
+    Ok(output)
+}

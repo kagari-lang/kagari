@@ -83,8 +83,7 @@ library (`S1`–`S3`) plus reloadable ordinary domain packages (`S4`).
   full original multiset until truncation; publish `revision` immediately after
   each destructive op); small-run insertion sort uses atomic
   `Buffer.shift_right` (100% permutation-on-failure preserved).
-- **Layout honesty:** `GROUP_WORDS = 3` (`Duration(2)`,
-  `SlotMap::Key(2)`, `Vec2(2)`, `Vec3(3)`, scalar `HashRow<i64, i64>(3)`);
+- **Layout honesty:** `GROUP_WORDS = 3` (`SlotMap::Key(2)`, `Vec2(2)`, `Vec3(3)`, scalar `HashRow<i64, i64>(3)`);
   `Vec4`/`Quat`/`Mat3`/`Mat4` spill on VM and require VM+JIT benchmarks.
 
   Defer lazy `HashMap::new()`.
@@ -101,7 +100,7 @@ without bumping format or ABI versions.
 | **9** | **`C3` compaction & sort trials** | Independently benchmark & land: (a) two-pointer `Buffer.swap` + deferred suffix `release` vs lazy scratch on `retain`/`dedup` (including `[1,2,3,4]` → `[2,1,3,4]` trap witness & allocating-callback quota); (b) direct `Ord::cmp` + atomic `Buffer.shift_right` small-run insertion sort. |
 | **10** | **`HashMap` 2×2 trial (`C2` + `value HashRow`)** | Benchmark all 4 arms `{RefRow, value HashRow} × {dense positions/slots, ctrl:[u8]}` on VM+JIT, cancel off/on, collisions, 128-stride, tombstones, singleton erase/reinsert, sparse vs dense scans, rebuild peak quota and forced-GC release; land winning configuration(s). |
 | **11** | **Remaining `S2` micro-trials** | Measure `Vec`/`VecDeque` `0 → 4` initial growth, `hash_bucket` mixing and H2 extraction independently. Land only wins with clean negative controls. Do not reserve the input length for duplicate-heavy table constructors: it violates the existing [quota control](../../crates/kagari-stdlib/src/tests/execution/library_collections/array_constructors.rs). |
-| **12** | **`S3` new stdlib modules** | (c) `std::time::Duration`, `std::bytes`/`binary`/`hex`/`base64`/`digest` (CRC32/SHA-256), `random::choose_weighted` (non-negative `u64`); (d) `BTreeMap`/`BTreeSet` (`Buffer`-backed nodes, empirical `B`, split/merge failure/cancel invariants, `O(log n + k)` revisioned range cursor). |
+| **12** | **`S3` new stdlib modules** | (c) `std::digest` (CRC32/SHA-256), `random::choose_weighted` (non-negative `u64`); (d) `BTreeMap`/`BTreeSet` (`Buffer`-backed nodes, empirical `B`, split/merge failure/cancel invariants, `O(log n + k)` revisioned range cursor). |
 | **13** | **`S4` reloadable `.kgr` packages** | Parallel to Step 12, outside `StdModule` (source + `.kbc` + stripped consumer): `kagari-linalg` (`Vec2`/`Vec3`/`IVec2`/`Rect`/`Aabb2`, benchmarked `Vec4`/`Quat`/`Mat3`/`Mat4`), `kagari-visual` (`u32` RGBA8 `Color`, `Easing`), `kagari-graph` (`UnionFind`, Dijkstra, A*, Kahn), `kagari-spatial` (`SlotMap`, workload-driven spatial index, `Noise`). |
 
 ### Deferred timing acceptance

@@ -3,6 +3,10 @@
 use crate::namespaces;
 use kagari_base::identity::ModuleIdentity;
 use kagari_core_image::EmbeddedImage;
+#[cfg(feature = "bytes")]
+use kagari_std_profile::BYTE_CODECS;
+#[cfg(feature = "source")]
+use kagari_std_profile::group_name;
 use kagari_std_profile::{closures, std_groups};
 use std::{collections::BTreeSet, iter};
 
@@ -71,6 +75,8 @@ impl StdModule {
                 "collections::sequence::deque",
                 "collections::sequence::vec",
             ],
+            #[cfg(feature = "bytes")]
+            "bytes" => BYTE_CODECS,
             #[cfg(feature = "math")]
             "math" => &["math::f32", "math::f64"],
             _ => &[],
@@ -83,7 +89,8 @@ impl StdModule {
 
     #[cfg(feature = "source")]
     pub(crate) fn owns(self, owner: &ModuleIdentity) -> bool {
-        owner.package().as_str() == "kagari-std" && owner.segment(0) == Some(self.name())
+        owner.package().as_str() == "kagari-std"
+            && owner.segment(0).map(group_name) == Some(self.name())
     }
 }
 
