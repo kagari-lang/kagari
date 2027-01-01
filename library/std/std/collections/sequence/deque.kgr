@@ -2,7 +2,7 @@
 //! windows. Push at one end and pop at the other to preserve arrival order.
 //! A deque exposes its own operations rather than the `List` interface.
 
-use super::{append_sequence_item, sequence_capacity};
+use super::{append_sequence_item, reservation_capacity, sequence_capacity};
 
 use alloc::buffer::{Buffer, Guard};
 
@@ -70,14 +70,22 @@ impl<T> VecDeque<T> {
         self.buffer.capacity()
     }
 
-    /// Reserves room for additional items without changing logical order or cursor progress.
+    /// Grows geometrically without changing logical order or cursor progress.
+    /// Use `reserve_exact` to avoid extra space under a tight quota.
     pub fn reserve(self, additional: u64) {
+        self.reserve_more(additional, false);
+    }
+
+    /// Grows to exactly `len() + additional` if needed, without shrinking or invalidating cursors.
+    pub fn reserve_exact(self, additional: u64) {
+        self.reserve_more(additional, true);
+    }
+
+    fn reserve_more(self, additional: u64, exact: bool) {
         self.guard.check_write();
-        val Some(needed) =
-            self.length.checked_add(additional) else {
-                alloc::buffer::fail_bounds();
-            };
-        if needed > self.buffer.capacity() {
+        val capacity = self.buffer.capacity();
+        val needed = reservation_capacity(capacity, self.length, additional, exact);
+        if needed > capacity {
             self.buffer = self.grown_buffer(needed);
             self.head = 0u64;
         }
@@ -276,7 +284,7 @@ impl<T> VecDeque<T> {
         var capacity = buffer.capacity();
         var head = self.head;
         if self.length == capacity {
-            capacity = sequence_capacity(self.length);
+            capacity = sequence_capacity(capacity, length);
             buffer = self.grown_buffer(capacity);
             head = 0u64;
         }

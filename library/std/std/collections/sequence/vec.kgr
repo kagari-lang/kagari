@@ -4,7 +4,7 @@
 //! and `Vec<T>` for concrete operations such as `reserve`. Each view
 //! refers to the same storage. Structural edits invalidate live cursors.
 
-use super::{append_sequence_item, sequence_capacity};
+use super::{append_sequence_item, reservation_capacity, sequence_capacity};
 
 use crate::collections::{List, MutableList};
 
@@ -336,6 +336,7 @@ impl<T> Vec<T> {
     }
 
     /// Reserves space for at least `additional` elements beyond the current length.
+    /// Growth is geometric. Use `reserve_exact` to avoid extra space under a tight quota.
     /// Existing cursors remain valid even if storage moves.
     ///
     /// # Examples
@@ -349,12 +350,19 @@ impl<T> Vec<T> {
     /// }
     /// ```
     pub fn reserve(self, additional: u64) {
+        self.reserve_more(additional, false);
+    }
+
+    /// Grows to exactly `len() + additional` if needed, without shrinking or invalidating cursors.
+    pub fn reserve_exact(self, additional: u64) {
+        self.reserve_more(additional, true);
+    }
+
+    fn reserve_more(self, additional: u64, exact: bool) {
         self.guard.check_write();
-        val Some(needed) =
-            self.length.checked_add(additional) else {
-                alloc::buffer::fail_bounds();
-            };
-        if needed > self.buffer.capacity() {
+        val capacity = self.buffer.capacity();
+        val needed = reservation_capacity(capacity, self.length, additional, exact);
+        if needed > capacity {
             self.buffer = self.grown_buffer(needed);
         }
     }
@@ -476,7 +484,7 @@ impl<T> Vec<T> {
         }
         var buffer = self.buffer;
         if length == buffer.capacity() {
-            buffer = self.grown_buffer(sequence_capacity(length));
+            buffer = self.grown_buffer(sequence_capacity(length, next));
         }
         if index == length {
             buffer.write(index, value);

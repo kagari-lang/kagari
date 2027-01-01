@@ -156,11 +156,6 @@ bounds and once-only RHS/setter behavior on arrays, `Vec`, `VecDeque` and
   compare `fn(T) -> U` vs `F: Fn(T) -> U` across named functions, capturing
   closures and callable objects (construction, `next`, folds, code size and
   compile time).
-- **Collection reserve cost:** [`Vec::reserve`](../library/std/std/collections/sequence/vec.kgr)
-  grows to exact `length + additional` (whereas `push` grows geometrically);
-  looping `reserve(1)` before every push can trigger quadratic prefix copies
-  (~2 GB copied for 32k `i32`s). Any shared growth policy must preserve atomic
-  failure, cursor revisions and exact-fit quota success.
 
 ### JSON attribution controls
 

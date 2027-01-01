@@ -65,11 +65,33 @@ impl<T> MutableListExt<T> for MutableList<T> {
     }
 }
 
-fn sequence_capacity(length: u64) -> u64 {
-    if length == 0u64 {
-        1u64
+fn sequence_capacity(capacity: u64, needed: u64) -> u64 {
+    // The old Buffer extent fits u32. Clamp spare room, never the request.
+    val doubled = capacity * 2u64;
+    val limit = 4294967295u64;
+    val grown = if doubled > limit {
+        limit
     } else {
-        length * 2u64
+        doubled
+    };
+    if needed > grown {
+        needed
+    } else {
+        grown
+    }
+}
+
+fn reservation_capacity(capacity: u64, length: u64, additional: u64, exact: bool) -> u64 {
+    val Some(needed) =
+        length.checked_add(additional) else {
+            alloc::buffer::fail_bounds();
+        };
+    if needed <= capacity {
+        capacity
+    } else if exact {
+        needed
+    } else {
+        sequence_capacity(capacity, needed)
     }
 }
 

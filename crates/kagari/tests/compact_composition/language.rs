@@ -7,7 +7,10 @@ use kagari_bytecode::{
     word::{Opcode, Operands},
 };
 use kagari_exec::ids::FunctionRef;
-use kagari_runtime::{compact::Engine, error::RuntimeErrorKind};
+use kagari_runtime::{
+    compact::{Engine, RuntimeLimits},
+    error::RuntimeErrorKind,
+};
 use kagari_source::source::SourceFile;
 use kagari_stdlib::portable;
 use kagari_types::{language::Protocol, ty::TyKind};
@@ -152,6 +155,72 @@ fn scalar_contracts(#[case] family: &str) {
         }
     }
     assert_ne!(count, 0, "empty family {family}");
+}
+
+#[test]
+fn sequence_reserve_bounds_copy_cost_and_preserves_wrapped_storage_on_failure() {
+    let cancel = CancellationToken::default();
+    let session = SourceSession::standard(None, &cancel).unwrap();
+    let checked = session
+        .compile_source(SourceFile::new(
+            "memory:///sequence-reserve.kgr",
+            include_str!("../fixtures/measurements/sequence-reserve.kgr"),
+        ))
+        .unwrap();
+    for (engine, jit) in engines(|| standard(&cancel)) {
+        let artifact = export(&checked, Default::default()).unwrap();
+        let bytes = artifact.to_bytes(&cancel).unwrap();
+        for input in [artifact.into_parts().0, load(&bytes, &cancel)] {
+            let program = engine.link(input, &cancel).unwrap();
+            let clamped = program.bind::<(), bool>("clamped").unwrap();
+            let copied = program.bind::<(u64,), u64>("copied").unwrap();
+            let mut actor = program.runtime(Default::default());
+            actor.start_backend_observation();
+            assert!(actor.call(clamped, ()).unwrap());
+            for n in [1024, 4096] {
+                assert_eq!(actor.call(copied, (n,)).unwrap(), n - 1);
+            }
+            assert_eq!(actor.take_backend_observation().unwrap().jit > 0, jit);
+
+            let intact = program.bind::<(bool, u64, u64), bool>("intact").unwrap();
+            let reserve = program.bind::<(bool, bool, u64), ()>("reserve").unwrap();
+            for deque in [false, true] {
+                // Two 512-word payloads plus headers fit; 512 + 1024 do not.
+                let mut tight = program.runtime(RuntimeLimits {
+                    max_heap_bytes: 10 * 1024,
+                    ..Default::default()
+                });
+                assert!(tight.call(intact, (deque, 512, 0)).unwrap());
+                for (i, (exact, extra, fault)) in [
+                    (false, 1, RuntimeErrorKind::ResourceLimitExceeded),
+                    (true, 512, RuntimeErrorKind::ResourceLimitExceeded),
+                    (false, u64::MAX, RuntimeErrorKind::HostCallFailure),
+                    (true, u64::MAX, RuntimeErrorKind::HostCallFailure),
+                    (
+                        false,
+                        u64::from(u32::MAX),
+                        RuntimeErrorKind::ResourceLimitExceeded,
+                    ),
+                ]
+                .into_iter()
+                .enumerate()
+                {
+                    assert_eq!(
+                        tight
+                            .call(reserve, (deque, exact, extra))
+                            .unwrap_err()
+                            .kind(),
+                        fault
+                    );
+                    assert!(tight.call(intact, (deque, 512, i as u64 + 1)).unwrap());
+                }
+                tight.call(reserve, (deque, true, 1)).unwrap();
+                tight.call(reserve, (deque, true, 0)).unwrap();
+                tight.call(reserve, (deque, false, 1)).unwrap();
+                assert!(tight.call(intact, (deque, 513, 6)).unwrap());
+            }
+        }
+    }
 }
 
 #[test]

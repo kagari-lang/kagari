@@ -687,6 +687,7 @@ Vec<T> {
     from_iter<I: Iterable<Item = T>>(source: I) -> Vec<T>
     iter(self) -> VecIter<T>
     reserve(self, additional: u64) -> ()
+    reserve_exact(self, additional: u64) -> ()
 
     push(self, value: T) -> ()
     insert(self, index: u64, value: T) -> ()
@@ -920,6 +921,7 @@ VecDeque<T> {
     new() -> VecDeque<T>
     capacity(self) -> u64
     reserve(self, additional: u64) -> ()
+    reserve_exact(self, additional: u64) -> ()
     with_capacity(capacity: u64) -> VecDeque<T>
     from_iter<I: Iterable<Item = T>>(source: I) -> VecDeque<T>
     len(self) -> u64

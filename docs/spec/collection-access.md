@@ -271,6 +271,16 @@ the original collection intact. Capacity changes preserve logical order,
 cursor progress and revision. The same read and write guards apply as for
 length and insertion.
 
+For `Vec` and `VecDeque`, `reserve` grows geometrically. When growth is
+needed, choose the larger of `len() + additional` and twice the old capacity,
+clamping only the doubled capacity to the `u32` Buffer extent. A request
+beyond that extent still fails. Thus `reserve(1)` before each push copies
+only a linear number of elements in total. `reserve_exact(additional: u64)`
+uses exactly `len() + additional` when growing. Neither operation shrinks
+or invalidates a cursor. Both require write access even for a no-op. Under
+a tight heap quota the old and new buffers must fit together: `reserve`
+can fail where `reserve_exact` succeeds. There is no automatic retry.
+
 Hash capacity discounts deleted buckets that the next probe might miss.
 Empty tables can reclaim all buckets on the first write. Rebuilding uses
 cached hashes, preserves dense traversal order and calls no user code.
