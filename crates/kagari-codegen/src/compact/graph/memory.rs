@@ -299,10 +299,7 @@ impl Graph<'_> {
                 growth: changes.growth,
                 ..EditCost::default()
             };
-            if self.edit(index, cost, cancel, |body, _| changes.apply(body))? && !sources.is_empty()
-            {
-                self.memory_assumptions.insert(index, sources);
-            }
+            self.edit_with_sources(index, cost, sources, cancel, |body, _| changes.apply(body))?;
         }
         Ok(())
     }

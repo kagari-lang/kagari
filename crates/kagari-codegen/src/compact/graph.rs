@@ -281,6 +281,21 @@ pub enum Binding {
     Rebindable,
 }
 
+/// Only expansion may add scopes. A memory edit inherits all existing proofs
+/// and can additionally depend on more ordinary implementations.
+enum Change {
+    PreserveScopes { sources: Box<[usize]> },
+    ExpandScopes,
+}
+
+/// The analysis belongs to this exact private body, after its last rewrite.
+struct Candidate {
+    body: JitBody,
+    facts: Analysis,
+    remaining_growth: usize,
+    change: Change,
+}
+
 /// The original map remains attached to the immutable input for recovery.
 /// Working bodies retain their wire indices even for sparse tiered images.
 pub struct Graph<'a> {
@@ -434,13 +449,24 @@ impl<'a> Graph<'a> {
         self.facts.get(index)?.as_ref()
     }
 
-    /// Apply a bounded edit against a complete snapshot. Reject invalid edits
+    /// Apply a scope-preserving edit against a complete snapshot. Reject invalid edits
     /// without publishing any part of the candidate. Passes must reserve
     /// analysis steps and temporary storage before constructing new nodes.
     pub fn edit(
         &mut self,
         index: usize,
         cost: EditCost,
+        cancel: &CancellationToken,
+        apply: impl FnOnce(&mut JitBody, &Analysis),
+    ) -> Result<bool, BackendCompileError> {
+        self.edit_with_sources(index, cost, Box::default(), cancel, apply)
+    }
+
+    fn edit_with_sources(
+        &mut self,
+        index: usize,
+        cost: EditCost,
+        sources: Box<[usize]>,
         cancel: &CancellationToken,
         apply: impl FnOnce(&mut JitBody, &Analysis),
     ) -> Result<bool, BackendCompileError> {
@@ -497,13 +523,59 @@ impl<'a> Graph<'a> {
             }
             Err(error) => return Err(error),
         };
-        if !facts.recoverable(&candidate, index) {
+        let candidate = Candidate {
+            body: candidate,
+            facts,
+            remaining_growth: budget.growth - growth,
+            change: Change::PreserveScopes { sources },
+        };
+        self.commit(index, candidate, cancel)
+    }
+
+    fn commit(
+        &mut self,
+        index: usize,
+        candidate: Candidate,
+        cancel: &CancellationToken,
+    ) -> Result<bool, BackendCompileError> {
+        let Candidate {
+            body,
+            facts,
+            remaining_growth,
+            change,
+        } = candidate;
+        if !facts.recoverable(&body, index) {
             #[cfg(feature = "jit-dump")]
             remark(self.input, index, "optional-edit", "unrecoverable frame");
             return Ok(false);
         }
-        budget.growth -= growth;
-        self.bodies[index] = Some(candidate);
+        // Expansion starts from the canonical projection. Ordinary edits must
+        // retain dependencies consumed by earlier rewrites of the working body.
+        let sources = match change {
+            Change::ExpandScopes => Some(Box::default()),
+            Change::PreserveScopes { sources } if sources.is_empty() => None,
+            Change::PreserveScopes { sources } => {
+                let mut merged = sources.into_vec();
+                if let Some(previous) = self.memory_assumptions.get(&index) {
+                    merged.extend_from_slice(previous);
+                    merged.sort_unstable();
+                    merged.dedup();
+                }
+                Some(merged.into_boxed_slice())
+            }
+        };
+        check_cancel(cancel)?;
+        // No fallible work after this point. Analysis work is spent even on
+        // rejection, but growth is charged only for a published revision.
+        if let Some(sources) = sources {
+            if sources.is_empty() {
+                self.memory_assumptions.remove(&index);
+            } else {
+                self.memory_assumptions.insert(index, sources);
+            }
+        }
+        self.budgets[index].growth = remaining_growth;
+        self.bodies[index] = Some(body);
         self.facts[index] = Some(facts);
         Ok(true)
     }

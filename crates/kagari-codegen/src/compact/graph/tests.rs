@@ -509,7 +509,19 @@ fn motion_uses_the_entered_edge_preserves_join_rows_and_rejects_alias_writes() {
     let caller = source[0].as_mut().unwrap();
     caller.blocks[0].instructions.push(call(0, 3));
     caller.blocks[2].instructions.push(call(4, 1));
-    let graph = Graph::optimized(&source, OptConfig::default(), Binding::Current, &cancel).unwrap();
+    // The preheader split needs growth. Its call proofs must not escape
+    // the rejected edit, even though the search already found both sources.
+    let mut limited = Graph::new(&source, OptConfig::default(), &cancel).unwrap();
+    let original = Arc::clone(&limited.analysis(0).unwrap().guards);
+    limited.budgets[0].growth = 0;
+    limited.memory(Binding::Current, &cancel).unwrap();
+    assert_eq!(limited.bodies(), source);
+    assert!(Arc::ptr_eq(&original, &limited.analysis(0).unwrap().guards));
+    assert!(limited.fallback(0).is_none());
+    assert_eq!(limited.budgets[0].growth, 0);
+
+    let mut graph =
+        Graph::optimized(&source, OptConfig::default(), Binding::Current, &cancel).unwrap();
     assert!(
         graph.bodies()[0].as_ref().unwrap().blocks[1]
             .instructions
@@ -518,6 +530,29 @@ fn motion_uses_the_entered_edge_preserves_join_rows_and_rejects_alias_writes() {
     assert_eq!(graph.assumptions(0).collect::<Vec<_>>(), [1, 2]);
     assert_eq!(graph.fallback(0), source[0].as_ref());
     assert!(graph.fallback(1).is_none());
+    let published = graph.bodies()[0].clone();
+    let guards = Arc::clone(&graph.analysis(0).unwrap().guards);
+    let growth = graph.budgets[0].growth;
+    let error = graph
+        .edit_with_sources(0, EditCost::default(), Box::new([3]), &cancel, |body, _| {
+            body.blocks[3].terminator = ScalarTerminator::Return {
+                pc: 99,
+                value: JitSlot::Scalar(4),
+            };
+        })
+        .unwrap_err();
+    assert!(error.diagnostics[0].message.contains("origin"));
+    assert_eq!(graph.bodies()[0], published);
+    assert!(Arc::ptr_eq(&guards, &graph.analysis(0).unwrap().guards));
+    assert_eq!(graph.budgets[0].growth, growth);
+    assert!(graph.assumptions(0).eq([1, 2]));
+    assert!(
+        graph
+            .edit(0, EditCost::default(), &cancel, |_, _| {})
+            .unwrap()
+    );
+    assert!(!Arc::ptr_eq(&guards, &graph.analysis(0).unwrap().guards));
+    assert!(graph.assumptions(0).eq([1, 2]));
     // A distinct parameter can alias the input. A store on the latch
     // must prevent reusing the entry value in subsequent iterations.
     body.blocks[2]
@@ -615,6 +650,8 @@ fn replacement_charges_all_temporary_definitions_before_publishing() {
     for limit in [0, 2] {
         let retained = optimize(limit);
         assert_eq!(retained.bodies(), source);
+        assert_eq!(retained.budgets[0].growth, limit);
+        assert!(retained.fallback(0).is_none());
         assert!(effects(&retained).may_collect);
     }
 }
@@ -718,8 +755,21 @@ fn recovered_closure_target_keeps_a_managed_result_adapter() {
         value: call.result,
     };
     let source = [Some(caller), Some(child)];
-    let graph = Graph::optimized(&source, OptConfig::default(), Binding::Current, &cancel).unwrap();
+    let mut graph =
+        Graph::optimized(&source, OptConfig::default(), Binding::Current, &cancel).unwrap();
     assert!(graph.assumptions(0).eq([1]));
+    let expanded = graph.bodies()[0].clone();
+    let guards = Arc::clone(&graph.analysis(0).unwrap().guards);
+    let error = graph
+        .edit(0, EditCost::default(), &cancel, |body, _| {
+            body.ssa.working.scopes.clear();
+        })
+        .unwrap_err();
+    assert!(error.diagnostics[0].message.contains("scope tree"));
+    assert_eq!(graph.bodies()[0], expanded);
+    assert!(Arc::ptr_eq(&guards, &graph.analysis(0).unwrap().guards));
+    assert!(graph.assumptions(0).eq([1]));
+    assert_eq!(graph.fallback(0), source[0].as_ref());
 }
 
 #[test]
