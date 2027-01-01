@@ -76,7 +76,7 @@ impl CraneliftBackend {
             tasks,
             |scratch: &mut Option<ObjectModule>, (index, body, installed)| {
                 check_cancel(cancel)?;
-                let Some((body, has_polls)) = body else {
+                let Some(input) = body else {
                     return Ok(None);
                 };
                 let index = u32::try_from(index)
@@ -88,7 +88,7 @@ impl CraneliftBackend {
                     None => scratch.insert(self.object_module()?),
                 };
                 let (function, code, metadata) =
-                    lower::compile_object_body(scratch, installed, &body, has_polls, cancel)?;
+                    lower::compile_object_body(scratch, installed, input, cancel)?;
                 Ok(Some((index, installed, function, code, metadata)))
             },
             |compiled| -> Result<(), BackendCompileError> {

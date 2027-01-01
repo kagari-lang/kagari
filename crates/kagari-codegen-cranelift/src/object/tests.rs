@@ -1,21 +1,32 @@
-use crate::CraneliftBackend;
-use cranelift_codegen::settings::ProbestackStrategy;
+use crate::{CraneliftBackend, jit::compact::lower};
+use cranelift_codegen::{
+    ir::{InstructionData, Opcode},
+    settings::ProbestackStrategy,
+};
 use kagari_base::cancellation::CancellationToken;
-use kagari_codegen::compact::CompactJitCompiler;
+use kagari_codegen::compact::{CompactJitCompiler, graph::Graph};
 use kagari_exec::{
-    abi::representation::ValueType::F64,
+    abi::representation::{
+        SlotType,
+        ValueType::{F64, I32, U64},
+    },
+    heap::ArrayKind,
     jit::{
         CallArgs, CallSite, CallTarget,
-        Home::Scalar,
+        Home::{Root, Scalar},
         JitBlock, JitBody,
-        JitInstruction::{Call, Numeric},
-        JitSlot, NativeSsa,
+        JitInstruction::{Array, Call, Numeric},
+        JitSlot, JitTrap, NativeSsa,
         ScalarOperand::Slot,
         ScalarSnapshot,
         ScalarTerminator::Return,
+        Transfer,
     },
+    layout::storage::ArrayStorage,
+    native_bundle::{RELOADABLE_ROW_BYTES, RELOADABLE_TABLE},
     numeric_exec::payload::operation::{FloatType, ScalarOperation},
 };
+use kagari_types::{scalar::BuiltinType, ty::Ty};
 use std::num::NonZeroUsize;
 
 #[test]
@@ -176,6 +187,103 @@ fn compact_object_defines_sparse_exports_and_measures_native_text() {
     let peak = jit.entry(0).unwrap().select(true).stack_bytes();
     assert_eq!(peak % 16, 8);
     assert_eq!(metadata[0].unwrap().stack_bytes as usize, peak);
+}
+
+#[test]
+fn object_elides_only_the_proven_array_check_without_requiring_core() {
+    let cancel = CancellationToken::default();
+    let backend = CraneliftBackend::for_aot().unwrap();
+    let access = |pc, index, transfer| Array {
+        pc,
+        receiver: 2,
+        index,
+        storage: ArrayStorage::plain(ArrayKind::I32),
+        transfer,
+    };
+    let body = |index| {
+        Some(JitBody {
+            group_result: None,
+            scalar_receiver: false,
+            export_leaf: None,
+            ssa: NativeSsa {
+                homes: Box::new([Scalar(0), Scalar(1), Root(0), Scalar(2)]),
+                ..Default::default()
+            },
+            overflow: Default::default(),
+            slots: vec![U64, U64, I32],
+            param_count: 2,
+            ref_count: 1,
+            refs: Box::new([SlotType::Value(Ty::array(Box::new(Ty::builtin(
+                BuiltinType::I32,
+            ))))]),
+            outgoing_refs: 0,
+            outgoing_scalars: 0,
+            blocks: vec![JitBlock {
+                parameters: Default::default(),
+                staged_entry: 0,
+                instructions: vec![
+                    access(3, 0, Transfer::ReadScalar(3)),
+                    access(5, index, Transfer::WriteScalar(3)),
+                ],
+                terminator: Return {
+                    pc: 7,
+                    value: JitSlot::Scalar(3),
+                },
+            }],
+        })
+    };
+    let bodies = vec![body(0), body(1), body(0), body(1)];
+    let mut module = backend.object_module().unwrap();
+    let inputs = Graph::object_bodies(bodies.clone(), &cancel).unwrap();
+    for (i, input) in inputs.take(2).enumerate() {
+        let input = input.unwrap();
+        assert!(!input.guards.in_range(3));
+        assert_eq!(input.guards.in_range(5), i == 0);
+        let (function, _, _) =
+            lower::compile_object_body(&mut module, false, input, &cancel).unwrap();
+        let mut faults = Vec::new();
+        let mut checks = 0;
+        for block in function.layout.blocks() {
+            for inst in function.layout.block_insts(block) {
+                let data = &function.dfg.insts[inst];
+                if data.opcode() == Opcode::Brif {
+                    checks += 1;
+                }
+                if let InstructionData::UnaryImm {
+                    opcode: Opcode::Iconst,
+                    imm,
+                } = data
+                    && let Some((JitTrap::ArrayIndexOutOfBounds, pc)) =
+                        JitTrap::from_status(imm.bits() as i32)
+                {
+                    faults.push(pc);
+                }
+            }
+        }
+        assert_eq!(checks, i + 1);
+        assert_eq!(faults, [3, 5][..=i]);
+    }
+    // Slots 0 and 2 have identical proofs. Only the explicit dependency sets the Core bit.
+    let (parallel, metadata) = backend
+        .compile_object(bodies.clone(), NonZeroUsize::new(4).unwrap(), &[2], &cancel)
+        .unwrap();
+    let object = &parallel.object;
+    let table = object.symbol(object.symbol_id(RELOADABLE_TABLE.as_bytes()).unwrap());
+    let data = object.section(table.section.id().unwrap()).data();
+    let start = table.value as usize;
+    let rows = &data[start + 8..start + table.size as usize];
+    let (rows, tail) = rows.as_chunks::<RELOADABLE_ROW_BYTES>();
+    assert!(tail.is_empty());
+    let flags: Vec<_> = rows
+        .iter()
+        .map(|row| u32::from_le_bytes(row[4..8].try_into().unwrap()))
+        .collect();
+    assert_eq!(flags, [0, 0, 1, 0]);
+    let serial = backend
+        .emit_compact_object(bodies, NonZeroUsize::MIN, &[2], &cancel)
+        .unwrap();
+    assert_eq!(parallel.emit().unwrap(), serial.bytes);
+    assert_eq!(metadata, serial.bodies);
 }
 
 #[test]

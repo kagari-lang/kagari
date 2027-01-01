@@ -1,5 +1,6 @@
 //! Exercise the production Fast call with a real cold outgoing area.
 use super::*;
+use kagari_codegen::compact::graph::ObjectInput;
 use kagari_exec::ids::FunctionRef;
 use kagari_exec::jit::{
     CallSite, DirectCall,
@@ -76,8 +77,12 @@ fn standalone_calls_do_not_lower_a_jit_binding_directory() {
             unreachable!()
         };
         site.slot = slot;
-        let (_, code, _) =
-            lower::compile_object_body(module, true, &caller, true, &cancel).unwrap();
+        let input = ObjectInput {
+            body: caller,
+            has_polls: true,
+            guards: Default::default(),
+        };
+        let (_, code, _) = lower::compile_object_body(module, true, input, &cancel).unwrap();
         assert!(code.buffer.call_sites().next().is_some());
         code.buffer.data().to_vec()
     };

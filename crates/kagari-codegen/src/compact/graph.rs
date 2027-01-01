@@ -154,6 +154,13 @@ pub struct Analysis {
     pub live_roots: BTreeMap<(usize, usize), Vec<u32>>,
 }
 
+/// Final rebindable body and the facts needed by one object worker.
+pub struct ObjectInput {
+    pub body: JitBody,
+    pub has_polls: bool,
+    pub guards: Arc<Guards>,
+}
+
 pub(super) struct Budget {
     pub(super) edge_facts: usize,
     steps: usize,
@@ -390,13 +397,11 @@ impl<'a> Graph<'a> {
     }
 
     /// Consume an offline image after all graph-wide transformations.
-    /// Rebindable calls need no current-installation fallback. Pair each
-    /// body with its need for a cancellation flag as it enters the worker
-    /// queue. Release the other analysis before emission.
+    /// Release dominance and liveness before queuing any machine work.
     pub fn object_bodies(
         projected: Vec<Option<JitBody>>,
         cancel: &CancellationToken,
-    ) -> Result<impl ExactSizeIterator<Item = Option<(JitBody, bool)>>, BackendCompileError> {
+    ) -> Result<impl ExactSizeIterator<Item = Option<ObjectInput>>, BackendCompileError> {
         let graph = Graph::optimized(
             &projected,
             OptConfig::default(),
@@ -405,12 +410,19 @@ impl<'a> Graph<'a> {
         )?;
         graph.require_all()?;
         // Collecting in place can retain the full Analysis allocation.
-        let mut flags = Vec::with_capacity(graph.facts.len());
+        let mut emission = Vec::with_capacity(graph.facts.len());
         for facts in graph.facts {
-            flags.push(facts.map(|facts| facts.has_polls));
+            emission.push(facts.map(|facts| (facts.has_polls, facts.guards)));
         }
-        Ok(graph.bodies.into_iter().zip(flags).map(|(body, flag)| {
-            body.map(|body| (body, flag.expect("available body has final analysis")))
+        Ok(graph.bodies.into_iter().zip(emission).map(|(body, facts)| {
+            body.map(|body| {
+                let (has_polls, guards) = facts.expect("available body has final analysis");
+                ObjectInput {
+                    body,
+                    has_polls,
+                    guards,
+                }
+            })
         }))
     }
 

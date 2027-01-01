@@ -34,7 +34,7 @@ use cranelift_module::{FuncId, Module};
 use kagari_base::{cancellation::CancellationToken, observe};
 use kagari_codegen::{
     compact::{
-        graph::Poll,
+        graph::{ObjectInput, Poll},
         guards::BranchChange,
         physical::{
             access,
@@ -73,23 +73,24 @@ struct Captures {
 pub(crate) fn compile_object_body(
     module: &mut impl Module,
     installed: bool,
-    body: &JitBody,
-    has_polls: bool,
+    input: ObjectInput,
     cancel: &CancellationToken,
 ) -> Result<(ir::Function, CompiledCode, ObjectBody), BackendCompileError> {
     let _stage = observe::span("aot.compile");
-    let mut plan = Plan::new(Plan::direct_heap(module), has_polls, Default::default());
+    let mut plan = Plan::new(Plan::direct_heap(module), input.has_polls, input.guards);
     plan.installed = installed;
     let mut context = module.make_context();
     lower_context(
         module,
         &mut Output::Standalone,
-        body,
+        &input.body,
         cancel,
         &plan,
         &mut context,
         &Compilation::default(),
     )?;
+    drop(plan);
+    drop(input.body);
     context
         .compile(module.isa(), &mut ControlPlane::default())
         .map_err(|error| internal_error(format!("define Compact native body: {error:?}")))?;
