@@ -379,52 +379,42 @@ fn native_struct_fields_follow_allocation_epochs_across_publication_and_gc() {
     let (first, field1) = publish(&mut actor, 1);
     // The cold static still runs its initial recipe under a retained lease.
     let original = actor.call_struct(&saved, (), &cancel).unwrap();
-    actor
-        .set_struct_field(&first, &field1, 41, &cancel)
-        .unwrap();
+    actor.set_with_cancel(&first, &field1, 41, &cancel).unwrap();
     assert_eq!(actor.call(check, ()).unwrap(), 105);
     let (second, field2) = publish(&mut actor, 2);
     assert_eq!(actor.call(check, ()).unwrap(), 106);
 
     // The second string can only fit after sweeping the first.
     let pressure = "x".repeat(3072);
-    drop(actor.root_string(&pressure, &cancel).unwrap());
-    drop(actor.root_string(&pressure, &cancel).unwrap());
+    drop(actor.root_string_with_cancel(&pressure, &cancel).unwrap());
+    drop(actor.root_string_with_cancel(&pressure, &cancel).unwrap());
     // The same generated body is still installed. Publishing it as a
     // current frame would stamp the new allocation with field2's epoch.
     actor.start_backend_observation();
     let built = actor.call_struct(&build, (), &cancel).unwrap();
     let seen = actor.take_backend_observation().unwrap();
     assert_eq!((seen.jit, seen.interpreted), (2, 0));
-    assert_eq!(actor.get_struct_field(&built, &field0, &cancel).unwrap(), 7);
+    assert_eq!(actor.get_with_cancel(&built, &field0, &cancel).unwrap(), 7);
     assert!(matches!(
-        actor.get_struct_field(&built, &field2, &cancel),
+        actor.get_with_cancel(&built, &field2, &cancel),
         Err(ReflectionAccessError::Generation)
     ));
     let alias = actor.call_struct(&saved, (), &cancel).unwrap();
     assert!(matches!(
-        actor.get_struct_field(&alias, &field2, &cancel),
+        actor.get_with_cancel(&alias, &field2, &cancel),
         Err(ReflectionAccessError::Generation)
     ));
-    actor
-        .set_struct_field(&alias, &field0, 12, &cancel)
-        .unwrap();
+    actor.set_with_cancel(&alias, &field0, 12, &cancel).unwrap();
     assert_eq!(
-        actor.get_struct_field(&original, &field0, &cancel).unwrap(),
+        actor.get_with_cancel(&original, &field0, &cancel).unwrap(),
         12
     );
-    assert_eq!(
-        actor.get_struct_field(&first, &field1, &cancel).unwrap(),
-        41
-    );
+    assert_eq!(actor.get_with_cancel(&first, &field1, &cancel).unwrap(), 41);
     assert!(matches!(
-        actor.set_struct_field(&second, &field1, 0, &cancel),
+        actor.set_with_cancel(&second, &field1, 0, &cancel),
         Err(ReflectionAccessError::Generation)
     ));
-    assert_eq!(
-        actor.get_struct_field(&second, &field2, &cancel).unwrap(),
-        9
-    );
+    assert_eq!(actor.get_with_cancel(&second, &field2, &cancel).unwrap(), 9);
 
     // After adoption two five-word counters fit exactly. Their page
     // still has holes when the next charge has to fail.
@@ -433,7 +423,7 @@ fn native_struct_fields_follow_allocation_epochs_across_publication_and_gc() {
         ..RuntimeLimits::default()
     });
     let kept = tight.call_struct(&fresh, (), &cancel).unwrap();
-    tight.set_struct_field(&kept, &field2, 37, &cancel).unwrap();
+    tight.set_with_cancel(&kept, &field2, 37, &cancel).unwrap();
     let held = tight.call_struct(&fresh, (), &cancel).unwrap();
     let Err(error) = tight.call_struct(&fresh, (), &cancel) else {
         panic!("a third live counter exceeds the quota")
@@ -442,10 +432,10 @@ fn native_struct_fields_follow_allocation_epochs_across_publication_and_gc() {
     assert_eq!(error.location().unwrap().word_pc(), constructor);
     drop(held);
     let replacement = tight.call_struct(&fresh, (), &cancel).unwrap();
-    assert_eq!(tight.get_struct_field(&kept, &field2, &cancel).unwrap(), 37);
+    assert_eq!(tight.get_with_cancel(&kept, &field2, &cancel).unwrap(), 37);
     assert_eq!(
         tight
-            .get_struct_field(&replacement, &field2, &cancel)
+            .get_with_cancel(&replacement, &field2, &cancel)
             .unwrap(),
         9
     );

@@ -173,12 +173,16 @@ impl Run<'_> {
                         // Drop before replacing. The next poll sees the exact root set.
                         drop(roots.pop_front().unwrap());
                     }
-                    roots.push_back(actor.root_string(&texts[n % 3], &cancel).unwrap());
+                    roots.push_back(
+                        actor
+                            .root_string_with_cancel(&texts[n % 3], &cancel)
+                            .unwrap(),
+                    );
                 }
                 end as u64
             });
             assert_eq!(
-                actor.string(roots.front().unwrap()).unwrap(),
+                actor.borrow(roots.front().unwrap()).unwrap(),
                 texts[(end - roots.len()) % 3]
             );
         }
@@ -186,7 +190,7 @@ impl Run<'_> {
         let end = (self.warmups + self.frames) * count;
         for (i, root) in roots.iter().enumerate() {
             assert_eq!(
-                actor.string(root).unwrap(),
+                actor.borrow(root).unwrap(),
                 texts[(end - roots.len() + i) % 3]
             );
         }

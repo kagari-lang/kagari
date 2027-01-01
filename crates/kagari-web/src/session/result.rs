@@ -36,7 +36,7 @@ pub(super) fn owned(value: &EntryValue, runtime: &Runtime) -> Result<OwnedResult
                 BuiltinType::String => {
                     let root = value.string_root().ok_or_else(invalid)?;
                     let text = runtime
-                        .string(&root)
+                        .borrow(&root)
                         .map_err(|error| WebError::execution(&error))?;
                     Some(OwnedResult::string(text))
                 }

@@ -157,7 +157,7 @@ frame publication together, not just the Rust helper.
 
 | Producer | Required owner action |
 | --- | --- |
-| [VM fields](../../crates/kagari-runtime/src/vm/aggregate.rs), cells, script results, DTO and reflection | Route reference updates through `GcHeap::set_ref` after validation. |
+| [VM fields](../../crates/kagari-runtime/src/vm/aggregate.rs), cells, script results, record and reflection | Route reference updates through `GcHeap::set_ref` after validation. |
 | [Array helpers](../../crates/kagari-runtime/src/heap/arrays.rs) and [Native operations](../../crates/kagari-runtime/src/vm/native/array_access.rs) | Cover set-ref, set-value, shifts in both directions, swap, copy, fill, Buffer and reentrant `Array::from_fn`. Check actual physical destinations including vacant slots. |
 | [Shared lowering](../../crates/kagari-codegen/src/compact/physical/access.rs), [Cranelift](../../crates/kagari-codegen-cranelift/src/jit/compact/lower/payload.rs) and [LLVM](../../crates/kagari-codegen-llvm/src/function/memory.rs) | Carry the parent and destination through the existing memory operations. Use the same semantics in direct field, array and Buffer writes. Model metadata writes as effects. |
 | [ARM64 assembly](../../crates/kagari-runtime/src/vm/dispatch/arm64/segment.s) | Leave before Host checks, first registration or a clean destination card in a queued large array. Direct stores require no metadata change. Never replay a store. |

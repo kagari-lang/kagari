@@ -251,11 +251,11 @@ fn propagated_err_payload_outlives_the_entry_result() {
         // Collect after dropping the enclosing Result: the payload has its own lease.
         drop(
             runtime
-                .root_string(&" ".repeat(512 * 1024), &cancel)
+                .root_string_with_cancel(&" ".repeat(512 * 1024), &cancel)
                 .unwrap(),
         );
         let text = failure.payload.string_root().unwrap();
-        assert_eq!(runtime.string(&text).unwrap(), "original error");
+        assert_eq!(runtime.borrow(&text).unwrap(), "original error");
     }
 
     let success = engine

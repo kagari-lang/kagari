@@ -581,7 +581,7 @@ structured assertions, including source-free rejection. Construct complete
 fixture evidence after adding functions or modules rather than reusing an
 older product's declaration inventory.
 
-Native-schema DTO/derive/Serde coverage is a separate host-conversion contract.
+Native-schema record/derive/Serde coverage is a separate host-conversion contract.
 It does not imply script-state snapshot/restore or migration APIs.
 
 ## Host interop contract owners

@@ -214,7 +214,7 @@ See [interpreter evidence](performance/interpreter.md) and [records](performance
   layouts without heap/sweep proofs, or drop sealed-read call polls.
 - **IP15 / IP17 / IP20:** keep finite-operation cancellation cleanup bounded;
   attribute default arrays and plain-Result P1 regressions; IP20 rejected record
-  fast paths (keep packed [BX01](plans/host-bulk-exchange.md#ui-baseline)).
+  fast paths (keep packed [BX01](spec/host-interop.md#bulk-exchange-scope)).
 - **Lua parity & CM06:** each unchanged matched workload must reach ≤1.0× PUC
   Lua 5.4.9 on one machine; keep IE23 (1.10×), OC10 (1.15×) and CM06 compiler
   scale/linking/memory checks separate.
@@ -268,11 +268,10 @@ unscheduled.
 
 ## Host API and update execution
 
-### Host bulk exchange order
+Add [custom snapshot collections](plans/host-data-interop.md) through opt-in source traits and wrappers.
 
-Keep [BX01](plans/host-bulk-exchange.md) packed UI as baseline and Retro-NES as
-scalar control. **BX03.2–5 stay paused** after IP20; activate BX02a/BX02b only
-for measured copy/live-producer needs; BX04 JIT/C stay gated.
+Keep the [BX01 bulk exchange baseline](spec/host-interop.md#bulk-exchange-scope).
+BX02–04 remain closed. See [UI measurements](performance/records.md#ip20-validation).
 
 Keep subscriptions, UI loops and diagnostics separate from [actor data](spec/embedding-api.md#actor-data).
 Validate signatures and captures before rooting, release roots once on teardown

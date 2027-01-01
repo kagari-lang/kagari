@@ -180,7 +180,7 @@ fn value_transfers_preserve_positions_and_faults() {
         let values = actor.call(snapshot, ()).unwrap();
         let expected: [u64; 128] =
             array::from_fn(|i| i as u64 + u64::from(matches!(i, 0 | 37 | 74)));
-        assert_eq!(actor.array_slice(&values).unwrap(), expected);
+        assert_eq!(actor.borrow(&values).unwrap(), expected);
 
         let nested = program.bind::<(u64,), i32>("nested").unwrap();
         let tagged = program.bind::<(u64,), i32>("tagged").unwrap();
@@ -415,7 +415,7 @@ fn retained_value_snapshots_call_current_methods_after_publication() {
         assert_eq!(actor.call(advance, (6,)).unwrap(), 273);
         let garbage = "x".repeat(1024);
         for _ in 0..16 {
-            drop(actor.root_string(&garbage, &cancel).unwrap());
+            drop(actor.root_string_with_cancel(&garbage, &cancel).unwrap());
         }
 
         // The old closure and parked frame retain different snapshots and

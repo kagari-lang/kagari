@@ -300,7 +300,7 @@ fn link_error(context: &str, error: LinkError) -> CliError {
             | LinkError::HostField { .. }
             | LinkError::NativeImport { .. }
             | LinkError::NativeStorage(_)
-            | LinkError::DtoSchema(_)
+            | LinkError::RecordSchema(_)
     ) {
         message
             .push_str("\nLoad this package in a configured embedding host with matching bindings.");

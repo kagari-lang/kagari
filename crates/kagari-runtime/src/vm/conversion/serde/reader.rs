@@ -14,8 +14,8 @@ use serde::{
     },
 };
 
-use crate::vm::dto::{
-    DtoMember, DtoValue,
+use crate::vm::conversion::{
+    ConversionMember, ConversionValue,
     types::{Codec, Conversion, Decode},
 };
 
@@ -24,7 +24,7 @@ use super::{Error, Shape, check_option, unsupported};
 pub(super) struct Reader<'a, 'scope, 'vm> {
     pub(super) scope: &'a mut Conversion<'scope, 'vm>,
     pub(super) expected: &'a Ty,
-    pub(super) value: DtoValue,
+    pub(super) value: ConversionValue,
     pub(super) depth: usize,
 }
 
@@ -217,7 +217,7 @@ impl<'de> Deserializer<'de> for Reader<'_, '_, '_> {
 struct Compound<'a, 'scope, 'vm> {
     scope: &'a mut Conversion<'scope, 'vm>,
     fields: IntoIter<Ty>,
-    values: IntoIter<DtoValue>,
+    values: IntoIter<ConversionValue>,
     names: IntoIter<String>,
     pending: Option<String>,
     next: usize,
@@ -268,7 +268,7 @@ impl<'de> SeqAccess<'de> for Compound<'_, '_, '_> {
         let index = self.next;
         self.with_child(|reader| seed.deserialize(reader))
             .map(Some)
-            .map_err(|error| error.at(DtoMember::Element(index)))
+            .map_err(|error| error.at(ConversionMember::Element(index)))
     }
 
     fn size_hint(&self) -> Option<usize> {
@@ -300,7 +300,7 @@ impl<'de> MapAccess<'de> for Compound<'_, '_, '_> {
             .take()
             .ok_or_else(|| unsupported("value requested without a key"))?;
         self.with_child(|reader| seed.deserialize(reader))
-            .map_err(|error| error.at(DtoMember::Field(name)))
+            .map_err(|error| error.at(ConversionMember::Field(name)))
     }
 
     fn size_hint(&self) -> Option<usize> {

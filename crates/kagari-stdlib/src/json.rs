@@ -4,7 +4,7 @@ mod parse;
 mod write;
 
 use kagari_runtime::{
-    compact::{Dto, ManagedOutput, NativeCtx, NativeFault, NativeFn, NativeRef, typed},
+    compact::{Converted, ManagedOutput, NativeCtx, NativeFault, NativeFn, NativeRef, typed},
     native::bundled::NativeModule,
 };
 
@@ -48,7 +48,7 @@ struct ReadHeader;
 
 impl NativeFn for ReadHeader {
     type Args = (&'static str, u64);
-    type Output = ManagedOutput<Dto<(char, u64, u64)>>;
+    type Output = ManagedOutput<Converted<(char, u64, u64)>>;
 
     fn call<'call>(
         cx: &mut NativeCtx<'call, '_>,
@@ -59,6 +59,6 @@ impl NativeFn for ReadHeader {
         let mut rest = tape.get(offset..).ok_or(INVALID)?;
         let (tag, word) = header(&mut rest)?;
         let next = (tape.len() - rest.len()) as u64;
-        cx.encode_dto((tag, word, next))
+        cx.encode_value((tag, word, next))
     }
 }

@@ -97,9 +97,9 @@ from a smaller rebuild count alone.
 
 ### Portable and platform gaps (C26–27)
 
-[Strict-provenance Miri](../../scripts/check_miri.py) stages DTO and Native
+[Strict-provenance Miri](../../scripts/check_miri.py) stages record and Native
 policy fixtures natively before isolated decoding. Filters include Native
-storage, heap arrays, Buffer, guard, DTO and JIT roots. Require passing names
+storage, heap arrays, Buffer, guard, record and JIT roots. Require passing names
 for every filter. Do not infer coverage of every pointer operation, generated
 machine code or platform stack checks. Add portable boundary witnesses only
 for uncovered operations such as pending-frame publication and recovery.

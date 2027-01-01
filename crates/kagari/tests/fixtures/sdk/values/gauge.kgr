@@ -1,0 +1,6 @@
+use config::Gauge;
+
+pub fn read(gauge: Gauge) -> i32 {
+    gauge.marker;
+    gauge.amount
+}

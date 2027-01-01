@@ -273,7 +273,7 @@ changes the diagnosis from a metadata leak to potentially delayed cleanup of a r
 No claim that an idle duration guarantees a refund. Next, apply optional code pressure without
 another edit, tracking the same weak handles, indexed text and worker budget separately. The
 controlled 8-byte test covers the reader rule, not this eager product's pressure behavior. Escaped
-DTO codecs, provider destructors, mounted AOT and OS page accounting remain open.
+record codecs, provider destructors, mounted AOT and OS page accounting remain open.
 
 ## Architectural implications
 

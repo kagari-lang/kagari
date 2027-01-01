@@ -158,7 +158,7 @@ fn bundled_native_and_custom_host_share_one_installation_across_publication() {
     let text = actor
         .scope_host_with_cancel(&update, &mut player, (7,), &cancel)
         .unwrap();
-    assert_eq!(actor.string(&text).unwrap(), "é🙂");
+    assert_eq!(actor.borrow(&text).unwrap(), "é🙂");
     assert_eq!(player.hp, 17);
 
     let base = shared.patch_base().0;
@@ -179,12 +179,12 @@ fn bundled_native_and_custom_host_share_one_installation_across_publication() {
     let text = actor
         .scope_host_with_cancel(&update, &mut player, (2,), &cancel)
         .unwrap();
-    assert_eq!(actor.string(&text).unwrap(), "é🙂");
+    assert_eq!(actor.borrow(&text).unwrap(), "é🙂");
     assert_eq!(player.hp, 119);
     let text = frozen
         .scope_host_with_cancel(&update, &mut player, (2,), &cancel)
         .unwrap();
-    assert_eq!(frozen.string(&text).unwrap(), "é🙂");
+    assert_eq!(frozen.borrow(&text).unwrap(), "é🙂");
     assert_eq!(player.hp, 121);
 }
 

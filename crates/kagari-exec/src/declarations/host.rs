@@ -232,7 +232,7 @@ impl HostCallPolicy {
     }
 }
 
-const VALUE_METHOD_EFFECTS: HostFunctionEffects = HostFunctionEffects {
+const VALUE_CALL_EFFECTS: HostFunctionEffects = HostFunctionEffects {
     may_allocate: true,
     may_trap: true,
     may_call_host_services: true,
@@ -246,7 +246,7 @@ const VALUE_METHOD_EFFECTS: HostFunctionEffects = HostFunctionEffects {
 pub fn host_value_policy(passing: Vec<HostPassingStyle>) -> HostCallPolicy {
     HostCallPolicy {
         passing,
-        effects: VALUE_METHOD_EFFECTS,
+        effects: VALUE_CALL_EFFECTS,
     }
 }
 
@@ -254,7 +254,7 @@ pub fn host_value_policy(passing: Vec<HostPassingStyle>) -> HostCallPolicy {
 /// The linked catalog proves public membership and the receiver's Host schema.
 /// For a direct Native leaf, the catalog checks the opaque declaration and
 /// Runtime installation independently requires a registered snapshot.
-/// Named DTO fields have their own storage and conversion checks.
+/// Named record fields have their own storage and conversion checks.
 pub fn host_value_method(
     native: &NativeDeclaration,
     snapshot: impl Fn(&DefinitionId) -> bool,
@@ -290,11 +290,11 @@ pub fn host_value_method(
         && owner.name().is_some_and(|name| !name.is_empty())
         && receiver.name == "self"
         && !receiver.mutable
-        && signature.params.len() <= 7
+        && signature.params.len() <= 17
         && signature.bounds.is_empty()
         && native.callable_requirements.is_empty()
         && native.concrete_result.is_none()
-        && policy.effects == VALUE_METHOD_EFFECTS
+        && policy.effects == VALUE_CALL_EFFECTS
         && matches!(
             policy.passing.first(),
             Some(HostPassingStyle::SharedBorrow | HostPassingStyle::UniqueBorrow)
@@ -306,7 +306,60 @@ pub fn host_value_method(
         && value_carrier(&signature.return_type, &snapshot)
 }
 
-// Collections cross the call as arrays. A nominal DTO has no parameters of
+/// Validate an inferred synchronous free function. Each Host argument
+/// carries its own exact identity and may come from another module.
+pub fn host_value_function(
+    native: &NativeDeclaration,
+    snapshot: impl Fn(&DefinitionId) -> bool,
+) -> bool {
+    let id = &native.declaration;
+    let function = &native.function;
+    let signature = &function.signature;
+    let Some(policy) = &function.host_policy else {
+        return false;
+    };
+    let mut has_host = false;
+    id.depth() == 1
+        && id.kind() == Some(DefinitionKind::Function)
+        && id.occurrence() == Some(0)
+        && id.name() == Some(signature.name.as_str())
+        && !signature.name.is_empty()
+        && matches!(&function.implementation, CallableImplementation::Native(binding) if binding == id)
+        && signature.params.len() <= 16
+        && signature.bounds.is_empty()
+        && native.callable_requirements.is_empty()
+        && native.concrete_result.is_none()
+        && policy.effects == VALUE_CALL_EFFECTS
+        && policy.valid_for(function)
+        && signature
+            .params
+            .iter()
+            .zip(&policy.passing)
+            .all(|(param, passing)| {
+                if param.mutable || param.name == "self" {
+                    return false;
+                }
+                let TyKind::Host(host) = param.ty.kind() else {
+                    return value_carrier(&param.ty, &snapshot);
+                };
+                has_host = true;
+                let owner = &host.declaration;
+                host.arguments.is_empty()
+                    && host.associated_types.is_empty()
+                    && owner.depth() == 1
+                    && owner.kind() == Some(DefinitionKind::HostType)
+                    && owner.occurrence() == Some(0)
+                    && owner.name().is_some_and(|name| !name.is_empty())
+                    && matches!(
+                        passing,
+                        HostPassingStyle::SharedBorrow | HostPassingStyle::UniqueBorrow
+                    )
+            })
+        && has_host
+        && value_carrier(&signature.return_type, &snapshot)
+}
+
+// Collections cross the call as arrays. A nominal record has no parameters of
 // its own; only the exact core Option and Result supply generic wrappers.
 fn value_carrier(ty: &Ty, snapshot: &impl Fn(&DefinitionId) -> bool) -> bool {
     if !ty.within_wire_limits() {
@@ -318,10 +371,13 @@ fn value_carrier(ty: &Ty, snapshot: &impl Fn(&DefinitionId) -> bool) -> bool {
             TyKind::Builtin(kind) if *kind != BuiltinType::Never => {}
             TyKind::Tuple(fields) => pending.extend(fields),
             TyKind::Array(element) => pending.push(element),
-            TyKind::Struct(nominal) | TyKind::Enum(nominal) | TyKind::NativeObject(nominal) => {
+            TyKind::Struct(nominal)
+            | TyKind::ValueStruct(nominal)
+            | TyKind::Enum(nominal)
+            | TyKind::NativeObject(nominal) => {
                 let id = &nominal.declaration;
                 let kind = match ty.kind() {
-                    TyKind::Struct(_) => DefinitionKind::Struct,
+                    TyKind::Struct(_) | TyKind::ValueStruct(_) => DefinitionKind::Struct,
                     TyKind::Enum(_) => DefinitionKind::Enum,
                     _ => DefinitionKind::NativeType,
                 };

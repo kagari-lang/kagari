@@ -69,7 +69,7 @@ use super::{
     heap::{GcError, strings::StringLiteralPool},
     host::{BoundHostField, HostBindings, HostFault},
     native::binding::{NativeBindings, NativeLinkFault, PreparedNativeCall},
-    vm::{dispatch, dto::schema::DtoSchemas},
+    vm::{conversion::schema::RecordSchemas, dispatch},
 };
 
 pub(super) mod aggregate;
@@ -175,11 +175,11 @@ pub enum LinkError {
     #[error("cannot link native storage {0:?}: its declaration differs from the installation")]
     NativeStorage(DefinitionId),
 
-    #[error("cannot link DTO schema {0:?}: its declaration differs from the installation")]
-    DtoSchema(DefinitionId),
+    #[error("cannot link record schema {0:?}: its declaration differs from the installation")]
+    RecordSchema(DefinitionId),
 
     #[error("cannot link {operation} for {demand}")]
-    DtoCollection {
+    RecordCollection {
         demand: Box<CollectionDemand>,
         operation: &'static str,
     },
@@ -257,7 +257,7 @@ impl ClosureTarget {
     }
 }
 
-/// Layout provenance carried by actor values and pending DTO conversions.
+/// Layout provenance carried by actor values and pending record conversions.
 /// No executable owner is reachable from these records.
 #[derive(Debug)]
 pub(super) struct Descriptors {
@@ -266,7 +266,7 @@ pub(super) struct Descriptors {
     epoch: u64,
     pub(super) aggregates: AggregateContracts,
     pub(super) storage_layouts: StorageLayouts,
-    pub(super) dto_schemas: Arc<DtoSchemas>,
+    pub(super) record_schemas: Arc<RecordSchemas>,
     pub(super) collections: Arc<CollectionBindings>,
 }
 
@@ -507,9 +507,9 @@ impl Published {
         let program = product.program();
         let overflow = program.overflow;
         let root = program.modules[program.root.index()].identity.clone();
-        let dto_schemas = match &native_bindings {
-            Some(bindings) => bindings.dtos.admit(&program.modules, cancel)?,
-            None => DtoSchemas::default(),
+        let record_schemas = match &native_bindings {
+            Some(bindings) => bindings.records.admit(&program.modules, cancel)?,
+            None => RecordSchemas::default(),
         };
         let (static_slots, statics) = StaticSlots::link(program, None, cancel)?;
         let wire_entry = program.entry;
@@ -602,7 +602,7 @@ impl Published {
             bodies: &bodies,
             exports: slots.catalog.exports(),
         }
-        .collections(&dto_schemas, cancel)?;
+        .collections(&record_schemas, cancel)?;
         control::select_calls(&mut bodies, &known_receivers, &interfaces, cancel)?;
         let descriptors = Arc::new(Descriptors {
             image_id,
@@ -610,7 +610,7 @@ impl Published {
             epoch: 0,
             aggregates,
             storage_layouts,
-            dto_schemas: Arc::new(dto_schemas),
+            record_schemas: Arc::new(record_schemas),
             collections: Arc::new(collections),
         });
         let owners = units::link(bodies, edges, descriptors.image_id, cancel)?;

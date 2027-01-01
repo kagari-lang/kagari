@@ -29,19 +29,21 @@ fn rooted_array_follows_its_actor_across_reload() -> Result<()> {
     let values = actor.call(make, ())?;
     let mut other = live.actor();
     assert_eq!(
-        other.array_slice(&values).unwrap_err().kind(),
+        other.borrow(&values).unwrap_err().kind(),
         RuntimeErrorKind::StaleHandle
     );
     assert_eq!(
-        other.array_slice_mut(&values).unwrap_err().kind(),
+        other.borrow_mut(&values).unwrap_err().kind(),
         RuntimeErrorKind::StaleHandle
     );
-    assert_eq!(actor.array_slice(&values)?, &[5]);
-    actor.array_slice_mut(&values)?[0] = 41;
+    assert_eq!(actor.borrow(&values)?, &[5]);
+    let snapshot: Vec<i32> = actor.snapshot(&values)?;
+    actor.borrow_mut(&values)?[0] = 41;
+    assert_eq!(snapshot, [5]);
     assert_eq!(actor.call(read, (&values,))?, 41);
     live.reload_source(&source.replacen("items[0]", "items[0] + 1", 1))?;
     assert_eq!(actor.call(read, (&values,))?, 42);
-    assert_eq!(actor.array_slice(&values)?, &[41]);
+    assert_eq!(actor.borrow(&values)?, &[41]);
     Ok(())
 }
 
@@ -122,8 +124,8 @@ fn conflicts_are_rejected_before_callback_entry_even_for_empty_arrays() -> Resul
     }
     assert_eq!(entries.load(Ordering::Relaxed), 0);
     actor.call(copy, (&a, &b, &c, &d))?;
-    assert_eq!(actor.read_root(&b)?, [7]);
-    assert_eq!(actor.read_root(&c)?, [10]);
+    assert_eq!(actor.snapshot(&b)?, [7]);
+    assert_eq!(actor.snapshot(&c)?, [10]);
     Ok(())
 }
 
@@ -165,7 +167,7 @@ fn stripped_calls_preserve_array_writes_and_release_loans_on_failure() -> Result
         let mut actor = program.actor();
         let wrong = actor.call(image, (3,))?;
         assert_eq!(actor.call(load, (&wrong, &wrong, 8))?, -1);
-        assert_eq!(actor.array_slice(&wrong)?, &[1, 1, 1]);
+        assert_eq!(actor.borrow(&wrong)?, &[1, 1, 1]);
 
         let dst = actor.call(image, (2,))?;
         // A two-byte input costs three nodes. The receipt costs four.
@@ -176,26 +178,26 @@ fn stripped_calls_preserve_array_writes_and_release_loans_on_failure() -> Result
             });
             let err = actor.call(load, (&dst, &dst, byte)).unwrap_err();
             assert_eq!(err.kind(), RuntimeErrorKind::ResourceLimitExceeded);
-            assert_eq!(actor.array_slice(&dst)?, &expected);
+            assert_eq!(actor.borrow(&dst)?, &expected);
         }
         actor = actor.with_conversion_limits(ConversionLimits::default());
         let before = actor.jit_entries();
         let err = actor.call(load, (&dst, &dst, 4)).unwrap_err();
         assert_eq!(err.kind(), RuntimeErrorKind::HostCallFailure);
         assert_eq!(actor.jit_entries() - before, u64::from(jit));
-        assert_eq!(actor.array_slice(&dst)?, &[0, 4]);
+        assert_eq!(actor.borrow(&dst)?, &[0, 4]);
         if EXECUTION_CANCELLATION {
             let err = actor
                 .call_with_cancel(load, (&dst, &dst, 5), &cancel)
                 .unwrap_err();
             assert_eq!(err.kind(), RuntimeErrorKind::Cancelled);
-            assert_eq!(actor.array_slice(&dst)?, &[0, 5]);
+            assert_eq!(actor.borrow(&dst)?, &[0, 5]);
         }
-        let old = actor.array_slice(&dst)?[1];
+        let old = actor.borrow(&dst)?[1];
         let before = actor.jit_entries();
         assert_eq!(actor.call(load, (&dst, &dst, 255))?, 255 - i32::from(old));
         assert_eq!(actor.jit_entries() - before, u64::from(jit));
-        assert_eq!(actor.array_slice(&dst)?, &[0, 255]);
+        assert_eq!(actor.borrow(&dst)?, &[0, 255]);
     }
     Ok(())
 }

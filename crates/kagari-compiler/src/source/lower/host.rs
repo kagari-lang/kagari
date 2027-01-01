@@ -104,7 +104,7 @@ fn schema_closure(
         });
         if let Some(schema) = schema {
             // Common schemas remain the semantic owner, including recursive members.
-            // Only external identities enter this closure, not ordinary DTO nominals.
+            // Only external identities enter this closure, not ordinary record nominals.
             for field in &schema.definition.fields {
                 pending.extend(
                     module_host::type_references([&field.ty], cancel)

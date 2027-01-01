@@ -40,12 +40,12 @@ mod tests;
 pub(crate) mod types;
 
 #[derive(Debug, Clone)]
-pub(crate) enum DtoMember {
+pub(crate) enum ConversionMember {
     Field(String),
     Element(usize),
 }
 
-impl fmt::Display for DtoMember {
+impl fmt::Display for ConversionMember {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Field(name) => write!(formatter, "field {name}"),
@@ -54,10 +54,10 @@ impl fmt::Display for DtoMember {
     }
 }
 
-pub(super) fn at_member(cause: Fault, member: DtoMember) -> Fault {
+pub(super) fn at_member(cause: Fault, member: ConversionMember) -> Fault {
     match cause {
         Fault::Cancelled => cause,
-        cause => Fault::DtoMember {
+        cause => Fault::ConversionMember {
             member,
             cause: Box::new(cause),
         },
@@ -65,17 +65,17 @@ pub(super) fn at_member(cause: Fault, member: DtoMember) -> Fault {
 }
 
 /// A conversion carrier keeps the exact scalar type or an independent actor root.
-pub(crate) enum DtoValue {
+pub(crate) enum ConversionValue {
     Scalar { ty: BuiltinType, bits: u64 },
-    Ref(TypedRoot, Option<Arc<DtoAncestor>>),
+    Ref(TypedRoot, Option<Arc<ConversionAncestor>>),
 }
 
-pub(crate) struct DtoAncestor {
+pub(crate) struct ConversionAncestor {
     root: TypedRoot,
     parent: Option<Arc<Self>>,
 }
 
-impl DtoValue {
+impl ConversionValue {
     pub(crate) fn from_root(root: TypedRoot) -> Self {
         Self::Ref(root, None)
     }
@@ -119,19 +119,19 @@ impl DtoValue {
 
 /// One linked aggregate application and its authored-order fields. The linker
 /// supplies the already verified types and, for an enum, the selected variant.
-pub(crate) struct DtoLayout {
+pub(crate) struct ConversionLayout {
     ty: Ty,
     tag: FieldTag,
-    fields: Box<[DtoField]>,
+    fields: Box<[RecordField]>,
     counts: [usize; 2],
 }
 
-struct DtoField {
+struct RecordField {
     ty: Ty,
     storage: StoredField,
 }
 
-/// Named DTOs may have an admitted closed schema without a linked application.
+/// Named records may have an admitted closed schema without a linked application.
 /// Derive the same representation there so a later image cannot misread an
 /// existing root if it introduces a first projection of this declaration.
 fn enum_storage(descriptors: &Descriptors, ty: &Ty) -> Result<EnumStorage, Fault> {
@@ -145,7 +145,7 @@ fn enum_storage(descriptors: &Descriptors, ty: &Ty) -> Result<EnumStorage, Fault
                 return Err(Fault::InvalidAggregateLayout);
             }
             let schema = descriptors
-                .dto_schemas
+                .record_schemas
                 .for_declaration(&nominal.declaration)
                 .ok_or(Fault::InvalidAggregateLayout)?;
             Ok(EnumStorage::classify(
@@ -158,7 +158,7 @@ fn enum_storage(descriptors: &Descriptors, ty: &Ty) -> Result<EnumStorage, Fault
     }
 }
 
-impl DtoLayout {
+impl ConversionLayout {
     fn storage(&self, descriptors: &Descriptors) -> Result<EnumStorage, Fault> {
         if matches!(self.tag, FieldTag::Enum(_)) {
             return enum_storage(descriptors, &self.ty);
@@ -180,7 +180,7 @@ impl DtoLayout {
             .map_err(|_| Fault::AllocationFailure)?;
         for ty in fields {
             check_execution_cancel(cancel)?;
-            // A DTO-only declaration uses the same physical positions even
+            // A record-only declaration uses the same physical positions even
             // before a linked body first projects one of its fields.
             let storage = if matches!(tag, FieldTag::Struct) {
                 stored_field(&mut counts, &ty, packed)
@@ -188,7 +188,7 @@ impl DtoLayout {
                 let (bank, offset) = field_position(&mut counts, &ty);
                 StoredField::Bank(bank, offset)
             };
-            layout.push(DtoField { ty, storage });
+            layout.push(RecordField { ty, storage });
         }
         Ok(Self {
             ty,
@@ -201,14 +201,14 @@ impl DtoLayout {
 
 #[cfg(test)]
 impl Vm {
-    pub(crate) fn dto_snapshot(
+    pub(crate) fn conversion_snapshot(
         &mut self,
-        layout: &DtoLayout,
+        layout: &ConversionLayout,
         receiver: &TypedRoot,
         cancel: &CancellationToken,
-    ) -> Result<Vec<DtoValue>, Fault> {
+    ) -> Result<Vec<ConversionValue>, Fault> {
         self.with_execution([0, 0], cancel, |execution| {
-            execution.dto_snapshot(
+            execution.conversion_snapshot(
                 layout,
                 receiver,
                 layout.storage(execution.native_descriptors())?,
@@ -216,14 +216,14 @@ impl Vm {
         })
     }
 
-    pub(crate) fn dto_construct(
+    pub(crate) fn conversion_construct(
         &mut self,
-        layout: &DtoLayout,
-        values: &[DtoValue],
+        layout: &ConversionLayout,
+        values: &[ConversionValue],
         cancel: &CancellationToken,
     ) -> Result<TypedRoot, Fault> {
         self.with_execution([0, 0], cancel, |execution| {
-            execution.dto_construct(layout, values)
+            execution.conversion_construct(layout, values)
         })
     }
 }
@@ -232,12 +232,12 @@ impl Execution<'_> {
     /// Snapshot every immediate child before invoking a visitor. Every returned
     /// reference owns a root, so an alias may change or collect the receiver
     /// between visits without changing the captured children.
-    pub(crate) fn dto_snapshot(
+    pub(crate) fn conversion_snapshot(
         &mut self,
-        layout: &DtoLayout,
+        layout: &ConversionLayout,
         receiver: &TypedRoot,
         storage: EnumStorage,
-    ) -> Result<Vec<DtoValue>, Fault> {
+    ) -> Result<Vec<ConversionValue>, Fault> {
         self.check_cancel()?;
         if receiver.ty() != &layout.ty {
             return Err(Fault::InvalidAggregateLayout);
@@ -262,9 +262,9 @@ impl Execution<'_> {
                         let value = slot
                             .nested_payload(expected, child)
                             .ok_or(Fault::InvalidAggregateLayout)?;
-                        self.dto_child(&field.ty, Returned::Ref(value))?
+                        self.conversion_child(&field.ty, Returned::Ref(value))?
                     } else {
-                        DtoValue::from_root(TypedRoot {
+                        ConversionValue::from_root(TypedRoot {
                             ty: field.ty.clone(),
                             root: receiver.root().clone(),
                         })
@@ -295,14 +295,15 @@ impl Execution<'_> {
                     // this coordinate and retain the child until registration.
                     let value = unsafe { read_tail_element(self.heap, slot, bank, offset) }?
                         .ok_or(Fault::InvalidAggregateLayout)?;
-                    children.push(unsafe { self.dto_child(&field.ty, value) }?);
+                    children.push(unsafe { self.conversion_child(&field.ty, value) }?);
                 }
                 StoredField::Inline { offset, layout } => {
                     // SAFETY: the parent stays externally rooted and all earlier
                     // children own independent roots across materialization.
                     let child = unsafe { self.box_wide_field(slot, offset, layout) }?;
                     // SAFETY: register this scalar leaf before any safepoint.
-                    children.push(unsafe { self.dto_child(&field.ty, Returned::Ref(child)) }?);
+                    children
+                        .push(unsafe { self.conversion_child(&field.ty, Returned::Ref(child)) }?);
                     slot = self.heap.root_slot(receiver.root())?;
                 }
             }
@@ -313,9 +314,13 @@ impl Execution<'_> {
     /// # Safety
     /// `value` is a field read at its verified bank and offset. A reference
     /// must be live in this heap and have the specified exact type.
-    pub(super) unsafe fn dto_child(&mut self, ty: &Ty, value: Returned) -> Result<DtoValue, Fault> {
+    pub(super) unsafe fn conversion_child(
+        &mut self,
+        ty: &Ty,
+        value: Returned,
+    ) -> Result<ConversionValue, Fault> {
         match value {
-            Returned::Ref(child) => Ok(DtoValue::from_root(TypedRoot {
+            Returned::Ref(child) => Ok(ConversionValue::from_root(TypedRoot {
                 ty: ty.clone(),
                 // SAFETY: the caller keeps the child live through registration.
                 root: unsafe { self.heap.root(child) }?,
@@ -324,29 +329,29 @@ impl Execution<'_> {
                 let TyKind::Builtin(ty) = ty.kind() else {
                     return Err(Fault::InvalidAggregateLayout);
                 };
-                Ok(DtoValue::Scalar { ty: *ty, bits })
+                Ok(ConversionValue::Scalar { ty: *ty, bits })
             }
             Returned::Scalar(_) | Returned::Unit => Err(Fault::InvalidAggregateLayout),
         }
     }
 
-    pub(crate) fn dto_construct(
+    pub(crate) fn conversion_construct(
         &mut self,
-        layout: &DtoLayout,
-        values: &[DtoValue],
+        layout: &ConversionLayout,
+        values: &[ConversionValue],
     ) -> Result<TypedRoot, Fault> {
         let descriptors = Arc::clone(self.native_descriptors());
-        self.dto_construct_in(&descriptors, layout, values)
+        self.conversion_construct_in(&descriptors, layout, values)
     }
 
     /// Validate every child and reserve the complete aggregate before publishing
     /// its sole result root. The staging values protect their references through
     /// the allocation poll and are owned by the calling conversion scope.
-    fn dto_construct_in(
+    fn conversion_construct_in(
         &mut self,
         descriptors: &Descriptors,
-        layout: &DtoLayout,
-        values: &[DtoValue],
+        layout: &ConversionLayout,
+        values: &[ConversionValue],
     ) -> Result<TypedRoot, Fault> {
         self.check_cancel()?;
         if values.len() != layout.fields.len() {
@@ -361,13 +366,13 @@ impl Execution<'_> {
             self.check_cancel()?;
             value.check(&field.ty)?;
             match (field.storage, value) {
-                (StoredField::Bank(SlotBank::Ref, _), DtoValue::Ref(value, _)) => {
+                (StoredField::Bank(SlotBank::Ref, _), ConversionValue::Ref(value, _)) => {
                     refs.push(self.heap.root_slot(value.root())?);
                 }
-                (StoredField::Bank(SlotBank::Scalar, _), DtoValue::Scalar { bits, .. }) => {
+                (StoredField::Bank(SlotBank::Scalar, _), ConversionValue::Scalar { bits, .. }) => {
                     scalars.push(*bits);
                 }
-                (StoredField::Inline { layout, .. }, DtoValue::Ref(value, _)) => {
+                (StoredField::Inline { layout, .. }, ConversionValue::Ref(value, _)) => {
                     let slot = self.heap.root_slot(value.root())?;
                     self.check_parkable(&[slot], false)?;
                     self.reject_host_storage(&[slot])?;

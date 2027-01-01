@@ -202,7 +202,11 @@ fn rooted_results_survive_collection_and_cannot_enter_a_sibling_heap() {
     );
     // Only the second input needs the space occupied by this dropped
     // value. Admission must collect while the first argument is leased.
-    drop(first.root_string(&" ".repeat(32 * 1024), &cancel).unwrap());
+    drop(
+        first
+            .root_string_with_cancel(&" ".repeat(32 * 1024), &cancel)
+            .unwrap(),
+    );
     let keep = shared
         .bind::<(String, String), Root<String>>("render")
         .unwrap();
@@ -213,9 +217,9 @@ fn rooted_results_survive_collection_and_cannot_enter_a_sibling_heap() {
     let kept = first.call(keep, ("first".into(), large.clone())).unwrap();
     let expected = format!("«first|{large}|first»");
     first.collect_idle().unwrap();
-    assert_eq!(first.read_root(&kept).unwrap(), expected);
+    assert_eq!(first.snapshot(&kept).unwrap(), expected);
     assert_eq!(
-        sibling.read_root(&kept).unwrap_err().kind(),
+        sibling.snapshot(&kept).unwrap_err().kind(),
         RuntimeErrorKind::StaleHandle
     );
     assert_eq!(
@@ -233,13 +237,13 @@ fn rooted_results_survive_collection_and_cannot_enter_a_sibling_heap() {
     );
     let held = bounded.call(keep, ("a".into(), "b".into())).unwrap();
     assert_eq!(
-        bounded.read_root(&held).unwrap_err().conversion_stage(),
+        bounded.snapshot(&held).unwrap_err().conversion_stage(),
         Some(ConversionStage::Output)
     );
     let text = "a".repeat(4094) + "🦀";
-    let left = first.root_string(&text, &cancel).unwrap();
-    assert_eq!(first.string(&left).unwrap(), text);
-    let right = first.root_string("κ", &cancel).unwrap();
+    let left = first.root_string_with_cancel(&text, &cancel).unwrap();
+    assert_eq!(first.borrow(&left).unwrap(), text);
+    let right = first.root_string_with_cancel("κ", &cancel).unwrap();
     let result = first
         .call_with_cancel(render, (&left, &right), &cancel)
         .unwrap();
@@ -247,12 +251,16 @@ fn rooted_results_survive_collection_and_cannot_enter_a_sibling_heap() {
 
     // The kept result (16 KiB), left input (4 KiB), new result (8 KiB)
     // and request exceed 48 KiB. Reclaim left and retain both results.
-    drop(first.root_string(&" ".repeat(22 * 1024), &cancel).unwrap());
-    assert_eq!(first.read_root(&kept).unwrap(), expected);
-    assert_eq!(first.string(&result).unwrap(), format!("«{text}|κ|{text}»"));
-    let other = sibling.root_string("sibling", &cancel).unwrap();
+    drop(
+        first
+            .root_string_with_cancel(&" ".repeat(22 * 1024), &cancel)
+            .unwrap(),
+    );
+    assert_eq!(first.snapshot(&kept).unwrap(), expected);
+    assert_eq!(first.borrow(&result).unwrap(), format!("«{text}|κ|{text}»"));
+    let other = sibling.root_string_with_cancel("sibling", &cancel).unwrap();
     assert!(matches!(
-        sibling.string(&result),
+        sibling.borrow(&result),
         Err(error) if matches!(error.fault, Fault::Heap(GcError::InvalidSlot))
     ));
     assert!(matches!(
@@ -262,7 +270,7 @@ fn rooted_results_survive_collection_and_cannot_enter_a_sibling_heap() {
     let ok = sibling
         .call_with_cancel(render, (&other, &other), &cancel)
         .unwrap();
-    assert_eq!(sibling.string(&ok).unwrap(), "«sibling|sibling|sibling»");
+    assert_eq!(sibling.borrow(&ok).unwrap(), "«sibling|sibling|sibling»");
 }
 
 #[test]
@@ -284,11 +292,13 @@ fn heap_limit_collects_before_rejecting_and_does_not_affect_sibling_actors() {
     });
     let mut sibling = shared.runtime(RuntimeLimits::default());
     let input = "x".repeat(1500);
-    let left = limited.root_string(&input, &cancel).unwrap();
-    let right = limited.root_string("|", &cancel).unwrap();
+    let left = limited.root_string_with_cancel(&input, &cancel).unwrap();
+    let right = limited.root_string_with_cancel("|", &cancel).unwrap();
     // The rooted input, ballast and result exceed the quota even before
     // counting heap headers or temporary allocations.
-    let ballast = limited.root_string(&"b".repeat(5000), &cancel).unwrap();
+    let ballast = limited
+        .root_string_with_cancel(&"b".repeat(5000), &cancel)
+        .unwrap();
 
     let Err(error) = limited.call_with_cancel(render, (&left, &right), &cancel) else {
         panic!("the live roots plus the pending result exceed this actor's limit");
@@ -300,13 +310,13 @@ fn heap_limit_collects_before_rejecting_and_does_not_affect_sibling_actors() {
             .and_then(|location| location.origin)
             .is_some()
     );
-    let other_left = sibling.root_string(&input, &cancel).unwrap();
-    let other_right = sibling.root_string("|", &cancel).unwrap();
+    let other_left = sibling.root_string_with_cancel(&input, &cancel).unwrap();
+    let other_right = sibling.root_string_with_cancel("|", &cancel).unwrap();
     let other_result = sibling
         .call_with_cancel(render, (&other_left, &other_right), &cancel)
         .unwrap();
     assert_eq!(
-        sibling.string(&other_result).unwrap(),
+        sibling.borrow(&other_result).unwrap(),
         format!("«{input}|||{input}»")
     );
 
@@ -317,8 +327,8 @@ fn heap_limit_collects_before_rejecting_and_does_not_affect_sibling_actors() {
         .call_with_cancel(render, (&left, &right), &cancel)
         .unwrap();
     assert_eq!(
-        limited.string(&result).unwrap(),
-        sibling.string(&other_result).unwrap()
+        limited.borrow(&result).unwrap(),
+        sibling.borrow(&other_result).unwrap()
     );
 }
 

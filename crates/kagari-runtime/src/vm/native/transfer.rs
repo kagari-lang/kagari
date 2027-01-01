@@ -116,6 +116,26 @@ impl Registers<'_> {
                 check_execution_cancel(cancel)?;
                 Returned::Scalar(result?)
             }
+            NativeInvoker::SnapshotScalar(ref reader)
+                if no_reentry_failure
+                    && matches!(
+                        linked.result,
+                        PreparedNativeResult::Scalar | PreparedNativeResult::Unit
+                    ) =>
+            {
+                check_execution_cancel(cancel)?;
+                // SAFETY: the linked receiver is rooted in the outgoing bank.
+                // The selector ends its heap loan before argument cleanup.
+                let bits = unsafe { reader.read(heap, self.refs[bases[0]], &linked.payload_tags) };
+                clear_arguments(self.refs, body);
+                check_execution_cancel(cancel)?;
+                let bits = bits.map_err(NativeFault::into_fault)?;
+                if matches!(linked.result, PreparedNativeResult::Unit) {
+                    Returned::Unit
+                } else {
+                    Returned::Scalar(bits)
+                }
+            }
             NativeInvoker::StringSlice(_)
                 if no_reentry_failure
                     && matches!(

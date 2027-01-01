@@ -1,3 +1,4 @@
+pub(crate) mod batch;
 pub(crate) mod loans;
 
 use std::{any::Any, cell::Cell, marker::PhantomData, mem, sync::Arc};

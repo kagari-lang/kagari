@@ -22,7 +22,7 @@ fn installed_string_operations_preserve_utf8_and_their_allocation_failure_sites(
         .unwrap();
     let mut actor = program.runtime(RuntimeLimits::default());
     let first = actor.call_with_cancel(slice, (0, 1), &cancel).unwrap();
-    assert_eq!(actor.string(&first).unwrap(), "a");
+    assert_eq!(actor.borrow(&first).unwrap(), "a");
     // Even an empty range must start on a boundary. A high offset cannot
     // alias the one-byte literal through a narrowing conversion.
     for range in [
@@ -41,13 +41,13 @@ fn installed_string_operations_preserve_utf8_and_their_allocation_failure_sites(
         assert_eq!(error.location().unwrap().word_pc(), pc);
     }
     let empty = actor.call_with_cancel(slice, (7, 7), &cancel).unwrap();
-    assert_eq!(actor.string(&empty).unwrap(), "");
+    assert_eq!(actor.borrow(&empty).unwrap(), "");
     let owned = actor.call_with_cancel(slice, (1, 7), &cancel).unwrap();
-    assert_eq!(actor.string(&owned).unwrap(), "é🙂");
-    assert_eq!(actor.string(&first).unwrap(), "a");
+    assert_eq!(actor.borrow(&owned).unwrap(), "é🙂");
+    assert_eq!(actor.borrow(&first).unwrap(), "a");
     for offset in [1, 8] {
         let part = actor.call(slice, (offset, offset)).unwrap();
-        assert_eq!(actor.string(&part).unwrap(), "");
+        assert_eq!(actor.borrow(&part).unwrap(), "");
     }
     assert_eq!(actor.jit_entries(), 12);
 
@@ -73,7 +73,7 @@ fn installed_string_operations_preserve_utf8_and_their_allocation_failure_sites(
     });
     for (range, expected) in [((0, 1), "a"), ((7, 8), "z"), ((1, 1), ""), ((8, 8), "")] {
         let part = bounded.call_with_cancel(slice, range, &cancel).unwrap();
-        assert_eq!(bounded.string(&part).unwrap(), expected);
+        assert_eq!(bounded.borrow(&part).unwrap(), expected);
     }
     for (range, kind) in [
         ((2, 2), RuntimeErrorKind::IndexOutOfBounds),
@@ -93,9 +93,13 @@ fn installed_string_operations_preserve_utf8_and_their_allocation_failure_sites(
         .unwrap();
     // The first batch ends inside the two differing UTF-8 scalars.
     let prefix = "a".repeat(TEXT_BATCH_BYTES - 1);
-    let low = actor.root_string(&format!("{prefix}é"), &cancel).unwrap();
-    let high = actor.root_string(&format!("{prefix}ê"), &cancel).unwrap();
-    let embedded = actor.root_string("a\0", &cancel).unwrap();
+    let low = actor
+        .root_string_with_cancel(&format!("{prefix}é"), &cancel)
+        .unwrap();
+    let high = actor
+        .root_string_with_cancel(&format!("{prefix}ê"), &cancel)
+        .unwrap();
+    let embedded = actor.root_string_with_cancel("a\0", &cancel).unwrap();
     let before = actor.jit_entries();
     for (args, expected) in [
         ((&empty, &first), 13),
@@ -118,12 +122,12 @@ fn installed_string_operations_preserve_utf8_and_their_allocation_failure_sites(
         max_heap_bytes: 32,
         ..Default::default()
     });
-    let a = tight.root_string("01234567", &cancel).unwrap();
+    let a = tight.root_string_with_cancel("01234567", &cancel).unwrap();
     assert_eq!(
         tight.call_with_cancel(compare, (&a, &a), &cancel).unwrap(),
         22
     );
-    let b = tight.root_string("12345678", &cancel).unwrap();
+    let b = tight.root_string_with_cancel("12345678", &cancel).unwrap();
     assert_eq!(
         tight.call_with_cancel(compare, (&a, &b), &cancel).unwrap(),
         13
@@ -158,12 +162,12 @@ fn slice_preflight_validates_before_poll_and_charges_one_copy() {
         .unwrap();
     let text = "é0123456789abcdefghijklmnopqrst";
     let mut actor = program.runtime(RuntimeLimits::default());
-    let input = actor.root_string(text, &cancel).unwrap();
+    let input = actor.root_string_with_cancel(text, &cancel).unwrap();
     // Keep Mark open through all six one-position stops. Closing it
     // would freeze even the live first copy and force a legitimate
     // second page miss in the middle of a cold/hit pair.
     let anchors = (0..6)
-        .map(|_| actor.root_string(text, &cancel).unwrap())
+        .map(|_| actor.root_string_with_cancel(text, &cancel).unwrap())
         .collect::<Vec<_>>();
     actor.set_gc_stress(Schedule::Every(NonZeroU64::new(2).unwrap()));
     for (start, end) in [
@@ -181,7 +185,7 @@ fn slice_preflight_validates_before_poll_and_charges_one_copy() {
     }
     for (start, end, expected) in [(0, 0, ""), (2, 3, "0")] {
         let part = actor.call(slice, (&input, start, end)).unwrap();
-        assert_eq!(actor.string(&part).unwrap(), expected);
+        assert_eq!(actor.borrow(&part).unwrap(), expected);
     }
     assert_eq!(actor.gc_stress_statistics().unwrap().opportunities, 0);
     // Keep a survivor in each cold class across the second, selected copy.
@@ -189,13 +193,13 @@ fn slice_preflight_validates_before_poll_and_charges_one_copy() {
         let first = actor.call(slice, (&input, 0, end)).unwrap();
         let next = actor.call(slice, (&input, 0, end)).unwrap();
         for part in [first, next] {
-            assert_eq!(actor.string(&part).unwrap(), &text[..end as usize]);
+            assert_eq!(actor.borrow(&part).unwrap(), &text[..end as usize]);
         }
     }
     // Same warm class without a collection request, including a nonzero
     // start and an interior end. This hit must not consume a second ordinal.
     let ready = actor.call(slice, (&input, 2, 24)).unwrap();
-    assert_eq!(actor.string(&ready).unwrap(), &text[2..24]);
+    assert_eq!(actor.borrow(&ready).unwrap(), &text[2..24]);
     let stats = actor.gc_stress_statistics().unwrap();
     assert_eq!((stats.opportunities, stats.completed), (13, 6));
     assert_eq!(
@@ -204,7 +208,7 @@ fn slice_preflight_validates_before_poll_and_charges_one_copy() {
     );
     assert_eq!((stats.uncovered, stats.page_misses), (0, 6));
     for anchor in anchors {
-        assert_eq!(actor.string(&anchor).unwrap(), text);
+        assert_eq!(actor.borrow(&anchor).unwrap(), text);
     }
 
     // A 32-byte rooted input occupies 48 bytes. A Native 25-byte slice
@@ -214,7 +218,7 @@ fn slice_preflight_validates_before_poll_and_charges_one_copy() {
             max_heap_bytes,
             ..Default::default()
         });
-        let input = actor.root_string(text, &cancel).unwrap();
+        let input = actor.root_string_with_cancel(text, &cancel).unwrap();
         actor.set_gc_stress(Schedule::Every(NonZeroU64::MIN));
         let result = actor.call(slice, (&input, 0, 25));
         if max_heap_bytes == 83 {
@@ -224,7 +228,7 @@ fn slice_preflight_validates_before_poll_and_charges_one_copy() {
             assert_eq!(error.kind(), RuntimeErrorKind::ResourceLimitExceeded);
             assert_eq!(error.location().unwrap().word_pc(), pc);
         } else {
-            assert_eq!(actor.string(&result.unwrap()).unwrap(), &text[..25]);
+            assert_eq!(actor.borrow(&result.unwrap()).unwrap(), &text[..25]);
         }
         assert_eq!(actor.gc_stress_statistics().unwrap().opportunities, 1);
     }
@@ -276,7 +280,7 @@ fn last_use_string_survives_slice_admission_but_not_the_next_allocation() {
                     // Still inside trim_edges, only the source can make room
                     // for the fourth String. No Host root can keep it alive.
                     let result = result.unwrap();
-                    assert_eq!(actor.string(&result).unwrap(), expected);
+                    assert_eq!(actor.borrow(&result).unwrap(), expected);
                     assert!(gc.completed >= 4, "{gc:?}");
                 }
             }
@@ -330,8 +334,8 @@ fn native_text_comparison_respects_nul_and_the_complete_tail() {
         (left_tail.as_str(), right_tail.as_str()),
     ];
     for (a, b) in inputs {
-        let left = actor.root_string(a, &cancel).unwrap();
-        let right = actor.root_string(b, &cancel).unwrap();
+        let left = actor.root_string_with_cancel(a, &cancel).unwrap();
+        let right = actor.root_string_with_cancel(b, &cancel).unwrap();
         for (op, expected) in [
             (different, a != b),
             (starts, a.starts_with(b)),
@@ -341,7 +345,7 @@ fn native_text_comparison_respects_nul_and_the_complete_tail() {
         }
     }
     // The same handle can decide inequality before even a multi-batch scan.
-    let shared = actor.root_string(&left_tail, &cancel).unwrap();
+    let shared = actor.root_string_with_cancel(&left_tail, &cancel).unwrap();
     assert!(!actor.call(different, (&shared, &shared)).unwrap());
     assert_eq!(actor.jit_entries(), 3 * inputs.len() as u64 + 1);
 }

@@ -560,8 +560,8 @@ queries. Typed field reads still check the active ordinal before projection.
 
 All forms use the same verified Ref locals, calls, returns and parked
 slots. Cranelift effects use the same leased Runtime operations. A
-closed DTO schema without a linked layout uses the same classifier.
-A transparent enum counts toward DTO limits and forwards the ancestor
+closed record schema without a linked layout uses the same classifier.
+A transparent enum counts toward record limits and forwards the ancestor
 chain to its child without inserting a duplicate physical node. Equal
 immediate words have no object identity and cannot establish a cycle.
 A Core Result has two payload variants, so `try_join` can still forward
@@ -774,7 +774,7 @@ constructor, provider import or source file is required. Publication
 compares recipes under declaration correspondence, including intervening
 images with no array operations. A leased body keeps its own linked
 layouts. Objects carry their stride in the header and hold no pointers
-into the image. DTO conversion uses its leased type environment and
+into the image. record conversion uses its leased type environment and
 reflection checks the exact declared type before inspecting storage.
 
 The [Core adapter](../../crates/kagari-runtime/src/vm/native/array_access.rs)

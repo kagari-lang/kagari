@@ -14,20 +14,20 @@ export const hostPages = Object.freeze([
     path: 'host/native',
     group: 'Embedding',
     title: 'Native functions, types and Serde',
-    description: 'Register Rust closures, Serde DTOs, managed native structs and exported declarations for editors.',
+    description: 'Register Rust closures, Serde records, managed native structs and exported declarations for editors.',
     zh: Object.freeze({
       title: '原生函数、类型与 Serde 互操作',
-      description: '注册 Rust 闭包、Serde DTO、托管 native struct，并为编辑器导出原生声明。',
+      description: '注册 Rust 闭包、Serde 记录、托管 native struct，并为编辑器导出原生声明。',
     }),
   }),
   Object.freeze({
     path: 'host/ownership',
     group: 'Embedding',
     title: 'Host objects, scopes and cancellation',
-    description: 'Choose between DTO copies, runtime-managed native payloads and scoped host borrows with cooperative cancellation.',
+    description: 'Choose between record copies, runtime-managed native payloads and scoped host borrows with cooperative cancellation.',
     zh: Object.freeze({
       title: '宿主对象、作用域与协作式取消',
-      description: '在 DTO 拷贝、托管 native 对象与作用域 host 借用之间做选型，并掌握重入与协作式取消。',
+      description: '在记录拷贝、托管 native 对象与作用域 host 借用之间做选型，并掌握重入与协作式取消。',
     }),
   }),
   Object.freeze({

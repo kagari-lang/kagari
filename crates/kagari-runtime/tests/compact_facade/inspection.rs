@@ -176,5 +176,5 @@ fn source_free_facade_reflects_a_declared_field_and_replaces_tuple_by_value() {
     let untouched = actor
         .reflect_get_index::<StringRoot>(&copy, 2, &cancel)
         .unwrap();
-    assert_eq!(actor.string(&untouched).unwrap(), "right");
+    assert_eq!(actor.borrow(&untouched).unwrap(), "right");
 }

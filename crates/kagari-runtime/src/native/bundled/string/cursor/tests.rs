@@ -6,7 +6,7 @@ use crate::{
     api::{
         compact_fixture::{compile_fixture, stripped_product},
         program::Program,
-        value::{DtoRoot, StringRoot},
+        value::{StringRoot, ValueRoot},
     },
     heap::GcError,
     native::{
@@ -24,7 +24,7 @@ impl NativeNominalSchema for Split {
     const NAME: &'static str = "Split";
 }
 
-type SplitRoot = DtoRoot<TextObject<Split>>;
+type SplitRoot = ValueRoot<TextObject<Split>>;
 
 fn program(cancel: &CancellationToken) -> Program {
     let fixture = SourceFile::new(
@@ -74,9 +74,9 @@ fn string_cursor_alias_retries_same_field_after_precommit_quota_failure() {
 
     let field = "🙂".repeat(10 * 1024);
     let source = actor
-        .root_string(&format!("{field}é|discardé|élast"), &cancel)
+        .root_string_with_cancel(&format!("{field}é|discardé|élast"), &cancel)
         .unwrap();
-    let separator = actor.root_string("é|", &cancel).unwrap();
+    let separator = actor.root_string_with_cancel("é|", &cancel).unwrap();
     let cursor = actor
         .call_with_cancel(make, (&source, &separator), &cancel)
         .unwrap();
@@ -84,11 +84,13 @@ fn string_cursor_alias_retries_same_field_after_precommit_quota_failure() {
         .call_interface_func(&make_view, (&cursor,), &cancel)
         .unwrap();
     let next = program
-        .bind_interface_method::<(), DtoRoot<Option<String>>>(&view, "next")
+        .bind_interface_method::<(), ValueRoot<Option<String>>>(&view, "next")
         .unwrap();
     drop((source, separator));
 
-    let blocker = actor.root_string(&"x".repeat(45 * 1024), &cancel).unwrap();
+    let blocker = actor
+        .root_string_with_cancel(&"x".repeat(45 * 1024), &cancel)
+        .unwrap();
     let Err(error) = actor.call_interface_method(&view, &next, (), &cancel) else {
         panic!("the first String item should not fit alongside the rooted blocker");
     };
@@ -98,7 +100,7 @@ fn string_cursor_alias_retries_same_field_after_precommit_quota_failure() {
     );
     drop(blocker);
     let item = actor.call_with_cancel(pull, (&cursor,), &cancel).unwrap();
-    assert_eq!(actor.string(&item).unwrap(), field);
+    assert_eq!(actor.borrow(&item).unwrap(), field);
     drop(item);
 
     assert!(
@@ -108,7 +110,7 @@ fn string_cursor_alias_retries_same_field_after_precommit_quota_failure() {
         .call_interface_method(&view, &next, (), &cancel)
         .unwrap();
     let field = actor
-        .decode_dto(&item, Default::default(), &cancel)
+        .decode_value(&item, Default::default(), &cancel)
         .unwrap();
     assert_eq!(
         field.as_deref(),

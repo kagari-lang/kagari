@@ -24,8 +24,8 @@ mod fixed_library;
 mod range_cancellation;
 
 #[cfg(all(feature = "stdlib", feature = "serde"))]
-#[path = "compact_composition/map_entry_dto.rs"]
-mod map_entry_dto;
+#[path = "compact_composition/map_entry_record.rs"]
+mod map_entry_record;
 
 #[cfg(feature = "stdlib")]
 #[path = "compact_composition/language.rs"]
@@ -70,8 +70,8 @@ use kagari_runtime::compact::DebugPoint;
 use kagari_runtime::compact::Engine;
 use kagari_runtime::{
     compact::{
-        BindError, CompactProviders, DriveStatus, DtoSchema, HostPackage, InstallError, LinkError,
-        NativeCtx, NativeFault, NativeFn, NativeLinkFault, ReflectionAccessError, RuntimeLimits,
+        BindError, CompactProviders, DriveStatus, HostPackage, InstallError, LinkError, NativeCtx,
+        NativeFault, NativeFn, NativeLinkFault, RecordSchema, ReflectionAccessError, RuntimeLimits,
         StringRoot, StructBindError, ValType, Value, gc_stress::Schedule, typed,
     },
     error::RuntimeErrorKind,
@@ -810,7 +810,7 @@ fn portable_exports_retain_relative_paths_and_nominal_fields_without_source() {
 #[derive(KagariValue)]
 struct RangeFull {}
 
-impl DtoSchema for RangeFull {
+impl RecordSchema for RangeFull {
     fn declaration() -> DefinitionId {
         range_declaration(RangeKind::Full)
     }
@@ -877,7 +877,7 @@ fn stripped_range_exports_keep_actor_local_readonly_endpoints() {
     let start = actor
         .reflect_get_field::<StringRoot>(root, "start", &cancel)
         .unwrap();
-    assert_eq!(actor.string(&start).unwrap(), "left");
+    assert_eq!(actor.borrow(&start).unwrap(), "left");
     assert!(matches!(
         actor.reflect_set_field::<StringRoot>(root, "end", &start, &cancel),
         Err(ReflectionAccessError::ReadOnly)
@@ -890,7 +890,7 @@ fn stripped_range_exports_keep_actor_local_readonly_endpoints() {
     assert!(matches!(actor.call_dynamic(&upper, &args).unwrap(), Value::String(s) if s == "right"));
 
     // An alias alone retains the exact zero-field layout. A missing layout
-    // would also yield DtoSchema, but would not prove the category check.
+    // would also yield RecordSchema, but would not prove the category check.
     let full = program.public_type("Everything", &[]).unwrap();
     assert_eq!(full.ty, range(RangeKind::Full, vec![]));
     assert!(full.fields.is_empty());
@@ -898,12 +898,12 @@ fn stripped_range_exports_keep_actor_local_readonly_endpoints() {
         CompactProviders::core(&cancel).unwrap(),
         &[],
         &cancel,
-        |package| package.bind_derived_dto::<RangeFull, RangeFull>(),
+        |package| package.bind_derived_record::<RangeFull, RangeFull>(),
     )
     .unwrap();
     assert!(matches!(
         writable.link(load(), &cancel),
-        Err(LinkError::DtoSchema(id)) if id == RangeFull::declaration()
+        Err(LinkError::RecordSchema(id)) if id == RangeFull::declaration()
     ));
 }
 

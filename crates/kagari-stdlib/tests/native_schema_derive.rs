@@ -10,8 +10,8 @@ use kagari_exec::declarations::{
     native::NativeStorageLayout,
 };
 use kagari_runtime::compact::{
-    DtoRoot, DtoSchema, InstallError, ManagedType, NamedDto, NativeRoot, NativeTarget, Parameter,
-    RuntimeLimits, StringRoot,
+    InstallError, ManagedType, NamedRecord, NativeRoot, NativeTarget, Parameter, RecordSchema,
+    RuntimeLimits, StringRoot, ValueRoot,
 };
 
 use super::{declaration, install, product};
@@ -36,7 +36,7 @@ struct BattleInput {
 
 struct InputSchema;
 
-impl DtoSchema for InputSchema {
+impl RecordSchema for InputSchema {
     fn declaration() -> DefinitionId {
         declaration("mixed", DefinitionKind::Struct, "Input")
     }
@@ -64,12 +64,12 @@ fn provider() -> ExecutableModule {
 }
 
 #[test]
-fn derived_mixed_dto_keeps_opaque_identity_and_owned_data_capabilities() {
+fn derived_mixed_record_keeps_opaque_identity_and_owned_data_capabilities() {
     let cancel = CancellationToken::default();
     let provider = provider();
     let engine = install(Some(&provider), &cancel, |package| {
         package.bind_native_storage::<GameConfig>(&provider.native_storage[0].declaration)?;
-        package.bind_derived_dto::<InputSchema, BattleInput>()
+        package.bind_derived_record::<InputSchema, BattleInput>()
     })
     .unwrap();
     let verified = product(
@@ -81,16 +81,16 @@ fn derived_mixed_dto_keeps_opaque_identity_and_owned_data_capabilities() {
     );
     let program = engine.link(verified, &cancel).unwrap();
     let inspect = program
-        .bind::<(DtoRoot<NamedDto<InputSchema, BattleInput>>,), StringRoot>("inspect")
+        .bind::<(ValueRoot<NamedRecord<InputSchema, BattleInput>>,), StringRoot>("inspect")
         .unwrap();
     let mut actor = program.runtime(RuntimeLimits {
         max_heap_bytes: 4096,
         ..Default::default()
     });
-    let config = actor.root_native(GameConfig { power: 7 }, &cancel).unwrap();
+    let config = actor.root_native(GameConfig { power: 7 }).unwrap();
     let root = actor
-        .encode_dto(
-            NamedDto::new(BattleInput {
+        .encode_value(
+            NamedRecord::new(BattleInput {
                 label: "initial".into(),
                 config,
             }),
@@ -99,7 +99,7 @@ fn derived_mixed_dto_keeps_opaque_identity_and_owned_data_capabilities() {
         )
         .unwrap();
     let mut decoded = actor
-        .decode_dto(&root, Default::default(), &cancel)
+        .decode_value(&root, Default::default(), &cancel)
         .unwrap()
         .0;
     decoded.label = "Rust snapshot".into();
@@ -108,15 +108,15 @@ fn derived_mixed_dto_keeps_opaque_identity_and_owned_data_capabilities() {
         .unwrap();
     for _ in 0..256 {
         actor
-            .root_string("force the managed heap to collect", &cancel)
+            .root_string_with_cancel("force the managed heap to collect", &cancel)
             .unwrap();
     }
     let again = actor
-        .decode_dto(&root, Default::default(), &cancel)
+        .decode_value(&root, Default::default(), &cancel)
         .unwrap()
         .0;
     let script = actor.call_with_cancel(inspect, (&root,), &cancel).unwrap();
-    assert_eq!(actor.string(&script).unwrap(), "initial");
+    assert_eq!(actor.borrow(&script).unwrap(), "initial");
     assert_eq!(again.label, "initial");
     assert_eq!(
         actor

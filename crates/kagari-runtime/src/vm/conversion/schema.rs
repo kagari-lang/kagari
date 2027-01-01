@@ -1,4 +1,4 @@
-//! Embedder-selected contracts for owned nominal DTOs.
+//! Embedder-selected contracts for owned nominal records.
 
 use std::{any::TypeId, collections::BTreeMap};
 
@@ -14,11 +14,11 @@ use crate::{
     api::engine::registration::InstallError, code::LinkError, native::provider::ProviderIndex,
 };
 
-use super::derive::{DerivedSchemas, DtoDefinition, DtoRegistration};
+use super::derive::{DerivedSchemas, RecordDefinition, RecordRegistration};
 
 /// Host-side registration carries no executable wire metadata or Rust object layout.
 #[derive(Debug, Default)]
-pub(crate) struct DtoSchemas {
+pub(crate) struct RecordSchemas {
     declarations: BTreeMap<DefinitionId, Schema>,
     targets: BTreeMap<TypeId, DefinitionId>,
 }
@@ -32,7 +32,7 @@ struct Schema {
     collections: BTreeMap<String, CollectionDemand>,
 }
 
-impl DtoSchemas {
+impl RecordSchemas {
     /// Resolve the unique Rust data type proved by a derived registration.
     pub(crate) fn target<T: 'static>(&self) -> Option<&DefinitionId> {
         self.targets.get(&TypeId::of::<T>())
@@ -88,11 +88,11 @@ impl DtoSchemas {
         true
     }
 
-    pub(crate) fn bind_derived<S: 'static, T: DtoDefinition>(
+    pub(crate) fn bind_derived<S: 'static, T: RecordDefinition>(
         &mut self,
         root: &DefinitionId,
     ) -> Result<(), InstallError> {
-        let derived = DtoRegistration::prepare::<T>(root, &ProviderIndex::default())?;
+        let derived = RecordRegistration::prepare::<T>(root, &ProviderIndex::default())?;
         self.bind_graph(root, TypeId::of::<S>(), derived)
     }
 
@@ -107,7 +107,7 @@ impl DtoSchemas {
         for demand in derived.demands {
             let fields = by_owner.entry(demand.owner.clone()).or_default();
             if let Some(previous) = fields.insert(demand.field.clone(), demand) {
-                return Err(InstallError::DtoSchema(previous.owner));
+                return Err(InstallError::RecordSchema(previous.owner));
             }
         }
         for (id, data_type, definition) in derived.records {
@@ -131,7 +131,7 @@ impl DtoSchemas {
                     .chain(staged.declarations.values())
                     .any(|record| record.carrier == carrier || record.data_type == Some(data_type))
             {
-                return Err(InstallError::DtoSchema(id));
+                return Err(InstallError::RecordSchema(id));
             }
             staged.targets.insert(data_type, id.clone());
             staged.declarations.insert(
@@ -146,7 +146,7 @@ impl DtoSchemas {
             );
         }
         if let Some((owner, _)) = by_owner.pop_first() {
-            return Err(InstallError::DtoSchema(owner));
+            return Err(InstallError::RecordSchema(owner));
         }
         self.declarations.extend(staged.declarations);
         self.targets.extend(staged.targets);
@@ -186,7 +186,7 @@ impl DtoSchemas {
                     continue;
                 }
                 if !declared(module, id, &schema.definition, cancel)? {
-                    return Err(LinkError::DtoSchema(id.clone()));
+                    return Err(LinkError::RecordSchema(id.clone()));
                 }
                 if let Some(data_type) = schema.data_type {
                     admitted.targets.insert(data_type, id.clone());
@@ -218,7 +218,7 @@ fn declared(
             Shape::Structure(s) => struct_matches(s, definition, FieldProof::Exact, cancel),
             Shape::Enumeration { layout, .. } => {
                 // The executable retains named payload order. Field labels
-                // belong to the installed DTO schema.
+                // belong to the installed record schema.
                 let mut expected = definition.clone();
                 for v in &mut expected.variants {
                     if let VariantShape::Named(labels) = &mut v.shape {

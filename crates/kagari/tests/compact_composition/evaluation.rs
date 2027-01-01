@@ -11,7 +11,7 @@ use kagari_exec::{
 };
 use kagari_runtime::{
     compact::{
-        CompactProviders, Dto, Engine, HostPackage, LinkError, ManagedOutput, NativeCtx,
+        CompactProviders, Converted, Engine, HostPackage, LinkError, ManagedOutput, NativeCtx,
         NativeFault, NativeFn, NativeLinkFault, RuntimeLimits, typed,
     },
     error::RuntimeErrorKind,
@@ -60,10 +60,10 @@ struct Memory<const INITIAL: i32>;
 
 impl<const INITIAL: i32> NativeFn for Memory<INITIAL> {
     type Args = ();
-    type Output = ManagedOutput<Dto<Vec<i32>>>;
+    type Output = ManagedOutput<Converted<Vec<i32>>>;
 
     fn call(context: &mut NativeCtx<'_, '_>, (): ()) -> Result<Self::Output, NativeFault> {
-        context.encode_dto(vec![INITIAL, 0, 0])
+        context.encode_value(vec![INITIAL, 0, 0])
     }
 }
 

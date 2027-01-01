@@ -4,6 +4,7 @@ mod tables;
 mod world;
 
 use kagari::Result;
+use std::env;
 
 // Use the benchmark binary's counter in this independent example target.
 #[cfg(feature = "diagnostics")]
@@ -18,6 +19,9 @@ static ALLOCATOR: allocations::Allocator = allocations::Allocator;
 use std::{hint::black_box, time::Instant};
 
 fn main() -> Result<()> {
+    if env::args().nth(1).as_deref() == Some("--tables") {
+        return tables::run();
+    }
     world::run()?;
     tables::run()?;
     media::run()

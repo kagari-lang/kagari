@@ -128,7 +128,7 @@ fn native_scratch_retires_on_completion_trap_and_cancellation() {
         ..RuntimeLimits::default()
     });
     let mut foreign = program.runtime(RuntimeLimits::default());
-    let foreign_input = foreign.root_string("a", &cancel).unwrap();
+    let foreign_input = foreign.root_string_with_cancel("a", &cancel).unwrap();
     let Err(error) = actor.call_with_cancel(run, (&foreign_input, 1), &cancel) else {
         panic!("foreign input entered the Native callback");
     };
@@ -137,7 +137,7 @@ fn native_scratch_retires_on_completion_trap_and_cancellation() {
         "{error}"
     );
 
-    let input = actor.root_string("a", &cancel).unwrap();
+    let input = actor.root_string_with_cancel("a", &cancel).unwrap();
     let cancelled = actor
         .submit_with_cancel(queued, (&input, 64), &cancel)
         .unwrap();
@@ -153,10 +153,10 @@ fn native_scratch_retires_on_completion_trap_and_cancellation() {
     };
     assert_eq!(error.kind(), RuntimeErrorKind::Cancelled);
     let surviving = surviving.outcome().unwrap().result().unwrap();
-    assert_eq!(actor.string(&surviving).unwrap(), "ax");
+    assert_eq!(actor.borrow(&surviving).unwrap(), "ax");
     drop(surviving);
 
-    let input = actor.root_string("a", &cancel).unwrap();
+    let input = actor.root_string_with_cancel("a", &cancel).unwrap();
     let Err(trapped) = actor.call_with_cancel(run, (&input, 0), &cancel) else {
         panic!("Native trap produced a String");
     };
@@ -170,16 +170,16 @@ fn native_scratch_retires_on_completion_trap_and_cancellation() {
         };
         assert_eq!(error.kind(), RuntimeErrorKind::Cancelled);
     } else {
-        assert_eq!(actor.string(&result.unwrap()).unwrap(), "axxx");
+        assert_eq!(actor.borrow(&result.unwrap()).unwrap(), "axxx");
     }
     assert!(in_native.check().is_err());
-    assert_eq!(actor.string(&input).unwrap(), "a");
+    assert_eq!(actor.borrow(&input).unwrap(), "a");
     for count in [1, 32, 1] {
         let result = actor
             .call_with_cancel(run, (&input, count), &cancel)
             .unwrap();
         assert_eq!(
-            actor.string(&result).unwrap(),
+            actor.borrow(&result).unwrap(),
             format!("a{}", "x".repeat(count as usize))
         );
     }

@@ -162,7 +162,7 @@ impl Input<'_> {
             let field = definitions.resolve(input.record()?).map_err(invalid)?;
             HostFieldRef::new(field).map_err(invalid)
         })?;
-        let dtos = self.types(&definitions)?;
+        let records = self.types(&definitions)?;
         let index_impls = self
             .records(MAX_NESTED_RECORDS, Self::record)?
             .into_iter()
@@ -182,7 +182,7 @@ impl Input<'_> {
                 host_schemas,
                 host_fields,
             },
-            dtos,
+            records,
             index_impls,
             snapshots,
         })

@@ -160,7 +160,7 @@ in logical traversal order, not a second map or one entry per source field.
 4. **Ordinary Fields stay word-based.** [VL4](../../value-layout.md#vl4-compact-scalar-fields-in-ordinary-structs)
    is deferred. If revisited, group only the scalar tail after the existing
    reference prefix. Reprice standard and extended headers. Replace all word
-   projections including `scalar_product`, `FieldGroup`, Guard, DTO, reflection,
+   projections including `scalar_product`, `FieldGroup`, Guard, record, reflection,
    direct stores and ARM64 paths coherently; an independent narrow store must not
    clobber a neighbor. Keep layouts for opaque Host state outside this policy.
    The [Go and HotSpot comparison](../../value-layout.md#vl4-compact-scalar-fields-in-ordinary-structs)

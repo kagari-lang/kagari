@@ -5,8 +5,8 @@ use crate::{
         executable::ExecutableModule,
         host::{
             HostCallPolicy, HostFieldPolicy, HostFieldRef, HostFunctionEffects, HostPassingStyle,
-            HostReflectionPolicy, HostTypeOwnership, HostTypePolicy, host_value_method,
-            host_value_policy,
+            HostReflectionPolicy, HostTypeOwnership, HostTypePolicy, host_value_function,
+            host_value_method, host_value_policy,
         },
         verify::{
             DeclarationValidationError, aggregate_shape_valid, function_valid, trait_valid,
@@ -465,6 +465,32 @@ fn host_value_methods_confine_loans_to_the_receiver_and_borrowed_text() {
     ]));
     assert!(host_value_method(&native, |_| false));
 
+    let snapshot = root.child(DefinitionKind::NativeType, "Skill", 0).unwrap();
+    for users in [7, 16] {
+        let mut wide = native.clone();
+        for i in 2..=users {
+            wide.function.signature.params.push(Param {
+                name: format!("arg{i}"),
+                ty: Ty::builtin(BuiltinType::I32),
+                mutable: false,
+            });
+        }
+        let policy = wide.function.host_policy.as_mut().unwrap();
+        policy.passing.resize(users + 1, HostPassingStyle::Owned);
+        assert!(host_value_method(&wide, |_| false));
+        wide.function.signature.params[users].ty = Ty::host(foreign_player());
+        assert!(!host_value_method(&wide, |_| true));
+        wide.function.signature.params[users].ty = Ty::native_object(NominalTy {
+            declaration: snapshot.clone(),
+            arguments: vec![],
+            associated_types: Default::default(),
+        });
+        assert!(!host_value_method(&wide, |_| false));
+        assert!(host_value_method(&wide, |id| id == &snapshot));
+        wide.function.host_policy.as_mut().unwrap().passing.pop();
+        assert!(!host_value_method(&wide, |_| true));
+    }
+
     let text = Ty::builtin(BuiltinType::String);
     let values = |ty| binding::result(binding::option(Ty::array(Box::new(ty))), text.clone());
     native.function.signature.params[1].ty = text.clone();
@@ -507,4 +533,36 @@ fn host_value_methods_confine_loans_to_the_receiver_and_borrowed_text() {
         native.function.signature.return_type = values(invalid);
         assert!(!host_value_method(&native, |_| false));
     }
+}
+
+#[test]
+fn free_host_loans_require_exact_styles_and_allow_foreign_owners() {
+    let mut native = fixture().native_declarations.remove(0);
+    native.function.signature.params.swap(0, 1);
+    let mut other = native.function.signature.params[1].clone();
+    other.ty = Ty::host(foreign_player());
+    other.name = "other".into();
+    native.function.signature.params.push(other);
+    let passing = vec![
+        HostPassingStyle::Owned,
+        HostPassingStyle::SharedBorrow,
+        HostPassingStyle::UniqueBorrow,
+    ];
+    native.function.host_policy = Some(host_value_policy(passing));
+    assert!(host_value_function(&native, |_| false));
+    assert!(!host_value_method(&native, |_| false));
+    let mut invalid = native.clone();
+    invalid.function.host_policy.as_mut().unwrap().passing[2] = HostPassingStyle::Owned;
+    assert!(!host_value_function(&invalid, |_| false));
+    let mut invalid = native.clone();
+    invalid
+        .function
+        .host_policy
+        .as_mut()
+        .unwrap()
+        .effects
+        .may_suspend = true;
+    assert!(!host_value_function(&invalid, |_| false));
+    native.function.signature.return_type = Ty::host(foreign_player());
+    assert!(!host_value_function(&native, |_| false));
 }

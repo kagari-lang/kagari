@@ -1,4 +1,4 @@
-//! Lineage-stable named bindings for explicit entries and implicit DTO calls.
+//! Lineage-stable named bindings for explicit entries and implicit record calls.
 
 use std::{collections::BTreeMap, slice};
 
@@ -10,7 +10,7 @@ use kagari_exec::{
 };
 use kagari_types::ty::{Ty, TyKind};
 
-use crate::vm::dto::schema::DtoSchemas;
+use crate::vm::conversion::schema::RecordSchemas;
 
 use super::{LinkError, NamedEntry, PreparedFunc, Published, Revision, SlotPlan, poll};
 
@@ -66,7 +66,7 @@ pub(crate) struct CollectionBindings(BTreeMap<DefinitionId, BTreeMap<String, Col
 
 impl CollectionBindings {
     pub(crate) fn field(&self, owner: &Ty, name: &str) -> Option<&CollectionCodec> {
-        let TyKind::Struct(owner) = owner.kind() else {
+        let (TyKind::Struct(owner) | TyKind::ValueStruct(owner)) = owner.kind() else {
             return None;
         };
         self.0.get(&owner.declaration)?.get(name)
@@ -83,7 +83,7 @@ pub(super) struct EntryLink<'a> {
 impl EntryLink<'_> {
     pub(super) fn collections(
         &self,
-        schemas: &DtoSchemas,
+        schemas: &RecordSchemas,
         cancel: &CancellationToken,
     ) -> Result<CollectionBindings, LinkError> {
         let mut bindings = CollectionBindings::default();
@@ -93,7 +93,7 @@ impl EntryLink<'_> {
                 if cancel.check().is_err() {
                     LinkError::Cancelled
                 } else {
-                    LinkError::DtoCollection {
+                    LinkError::RecordCollection {
                         demand: Box::new(demand.clone()),
                         operation,
                     }

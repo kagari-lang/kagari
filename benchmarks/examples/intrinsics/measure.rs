@@ -192,7 +192,7 @@ pub(super) fn run() -> Result<(), Box<dyn Error>> {
             for reserve in [true, false] {
                 let value = actor.call(snapshot, (n, seed, reserve))?;
                 assert!(
-                    actor.string(&value)? == expected,
+                    actor.borrow(&value)? == expected,
                     "{mode} builder bytes, reserve={reserve}"
                 );
             }

@@ -276,7 +276,7 @@ for predecessor, eligibility, access and omission checks.
    same compression choices.
 5. Export a closed range application and pass its opaque snapshot back
    to the same actor after collection. Check the public endpoint and
-   reject a foreign actor's root. A [writable DTO](../embedding-api.md#value-collections)
+   reject a foreign actor's root. A [writable record](../embedding-api.md#value-collections)
    fails even for `RangeFull`. Exercise [G1](../bytecode.md#gc-and-safepoint-metadata)
    with nested tuple endpoints: neither scoped nor durable Host handles
    may be stored directly through tuples. Separately retain a scoped

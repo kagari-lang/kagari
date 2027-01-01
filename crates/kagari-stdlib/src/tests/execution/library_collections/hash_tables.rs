@@ -2,7 +2,7 @@ use super::{edited_compact, linked_compact, verified_compact};
 use crate::{authored_standard, portable, tests::execution::common::compile_compact};
 use kagari_base::cancellation::CancellationToken;
 use kagari_runtime::{
-    compact::{DtoRoot, ExecutionError, Runtime, RuntimeLimits, TypedFunc},
+    compact::{ExecutionError, Runtime, RuntimeLimits, TypedFunc, ValueRoot},
     error::RuntimeErrorKind,
 };
 use kagari_sema::{db::SemanticDb, program::ProgramCheckError};
@@ -42,12 +42,14 @@ type Entry = Option<(i32, String)>;
 
 fn assert_entries(
     actor: &mut Runtime,
-    read: TypedFunc<(), DtoRoot<Entry>>,
+    read: TypedFunc<(), ValueRoot<Entry>>,
     cancel: &CancellationToken,
 ) {
     let mut next = || {
         let item = actor.call_with_cancel(read, (), cancel).unwrap();
-        actor.decode_dto(&item, Default::default(), cancel).unwrap()
+        actor
+            .decode_value(&item, Default::default(), cancel)
+            .unwrap()
     };
     let mut entries = [next().unwrap(), next().unwrap()];
     entries.sort_unstable_by_key(|(key, _)| *key);
@@ -69,9 +71,9 @@ fn hash_nc04b_cursor_returns_exact_mixed_pairs_from_source_and_stripped_bytecode
     ] {
         let program = engine.link(product, &cancel).unwrap();
         let start = program.bind::<(), ()>("start").unwrap();
-        let read = program.bind::<(), DtoRoot<Entry>>("read").unwrap();
+        let read = program.bind::<(), ValueRoot<Entry>>("read").unwrap();
         let ref_key = program
-            .bind::<(), DtoRoot<Option<(String, u8)>>>("ref_key")
+            .bind::<(), ValueRoot<Option<(String, u8)>>>("ref_key")
             .unwrap();
         let mut actor = program.runtime(Default::default());
         actor.call_with_cancel(start, (), &cancel).unwrap();
@@ -79,7 +81,7 @@ fn hash_nc04b_cursor_returns_exact_mixed_pairs_from_source_and_stripped_bytecode
         let item = actor.call_with_cancel(ref_key, (), &cancel).unwrap();
         assert_eq!(
             actor
-                .decode_dto(&item, Default::default(), &cancel)
+                .decode_value(&item, Default::default(), &cancel)
                 .unwrap(),
             Some(("key".into(), 231u8))
         );
@@ -106,7 +108,7 @@ fn hash_nc04b_cursor_commits_after_construction_before_host_materialization() {
                     ..RuntimeLimits::default()
                 });
                 actor.call_with_cancel(start, (), &cancel).unwrap();
-                let root = actor.root_string(&ballast, &cancel);
+                let root = actor.root_string_with_cancel(&ballast, &cancel);
                 (actor, root)
             };
             let pair_fits = |bytes| {
@@ -135,16 +137,16 @@ fn hash_nc04b_cursor_commits_after_construction_before_host_materialization() {
 
     // The pair fits. Its four-word Option requires managed construction
     // inside next, before the cursor advances. Retry must return that row.
-    let wide = program.bind::<(), DtoRoot<Wide>>("wide_pair").unwrap();
+    let wide = program.bind::<(), ValueRoot<Wide>>("wide_pair").unwrap();
     let read = program
-        .bind::<(), DtoRoot<Option<Wide>>>("read_wide")
+        .bind::<(), ValueRoot<Option<Wide>>>("read_wide")
         .unwrap();
     let expected = (-7, (99, "current".to_owned()));
     let (mut actor, keep) = pair_limit(program.bind("start_wide").unwrap(), &|actor| {
         let pair = actor.call_with_cancel(wide, (), &cancel)?;
         assert_eq!(
             actor
-                .decode_dto(&pair, Default::default(), &cancel)
+                .decode_value(&pair, Default::default(), &cancel)
                 .unwrap(),
             expected
         );
@@ -159,23 +161,23 @@ fn hash_nc04b_cursor_commits_after_construction_before_host_materialization() {
         let item = actor.call_with_cancel(read, (), &cancel).unwrap();
         assert_eq!(
             actor
-                .decode_dto(&item, Default::default(), &cancel)
+                .decode_value(&item, Default::default(), &cancel)
                 .unwrap(),
             expected
         );
     }
 
     // The smaller Option completes entirely in the VM frame. Only the
-    // subsequent DTO handoff fails. Exactly one of two entries remains.
+    // subsequent record handoff fails. Exactly one of two entries remains.
     let pair = program
-        .bind::<(), DtoRoot<(i32, String)>>("plain_pair")
+        .bind::<(), ValueRoot<(i32, String)>>("plain_pair")
         .unwrap();
-    let read = program.bind::<(), DtoRoot<Entry>>("read").unwrap();
+    let read = program.bind::<(), ValueRoot<Entry>>("read").unwrap();
     let (mut actor, keep) = pair_limit(program.bind("start").unwrap(), &|actor| {
         let pair = actor.call_with_cancel(pair, (), &cancel)?;
         assert_eq!(
             actor
-                .decode_dto(&pair, Default::default(), &cancel)
+                .decode_value(&pair, Default::default(), &cancel)
                 .unwrap(),
             (-7, "current".into())
         );
@@ -189,7 +191,7 @@ fn hash_nc04b_cursor_commits_after_construction_before_host_materialization() {
     let mut next = || {
         let item = actor.call_with_cancel(read, (), &cancel).unwrap();
         actor
-            .decode_dto(&item, Default::default(), &cancel)
+            .decode_value(&item, Default::default(), &cancel)
             .unwrap()
     };
     let (key, value) = next().unwrap();
@@ -266,11 +268,11 @@ fn hash_nc03_failed_probes_keep_the_entry_and_cursor_and_release_the_guard() {
     let start = program.bind::<(), ()>("start").unwrap();
     let attempt = program.bind::<(bool,), ()>("attempt").unwrap();
     let effects = program
-        .bind::<(), DtoRoot<(bool, bool)>>("effects")
+        .bind::<(), ValueRoot<(bool, bool)>>("effects")
         .unwrap();
     let original = program.bind::<(), bool>("original_value_is_live").unwrap();
     let overwrite = program
-        .bind::<(), DtoRoot<Option<i32>>>("overwrite_and_read")
+        .bind::<(), ValueRoot<Option<i32>>>("overwrite_and_read")
         .unwrap();
 
     for guarded_write in [true, false] {
@@ -296,7 +298,7 @@ fn hash_nc03_failed_probes_keep_the_entry_and_cursor_and_release_the_guard() {
         let snapshot = actor.call_with_cancel(effects, (), &cancel).unwrap();
         assert_eq!(
             actor
-                .decode_dto(&snapshot, Default::default(), &cancel)
+                .decode_value(&snapshot, Default::default(), &cancel)
                 .unwrap(),
             (true, guarded_write)
         );
@@ -304,7 +306,7 @@ fn hash_nc03_failed_probes_keep_the_entry_and_cursor_and_release_the_guard() {
         let value = actor.call_with_cancel(overwrite, (), &cancel).unwrap();
         assert_eq!(
             actor
-                .decode_dto(&value, Default::default(), &cancel)
+                .decode_value(&value, Default::default(), &cancel)
                 .unwrap(),
             Some(42)
         );
@@ -334,7 +336,7 @@ fn hash_nc04a_equality_keeps_the_left_row_across_the_right_probe() {
     );
     let attempt = program.bind::<(i32,), bool>("attempt").unwrap();
     let effects = program
-        .bind::<(), DtoRoot<(bool, i32, u64, u64)>>("effects")
+        .bind::<(), ValueRoot<(bool, i32, u64, u64)>>("effects")
         .unwrap();
     for (mode, expected) in [
         (1, (true, 0, 1, 0)),
@@ -356,7 +358,7 @@ fn hash_nc04a_equality_keeps_the_left_row_across_the_right_probe() {
         let snapshot = actor.call_with_cancel(effects, (), &cancel).unwrap();
         assert_eq!(
             actor
-                .decode_dto(&snapshot, Default::default(), &cancel)
+                .decode_value(&snapshot, Default::default(), &cancel)
                 .unwrap(),
             expected,
             "mode {mode}"
@@ -486,12 +488,12 @@ fn hash_nc03_reload_selects_current_callbacks_and_retains_the_old_literal_key() 
         .replace(OLD_LITERAL, "replacement literal");
     let (shared, update) = edited_compact(NAME, SOURCE, &replacement, &cancel);
     let start = shared.bind::<(), ()>("start").unwrap();
-    let lookup = shared.bind::<(), DtoRoot<Option<i32>>>("lookup").unwrap();
-    let effects = shared.bind::<(), DtoRoot<(i32, i32)>>("effects").unwrap();
+    let lookup = shared.bind::<(), ValueRoot<Option<i32>>>("lookup").unwrap();
+    let effects = shared.bind::<(), ValueRoot<(i32, i32)>>("effects").unwrap();
     let reset = shared.bind::<(), ()>("reset_effects").unwrap();
     let pressure = shared.bind::<(), i32>("heap_pressure").unwrap();
     let stored = shared
-        .bind::<(), DtoRoot<Option<String>>>("stored_literal")
+        .bind::<(), ValueRoot<Option<String>>>("stored_literal")
         .unwrap();
     let mut actor = shared.runtime(RuntimeLimits {
         max_heap_bytes: 8192,
@@ -500,13 +502,13 @@ fn hash_nc03_reload_selects_current_callbacks_and_retains_the_old_literal_key() 
     let read_effects = |actor: &mut Runtime| {
         let snapshot = actor.call_with_cancel(effects, (), &cancel).unwrap();
         actor
-            .decode_dto(&snapshot, Default::default(), &cancel)
+            .decode_value(&snapshot, Default::default(), &cancel)
             .unwrap()
     };
     let read_entry = |actor: &mut Runtime| {
         let value = actor.call_with_cancel(lookup, (), &cancel).unwrap();
         actor
-            .decode_dto(&value, Default::default(), &cancel)
+            .decode_value(&value, Default::default(), &cancel)
             .unwrap()
     };
     actor.call_with_cancel(start, (), &cancel).unwrap();
@@ -523,7 +525,7 @@ fn hash_nc03_reload_selects_current_callbacks_and_retains_the_old_literal_key() 
     let key = actor.call_with_cancel(stored, (), &cancel).unwrap();
     assert_eq!(
         actor
-            .decode_dto(&key, Default::default(), &cancel)
+            .decode_value(&key, Default::default(), &cancel)
             .unwrap()
             .as_deref(),
         Some(OLD_LITERAL)

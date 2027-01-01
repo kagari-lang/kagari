@@ -1,4 +1,4 @@
-//! Derive Host and Native binding metadata, DTO schemas, and owned conversions.
+//! Derive Host and Native binding metadata, record schemas, and owned conversions.
 mod host;
 mod native;
 mod schema;
@@ -64,8 +64,16 @@ pub fn kagari_type(input: TokenStream) -> TokenStream {
 
 /// Derive ordinary named-struct or unit/tuple-enum schema and owned conversion.
 /// Fields remain independent Rust values; no methods, traits or GC-to-Rust loans
-/// are exposed. Install the derived graph with `HostPackage::bind_derived_dto`.
+/// are exposed. Install the derived graph with `HostPackage::bind_derived_record`.
 /// `#[kagari(name = "ShortName")]` overrides the short script name.
+/// Use `#[kagari(value_struct)]` for an immutable Script value struct.
+///
+/// ```compile_fail
+/// use kagari_derive::KagariValue;
+/// #[derive(KagariValue)]
+/// #[kagari(value_struct)]
+/// enum Invalid { Item }
+/// ```
 #[proc_macro_derive(KagariValue, attributes(kagari))]
 pub fn kagari_value(input: TokenStream) -> TokenStream {
     let input = parse_macro_input!(input as DeriveInput);
@@ -74,7 +82,7 @@ pub fn kagari_value(input: TokenStream) -> TokenStream {
         .into()
 }
 
-/// Derive a finite static schema for the optional `SerdeDto<S, T>` adapter.
+/// Derive a finite static schema for the optional `SerdeRecord<S, T>` adapter.
 /// Supported Serde names and unconditional skip/default agree with serialization;
 /// changing/tagged/borrowed/custom representations require a manual converter.
 #[proc_macro_derive(KagariSchema, attributes(kagari, serde))]

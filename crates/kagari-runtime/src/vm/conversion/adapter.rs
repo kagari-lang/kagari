@@ -11,7 +11,7 @@ use crate::{
 };
 
 use super::{
-    DtoAncestor, DtoValue,
+    ConversionAncestor, ConversionValue,
     element::{Read, Write},
     types::Conversion,
 };
@@ -22,17 +22,17 @@ impl CollectionCodec {
         value: T,
         scope: &mut Conversion<'_, '_>,
         depth: usize,
-    ) -> Result<DtoValue, Fault> {
+    ) -> Result<ConversionValue, Fault> {
         scope.node(depth)?;
         let entries = value.write(scope, depth + 1)?;
         entries.check(&self.entries)?;
         let root = scope.call_collection(&self.from_entries, entries.root()?, &self.collection)?;
-        Ok(DtoValue::from_root(root))
+        Ok(ConversionValue::from_root(root))
     }
 
     pub(super) fn export<T: Read>(
         &self,
-        value: DtoValue,
+        value: ConversionValue,
         scope: &mut Conversion<'_, '_>,
         depth: usize,
     ) -> Result<T, Fault> {
@@ -41,13 +41,17 @@ impl CollectionCodec {
         // a known limit violation before the exporter can produce effects.
         scope.check_count(1, depth + 1)?;
         value.check(&self.collection)?;
-        let DtoValue::Ref(root, parent) = value else {
+        let ConversionValue::Ref(root, parent) = value else {
             return Err(Fault::InvalidAggregateLayout);
         };
         scope.check_ancestry(&root, parent.as_deref())?;
         let entries = scope.call_collection(&self.to_entries, &root, &self.entries)?;
-        let ancestry = Arc::new(DtoAncestor { root, parent });
-        T::read(DtoValue::Ref(entries, Some(ancestry)), scope, depth + 1)
+        let ancestry = Arc::new(ConversionAncestor { root, parent });
+        T::read(
+            ConversionValue::Ref(entries, Some(ancestry)),
+            scope,
+            depth + 1,
+        )
     }
 }
 

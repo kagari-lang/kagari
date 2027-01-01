@@ -253,14 +253,16 @@ fn compact_task_natives_spawn_from_a_running_task_and_cancel_only_the_selected_t
     let managed = program
         .bind_async::<(TaskScopeRoot, StringRoot), StringRoot>("spawn_managed")
         .unwrap();
-    let input = actor.root_string("managed 🦀", &cancel).unwrap();
+    let input = actor
+        .root_string_with_cancel("managed 🦀", &cancel)
+        .unwrap();
     let result = actor
         .submit_with_cancel(managed, (&handle, &input), &cancel)
         .unwrap();
     drop(input);
     assert_eq!(actor.drive_ready().unwrap(), DriveStatus::Idle);
     let output = result.outcome().unwrap().result().unwrap();
-    assert_eq!(actor.string(&output).unwrap(), "managed 🦀");
+    assert_eq!(actor.borrow(&output).unwrap(), "managed 🦀");
 }
 
 #[test]

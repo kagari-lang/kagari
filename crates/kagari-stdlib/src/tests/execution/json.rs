@@ -130,7 +130,7 @@ fn json_byte_quotas_belong_to_the_installation_not_the_artifact() {
         let output = program
             .bind::<(StringRoot, bool, bool, u64), bool>("output_size_counts_expanded_values")
             .unwrap();
-        let leaf = actor.root_string("xxx", &cancel).unwrap();
+        let leaf = actor.root_string_with_cancel("xxx", &cancel).unwrap();
         assert!(
             actor
                 .call_with_cancel(output, (&leaf, false, false, 20), &cancel)
@@ -153,7 +153,9 @@ fn json_byte_quotas_belong_to_the_installation_not_the_artifact() {
                 max_heap_bytes: 48 * 1024,
                 ..RuntimeLimits::default()
             });
-            let large = small.root_string(&"x".repeat(32 * 1024), &cancel).unwrap();
+            let large = small
+                .root_string_with_cancel(&"x".repeat(32 * 1024), &cancel)
+                .unwrap();
             assert!(
                 small
                     .call_with_cancel(output, (&large, false, false, 0), &cancel)
@@ -164,10 +166,12 @@ fn json_byte_quotas_belong_to_the_installation_not_the_artifact() {
                 .bind::<(StringRoot,), bool>("parse_request")
                 .unwrap();
             let text = actor
-                .root_string(&(" ".repeat(1 << 20) + "null"), &cancel)
+                .root_string_with_cancel(&(" ".repeat(1 << 20) + "null"), &cancel)
                 .unwrap();
             assert!(actor.call_with_cancel(parse, (&text,), &cancel).unwrap());
-            let large = actor.root_string(&"x".repeat(524_281), &cancel).unwrap();
+            let large = actor
+                .root_string_with_cancel(&"x".repeat(524_281), &cancel)
+                .unwrap();
             assert!(
                 actor
                     .call_with_cancel(output, (&large, true, false, (1 << 20) + 6), &cancel)
@@ -189,7 +193,7 @@ fn projection_preserves_actor_quota_failure_and_releases_partial_roots() {
         ..RuntimeLimits::default()
     });
     let input = format!("[{}0]", "0,".repeat(2047));
-    let text = actor.root_string(&input, &cancel).unwrap();
+    let text = actor.root_string_with_cancel(&input, &cancel).unwrap();
     let error = actor
         .call_with_cancel(parse, (&text,), &cancel)
         .unwrap_err();
@@ -197,6 +201,8 @@ fn projection_preserves_actor_quota_failure_and_releases_partial_roots() {
     drop(text);
 
     let valid_input = " ".repeat(8 * 1024) + "null";
-    let valid = actor.root_string(&valid_input, &cancel).unwrap();
+    let valid = actor
+        .root_string_with_cancel(&valid_input, &cancel)
+        .unwrap();
     assert!(actor.call_with_cancel(parse, (&valid,), &cancel).unwrap());
 }

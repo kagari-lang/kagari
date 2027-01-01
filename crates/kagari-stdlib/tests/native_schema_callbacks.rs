@@ -1,4 +1,4 @@
-//! A typed Native callback copies DTO data while retaining nested Native identity.
+//! A typed Native callback copies record data while retaining nested Native identity.
 
 use kagari_base::{
     cancellation::CancellationToken,
@@ -14,8 +14,8 @@ use kagari_exec::{
     native_import::binding_id,
 };
 use kagari_runtime::compact::{
-    Dto, DtoRoot, DtoSchema, Managed, ManagedOutput, ManagedType, NamedDto, NativeCtx, NativeFault,
-    NativeFn, NativeRef, NativeRoot, NativeTarget, Parameter, RuntimeLimits, typed,
+    Converted, Managed, ManagedOutput, ManagedType, NamedRecord, NativeCtx, NativeFault, NativeFn,
+    NativeRef, NativeRoot, NativeTarget, Parameter, RecordSchema, RuntimeLimits, ValueRoot, typed,
 };
 use kagari_types::{
     declaration::{FnSignatureCore, Param},
@@ -28,7 +28,7 @@ use super::{install, product};
 kagari_runtime::native_data! { struct Shared { len: u64 } }
 
 impl ManagedType for Shared {
-    const TARGET: NativeTarget = NativeTarget::new("example", &["dto"], "Shared");
+    const TARGET: NativeTarget = NativeTarget::new("example", &["record"], "Shared");
 }
 
 #[derive(KagariValue)]
@@ -40,16 +40,16 @@ struct Fields {
 
 struct PacketSchema;
 
-impl DtoSchema for PacketSchema {
+impl RecordSchema for PacketSchema {
     fn declaration() -> DefinitionId {
         type_id(DefinitionKind::Struct, "Packet")
     }
 }
 
-type Packet = NamedDto<PacketSchema, Fields>;
+type Packet = NamedRecord<PacketSchema, Fields>;
 
 fn owner() -> ModuleIdentity {
-    ModuleIdentity::new("example", ["dto"]).unwrap()
+    ModuleIdentity::new("example", ["record"]).unwrap()
 }
 
 fn type_id(kind: DefinitionKind, name: &str) -> DefinitionId {
@@ -87,20 +87,20 @@ impl NativeFn for Len {
 struct Update;
 
 impl NativeFn for Update {
-    type Args = (Managed<Dto<Packet>>,);
-    type Output = ManagedOutput<Dto<Packet>>;
+    type Args = (Managed<Converted<Packet>>,);
+    type Output = ManagedOutput<Converted<Packet>>;
 
     fn call<'call>(
         cx: &mut NativeCtx<'call, '_>,
-        (packet,): (NativeRef<'call, Managed<Dto<Packet>>>,),
+        (packet,): (NativeRef<'call, Managed<Converted<Packet>>>,),
     ) -> Result<Self::Output, NativeFault> {
-        let mut packet = cx.decode_dto(&packet)?;
+        let mut packet = cx.decode_value(&packet)?;
         packet.0.hp += 1;
         cx.edit_native(&packet.0.shared, |shared| shared.len += 1)?;
         for _ in 0..128 {
-            cx.encode_dto("force collection with admitted argument banks".to_owned())?;
+            cx.encode_value("force collection with admitted argument banks".to_owned())?;
         }
-        cx.encode_dto(packet)
+        cx.encode_value(packet)
     }
 }
 
@@ -133,10 +133,10 @@ fn native(name: &str, params: Vec<(&str, Ty)>, result: Ty) -> NativeDeclaration 
 }
 
 #[test]
-fn typed_native_callbacks_isolate_dto_data_and_share_native_identity() {
+fn typed_native_callbacks_isolate_record_data_and_share_native_identity() {
     let cancel = CancellationToken::default();
     let shared = NativeRoot::<Shared>::ty();
-    let packet = DtoRoot::<Packet>::ty();
+    let packet = ValueRoot::<Packet>::ty();
     let [make, len, update] = [
         native("shared", vec![], shared.clone()),
         native(
@@ -166,22 +166,22 @@ fn typed_native_callbacks_isolate_dto_data_and_share_native_identity() {
     };
     let engine = install(Some(&provider), &cancel, |package| {
         package.bind_native_storage::<Shared>(&id)?;
-        package.bind_derived_dto::<PacketSchema, Fields>()?;
+        package.bind_derived_record::<PacketSchema, Fields>()?;
         package.bind_native(&make.declaration, typed::<Make>())?;
         package.bind_native(&len.declaration, typed::<Len>())?;
         package.bind_native(&update.declaration, typed::<Update>())
     })
     .unwrap();
     let verified = product(
-        "dto",
-        include_str!("fixtures/native/dto-packet-provider.kgr"),
+        "record",
+        include_str!("fixtures/native/record-packet-provider.kgr"),
         include_str!("fixtures/native/conversion-packet-identity.kgr"),
         Some(&provider),
         &cancel,
     );
     let linked = engine.link(verified, &cancel).unwrap();
     type ResultFields = (i32, i32, u64);
-    let main = linked.bind::<(), DtoRoot<ResultFields>>("main").unwrap();
+    let main = linked.bind::<(), ValueRoot<ResultFields>>("main").unwrap();
     let mut actor = linked.runtime(RuntimeLimits {
         max_heap_bytes: 4096,
         ..Default::default()
@@ -189,7 +189,7 @@ fn typed_native_callbacks_isolate_dto_data_and_share_native_identity() {
     let output = actor.call_with_cancel(main, (), &cancel).unwrap();
     assert_eq!(
         actor
-            .decode_dto(&output, Default::default(), &cancel)
+            .decode_value(&output, Default::default(), &cancel)
             .unwrap(),
         (7, 8, 2)
     );

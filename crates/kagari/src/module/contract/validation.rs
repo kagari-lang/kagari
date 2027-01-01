@@ -80,7 +80,7 @@ pub(super) fn check(
         if members.len() > MAX_MODULES {
             return Err(invalid("module tree limit exceeded"));
         }
-        for group in [&module.native_storage, &module.host_schemas, &spec.dtos] {
+        for group in [&module.native_storage, &module.host_schemas, &spec.records] {
             if !group
                 .windows(2)
                 .all(|pair| pair[0].declaration < pair[1].declaration)
@@ -100,7 +100,7 @@ pub(super) fn check(
             + module.host_schemas.len()
             + module.native_declarations.len()
             + module.host_fields.len();
-        if items > MAX_NESTED_RECORDS || spec.dtos.len() > MAX_NESTED_RECORDS {
+        if items > MAX_NESTED_RECORDS || spec.records.len() > MAX_NESTED_RECORDS {
             return Err(invalid("provider declaration limit exceeded"));
         }
         module.validate_host_fields(cancel).map_err(invalid)?;
@@ -125,7 +125,7 @@ pub(super) fn check(
             .native_storage
             .iter()
             .chain(&module.host_schemas)
-            .chain(&spec.dtos)
+            .chain(&spec.records)
         {
             cancel.check()?;
             let def = &item.definition;
@@ -144,8 +144,10 @@ pub(super) fn check(
                     return Err(invalid("nonpublic provider field"));
                 }
                 if let Some(demand) = fields.remove(&(&item.declaration, field.name.as_str())) {
-                    if def.kind != TypeDefKind::Struct || demand.collection != field.ty {
-                        return Err(invalid("adapter does not match its DTO field"));
+                    if !matches!(def.kind, TypeDefKind::Struct | TypeDefKind::ValueStruct)
+                        || demand.collection != field.ty
+                    {
+                        return Err(invalid("adapter does not match its record field"));
                     }
                     types.validate(&demand.entries)?;
                 } else {
@@ -162,10 +164,10 @@ pub(super) fn check(
         if module.host_schemas.iter().any(|item| {
             !matches!(item.definition.kind,
             TypeDefKind::Host(policy) if policy.ownership == HostTypeOwnership::HostRoot)
-        }) || spec.dtos.iter().any(|item| {
+        }) || spec.records.iter().any(|item| {
             !matches!(
                 item.definition.kind,
-                TypeDefKind::Struct | TypeDefKind::Enum
+                TypeDefKind::Struct | TypeDefKind::ValueStruct | TypeDefKind::Enum
             )
         }) {
             return Err(invalid("unexpected Host or Value schema"));
@@ -174,7 +176,7 @@ pub(super) fn check(
         functions(spec, names, &types, cancel)?;
     }
     if !fields.is_empty() {
-        return Err(invalid("collection adapter has no DTO field"));
+        return Err(invalid("collection adapter has no record field"));
     }
     cancel.check()?;
     Ok(())

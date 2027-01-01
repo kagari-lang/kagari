@@ -87,7 +87,7 @@ absence and vacancy. Rank only legal states; skip Unicode surrogates, reserve
 vacancy once and check the outer tag before rebuilding a child. An ordinal,
 a payload, a vacant slot and a direct object word are not interchangeable.
 Check both sides of the surrogate gap, ordinal exhaustion and 255/256 cases
-in fields and arrays independently. Do not infer DTO ancestry from bits.
+in fields and arrays independently. Do not infer record ancestry from bits.
 
 ### Canonical VM frame layout
 
@@ -158,7 +158,7 @@ before rewriting the connected uses. A Buffer helper has different authority.
 - Standard propagation must call the selected conversion once on failure.
   Compare fresh and reused errors and preserve traps at the conversion.
   Test an inactive wide alternative and an Err whose allocation really can
-  fail. Test DTO and reflection via logical fields rather than physical tails.
+  fail. Test record and reflection via logical fields rather than physical tails.
 - Do not change the shared calling convention on the strength of the
   [two-register experiment](../performance/values.md#register-return-experiment).
   Require published returns, fallback, reload, reentry and actual platform
@@ -349,7 +349,7 @@ mutability and alias identity independent of placement. Two i32 fields at
 0 and 4 need separate writes with canonical extension. Keep reference maps,
 object identity, `Vec<Point>` references, ABI and caller order unchanged.
 Reject unrepresentable placements before installation. Audit VM, ARM64,
-Cranelift, LLVM, mapped allocation, DTO, reflection and reload together.
+Cranelift, LLVM, mapped allocation, record, reflection and reload together.
 
 As a separate synthetic control, one reference plus
 `bool, i64, i32` uses scalar offsets 0, 8, 16 in declaration order
@@ -414,7 +414,7 @@ the combined updates and unchanged capacity and elements after failed
 reserve under 4096 B. Compare explicit fields with `..base`, evaluation
 once and the original still usable. Follow final constant, dynamic,
 indexed and non-expanded calls through both engines. Do not erase category,
-private access or nominal distinctions for a zero-size DTO.
+private access or nominal distinctions for a zero-size record.
 
 Keep the impossible-back-edge case: Inner has an i64 and an impossible
 alternative through `(Outer, !)`, Outer holds Inner. A strictly postorder

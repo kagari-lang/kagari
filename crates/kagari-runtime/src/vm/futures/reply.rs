@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use crate::{
     code::Descriptors,
-    vm::{Execution, Fault, TypedRoot, dto::element::Write},
+    vm::{Execution, Fault, TypedRoot, conversion::element::Write},
 };
 
 type Encode =

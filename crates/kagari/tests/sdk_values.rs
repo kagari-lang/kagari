@@ -11,6 +11,9 @@ mod game;
 #[path = "support/patch.rs"]
 mod patch;
 #[cfg(feature = "derive")]
+#[path = "sdk_values/products.rs"]
+mod products;
+#[cfg(feature = "derive")]
 #[path = "sdk_values/purchase.rs"]
 mod purchase;
 #[cfg(all(feature = "derive", feature = "std-collections"))]
@@ -39,14 +42,14 @@ use kagari::advanced::{FutureRoot, LinkError, NativeRoot};
 use kagari::engine::source::export;
 use kagari::{
     Error, RuntimeErrorKind,
-    advanced::{CancellationToken, ConversionLimits, ConversionStage},
+    advanced::{CancellationToken, ConversionLimits, ConversionStage, ReflectionAccessError},
     prelude::*,
 };
 #[cfg(all(feature = "derive", feature = "std-collections"))]
 use kagari_base::{cancellation::Cancelled, identity::ModuleIdentity};
 #[cfg(all(feature = "derive", feature = "std-collections"))]
 use kagari_bytecode::{artifact::CompactArtifact, word::Operands};
-use kagari_runtime::compact::{ReflectionAccessError, StructFieldBindError};
+use kagari_runtime::compact::StructFieldBindError;
 #[cfg(feature = "derive")]
 use kagari_source::source::SourceFile;
 use kagari_types::ty::TyKind;
@@ -84,7 +87,7 @@ fn registered_score_supports_copies_and_identity_through_one_named_slot() -> kag
         actor.pending::<Result<Vec<Score>, String>>(),
         Err(error) if error.kind() == RuntimeErrorKind::ModuleValidation
     ));
-    let config = actor.root_native(Config { multiplier: 2 }, &CancellationToken::default())?;
+    let config = actor.root_native(Config { multiplier: 2 })?;
     let owned = actor.call(copy, (Score { points: 7, config },))?;
     assert_eq!(owned.points, 7);
     let root = actor.call(keep, (owned,))?;
@@ -92,7 +95,7 @@ fn registered_score_supports_copies_and_identity_through_one_named_slot() -> kag
     let updated = actor.call(increment, (&root,))?;
     assert_eq!(updated.points, 8);
     actor.edit_native(&updated.config, |config| config.multiplier += 1)?;
-    let observed = actor.read_root(&same)?;
+    let observed = actor.snapshot(&same)?;
     assert_eq!(observed.points, 8);
     assert_eq!(
         actor.read_native(&observed.config, |config| config.multiplier)?,
@@ -114,7 +117,7 @@ struct Wallet {
 }
 
 #[cfg(feature = "derive")]
-fn load_wallet_package(engine: &Engine, source: &str) -> kagari::Result<Program> {
+fn load_record_package(engine: &Engine, source: &str) -> kagari::Result<Program> {
     let checked = engine
         .source_session(Some("/"))?
         .compile_source(SourceFile::new("memory:///main.kgr", source))?;
@@ -140,7 +143,7 @@ fn async_outcome_decodes_registered_values_only_on_the_owning_actor() -> kagari:
         compiled.bind_async::<Inputs, Result<Wallet, i32>>("buy"),
         Err(Error::Bind(BindError::Signature))
     ));
-    for program in [compiled, load_wallet_package(&engine, source)?] {
+    for program in [compiled, load_record_package(&engine, source)?] {
         let buy = program.bind_async::<Inputs, Result<Wallet, String>>("buy")?;
         let submit = |actor: &mut Runtime, player: &str| -> kagari::Result<_> {
             let wallet = Wallet {
@@ -191,7 +194,7 @@ fn owned_replies_convert_at_the_await_or_the_joined_endpoint() -> kagari::Result
         .module("game", ModuleBuilder::value_type::<Wallet>)?
         .build()?;
     let source = include_str!("fixtures/sdk/values/async-outcome.kgr");
-    let program = load_wallet_package(&engine, source)?;
+    let program = load_record_package(&engine, source)?;
     let receive = program.bind_async::<(Input,), i32>("receive")?;
     let credited = program.bind_async::<(Input, FutureRoot<i32>), i32>("credited")?;
     let mut actor = program.actor().with_conversion_limits(ConversionLimits {
@@ -352,8 +355,14 @@ fn packed_collections_round_trip_and_reject_duplicate_outputs() -> kagari::Resul
     assert_eq!(actor.call(calls, ())?, 0);
 
     for (mode, reason) in [
-        (1, "DTO field prices: DTO element 1: duplicate map key"),
-        (2, "DTO field badges: DTO element 2: duplicate set element"),
+        (
+            1,
+            "record field prices: record element 1: duplicate map key",
+        ),
+        (
+            2,
+            "record field badges: record element 2: duplicate set element",
+        ),
     ] {
         let error = actor.call(update, (input.clone(), mode)).unwrap_err();
         assert_eq!(error.kind(), RuntimeErrorKind::ModuleValidation);
@@ -416,7 +425,7 @@ fn map_adapter_keeps_implicit_batch_operations_in_stripped_bytecode() -> kagari:
     let Err(Error::Installation(error)) = missing else {
         panic!("an uninstalled collection adapter must fail during registration");
     };
-    assert!(matches!(*error, InstallError::DtoCollection { .. }));
+    assert!(matches!(*error, InstallError::RecordCollection { .. }));
     let message = error.to_string();
     assert!(message.contains("Ranking.scores"), "{message}");
     assert!(message.contains("std::collections::HashMap"), "{message}");
@@ -476,7 +485,7 @@ fn map_adapter_keeps_implicit_batch_operations_in_stripped_bytecode() -> kagari:
         Some("from_entries")
     );
     assert_eq!(error.location().unwrap().word_pc(), new_pc);
-    assert!(error.to_string().contains("DTO field scores"), "{error}");
+    assert!(error.to_string().contains("record field scores"), "{error}");
     let stripped = engine.load_bytes(&bytes)?;
     // Restoring a parked frame must leave its banks rooted when from_entries
     // reenters script. The exporter then reads the resulting map on the actor.
@@ -529,13 +538,13 @@ fn map_adapter_keeps_implicit_batch_operations_in_stripped_bytecode() -> kagari:
         export(&checked, Default::default())?.to_bytes(&CancellationToken::default())?;
     let consumer = Engine::builder()
         .with_std_modules([StdModule::Collections])
-        .authorize_dto::<Ranking>()?
+        .authorize_value::<Ranking>()?
         .build()?;
     let Err(Error::Link(error)) = consumer.load_bytes(&incomplete) else {
         panic!("the exporter is absent from the stripped program");
     };
     assert!(
-        matches!(&*error, LinkError::DtoCollection { operation: "to_entries", demand }
+        matches!(&*error, LinkError::RecordCollection { operation: "to_entries", demand }
         if demand.field == "scores" && demand.owner.name() == Some("Ranking")),
         "{error}"
     );
@@ -564,7 +573,7 @@ fn script_owned_conversion_needs_exact_authority_including_mutability() -> kagar
         unregistered.bind::<(Score,), Score>("echo"),
         Err(Error::Bind(BindError::Signature))
     ));
-    let engine = Engine::builder().authorize_dto::<Score>()?.build()?;
+    let engine = Engine::builder().authorize_value::<Score>()?.build()?;
     let program = engine.compile_module("game::players", source)?;
     let echo = program.bind::<(Score,), Score>("echo")?;
     assert_eq!(
@@ -576,27 +585,39 @@ fn script_owned_conversion_needs_exact_authority_including_mutability() -> kagar
             "game::players",
             include_str!("fixtures/sdk/values/readonly.kgr")
         ),
-        Err(Error::Link(error)) if matches!(*error, LinkError::DtoSchema(ref id) if id.name() == Some("Score"))
+        Err(Error::Link(error)) if matches!(*error, LinkError::RecordSchema(ref id) if id.name() == Some("Score"))
     ));
     Ok(())
 }
 
 #[cfg(feature = "derive")]
 #[test]
-fn empty_dto_still_requires_an_ordinary_struct() -> kagari::Result<()> {
+fn empty_record_requires_the_exact_struct_category() -> kagari::Result<()> {
     #[derive(Debug, PartialEq, KagariValue)]
     #[kagari(path = "game::players::Marker")]
     struct Marker {}
 
     let source = include_str!("fixtures/sdk/values/marker.kgr");
-    let engine = Engine::builder().authorize_dto::<Marker>()?.build()?;
+    let engine = Engine::builder().authorize_value::<Marker>()?.build()?;
     let program = engine.compile_module("game::players", source)?;
     let echo = program.bind::<(Marker,), Marker>("echo")?;
     assert_eq!(program.actor().call(echo, (Marker {},))?, Marker {});
     let changed = source.replace("pub struct", "pub value struct");
+    #[derive(Debug, PartialEq, KagariValue)]
+    #[kagari(value_struct, path = "game::players::Marker")]
+    struct Empty {}
+
+    let values = Engine::builder().authorize_value::<Empty>()?.build()?;
+    assert!(matches!(
+        values.compile_module("game::players", source),
+        Err(Error::Link(error)) if matches!(*error, LinkError::RecordSchema(ref id) if id.name() == Some("Marker"))
+    ));
+    let value_program = values.compile_module("game::players", &changed)?;
+    let echo = value_program.bind::<(Empty,), Empty>("echo")?;
+    assert_eq!(value_program.actor().call(echo, (Empty {},))?, Empty {});
     assert!(matches!(
         engine.compile_module("game::players", &changed),
-        Err(Error::Link(error)) if matches!(*error, LinkError::DtoSchema(ref id) if id.name() == Some("Marker"))
+        Err(Error::Link(error)) if matches!(*error, LinkError::RecordSchema(ref id) if id.name() == Some("Marker"))
     ));
     Ok(())
 }
@@ -966,10 +987,17 @@ fn dynamic_value_struct_preserves_a_readonly_field_snapshot() -> kagari::Result<
         Err(StructFieldBindError::Missing)
     ));
     assert!(matches!(
-        actor.set_struct_field(root, &count, 0, &cancel),
+        actor.set_with_cancel(root, &count, 0, &cancel),
         Err(ReflectionAccessError::ReadOnly)
     ));
-    assert_eq!(actor.get_struct_field(root, &count, &cancel).unwrap(), 40);
+    assert_eq!(actor.get(root, &count)?, 40);
+    let error = Error::from(actor.set(root, &count, 0).unwrap_err());
+    assert!(matches!(error, Error::Reflection(e) if matches!(*e, ReflectionAccessError::ReadOnly)));
+    if cfg!(feature = "cancellation") {
+        cancel.cancel();
+        let error = Error::from(actor.get_with_cancel(root, &count, &cancel).unwrap_err());
+        assert!(error.is_cancelled());
+    }
     assert_eq!(actor.call_method(root, &total, ())?, 42);
     assert_eq!(
         program
@@ -1011,5 +1039,56 @@ fn dynamic_string_leases_are_released_when_a_callback_requests_cancellation() ->
             assert!(matches!(result?, Value::String(text) if text.len() == 64 * 1024));
         }
     }
+    Ok(())
+}
+
+#[test]
+fn root_views_and_owned_snapshots_obey_actor_and_conversion_limits() -> kagari::Result<()> {
+    let program = Engine::builder()
+        .with_conversion_limits(ConversionLimits {
+            max_nodes: 1,
+            max_string_bytes: 2,
+            ..ConversionLimits::default()
+        })
+        .build()?
+        .compile(include_str!("fixtures/embedding/jit/tiered-closure.kgr"))?;
+    let mut actor = program.actor();
+    let mut peer = program.actor();
+    let array = actor.call(program.bind::<(), ArrayRoot<i32>>("make")?, ())?;
+    let text = actor.root_string("abc")?;
+    let small = actor.root_string("ok")?;
+    let copy: String = actor.snapshot(&small)?;
+    assert_eq!(copy, "ok");
+    let view: &str = actor.borrow(&text)?;
+    assert_eq!(view, "abc");
+    let slice: &[i32] = actor.borrow(&array)?;
+    assert_eq!(slice, &[5]);
+    actor.borrow_mut(&array)?[0] = 9;
+    for error in [
+        actor.snapshot(&array).unwrap_err(),
+        actor.snapshot(&text).unwrap_err(),
+    ] {
+        assert_eq!(error.conversion_stage(), Some(ConversionStage::Output));
+        assert_eq!(error.kind(), RuntimeErrorKind::ResourceLimitExceeded);
+    }
+    for error in [
+        peer.snapshot(&array).unwrap_err(),
+        peer.snapshot(&text).unwrap_err(),
+        peer.borrow(&text).unwrap_err(),
+    ] {
+        assert_eq!(error.kind(), RuntimeErrorKind::StaleHandle);
+    }
+    if cfg!(feature = "cancellation") {
+        let cancel = CancellationToken::default();
+        cancel.cancel();
+        assert_eq!(
+            actor
+                .snapshot_with_cancel(&array, &cancel)
+                .unwrap_err()
+                .kind(),
+            RuntimeErrorKind::Cancelled
+        );
+    }
+    assert_eq!(actor.borrow(&array)?, &[9]);
     Ok(())
 }

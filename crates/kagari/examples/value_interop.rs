@@ -1,6 +1,6 @@
 //! A derived request retains the identity of an opaque Native payload.
 use kagari::{
-    advanced::{CancellationToken, NativeRoot},
+    advanced::NativeRoot,
     prelude::{Engine, KagariValue, NativeType, Root},
 };
 
@@ -49,9 +49,9 @@ fn main() -> kagari::Result<()> {
     let program = engine.load_bytes(&bytes)?;
     let run = program.bind::<(Request,), Root<Outcome>>("run")?;
     let mut actor = program.actor();
-    let config = actor.root_native(Config { multiplier: 2 }, &CancellationToken::default())?;
+    let config = actor.root_native(Config { multiplier: 2 })?;
     let output = actor.call(run, (Request { damage: 20, config },))?;
-    let result = actor.read_root(&output)?;
+    let result = actor.snapshot(&output)?;
     assert_eq!(result, Outcome::Applied(Response { amount: 40 }));
     println!("{result:?}");
     Ok(())

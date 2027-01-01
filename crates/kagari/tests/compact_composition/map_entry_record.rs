@@ -1,4 +1,4 @@
-//! A fixed nominal DTO crosses the SDK boundary; the map stays in script.
+//! A fixed nominal record crosses the SDK boundary; the map stays in script.
 use kagari::engine::source::{SourceSession, export};
 use kagari_base::{
     cancellation::CancellationToken,
@@ -9,8 +9,8 @@ use kagari_derive::KagariSchema;
 use kagari_exec::abi::native_call::EXECUTION_CANCELLATION;
 use kagari_runtime::{
     compact::{
-        DtoRoot, DtoSchema, ExecutionError, HostPackage, Program, ReflectionAccessError, Runtime,
-        SerdeDto,
+        ExecutionError, HostPackage, Program, RecordSchema, ReflectionAccessError, Runtime,
+        SerdeRecord, ValueRoot,
     },
     error::RuntimeErrorKind,
 };
@@ -18,7 +18,7 @@ use kagari_source::source::SourceFile;
 use kagari_stdlib::portable;
 use serde::{Deserialize, Serialize, Serializer, ser::SerializeStruct};
 
-const URI: &str = "memory://compact-map-entry-dto.kgr";
+const URI: &str = "memory://compact-map-entry-record.kgr";
 
 #[derive(Debug, PartialEq, Serialize, Deserialize, KagariSchema)]
 struct MapEntry {
@@ -29,9 +29,9 @@ struct MapEntry {
 
 struct EntrySchema;
 
-type OptionalEntry = DtoRoot<Option<SerdeDto<EntrySchema, MapEntry>>>;
+type OptionalEntry = ValueRoot<Option<SerdeRecord<EntrySchema, MapEntry>>>;
 
-impl DtoSchema for EntrySchema {
+impl RecordSchema for EntrySchema {
     fn declaration() -> DefinitionId {
         DefinitionId::root(ModuleIdentity::single_file(URI))
             .unwrap()
@@ -72,21 +72,21 @@ fn write_entry<T: Serialize + 'static>(
     cancel: &CancellationToken,
 ) -> Result<(), ExecutionError> {
     let write = program
-        .bind::<(DtoRoot<SerdeDto<EntrySchema, T>>,), ()>("write_entry")
+        .bind::<(ValueRoot<SerdeRecord<EntrySchema, T>>,), ()>("write_entry")
         .unwrap();
-    let entry = actor.encode_dto(SerdeDto::new(entry), Default::default(), cancel)?;
+    let entry = actor.encode_value(SerdeRecord::new(entry), Default::default(), cancel)?;
     actor.call_with_cancel(write, (&entry,), cancel)
 }
 
 #[test]
-fn single_map_entry_roundtrips_as_a_checked_dto_without_source() {
+fn single_map_entry_roundtrips_as_a_checked_record_without_source() {
     let cancel = CancellationToken::default();
     let bytes = {
         let session = SourceSession::standard(None, &cancel).unwrap();
         let checked = session
             .compile_source(SourceFile::new(
                 URI,
-                include_str!("../fixtures/compact-map-entry-dto.kgr"),
+                include_str!("../fixtures/compact-map-entry-record.kgr"),
             ))
             .unwrap();
         export(&checked, Default::default())
@@ -100,7 +100,7 @@ fn single_map_entry_roundtrips_as_a_checked_dto_without_source() {
     assert!(source.is_none());
     let providers = portable::installation(Default::default(), &cancel).unwrap();
     let (engine, ()) = HostPackage::install_with_providers(providers, &[], &cancel, |package| {
-        package.bind_derived_dto::<EntrySchema, MapEntry>()
+        package.bind_derived_record::<EntrySchema, MapEntry>()
     })
     .unwrap();
     let program = engine.link(product, &cancel).unwrap();
@@ -118,7 +118,7 @@ fn single_map_entry_roundtrips_as_a_checked_dto_without_source() {
         assert_eq!(actor.call_with_cancel(count, (), &cancel).unwrap(), 1);
         let entry = actor.call_with_cancel(read, (KEY,), &cancel).unwrap();
         let entry = actor
-            .decode_dto(&entry, Default::default(), &cancel)
+            .decode_value(&entry, Default::default(), &cancel)
             .unwrap();
         assert_eq!(entry.map(|entry| entry.0), Some(expected()));
     };
@@ -138,16 +138,16 @@ fn single_map_entry_roundtrips_as_a_checked_dto_without_source() {
         .unwrap();
     drop(entry);
     // A wide field precedes both a root and a scalar. The script consumes
-    // the reflected write, leaving the previously read DTO unchanged.
+    // the reflected write, leaving the previously read record unchanged.
     let deadline = actor
-        .encode_dto(Some(i64::MIN), Default::default(), &cancel)
+        .encode_value(Some(i64::MIN), Default::default(), &cancel)
         .unwrap();
     actor
-        .reflect_set_field::<DtoRoot<Option<i64>>>(&slot, "deadline", &deadline, &cancel)
+        .reflect_set_field::<ValueRoot<Option<i64>>>(&slot, "deadline", &deadline, &cancel)
         .unwrap();
     drop(deadline);
     let prior = actor
-        .reflect_get_field::<DtoRoot<Option<i64>>>(&slot, "deadline", &cancel)
+        .reflect_get_field::<ValueRoot<Option<i64>>>(&slot, "deadline", &cancel)
         .unwrap();
     let take = program
         .bind_method::<(), i64>("Slot", &[], "take_deadline", &[])
@@ -159,17 +159,17 @@ fn single_map_entry_roundtrips_as_a_checked_dto_without_source() {
         i64::MIN
     );
     let cleared = actor
-        .reflect_get_field::<DtoRoot<Option<i64>>>(&slot, "deadline", &cancel)
+        .reflect_get_field::<ValueRoot<Option<i64>>>(&slot, "deadline", &cancel)
         .unwrap();
     assert_eq!(
         actor
-            .decode_dto(&cleared, Default::default(), &cancel)
+            .decode_value(&cleared, Default::default(), &cancel)
             .unwrap(),
         None
     );
     assert_eq!(
         actor
-            .decode_dto(&prior, Default::default(), &cancel)
+            .decode_value(&prior, Default::default(), &cancel)
             .unwrap(),
         Some(i64::MIN)
     );
@@ -180,7 +180,7 @@ fn single_map_entry_roundtrips_as_a_checked_dto_without_source() {
         42
     );
     assert!(matches!(
-        actor.reflect_get_field::<DtoRoot<SerdeDto<EntrySchema, MapEntry>>>(
+        actor.reflect_get_field::<ValueRoot<SerdeRecord<EntrySchema, MapEntry>>>(
             &slot, "current", &cancel
         ),
         Err(ReflectionAccessError::Type)
@@ -190,7 +190,7 @@ fn single_map_entry_roundtrips_as_a_checked_dto_without_source() {
         .unwrap();
     drop(slot);
     let decoded = actor
-        .decode_dto(&value, Default::default(), &cancel)
+        .decode_value(&value, Default::default(), &cancel)
         .unwrap();
     assert_eq!(decoded.map(|entry| entry.0), Some(expected()));
 
@@ -213,8 +213,8 @@ fn single_map_entry_roundtrips_as_a_checked_dto_without_source() {
     assert_contents(&mut actor);
 
     let cancelled = CancellationToken::default();
-    let result = actor.encode_dto(
-        SerdeDto::<EntrySchema, _>::new(CancelledEntry {
+    let result = actor.encode_value(
+        SerdeRecord::<EntrySchema, _>::new(CancelledEntry {
             key: KEY,
             cancel: cancelled.clone(),
         }),
@@ -226,19 +226,19 @@ fn single_map_entry_roundtrips_as_a_checked_dto_without_source() {
         assert_eq!(
             result
                 .err()
-                .expect("cancelled encoding produced a DTO root")
+                .expect("cancelled encoding produced a record root")
                 .kind(),
             RuntimeErrorKind::Cancelled
         );
     } else {
         let entry = result.expect("disabled cancellation must allow the finite encoding");
         let write = program
-            .bind::<(DtoRoot<SerdeDto<EntrySchema, CancelledEntry>>,), ()>("write_entry")
+            .bind::<(ValueRoot<SerdeRecord<EntrySchema, CancelledEntry>>,), ()>("write_entry")
             .unwrap();
         actor.call_with_cancel(write, (&entry,), &cancel).unwrap();
         let entry = actor.call_with_cancel(read, (KEY,), &cancel).unwrap();
         let entry = actor
-            .decode_dto(&entry, Default::default(), &cancel)
+            .decode_value(&entry, Default::default(), &cancel)
             .unwrap();
         assert_eq!(
             entry.map(|entry| entry.0),

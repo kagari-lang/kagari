@@ -20,16 +20,16 @@ use crate::{
     scalar::ArrayElement,
     vm::{
         ExecutionError, Fault, Location, TypedRoot, Value, Vm,
+        conversion::types::{ConversionLimits, ValueDecode, ValueEncode, ValueReference},
         driver::{DriveStatus, TaskHandle, TaskOrigin, TaskOutcome, TaskScope, events::TaskEvent},
-        dto::types::{ConversionLimits, DtoDecode, DtoEncode, DtoReference},
         watchdog::{ExecutionCancel, Watch, Watchdog},
     },
 };
 
-use self::conversion::{CallParameters, CallResult};
+use self::conversion::{BorrowRoot, CallParameters, CallResult};
 use super::{
     program::{AsyncFunc, ScopedFunc, TypedFunc},
-    value::{ArrayRoot, DtoRoot, FutureRoot, Parameter, StringRoot, TaskScopeRoot, ValueType},
+    value::{ArrayRoot, FutureRoot, Parameter, StringRoot, TaskScopeRoot, ValueRoot, ValueType},
 };
 
 /// One exclusively driven actor. It can only execute its installed lineage;
@@ -302,31 +302,36 @@ impl Runtime {
     }
 
     /// Convert a Rust structural value into an independently rooted script value.
-    pub fn encode_dto<T: DtoReference + DtoEncode>(
+    pub fn encode_value<T: ValueReference + ValueEncode>(
         &mut self,
         value: T,
         limits: ConversionLimits,
         cancel: &CancellationToken,
-    ) -> Result<DtoRoot<T>, ExecutionError> {
-        self.with_execution_cancel(cancel, |vm, cancel| vm.encode_dto(value, limits, cancel))
-            .map(DtoRoot::new)
+    ) -> Result<ValueRoot<T>, ExecutionError> {
+        self.with_execution_cancel(cancel, |vm, cancel| vm.encode_value(value, limits, cancel))
+            .map(ValueRoot::new)
             .map_err(Into::into)
     }
 
-    /// Copy a DTO from a verified root owned by this actor.
-    pub fn decode_dto<T: DtoReference + DtoDecode>(
+    /// Copy a record from a verified root owned by this actor.
+    pub fn decode_value<T: ValueReference + ValueDecode>(
         &mut self,
-        value: &DtoRoot<T>,
+        value: &ValueRoot<T>,
         limits: ConversionLimits,
         cancel: &CancellationToken,
     ) -> Result<T, ExecutionError> {
         let root = value.root.clone();
-        self.with_execution_cancel(cancel, |vm, cancel| vm.decode_dto(root, limits, cancel))
+        self.with_execution_cancel(cancel, |vm, cancel| vm.decode_value(root, limits, cancel))
             .map_err(Into::into)
     }
 
     /// Allocate and root a Rust string in this actor without entering script.
-    pub fn root_string(
+    pub fn root_string(&mut self, text: &str) -> Result<StringRoot, ExecutionError> {
+        self.root_string_with_cancel(text, &CancellationToken::default())
+    }
+
+    /// Copy and root a string with cooperative cancellation.
+    pub fn root_string_with_cancel(
         &mut self,
         text: &str,
         cancel: &CancellationToken,
@@ -338,32 +343,24 @@ impl Runtime {
         }))
     }
 
-    /// Borrow a dense numeric array without copying. Reject foreign or expired roots.
+    /// Borrow a string or dense numeric array without copying. Reject foreign or expired roots.
     ///
     /// ```compile_fail,E0502
     /// use kagari_runtime::compact::{ArrayRoot, Runtime};
     ///
     /// fn overlap(actor: &mut Runtime, root: &ArrayRoot<u8>) {
-    ///     let bytes = actor.array_slice(root).unwrap();
-    ///     actor.array_slice_mut(root).unwrap().fill(0);
+    ///     let bytes = actor.borrow(root).unwrap();
+    ///     actor.borrow_mut(root).unwrap().fill(0);
     ///     println!("{bytes:?}");
     /// }
     /// ```
-    pub fn array_slice<T: ArrayElement>(
-        &self,
-        array: &ArrayRoot<T>,
-    ) -> Result<&[T], ExecutionError> {
-        let heap = &self.vm.heap;
-        let slot = heap.root_slot(array.root.root()).map_err(Fault::from)?;
-        // SAFETY: the bound root carries the exact element type. The actor
-        // borrow excludes collection, writes and Script execution. Dropping
-        // the root only queues release until the next mutable actor access.
-        unsafe { heap.array_slice(slot) }.map_err(|error| Fault::from(error).into())
+    pub fn borrow<R: BorrowRoot>(&self, root: &R) -> Result<&R::View, ExecutionError> {
+        root.view(self)
     }
 
     /// Borrow a dense numeric array exclusively. Reject foreign or expired roots.
     /// Writes are visible through all aliases after the loan.
-    pub fn array_slice_mut<T: ArrayElement>(
+    pub fn borrow_mut<T: ArrayElement>(
         &mut self,
         array: &ArrayRoot<T>,
     ) -> Result<&mut [T], ExecutionError> {
@@ -372,15 +369,6 @@ impl Runtime {
         // SAFETY: only this actor can access the rooted array and the
         // exclusive actor borrow prevents all other access during the loan.
         unsafe { heap.array_slice_mut(slot) }.map_err(|error| Fault::from(error).into())
-    }
-
-    /// Read a lease from this actor. The borrow excludes collection and script
-    /// execution, and the root check rejects foreign or expired heap authority.
-    pub fn string(&self, value: &StringRoot) -> Result<&str, ExecutionError> {
-        let heap = &self.vm.heap;
-        let slot = heap.root_slot(value.0.root()).map_err(Fault::from)?;
-        // SAFETY: the root resolved in this heap, and the heap borrow excludes GC.
-        unsafe { heap.string(slot) }.map_err(|error| Fault::from(error).into())
     }
 }
 
@@ -501,8 +489,8 @@ mod tests {
         }
         actor.collect_idle().unwrap();
         for (data, trigger, count) in roots {
-            assert_eq!(actor.array_slice(&data).unwrap()[count - 1], count as u64);
-            assert_eq!(actor.array_slice(&trigger).unwrap(), &[127; 127]);
+            assert_eq!(actor.borrow(&data).unwrap()[count - 1], count as u64);
+            assert_eq!(actor.borrow(&trigger).unwrap(), &[127; 127]);
         }
     }
 }

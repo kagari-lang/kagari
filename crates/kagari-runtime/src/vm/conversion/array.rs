@@ -8,10 +8,16 @@ use kagari_types::ty::{Ty, TyKind};
 
 use crate::{
     heap::{GcError, GcSlot, arrays::ArrayInit, roots::Root},
-    vm::{Fault, Returned, TypedRoot, arrays::array_fault},
+    vm::{
+        Fault, Returned, TypedRoot,
+        arrays::{Element, array_fault},
+    },
 };
 
-use super::{DtoAncestor, DtoMember, DtoValue, at_member, types::Conversion};
+use super::{
+    ConversionAncestor, ConversionMember, ConversionValue, EnumStorage, FieldTag, at_member,
+    types::Conversion,
+};
 
 fn reserve<T>(len: usize) -> Result<Vec<T>, Fault> {
     let mut items = Vec::new();
@@ -22,7 +28,7 @@ fn reserve<T>(len: usize) -> Result<Vec<T>, Fault> {
 }
 
 fn element<T>(index: usize, result: Result<T, Fault>) -> Result<T, Fault> {
-    result.map_err(|cause| at_member(cause, DtoMember::Element(index)))
+    result.map_err(|cause| at_member(cause, ConversionMember::Element(index)))
 }
 
 fn allocation_error(error: Fault) -> Fault {
@@ -38,15 +44,15 @@ impl Conversion<'_, '_> {
         item: Ty,
         mut values: I,
         depth: usize,
-        mut encode: impl FnMut(I::Item, &mut Self, usize) -> Result<DtoValue, Fault>,
-    ) -> Result<DtoValue, Fault> {
+        mut encode: impl FnMut(I::Item, &mut Self, usize) -> Result<ConversionValue, Fault>,
+    ) -> Result<ConversionValue, Fault> {
         self.node(depth)?;
         let count = u32::try_from(values.len()).map_err(|_| Fault::ArrayTooLong)?;
         self.check_count(count as usize, depth + 1)?;
         // The conversion may belong to a retained call. Its declaration
         // determines the element layout even without a Script constructor.
         let storage = self.descriptors.storage_layouts.array(&item);
-        let mut next = |scope: &mut Self| -> Result<DtoValue, Fault> {
+        let mut next = |scope: &mut Self| -> Result<ConversionValue, Fault> {
             scope.execution.check_cancel()?;
             let value = values.next().ok_or(Fault::InvalidAggregateLayout)?;
             let child = encode(value, scope, depth + 1)?;
@@ -58,7 +64,7 @@ impl Conversion<'_, '_> {
             // ordinary reference array cannot expose uninitialized slots.
             let mut roots = reserve(count as usize)?;
             for index in 0..count as usize {
-                let DtoValue::Ref(root, _) = element(index, next(self))? else {
+                let ConversionValue::Ref(root, _) = element(index, next(self))? else {
                     return Err(Fault::InvalidAggregateLayout);
                 };
                 roots.push(root);
@@ -77,11 +83,11 @@ impl Conversion<'_, '_> {
                 // SAFETY: the private array stays rooted across each
                 // conversion. Only exact scalar fields enter this tail.
                 let write = match child {
-                    DtoValue::Scalar { bits, .. } if storage.logical() != ArrayKind::Ref => {
+                    ConversionValue::Scalar { bits, .. } if storage.logical() != ArrayKind::Ref => {
                         unsafe { self.execution.heap.array_set_scalar(slot, index, bits) }
                             .map_err(Fault::from)
                     }
-                    DtoValue::Ref(child, _) if storage.logical() == ArrayKind::Ref => {
+                    ConversionValue::Ref(child, _) if storage.logical() == ArrayKind::Ref => {
                         let edge = element(
                             index,
                             self.execution
@@ -109,7 +115,7 @@ impl Conversion<'_, '_> {
         if values.next().is_some() {
             return Err(Fault::InvalidAggregateLayout);
         }
-        Ok(DtoValue::from_root(TypedRoot {
+        Ok(ConversionValue::from_root(TypedRoot {
             ty: Ty::array(Box::new(item)),
             root,
         }))
@@ -147,12 +153,12 @@ impl Conversion<'_, '_> {
     pub(super) fn unpack<T>(
         &mut self,
         item: Ty,
-        value: DtoValue,
+        value: ConversionValue,
         depth: usize,
-        mut decode: impl FnMut(DtoValue, &mut Self, usize) -> Result<T, Fault>,
+        mut decode: impl FnMut(ConversionValue, &mut Self, usize) -> Result<T, Fault>,
     ) -> Result<Vec<T>, Fault> {
         self.node(depth)?;
-        let DtoValue::Ref(root, parent) = value else {
+        let ConversionValue::Ref(root, parent) = value else {
             return Err(Fault::InvalidAggregateLayout);
         };
         if !matches!(root.ty().kind(), TyKind::Array(ty) if ty.as_ref() == &item) {
@@ -167,7 +173,7 @@ impl Conversion<'_, '_> {
         let mut output = reserve(len)?;
         let storage = self.descriptors.storage_layouts.array(&item);
         if storage.physical() == ArrayKind::Ref {
-            let parent = Arc::new(DtoAncestor { root, parent });
+            let parent = Arc::new(ConversionAncestor { root, parent });
             let mut children = reserve(len)?;
             for index in 0..len {
                 self.execution.check_cancel()?;
@@ -177,9 +183,12 @@ impl Conversion<'_, '_> {
                 let mut child = unsafe {
                     let edge = self.execution.heap.array_ref(slot, index);
                     let edge = element(index, edge.map_err(Fault::from))?;
-                    element(index, self.execution.dto_child(&item, Returned::Ref(edge)))?
+                    element(
+                        index,
+                        self.execution.conversion_child(&item, Returned::Ref(edge)),
+                    )?
                 };
-                if let DtoValue::Ref(_, ancestry) = &mut child {
+                if let ConversionValue::Ref(_, ancestry) = &mut child {
                     *ancestry = Some(Arc::clone(&parent));
                 }
                 children.push(child);
@@ -187,6 +196,46 @@ impl Conversion<'_, '_> {
             for (index, child) in children.into_iter().enumerate() {
                 self.execution.check_cancel()?;
                 output.push(element(index, decode(child, self, depth + 1))?);
+            }
+        } else if storage.physical() == ArrayKind::Product {
+            let layout = Element::split(&self.descriptors.storage_layouts, storage)
+                .ok_or(Fault::InvalidAggregateLayout)?;
+            let words = layout.words();
+            let total = len.checked_mul(words).ok_or(Fault::AllocationFailure)?;
+            self.check_count(total, depth + 1)?;
+            let mut snapshot = reserve(total)?;
+            for index in 0..len {
+                self.execution.check_cancel()?;
+                let start = snapshot.len();
+                snapshot.resize(start + words, 0);
+                // SAFETY: the live array has the linked scalar-only layout.
+                // The reserved span contains exactly one logical element.
+                let read = unsafe {
+                    layout.read(self.execution.heap, slot, index, &mut snapshot[start..])
+                };
+                element(index, read.map_err(Fault::from))?;
+            }
+            // Materialize only the current child. An empty product still
+            // invokes the visitor once per element, with an empty span.
+            for index in 0..len {
+                self.execution.check_cancel()?;
+                let start = index * words;
+                let leaf = element(
+                    index,
+                    self.execution.allocate_aggregate(
+                        FieldTag::Struct,
+                        EnumStorage::Boxed,
+                        self.descriptors.epoch(),
+                        &[],
+                        &snapshot[start..start + words],
+                    ),
+                )?;
+                // SAFETY: no safepoint intervenes before rooting the fresh leaf.
+                let child = unsafe { self.execution.conversion_child(&item, Returned::Ref(leaf)) };
+                output.push(element(
+                    index,
+                    decode(element(index, child)?, self, depth + 1),
+                )?);
             }
         } else if let Some(layout) = storage.wide() {
             // Preserve the snapshot contract even if the first visitor
@@ -203,7 +252,7 @@ impl Conversion<'_, '_> {
                 self.execution.check_cancel()?;
                 let leaf = element(index, self.execution.box_array_pair(layout, pair))?;
                 // SAFETY: register the fresh child before any safepoint.
-                let child = unsafe { self.execution.dto_child(&item, Returned::Ref(leaf)) };
+                let child = unsafe { self.execution.conversion_child(&item, Returned::Ref(leaf)) };
                 let child = element(index, child)?;
                 output.push(element(index, decode(child, self, depth + 1))?);
             }
@@ -229,7 +278,7 @@ impl Conversion<'_, '_> {
                     None => Returned::Scalar(bits),
                 };
                 // SAFETY: the snapshot holds exact scalars or checked immediates.
-                let child = unsafe { self.execution.dto_child(&item, value) };
+                let child = unsafe { self.execution.conversion_child(&item, value) };
                 let child = element(index, child)?;
                 output.push(element(index, decode(child, self, depth + 1))?);
             }

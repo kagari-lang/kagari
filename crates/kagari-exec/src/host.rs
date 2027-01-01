@@ -64,7 +64,7 @@ pub fn references(
     type_references(pending, cancel)
 }
 
-/// Collect external identities recursively without treating ordinary DTO nominals
+/// Collect external identities recursively without treating ordinary record nominals
 /// as external storage. Cancellation is checked throughout the traversal.
 pub fn type_references<'ty>(
     types: impl IntoIterator<Item = &'ty Ty>,

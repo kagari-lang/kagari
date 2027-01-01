@@ -58,7 +58,7 @@ live receiver and an authorized loan on the calling actor.
 | `kagari-runtime` | Link verified products, publish updates, drive the VM and tasks, trace actor state and enforce Native and Host access. |
 | `kagari-dap` | Frame DAP messages and map wire IDs to one Runtime debugger endpoint. Embedders select the actor and authorize source snapshots. |
 | `kagari-image-data`, `kagari-core-image`, `kagari-stdlib` | Supply immutable bundled platform bytes, Core/Alloc image evidence and optional Std providers without coupling consumers to a compiler. |
-| `kagari`, `kagari-derive` | SDK composition (provider selection, source sessions, preparation, linking, actor defaults, coordinated updates) and procedural macros for typed Host/DTO bindings. |
+| `kagari`, `kagari-derive` | SDK composition (provider selection, source sessions, preparation, linking, actor defaults, coordinated updates) and procedural macros for typed Host/record bindings. |
 | `kagari-analyzer`, `kagari-format`, `kagari-lint`, `kagari-reflect` | Source tooling: LSP analysis and editing, syntax-only formatting, semantic linting and compile-time source reflection. |
 | `kagari-cli`, `kagari-web` | Adapt these owners to command-line (`kg`) and browser/WASM inputs, execution and output. |
 
@@ -555,7 +555,7 @@ pattern. Root and Borrow describe access, not new declaration kinds.
 
 | Model | Owner and observable effect |
 | --- | --- |
-| **Value** | The recipient owns converted scalars, text, DTOs or collections. Editing a copy leaves the source unchanged; explicit root fields still refer to their original objects. |
+| **Value** | The recipient owns converted scalars, text, records or collections. Editing a copy leaves the source unchanged; explicit root fields still refer to their original objects. |
 | **[Actor data](spec/embedding-api.md#actor-data)** | A live Runtime owns Rust state outside the GC. Synchronous callbacks borrow it by type. Compatible updates preserve it. |
 | **Native** | The actor manages a [registered Rust payload](spec/host-interop.md#native-payload-accounting). Trace retained edges. An exclusive edit changes the same object for all aliases. |
 | **Shared** | A [Rust snapshot](spec/embedding-api.md#rust-snapshot-ownership) can share immutable storage across actors. A projected child retains its owner. Changes require a new snapshot. |
@@ -563,10 +563,34 @@ pattern. Root and Borrow describe access, not new declaration kinds.
 | **Root** | A lease keeps an actor-local value alive across calls and GC. It neither freezes the value nor transfers ownership or access rights. |
 | **Borrow** | A synchronous view of text, a payload or a [fixed numeric array](spec/embedding-api.md#fixed-numeric-array-loans) ends before collection, reentry or suspension. Shared readers may coexist; a writer requires exclusivity. |
 
+The conversion layer carries the derived `RecordKind` through registration,
+binding and decoding. An ordinary and a value struct share the same
+definition kind. The exact admitted layout distinguishes them. For Product
+arrays the decoder captures all logical scalar words before invoking a
+visitor, then materializes one managed child at a time. Empty products
+still have one visit per element.
+
+The inferred synchronous Host adapter groups validated handles by store
+slot, splits the slot slice at distinct entries and guards each reservation.
+Shared requests reuse one read projection. A scoped payload is projected
+at most once. Managed argument views borrow a separate heap window, and
+the closure cannot reenter while either window is live.
+
+For scalar snapshot fields the linker resolves a payload tag from the
+current installation. The VM checks that tag and Rust type before running
+a typed selector on the live receiver. Only direct scalar and unit results
+can bypass call handoff. Reentry errors and adapted results keep the
+ordinary return path.
+
+A `SharedList<T>` erases the collection layout behind an immutable view.
+Each selected child retains the original allocation independently.
+See the [projection measurements](performance/host-interop.md) for the
+scalar path and the decision to keep one list representation.
+
 A renderer can keep an array rooted between ticks and borrow its pixels while
 Script is stopped. To keep the old frame while Script draws the next, take an
-owned copy. **Exchange** through a persistent channel is a [proposal](plans/host-bulk-exchange.md#bx02b-persistent-exchange),
-not a longer loan. Detached completions cannot extend a borrow either.
+owned copy. Persistent [exchange channels](spec/host-interop.md#bulk-exchange-scope)
+belong to host code. Detached completions cannot extend a borrow.
 
 [Host field writes](spec/host-interop.md#host-field-reads-and-writes) prepare an
 owned action, check cancellation as applicable and revalidate the receiver before

@@ -164,11 +164,9 @@ panic hook. Omit the selector to run all 100 SDK cases for one mode.
 - [Admission](tools/architecture_cases/admission.rs) passed all 19 cases. In particular, follow
   `MakeFuture` to the selected body in `depth_33`. Do not compare a generated body name to the
   factory name or assume a stripped artifact lost its source anchor.
-- [Host methods](tools/architecture_cases/arity.rs) generate the same two receiver families
-  at each arity. Both `shared_07` through `shared_16` and `unique_mixed_07` through
-  `unique_mixed_16` reached registration but failed installation. The remaining 15 cases passed.
-  After correction, require both checked calls per supported shape and keep the separate
-  17-argument dynamic Script control.
+- [Host methods](tools/architecture_cases/arity.rs) exercise shared and unique
+  receivers with 0–16 user arguments. Require two checked calls per shape
+  from stripped bytes and keep the 17-argument dynamic Script control.
 - [Ownership](tools/architecture_cases/owners.rs) failed `abandoned_call_panicking_hint_drop`,
   `extra_close_secondary_panic`, `extra_forward_disarm_panics` and `wake_panicking_payload_drop`.
   Only `vm` and `jit` additionally failed `self_cancel`. Preserve the legal completed prefix and

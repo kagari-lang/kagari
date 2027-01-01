@@ -263,8 +263,8 @@ fn run_compact(
                 | LinkError::HostField { .. }
                 | LinkError::NativeImport { .. }
                 | LinkError::NativeStorage(_)
-                | LinkError::DtoSchema(_)
-                | LinkError::DtoCollection { .. } => "provider-unavailable",
+                | LinkError::RecordSchema(_)
+                | LinkError::RecordCollection { .. } => "provider-unavailable",
                 _ => "rejected",
             };
             emit(observation(

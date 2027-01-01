@@ -6,7 +6,7 @@
 [[exceptions]]
 path = "crates/kagari-runtime/src/compact.rs"
 rule = "reexport-whitelist"
-declaration = "pub use crate::{ api::{ engine::{ Engine, registration::{HostPackage, InstallError}, }, program::{AsyncFunc, BindError, Program, ScopedFunc, SharedProgram, TypedFunc, Update}, runtime::{ Outcome, Runtime, Task, completion::Completion, conversion::{CallParameters, CallResult, Root}, diagnostics::ConversionStage, dynamic::{Func, ValType, Value}, entry::{EntryFailure, EntryOutcome, EntryTask, EntryValue}, }, value::{FutureRoot, Parameter, Parameters, StringRoot, TaskScopeRoot, ValueType}, }, code::{LinkError, aot::AotAdmissionError, symbols::ErrorSource}, host::{HostError, HostFault, HostFieldBinding, HostSchema, HostType}, native::{ binding::{ Managed, ManagedOutput, MutableReceiver, NativeArray, NativeFault, NativeFn, NativeLinkFault, NativeLoanFn, NativeRef, PendingNative, SharedReceiver, storage::NativeStorageFault, typed, }, bundled::CompactProviders, managed::{ManagedType, ModuleRelative, NativeIdentity, NativeTarget}, payload::NativeData, shared::{SharedField, SharedType, Snapshot, projection::SnapshotFields}, }, scalar::{ArrayElement, Scalar}, vm::{ ExecutionError, Location, RuntimeLimits, backtrace::{ErrorFrame, ErrorTrace}, driver::{DriveStatus, TaskScope}, native::NativeCtx, watchdog::Watchdog, }, };"
+declaration = "pub use crate::{ api::{ engine::{ Engine, registration::{HostPackage, InstallError}, }, program::{AsyncFunc, BindError, Program, ScopedFunc, SharedProgram, TypedFunc, Update}, runtime::{ Outcome, Runtime, Task, completion::Completion, conversion::{BorrowRoot, CallParameters, CallResult, Root, SnapshotRoot}, diagnostics::ConversionStage, dynamic::{Func, ValType, Value}, entry::{EntryFailure, EntryOutcome, EntryTask, EntryValue}, }, value::{FutureRoot, Parameter, Parameters, StringRoot, TaskScopeRoot, ValueType}, }, code::{LinkError, aot::AotAdmissionError, symbols::ErrorSource}, host::{HostError, HostFault, HostFieldBinding, HostSchema, HostType}, native::{ binding::{ Managed, ManagedOutput, MutableReceiver, NativeArray, NativeFault, NativeFn, NativeLinkFault, NativeLoanFn, NativeRef, PendingNative, SharedReceiver, storage::NativeStorageFault, typed, }, bundled::CompactProviders, managed::{ManagedType, ModuleRelative, NativeIdentity, NativeTarget}, payload::NativeData, shared::{SharedField, SharedType, Snapshot, projection::SnapshotFields}, }, scalar::{ArrayElement, Scalar}, vm::{ ExecutionError, Location, RuntimeLimits, backtrace::{ErrorFrame, ErrorTrace}, driver::{DriveStatus, TaskScope}, native::NativeCtx, watchdog::Watchdog, }, };"
 reason = "The SDK shares Runtime actors, typed and dynamic handles, conversion stages and explicit roots. SDK value tests and direct Runtime consumers use checked call and Host/Native installation contracts without exposing raw bank coordinates, heap slots or registries."
 evidence = "docs/architecture/runtime.md"
 
@@ -63,7 +63,7 @@ evidence = "docs/architecture/runtime.md"
 [[exceptions]]
 path = "crates/kagari-runtime/src/compact.rs"
 rule = "reexport-whitelist"
-declaration = "pub use crate::vm::dto::serde::SerdeDto;"
+declaration = "pub use crate::vm::conversion::serde::SerdeRecord;"
 reason = "The Compact facade uses the same verified declaration queries and rooted reflection types for general embedding and Watch; no parallel value or layout authority is exposed."
 evidence = "docs/architecture/runtime.md"
 
@@ -72,21 +72,21 @@ path = "crates/kagari-runtime/src/compact.rs"
 rule = "reexport-whitelist"
 declaration = "pub use crate::{ api::{ program::{StructBindError, StructFunc}, runtime::reflection::{ IndexedRoot, ReflectedRoot, StructField, StructFieldBindError, StructRoot, }, }, code::reflection::{FunctionMetadata, TypeMetadata, TypeMetadataError}, vm::aggregate::ReflectionAccessError, };"
 evidence = "docs/architecture/runtime.md"
-reason = "Typed Native return and actor ingress share exact structural DTO carriers without exposing layout or heap values."
+reason = "Typed Native return and actor ingress share exact structural record carriers without exposing layout or heap values."
 
 [[exceptions]]
 path = "crates/kagari-runtime/src/compact.rs"
 rule = "reexport-whitelist"
-declaration = "pub use crate::{ api::value::DtoRoot, vm::dto::{ derive::{DtoCarrier, DtoDefinition, DtoFieldType, DtoKind, DtoRegistration, DtoShape}, named::{DtoReader, DtoRecord, DtoSchema, DtoWriter, NamedDto}, types::{ConversionLimits, Dto, DtoDecode, DtoEncode, DtoReference, DtoType}, }, };"
+declaration = "pub use crate::{ api::value::ValueRoot, vm::conversion::{ derive::{ RecordCarrier, RecordDefinition, RecordFieldType, RecordKind, RecordRegistration, RecordShape, }, named::{NamedRecord, Record, RecordReader, RecordSchema, RecordWriter}, types::{ ConversionLimits, ConversionType, Converted, ValueDecode, ValueEncode, ValueReference, }, }, };"
 evidence = "docs/architecture/runtime.md"
-reason = "Direct consumers such as the compact composition map entry tests use DtoRoot with independently admitted schemas. The SDK derives and actor conversions use the same checked field, shape and limit contracts."
+reason = "Direct consumers such as the compact composition map entry tests use ValueRoot with independently admitted schemas. The SDK derives and actor conversions use the same checked field, shape and limit contracts."
 
 [[exceptions]]
 path = "crates/kagari-runtime/src/compact.rs"
 rule = "reexport-whitelist"
-declaration = "pub use crate::vm::dto::derive::SerdeFieldType;"
+declaration = "pub use crate::vm::conversion::derive::SerdeFieldType;"
 evidence = "docs/architecture/runtime.md"
-reason = "KagariSchema expansions describe owned Serde fields through the same staged Compact declaration owner as direct DTO derives."
+reason = "KagariSchema expansions describe owned Serde fields through the same staged Compact declaration owner as direct record derives."
 
 [[exceptions]]
 path = "crates/kagari-runtime/src/compact.rs"
@@ -147,14 +147,14 @@ evidence = "docs/architecture/runtime.md"
 [[exceptions]]
 path = "crates/kagari/src/__private.rs"
 rule = "reexport-whitelist"
-declaration = "pub use kagari_runtime::{ compact::{ DtoCarrier, DtoDefinition, DtoFieldType, DtoKind, DtoReader, DtoRecord, DtoRegistration, DtoShape, DtoWriter, HostType, InstallError, ManagedType, ModuleRelative, NativeData, NativeFault, NativeIdentity, NativeTarget, SharedField, SharedType, Snapshot, SnapshotFields, }, host::HostField, };"
-reason = "SDK derive expansions require the exact checked DTO, Host and Native contracts in standalone consumers without a direct Runtime dependency."
+declaration = "pub use kagari_runtime::{ compact::{ HostType, InstallError, ManagedType, ModuleRelative, NativeData, NativeFault, NativeIdentity, NativeTarget, Record, RecordCarrier, RecordDefinition, RecordFieldType, RecordKind, RecordReader, RecordRegistration, RecordShape, RecordWriter, SharedField, SharedType, Snapshot, SnapshotFields, }, host::HostField, };"
+reason = "SDK derive expansions require the exact checked record, Host and Native contracts in standalone consumers without a direct Runtime dependency."
 evidence = "docs/spec/embedding-api.md"
 
 [[exceptions]]
 path = "crates/kagari/src/__private.rs"
 rule = "reexport-whitelist"
-declaration = "pub use kagari_runtime::compact::{SerdeDto, SerdeFieldType};"
+declaration = "pub use kagari_runtime::compact::{SerdeFieldType, SerdeRecord};"
 reason = "KagariSchema describes checked Serde fields using the same Runtime contracts as the encoder."
 evidence = "docs/spec/embedding-api.md"
 
@@ -238,7 +238,7 @@ evidence = "docs/spec/embedding-api.md"
 [[exceptions]]
 path = "crates/kagari/src/prelude.rs"
 rule = "reexport-whitelist"
-declaration = "pub use crate::{ ArtifactInput, AsyncFunc, Completion, DriveStatus, Engine, EngineBuilder, Func, ModuleBuilder, NativeBundle, NativeCtx, NativeFault, NativeModule, NativeRef, Program, Root, Runtime, RuntimeLimits, ScopedFunc, Shared, SharedList, SharedMap, SharedSet, Task, TypedFunc, ValType, Value, };"
+declaration = "pub use crate::{ ArrayRoot, ArtifactInput, AsyncFunc, Completion, DriveStatus, Engine, EngineBuilder, Func, ModuleBuilder, NativeBundle, NativeCtx, NativeFault, NativeModule, NativeRef, Program, Root, Runtime, RuntimeLimits, ScopedFunc, Shared, SharedList, SharedMap, SharedSet, Task, TypedFunc, ValType, Value, };"
 reason = "Embedding examples opt into short call, binding, registration and derive names while retaining the standard two-parameter Result."
 evidence = "docs/spec/embedding-api.md"
 
@@ -294,7 +294,7 @@ evidence = "docs/spec/embedding-api.md"
 [[exceptions]]
 path = "crates/kagari/src/advanced.rs"
 rule = "reexport-whitelist"
-declaration = "pub use kagari_runtime::compact::{ BindError, CallParameters, CallResult, CompactProviders, ConversionLimits, ConversionStage, FunctionMetadata, FutureRoot, Host, HostCtx, HostDeclaration, HostError, HostFn, HostOutput, HostSchema, InherentBindError, InstallError, LinkError, Managed, ManagedOutput, NativeRoot, Outcome, SharedHost, StringRoot, StructField, StructMethod, StructRoot, TaskScopeRoot, TypeMetadata, UniqueHost, Watchdog, };"
+declaration = "pub use kagari_runtime::compact::{ BindError, BorrowRoot, CallParameters, CallResult, CompactProviders, ConversionLimits, ConversionStage, FunctionMetadata, FutureRoot, Host, HostCtx, HostDeclaration, HostError, HostFn, HostOutput, HostSchema, InherentBindError, InstallError, LinkError, Managed, ManagedOutput, NativeRoot, Outcome, ReflectionAccessError, SharedHost, SnapshotRoot, StringRoot, StructField, StructMethod, StructRoot, TaskScopeRoot, TypeMetadata, UniqueHost, Watchdog, };"
 reason = "Tooling and hosts with explicit execution policies need the precise originating types for SDK signatures and staged publication."
 evidence = "docs/spec/embedding-api.md"
 

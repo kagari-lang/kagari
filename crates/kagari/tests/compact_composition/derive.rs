@@ -46,14 +46,16 @@ fn member_traps_stop_generated_methods_and_leave_the_actor_reusable() {
             .bind::<(StringRoot,), StringRoot>("join_parts")
             .unwrap();
         let text = "x".repeat(1 << 19);
-        let half = actor.root_string(&text, &cancel).unwrap();
+        let half = actor.root_string_with_cancel(&text, &cancel).unwrap();
         let result = actor.call(join, (&half,)).unwrap();
         assert_eq!(
-            actor.string(&result).unwrap(),
+            actor.borrow(&result).unwrap(),
             format!("Parts {{ left: \"{text}\", marker: 1, right: \"{text}\" }}")
         );
         assert_eq!(actor.call(trace, ()).unwrap(), 1);
-        let oversized = actor.root_string(&text.repeat(2), &cancel).unwrap();
+        let oversized = actor
+            .root_string_with_cancel(&text.repeat(2), &cancel)
+            .unwrap();
         let Err(error) = actor.call(join, (&oversized,)) else {
             panic!("the first member exceeds the Debug limit after quoting");
         };

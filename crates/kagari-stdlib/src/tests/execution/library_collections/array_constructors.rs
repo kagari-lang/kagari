@@ -4,7 +4,7 @@ use kagari_base::{cancellation::CancellationToken, identity::ModuleIdentity};
 use kagari_bytecode::verify::VerifiedCompactProgram;
 use kagari_exec::abi::representation::SlotBank;
 use kagari_runtime::{
-    compact::{DtoRoot, RuntimeLimits},
+    compact::{RuntimeLimits, ValueRoot},
     error::RuntimeErrorKind,
 };
 use kagari_types::ty::TyKind;
@@ -58,7 +58,7 @@ fn nc04b_array_constructors_run_directly_from_source_and_stripped_bytecode() {
         let program = engine.link(product, &cancel).unwrap();
         let routes = program.bind::<(), bool>("routes").unwrap();
         let live = program
-            .bind::<(), DtoRoot<(bool, i32, i32)>>("live")
+            .bind::<(), ValueRoot<(bool, i32, i32)>>("live")
             .unwrap();
         let mut actor = program.runtime(RuntimeLimits {
             max_heap_bytes: 8192,
@@ -68,7 +68,7 @@ fn nc04b_array_constructors_run_directly_from_source_and_stripped_bytecode() {
         let snapshot = actor.call_with_cancel(live, (), &cancel).unwrap();
         assert_eq!(
             actor
-                .decode_dto(&snapshot, Default::default(), &cancel)
+                .decode_value(&snapshot, Default::default(), &cancel)
                 .unwrap(),
             (true, 528, 9)
         );

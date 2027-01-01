@@ -83,7 +83,7 @@ Use one verified executable route for both inputs:
 Sema checks the entry against the selected game's contract. Keep helper
 specializations local. Reject disallowed statics, impls, escaping types and
 unauthorized private references. Check synchronous and async examples,
-including ordinary Host/DTO inputs and a local helper called by a callback.
+including ordinary Host/record inputs and a local helper called by a callback.
 Do not create a second evaluator.
 
 ### TS02. Portable overlay

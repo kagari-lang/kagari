@@ -18,7 +18,7 @@ use crate::{
     },
     vm::{
         Fault, RuntimeLimits,
-        dto::types::{Codec, Reference},
+        conversion::types::{Codec, Reference},
     },
 };
 
@@ -77,7 +77,7 @@ fn string_slice_traps_at_the_native_call_and_the_same_actor_can_run_again() {
     for runtime in [&mut actor, &mut bounded] {
         for (range, expected) in [((0, 0), ""), ((8, 8), ""), ((0, 1), "a"), ((7, 8), "z")] {
             let value = runtime.call_with_cancel(slice, range, &cancel).unwrap();
-            assert_eq!(runtime.string(&value).unwrap(), expected);
+            assert_eq!(runtime.borrow(&value).unwrap(), expected);
         }
         for (start, end) in [(1, 2), (4, 4), (7, 3), (u64::MAX, 0), (0, u64::MAX)] {
             let Err(error) = runtime.call_with_cancel(slice, (start, end), &cancel) else {
@@ -92,7 +92,7 @@ fn string_slice_traps_at_the_native_call_and_the_same_actor_can_run_again() {
         }
     }
     let valid = actor.call_with_cancel(slice, (1, 7), &cancel).unwrap();
-    assert_eq!(actor.string(&valid).unwrap(), "é🙂");
+    assert_eq!(actor.borrow(&valid).unwrap(), "é🙂");
 
     let compare = program.bind::<(u64, u64), i32>("compare_slice").unwrap();
     // get_slice uses the full Native adapter. Only its Some wrapper needs a slot.
@@ -114,5 +114,5 @@ fn string_slice_traps_at_the_native_call_and_the_same_actor_can_run_again() {
             expected
         );
     }
-    assert_eq!(actor.string(&valid).unwrap(), "é🙂");
+    assert_eq!(actor.borrow(&valid).unwrap(), "é🙂");
 }

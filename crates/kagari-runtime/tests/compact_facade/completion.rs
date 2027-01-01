@@ -106,7 +106,7 @@ fn detached_string_completion_wakes_once_and_cancelled_waiters_do_not_stop_it() 
     assert_eq!(actor.call_with_cancel(resumes, (), &cancel).unwrap(), 2);
     for peer in peers {
         let result = peer.outcome().unwrap().result().unwrap();
-        assert_eq!(actor.string(&result).unwrap(), text);
+        assert_eq!(actor.borrow(&result).unwrap(), text);
     }
 
     let late_input = actor.pending_string_waiter(&complete).unwrap();
@@ -116,7 +116,7 @@ fn detached_string_completion_wakes_once_and_cancelled_waiters_do_not_stop_it() 
         .unwrap();
     assert_eq!(actor.drive_ready().unwrap(), DriveStatus::Idle);
     let result = late.outcome().unwrap().result().unwrap();
-    assert_eq!(actor.string(&result).unwrap(), text);
+    assert_eq!(actor.borrow(&result).unwrap(), text);
     assert_eq!(actor.call_with_cancel(resumes, (), &cancel).unwrap(), 3);
     assert_eq!(wake.count(), 1);
 }

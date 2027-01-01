@@ -175,7 +175,7 @@ fn native_string_completes_source_free_and_shared_waiters_cancel_independently()
     assert!(complete.complete("ack".into()).unwrap());
     assert_eq!(actor.drive_ready().unwrap(), DriveStatus::Idle);
     let text = peer.outcome().unwrap().result().unwrap();
-    assert_eq!(actor.string(&text).unwrap(), "one reply 🦀");
+    assert_eq!(actor.borrow(&text).unwrap(), "one reply 🦀");
     assert_eq!(actor.drive_ready().unwrap(), DriveStatus::Idle);
     assert_eq!(actor.call_with_cancel(resumes, (), &cancel).unwrap(), 1);
     assert_eq!(wake.0.load(Ordering::SeqCst), 1);

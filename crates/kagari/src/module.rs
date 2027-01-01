@@ -30,14 +30,14 @@ use kagari_exec::declarations::{
 };
 use kagari_runtime::{
     compact::{
-        self, CompactProviders, DtoDefinition, HostFn, HostPackage, HostType, InstallError,
-        NativeData, SnapshotFields,
+        self, CompactProviders, HostFn, HostPackage, HostType, InstallError, NativeData,
+        RecordDefinition, SnapshotFields,
     },
     native::{
         managed::{NativeIdentity, native_type},
         provider::{
-            self, Async, Callback, Context, DtoContract, IntoCallback, Method, Pending, Plain,
-            ProviderIndex,
+            self, Async, Callback, Context, IntoCallback, Method, Pending, Plain, ProviderIndex,
+            RecordContract,
         },
         shared::{Shared, SharedType, projection::ViewRegistration},
     },
@@ -104,7 +104,8 @@ type Binding =
     Box<dyn FnOnce(&mut HostPackage<'_>) -> result::Result<(), InstallError> + Send + Sync>;
 type Prepare = Box<dyn FnOnce(&ProviderIndex) -> Option<Callback> + Send + Sync>;
 
-type PrepareValue = fn(&DefinitionId, &ProviderIndex) -> result::Result<DtoContract, InstallError>;
+type PrepareValue =
+    fn(&DefinitionId, &ProviderIndex) -> result::Result<RecordContract, InstallError>;
 
 struct ReceiverRegistration {
     id: DefinitionId,
@@ -139,6 +140,21 @@ impl ModuleBuilder {
     ///     let _ = module.func("retain", |data: &[u8]| {
     ///         std::thread::spawn(move || println!("{}", data.len()));
     ///     });
+    /// }
+    /// ```
+    ///
+    /// Registered Host arguments may borrow payloads for this call only.
+    /// Returning an opaque managed payload with a Host loan is rejected.
+    ///
+    /// ```compile_fail
+    /// use kagari::{ModuleBuilder, advanced::ManagedOutput};
+    /// use kagari_derive::{HostType, NativeType};
+    /// #[derive(HostType)]
+    /// struct Player { hp: i32 }
+    /// #[derive(NativeType)]
+    /// struct Token { id: i32 }
+    /// fn reject(m: &mut ModuleBuilder) {
+    ///     let _ = m.func("reject", |_: i32, _: &Player| -> ManagedOutput<Token> { unreachable!() });
     /// }
     /// ```
     pub fn func<A>(&mut self, name: &str, callback: impl IntoCallback<Plain, A>) -> Result<()> {
@@ -374,12 +390,12 @@ impl ModuleBuilder {
         Ok(())
     }
 
-    /// Declare a provider value type and authorize conversions for its nested DTOs.
+    /// Declare a provider value type and authorize conversions for its nested records.
     /// A nested type may also be declared explicitly once, in either order.
     /// Engine construction checks nested fields against the resolved installation.
-    pub fn value_type<T: DtoDefinition>(&mut self) -> Result<()> {
+    pub fn value_type<T: RecordDefinition>(&mut self) -> Result<()> {
         self.reserve(T::NAME)?;
-        self.values.insert(T::NAME, DtoContract::prepare::<T>);
+        self.values.insert(T::NAME, RecordContract::prepare::<T>);
         Ok(())
     }
 
@@ -462,21 +478,21 @@ pub(crate) fn owner(path: &str) -> Result<DefinitionId> {
     DefinitionId::root(module).map_err(|error| Error::Configuration(error.to_string()))
 }
 
-pub(crate) struct DtoAuthorization {
+pub(crate) struct RecordAuthorization {
     owner: DefinitionId,
     prepare: PrepareValue,
 }
 
-pub(crate) fn authorize_dto<T: DtoDefinition>() -> Result<DtoAuthorization> {
+pub(crate) fn authorize_value<T: RecordDefinition>() -> Result<RecordAuthorization> {
     let (path, name) = T::PATH
         .and_then(|path| path.rsplit_once("::"))
         .ok_or_else(|| {
-            Error::Configuration("script DTO authorization requires a full path".into())
+            Error::Configuration("script record authorization requires a full path".into())
         })?;
     check_name(name)?;
-    Ok(DtoAuthorization {
+    Ok(RecordAuthorization {
         owner: owner(path)?,
-        prepare: DtoContract::prepare::<T>,
+        prepare: RecordContract::prepare::<T>,
     })
 }
 
@@ -484,7 +500,7 @@ pub(crate) fn authorize_dto<T: DtoDefinition>() -> Result<DtoAuthorization> {
 #[derive(Debug)]
 struct ProviderSpec {
     executable: ExecutableModule,
-    dtos: Vec<TypeDeclaration>,
+    records: Vec<TypeDeclaration>,
     /// Native storage remains opaque in the VM. Preserve its read-only
     /// ownership policy for the provider contract even without methods.
     #[cfg(feature = "source")]
@@ -512,12 +528,12 @@ pub(crate) fn install(
     index: ProviderIndex,
     providers: CompactProviders,
     mut modules: Vec<NativeModule>,
-    dtos: Vec<DtoAuthorization>,
+    records: Vec<RecordAuthorization>,
     cancel: &CancellationToken,
 ) -> Result<Installation> {
     cancel.check()?;
     modules.sort_by(|a, b| a.root.cmp(&b.root));
-    let (index, dtos) = TypeIndex::new(index, &mut modules, dtos, cancel)?;
+    let (index, records) = TypeIndex::new(index, &mut modules, records, cancel)?;
     let mut bindings = Vec::new();
     let mut callbacks = Vec::new();
     let mut specs = Vec::new();
@@ -551,8 +567,8 @@ pub(crate) fn install(
                 }
                 binding(package)?;
             }
-            for contract in dtos {
-                package.bind_dto_contract(contract)?;
+            for contract in records {
+                package.bind_record_contract(contract)?;
             }
             Ok(())
         })?;
@@ -590,7 +606,7 @@ impl ProviderSpec {
                 self.executable.host_schemas.push(item);
             }
             TypeDefKind::NativeStorage(_) => self.executable.native_storage.push(item),
-            _ => self.dtos.push(item),
+            _ => self.records.push(item),
         }
         Ok(())
     }

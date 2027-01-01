@@ -348,6 +348,6 @@ failures. Image prefixes P1 `2af8cb7e9bb6`, P2/P3 `347727de8af8`, P4/P5
 | P1 → P4/P5, CPU 2 | Result | 11.9422 → 4.7581 | 0.3984 [0.3861, 0.4774] |
 
 The unpinned full P2 → P4/P5 run failed `string_concat` 1.0569. An earlier
-DTO image missed tail recursion vs P1 at 1.0625. Both final CPU 2 comparisons
+record image missed tail recursion vs P1 at 1.0625. Both final CPU 2 comparisons
 passed 29/29 with chain targets 0.95; tail recursion vs P1 was still 1.0486
 [1.0345–1.0764]. Neither control recovers a pre-P1 denominator.

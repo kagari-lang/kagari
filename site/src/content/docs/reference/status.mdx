@@ -17,7 +17,7 @@ on the roadmap so you can evaluate it honestly.
 | Structured concurrency (`async`) | **Ready** | `async fn`, `await`, cold `Future`, `TaskScope`, cooperative cancellation, host-driven async execution. |
 | Memory management (GC) | **Ready** | Generational, incremental tracing GC for script objects; `value struct` for inline copy values; isolated from Rust host memory. |
 | Standard library | **Ready (focused)** | `core` / `alloc` / `std`: `Vec`, `VecDeque`, `HashMap`, `HashSet`, read-only `List`/`Map`/`Set` views, strings, iterators, `num`/`math`/`random`, `json`, `log`, `io`. |
-| Rust host SDK & hot reload | **Ready** | Typed closures, `native struct`, scoped `host struct`, Serde DTO interop, declaration exports, atomic live reload preserving active frames & `static` cells. |
+| Rust host SDK & hot reload | **Ready** | Typed closures, `native struct`, scoped `host struct`, Serde record interop, declaration exports, atomic live reload preserving active frames & `static` cells. |
 | CLI & formatting/linting | **Ready** | `kg test` runs project tests serially. `kg check --tests` checks both variants without running them. The CLI also supports formatting, linting, incremental builds and JSON diagnostics. |
 | Editor & LSP (`kagari-analyzer`) | **Ready (local)** | VSIX and Zed ZIP packages include the analyzer; a Zed dev stage needs a separate executable. Features: live diagnostics, completion, hover, goto-definition, references, rename, semantic tokens, outline, formatting. Not yet on public marketplaces. |
 | Cranelift JIT | **Experimental** | Built into the default CLI, off at run time. `--jit=tiered` starts interpreted; `--jit=eager` requires a native entry. The SDK feature `jit` is optional. |

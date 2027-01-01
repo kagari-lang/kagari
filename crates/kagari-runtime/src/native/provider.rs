@@ -27,8 +27,8 @@ use crate::{
         shared::collections::{ViewPayload, ViewStorage},
     },
     vm::{
+        conversion::derive::{DerivedSchemas, RecordDefinition, RecordRegistration},
         driver,
-        dto::derive::{DerivedSchemas, DtoDefinition, DtoKind, DtoRegistration},
     },
 };
 
@@ -59,12 +59,13 @@ pub fn host_callback<N: HostFn>() -> (Signature, HostCallPolicy) {
 pub struct Callback {
     pub(crate) signature: Signature,
     pub(crate) receiver: Option<ReferenceAccess>,
-    pub(crate) host: Option<HostMethod>,
+    pub(crate) host: Option<HostParameters>,
     pub(crate) operation: Operation,
 }
 
-pub(crate) struct HostMethod {
-    pub(crate) payload: TypeId,
+pub(crate) struct HostParameters {
+    pub(crate) method: bool,
+    pub(crate) payloads: Vec<(usize, TypeId)>,
     policy: HostCallPolicy,
 }
 
@@ -77,11 +78,30 @@ impl Callback {
         Self {
             signature,
             receiver: None,
-            host: Some(HostMethod {
-                payload: TypeId::of::<T>(),
+            host: Some(HostParameters {
+                method: true,
+                payloads: vec![(0, TypeId::of::<T>())],
                 policy: host_value_policy(passing),
             }),
             operation,
+        }
+    }
+
+    pub(crate) fn host_function(
+        signature: Signature,
+        passing: Vec<HostPassingStyle>,
+        payloads: Vec<(usize, TypeId)>,
+        operation: Operation,
+    ) -> Self {
+        Self {
+            signature,
+            receiver: None,
+            operation,
+            host: Some(HostParameters {
+                method: false,
+                payloads,
+                policy: host_value_policy(passing),
+            }),
         }
     }
 
@@ -127,34 +147,31 @@ pub enum Method {}
 
 /// A Runtime-checked callback accepting closed, inferable carriers.
 pub trait IntoCallback<Mode, Shape>: Send + Sync + 'static {
-    /// Resolve owned DTOs and Native payloads against this installation.
+    /// Resolve owned records and Native payloads against this installation.
     fn prepare(self, resolve: &ProviderIndex) -> Option<Callback>;
 }
 
-/// A staged DTO graph. Type identities and definitions cannot be replaced
+/// A staged record graph. Type identities and definitions cannot be replaced
 /// between projection of the provider declaration and installation.
-pub struct DtoContract {
+pub struct RecordContract {
     pub(crate) root: DefinitionId,
     pub(crate) carrier: TypeId,
     pub(crate) derived: DerivedSchemas,
 }
 
-impl DtoContract {
+impl RecordContract {
     /// Resolve a complete derived schema relative to an independently selected owner.
-    pub fn prepare<T: DtoDefinition>(
+    pub fn prepare<T: RecordDefinition>(
         owner: &DefinitionId,
         index: &ProviderIndex,
     ) -> Result<Self, InstallError> {
-        let kind = match T::KIND {
-            DtoKind::Struct => DefinitionKind::Struct,
-            DtoKind::Enum => DefinitionKind::Enum,
-        };
+        let kind = T::KIND.identity();
         let root = owner
             .child(kind, T::NAME, 0)
-            .map_err(|_| InstallError::DtoSchema(owner.clone()))?;
+            .map_err(|_| InstallError::RecordSchema(owner.clone()))?;
         Ok(Self {
             carrier: TypeId::of::<T>(),
-            derived: DtoRegistration::prepare::<T>(&root, index)?,
+            derived: RecordRegistration::prepare::<T>(&root, index)?,
             root,
         })
     }
@@ -173,7 +190,7 @@ impl DtoContract {
     }
 }
 
-/// Installation-local type evidence for callback preparation. A DTO schema
+/// Installation-local type evidence for callback preparation. A record schema
 /// and an opaque payload are distinct even when the Rust carrier is the same.
 #[derive(Default)]
 pub struct ProviderIndex {
@@ -211,14 +228,14 @@ impl ProviderIndex {
         self.collection_targets.get(path)
     }
 
-    pub fn insert(&mut self, contract: &DtoContract) -> Result<(), InstallError> {
+    pub fn insert(&mut self, contract: &RecordContract) -> Result<(), InstallError> {
         let mut staged = Vec::new();
         for (id, key, _) in contract.declarations() {
             let detached = contract.derived.detached.contains(id);
             match (self.values.get(&key), self.detached.get(id)) {
                 (None, None) => staged.push((id, key, detached)),
                 (Some(previous), Some(eligible)) if previous == id && *eligible == detached => {}
-                _ => return Err(InstallError::DtoSchema(id.clone())),
+                _ => return Err(InstallError::RecordSchema(id.clone())),
             }
         }
         // A record's eligibility covers its whole graph. Publish only after
@@ -334,7 +351,7 @@ impl ProviderIndex {
         native_type::<T>(&target.declaration).filter(|checked| checked == &ty)
     }
 
-    pub(crate) fn resolve<T: DtoDefinition>(&self) -> Option<Ty> {
+    pub(crate) fn resolve<T: RecordDefinition>(&self) -> Option<Ty> {
         let id = self.values.get(&TypeId::of::<T>())?;
         Some(T::KIND.ty(id.clone()))
     }

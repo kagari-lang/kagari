@@ -79,8 +79,9 @@ Retained guardrails when extending `Emit` and `Memory` incrementally:
   actually implements it, verifying emitted control flow, calls, roots and
   traps on real targets; deletion requires a working replacement and
   [handoff evidence](../native-execution.md#root-handoff-before-frame-retirement).
-- Keep [BX04 JIT](../host-bulk-exchange.md#bx04-jit-access-to-external-buffers)
-  gated on a shipped BX02 path and measured repeated checks. Prove backing
+- [BX04 JIT](../../spec/host-interop.md#bulk-exchange-scope)
+  is retired alongside BX02. Any future external-buffer hoisting would require a
+  shipped external-buffer model, measured repeated checks and proofs of backing
   identity, authority, extent, aliasing and borrow lifetime on every path
   (including zero iterations, cancellation, reentry and failure), reacquiring
   after invalidation; a memory hint or effect flag cannot grant a loan.

@@ -56,7 +56,7 @@ impl Attributes {
                     } else if meta.path.is_ident("path") && options.kagari_path.is_none() {
                         options.kagari_path = Some(meta.value()?.parse::<LitStr>()?);
                     } else {
-                        return Err(meta.error("expected a unique DTO name or path"));
+                        return Err(meta.error("expected a unique record name or path"));
                     }
                     Ok(())
                 })?;

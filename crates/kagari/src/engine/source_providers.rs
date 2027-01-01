@@ -300,7 +300,7 @@ impl SourceProviders {
         }
 
         // Only the merged environment contains both the generated provider
-        // and Std. Do not grant a dependency to a script-owned DTO or change
+        // and Std. Do not grant a dependency to a script-owned record or change
         // the captured scope of a previously installed package.
         for demand in demands.iter() {
             let owner = demand.owner.module().package();

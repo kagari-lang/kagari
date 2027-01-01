@@ -253,7 +253,7 @@ impl Published {
             epoch,
             aggregates,
             storage_layouts: parts.storage_layouts,
-            dto_schemas: Arc::clone(&base.dto_schemas),
+            record_schemas: Arc::clone(&base.record_schemas),
             collections: Arc::clone(&base.collections),
         });
         let units = units::link(

@@ -10,7 +10,7 @@ and [10 · Async & Scheduling](architecture/async-and-scheduling.md)).
 Coordinate with [native call ABI](native-call-abi.md),
 [GC, heap and collections](gc-heap-and-collections.md),
 [compiler optimization](compiler-optimization.md),
-[host bulk exchange](../host-bulk-exchange.md) and
+[host data interop](../../spec/host-interop.md#bulk-exchange-scope) and
 [runtime review](../../review/runtime.md#scheduler-costs-c25).
 
 ## Goal and non-goals
@@ -20,9 +20,8 @@ initializers**, **fast** for both bulk data exchange and mixed Host/Script
 actors, and **cleanly extensible** without duplicating authority or weakening
 runtime safety:
 
-1. **P0 correctness first:** address seven items independently of Topics 1-3.
-   **Reproduced runtime defects** include external Host method arity 7-16
-   (P0.1), notification panics stranding 63/64 waiters and bypassing 255/256
+1. **P0 correctness first:** address six items independently of Topics 1-3.
+   **Reproduced runtime defects** include notification panics stranding 63/64 waiters and bypassing 255/256
    scope members (P0.2), running Script self-cancellation followed by a stalled
    wait (P0.3), and a late `+37` write after owned `Drive::drop` (P0.4).
    **Source-confirmed risks** include a cloned-token post-park hang (P0.3),
@@ -36,7 +35,7 @@ runtime safety:
    runtime `HostStorage` traps for generic instantiations / source-free
    products), eliminate the actor-wide `no_host_handles` cliff via two distinct
    verified-Compact proofs (ordinary-storage safety + transitive
-   `DefinitelyHostFree`), consolidate duplicate DTO `Route` wiring, expose
+   `DefinitelyHostFree`), consolidate duplicate record `Route` wiring, expose
    opt-in `unsafe` `Shared*Source` traits + nominal `*View` wrappers under
    `kagari::advanced`, and add built-in `Iterable`/`Iterator` views for
    `SharedList`/`SharedMap`/`SharedSet`.
@@ -63,14 +62,9 @@ multithreading, or expand `MAX_ACTIVE_TASKS = 256`.
 ### 1. P0 correctness fixes (ship before any Host or async optimization)
 
 Details and acceptance cases live in [13 · Host & SDK](architecture/host-and-sdk.md)
-and [10 · Async & Scheduling](architecture/async-and-scheduling.md). All seven
+and [10 · Async & Scheduling](architecture/async-and-scheduling.md). All six
 items are independent of Topics 1-3, grouped by verified defect class:
 
-- **P0.1 External Host method arity *(reproduced runtime defect)*:** delete only the duplicate
-  `signature.params.len() <= 7` conjunct in
-  [`kagari-exec::declarations::host::host_value_method`](../../../crates/kagari-exec/src/declarations/host.rs);
-  `call_arities!` and `host_method!` are the single authority for 0-16 user
-  arguments (1-17 declared parameters including `self`).
 - **P0.2 Panic-isolated notification & final waker drop *(reproduced runtime defect; external propagation pending Owner decision)*:** move `discard_panic`
   from `kagari-runtime` into `kagari-base` and isolate `wake_by_ref` and the
   **final release** of `WakeRegistration` / `Waker` (whoever holds the last
@@ -115,9 +109,9 @@ items are independent of Topics 1-3, grouped by verified defect class:
 
 ### 2. High-ROI Host data path, capability isolation and SDK extensibility
 
-- **Bulk exchange (BX01 primary, BX03 paused):** keep shipped BX01 zero-copy
+- **Bulk exchange (BX01 primary, BX03 retired):** keep shipped BX01 zero-copy
   fixed numeric array loans (`&[T]`/`&mut [T]`) as the primary bulk bridge.
-  Keep [BX03](../host-bulk-exchange.md) paused (`docs/performance/records.md`
+  [BX03](../../spec/host-interop.md#bulk-exchange-scope) is retired (`docs/performance/records.md`
   showed VM +15,003 objects / 1.16x regression from record production).
 - **Concrete `Host` storage diagnostics in Sema (layout-independent sweet spot):**
   add a semantic predicate for directly exposed or tuple-nested concrete `Host`
@@ -165,26 +159,15 @@ items are independent of Topics 1-3, grouped by verified defect class:
   it only on a paired release win.
 - **Pragmatic carrier & provider hygiene:** retain internal
   `IntoCallback<Mode, Shape>` coherence markers; reuse
-  [`vm/dto/element.rs`](../../../crates/kagari-runtime/src/vm/dto/element.rs)'s
+  [`vm/conversion/element.rs`](../../../crates/kagari-runtime/src/vm/conversion/element.rs)'s
   existing `Resolve`/`Encode`/`Decode<Route>` to unify `Owned`/`Record`
   conversion and `Box<T>` parity (do not add `impl Aggregate for Box<T>`, which
-  hits Rust `E0119` against the blanket `DtoDefinition` impl). Keep
+  hits Rust `E0119` against the blanket `RecordDefinition` impl). Keep
   [`kagari/src/module/source.rs`](../../../crates/kagari/src/module/source.rs)
   to preserve HIR/Sema layering (`check_features.py`), reusing
   `RegisteredSource.snapshot` if measured hot.
-- **Shared collection extensibility & iteration (split P1a -> P1b -> P1c):**
-  - **P1a · Source traits & nominal wrappers:** under `kagari::advanced`,
-    re-export `unsafe trait Snapshot` and sealed `SharedKey`, and define
-    associated-type `unsafe` traits `SharedListSource` (`type Item: Snapshot`),
-    `SharedMapSource` (`type Key: SharedKey; type Value: Snapshot`) and
-    `SharedSetSource` (`type Item: SharedKey`) with strict ownership/stability/
-    no-interior-mutation/no-reentrant-Drop safety contracts. Provide nominal
-    Kagari-owned wrappers `ListView<C>`, `MapView<C>`, `SetView<C>` for
-    `#[derive(SharedType)]` field projection (avoiding Rust `E0207`/`E0119`
-    against `Projection`/`Element`/`SharedType` while supporting nested custom
-    collections like `Vec<MapView<MyIndexMap>>`), sharing internal logic with
-    existing unwrapped std collection `Element` impls. Keep `Projection`,
-    `Element` and `ViewPayload` private.
+- **Shared collection iteration (P1b and P1c):** follow the
+  [custom snapshot collections plan](../host-data-interop.md) for P1a.
   - **P1b · List iteration & protocol plumbing:** upgrade `is_index: bool` to
     `enum ImplKind { Inherent, Index, Iterable, Iterator }` across Runtime
     `projection.rs`, SDK `views.rs`/`resolve.rs`/`module.rs`/`source.rs`,
@@ -222,10 +205,10 @@ items are independent of Topics 1-3, grouped by verified defect class:
 
 - **Strictly lexical sync temp roots -> `GcHeap::scoped`:** route strictly
   nested synchronous temporary roots (such as `Vm::run_selected_host` scoped
-  proxy protection and lexically bounded DTO visitors) onto `GcHeap::scoped`
+  proxy protection and lexically bounded record visitors) onto `GcHeap::scoped`
   **only** when all scoped entries exit before any outer-frame `leave_guard`
   (respecting `guard.rs` adjacency/truncation invariants). Never leak scoped
-  indices into owned `Vec<DtoValue>` or across non-nested guard exits. Retain
+  indices into owned `Vec<ConversionValue>` or across non-nested guard exits. Retain
   `RootSlab` for cross-thread droppable Rust handles (`HostRoot`, `NativeRoot`,
   `TypedRoot`), merging drain and reserve under one lock where measured helpful.
 - **Actor/Heap Continuation Root Registry (not task-map-only tracing):**
@@ -274,7 +257,7 @@ once-only no-replay semantics.
 
 | Phase | Scope | Acceptance gate |
 | --- | --- | --- |
-| **P0 · Correctness** | Ship P0.1-P0.7 with separate regressions for each P0.3 and P0.4 branch. Internal delivery and owned teardown land immediately while external subscriber panic propagation waits on Owner decision + Base Rustdoc / `embedding-api.md`. | All [10](architecture/async-and-scheduling.md#remaining-steps-and-acceptance) & [13](architecture/host-and-sdk.md#remaining-steps-and-acceptance) P0 gates pass on VM & JIT, stripped builds, including first-subscriber panic + final-`Waker`-holder drop panic -> remaining subscribers notified and cleanup runs exactly once; post-park cancellation via a cloned token wakes and drains without a producer reply or continuation write, and a waker clone panic escapes the poll without claiming or clearing a prior hint; retire the arity finding in `docs/review.md`. |
-| **P1 · Perf & SDK (`P1a -> P1b -> P1c`)** | Layout-independent Sema concrete `Host` storage diagnostics; Proof A ordinary-storage reuse across VM stores (x64 + AArch64, 12-byte instruction), `DirectRef`/`NestedEnum` & JIT `ArrayRepeatRef`; Proof B transitive `DefinitelyHostFree` for `MakeClosure` SROA & split GC-root/retention `check_parkable` (with safe `no_host_handles()` shortcut); DTO `Route` consolidation & `Box<T>` parity; **P1a** `Shared*Source` + `*View` wrappers; **P1b** `ImplKind` + `SharedList` `Iterable`/`Iterator`; **P1c** on-demand `SharedMap`/`SharedSet` traversal (no O(n^2) `nth`; amend `docs/spec/builtins.md` L1114-1118 first if budgeted hash-key index is chosen) + projected-pair encoder; explicit `HostFn` 1-loan inline trial; post-P0 C25 cleanup. | Direct concrete invalid Host storage rejected in Sema while generic instantiations and source-free products keep `vm/tests/host.rs` effect-before-trap parity; Host issuance no longer disables proven VM stores/JIT repeat/pure-closure SROA while unknown captures/mutable aliases still DFS and all parked GC roots survive; coherence/compile-fail, pointer-identity/cross-thread retention, direct & `.iter()`/`.keys()`/`.values()` & alias-progress loops, `Option<(String, Shared<Skill>)>` combined-budget/GC/failed-output conversion, deterministic contract/stripped-Core round-trips, and 100k-entry early-break/cancel/OOM tests pass; `check_features.py` green. |
+| **P0 · Correctness** | Ship P0.2-P0.7 with separate regressions for each P0.3 and P0.4 branch. Internal delivery and owned teardown land immediately while external subscriber panic propagation waits on Owner decision + Base Rustdoc / `embedding-api.md`. | All [10](architecture/async-and-scheduling.md#remaining-steps-and-acceptance) & [13](architecture/host-and-sdk.md#remaining-steps-and-acceptance) P0 gates pass on VM & JIT, stripped builds, including first-subscriber panic + final-`Waker`-holder drop panic -> remaining subscribers notified and cleanup runs exactly once; post-park cancellation via a cloned token wakes and drains without a producer reply or continuation write, and a waker clone panic escapes the poll without claiming or clearing a prior hint. |
+| **P1 · Perf & SDK (`P1a -> P1b -> P1c`)** | Layout-independent Sema concrete `Host` storage diagnostics; Proof A ordinary-storage reuse across VM stores (x64 + AArch64, 12-byte instruction), `DirectRef`/`NestedEnum` & JIT `ArrayRepeatRef`; Proof B transitive `DefinitelyHostFree` for `MakeClosure` SROA & split GC-root/retention `check_parkable` (with safe `no_host_handles()` shortcut); record `Route` consolidation & `Box<T>` parity; **P1a** `Shared*Source` + `*View` wrappers; **P1b** `ImplKind` + `SharedList` `Iterable`/`Iterator`; **P1c** on-demand `SharedMap`/`SharedSet` traversal (no O(n^2) `nth`; amend `docs/spec/builtins.md` L1114-1118 first if budgeted hash-key index is chosen) + projected-pair encoder; explicit `HostFn` 1-loan inline trial; post-P0 C25 cleanup. | Direct concrete invalid Host storage rejected in Sema while generic instantiations and source-free products keep `vm/tests/host.rs` effect-before-trap parity; Host issuance no longer disables proven VM stores/JIT repeat/pure-closure SROA while unknown captures/mutable aliases still DFS and all parked GC roots survive; coherence/compile-fail, pointer-identity/cross-thread retention, direct & `.iter()`/`.keys()`/`.values()` & alias-progress loops, `Option<(String, Shared<Skill>)>` combined-budget/GC/failed-output conversion, deterministic contract/stripped-Core round-trips, and 100k-entry early-break/cancel/OOM tests pass; `check_features.py` green. |
 | **P2 · Root hygiene** | Strictly lexical sync temp roots on `GcHeap::scoped`; Actor/Heap Continuation Root Registry across all GC entrypoints with hard gate before removing `_refs` (keeping `_awaited` initially). | Zero temporary-root bookkeeping `Mutex` locks on eligible sync Host calls; explicit forced-GC injection passes in all 5 continuation windows (`poll_tail`, `SliceOutcome`, `resume_await`, `watch_parked`, `Dispatch::drop`) covering transfer/cancel/rollback/retirement/capacity accounting + 256-wide-chain Minor scan/pause/peak parity (retain `_refs` if unproved). |
 | **P3 · Sealed leaf** | (Gated on Topic 1's verified semantic transition contract & recovery — `UserStackMap` or winning shadow-root fallback — plus fresh profile) Narrow Runtime-linked sealed Host leaf on `PreparedNativeCall` for scalar / `&str` / read-only BX01 / single durable Host receiver. | Measured end-to-end win on Host-heavy workloads with full `HostStore` authority, `readonly`, alias, revocation, panic and no-replay parity against general `HostFn`/SDK paths. |

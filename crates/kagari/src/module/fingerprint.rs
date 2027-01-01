@@ -55,7 +55,7 @@ pub(super) fn write_registered(
     count(output, specs.len())?;
     for spec in specs {
         cancel.check().map_err(|_| EmbeddingError::Cancelled)?;
-        write_module(output, &spec.executable, Some(&spec.dtos), cancel)?;
+        write_module(output, &spec.executable, Some(&spec.records), cancel)?;
         output
             .record(&spec.index_impls)
             .map_err(|error| EmbeddingError::Source {

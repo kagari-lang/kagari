@@ -15,7 +15,7 @@ use kagari_exec::declarations::{
     NativeDeclaration, TypeDeclaration,
     callable::CallableImplementation,
     executable::ExecutableModule,
-    host::{HostFieldRef, host_value_method},
+    host::{HostFieldRef, host_value_function, host_value_method},
     native::is_foundation_provider,
     verify::validate_native_declarations,
 };
@@ -38,10 +38,10 @@ use crate::{
             storage::{NativeStorageFault, StorageType, valid_storage},
         },
         bundled::CompactProviders,
-        provider::{Callback, DtoContract},
+        provider::{Callback, RecordContract},
         shared::collections::ViewStorage,
     },
-    vm::dto::{derive::DtoDefinition, named::DtoSchema},
+    vm::conversion::{derive::RecordDefinition, named::RecordSchema},
 };
 
 use super::Engine;
@@ -83,14 +83,14 @@ pub enum InstallError {
     #[error("declaration {0:?} is not authorized by the Host package")]
     Undeclared(DefinitionId),
 
-    #[error("invalid or duplicate DTO schema {0:?}")]
-    DtoSchema(DefinitionId),
+    #[error("invalid or duplicate record schema {0:?}")]
+    RecordSchema(DefinitionId),
 
     #[error(
-        "collection adapter {path} for DTO {}.{field} in {} requires a registered provider and an array of key/value pairs",
+        "collection adapter {path} for record {}.{field} in {} requires a registered provider and an array of key/value pairs",
         .owner.name().unwrap_or("<unnamed>"), .owner.module()
     )]
-    DtoCollection {
+    RecordCollection {
         owner: DefinitionId,
         field: &'static str,
         path: &'static str,
@@ -132,17 +132,26 @@ impl<'a> HostPackage<'a> {
             return Err(native_error(id, NativeLinkFault::Mismatch));
         }
         if let Some(host) = &callback.host {
-            let Some(TyKind::Host(owner)) = callback.signature.params.first().map(Ty::kind) else {
-                return Err(native_error(id, NativeLinkFault::Mismatch));
+            let snapshot = |id: &DefinitionId| self.native.storage().is_snapshot(id);
+            let valid = if host.method {
+                host_value_method(authorized, snapshot)
+            } else {
+                host_value_function(authorized, snapshot)
             };
-            if !host_value_method(authorized, |id| self.native.storage().is_snapshot(id)) {
+            if !valid {
                 return Err(native_error(id, NativeLinkFault::Mismatch));
             }
-            self.host
-                .as_ref()
-                .ok_or(HostFault::MissingSchema)
-                .and_then(|registry| registry.check_payload(&owner.declaration, host.payload))
-                .map_err(|source| host_error(&owner.declaration, source))?;
+            for &(index, payload) in &host.payloads {
+                let Some(TyKind::Host(owner)) = callback.signature.params.get(index).map(Ty::kind)
+                else {
+                    return Err(native_error(id, NativeLinkFault::Mismatch));
+                };
+                self.host
+                    .as_ref()
+                    .ok_or(HostFault::MissingSchema)
+                    .and_then(|registry| registry.check_payload(&owner.declaration, payload))
+                    .map_err(|source| host_error(&owner.declaration, source))?;
+            }
         }
         self.native
             .bind_operation((*authorized).clone(), callback.operation)
@@ -150,25 +159,30 @@ impl<'a> HostPackage<'a> {
     }
 
     /// Consume the same prepared schema graph used to declare SDK provider types.
-    pub fn bind_dto_contract(&mut self, contract: DtoContract) -> Result<(), InstallError> {
+    pub fn bind_record_contract(&mut self, contract: RecordContract) -> Result<(), InstallError> {
         self.native
-            .dtos
+            .records
             .bind_graph(&contract.root, contract.carrier, contract.derived)
     }
 
-    /// Stage Rust's complete derived schema graph as ordinary writable script
+    /// Stage Rust's complete derived schema graph as exact script
     /// declarations. Linking checks it against the independently compiled owner.
-    pub fn bind_derived_dto<S: DtoSchema, T: DtoDefinition>(&mut self) -> Result<(), InstallError> {
-        self.native.dtos.bind_derived::<S, T>(&S::declaration())
+    pub fn bind_derived_record<S: RecordSchema, T: RecordDefinition>(
+        &mut self,
+    ) -> Result<(), InstallError> {
+        self.native.records.bind_derived::<S, T>(&S::declaration())
     }
 
-    /// Authorize an exact owned DTO schema independently of an artifact being linked.
-    pub fn bind_dto<S: DtoSchema>(&mut self, schema: TypeDeclaration) -> Result<(), InstallError> {
+    /// Authorize an exact owned record schema independently of an artifact being linked.
+    pub fn bind_record<S: RecordSchema>(
+        &mut self,
+        schema: TypeDeclaration,
+    ) -> Result<(), InstallError> {
         let id = S::declaration();
-        if self.native.dtos.bind::<S>(&id, schema) {
+        if self.native.records.bind::<S>(&id, schema) {
             Ok(())
         } else {
-            Err(InstallError::DtoSchema(id))
+            Err(InstallError::RecordSchema(id))
         }
     }
 

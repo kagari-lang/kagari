@@ -97,7 +97,7 @@ fn main() {
     let mut sorted: Vec<_> = (0..ELEMENTS).collect();
     sorted.sort_by_key(|x| x % 17);
     let json = document();
-    let input = runtime.root_string(&json, &cancel).unwrap();
+    let input = runtime.root_string_with_cancel(&json, &cancel).unwrap();
 
     let rounds = if check { 1 } else { WARMUPS + SAMPLES };
     for round in 0..rounds {
@@ -136,7 +136,7 @@ fn main() {
             runtime.call_with_cancel(stringify, (), &cancel)
         })
         .unwrap();
-        assert_eq!(runtime.string(&output).unwrap(), json);
+        assert_eq!(runtime.borrow(&output).unwrap(), json);
     }
     if check {
         println!("verified,math_gcd,math_lerp,vec_sort_by,json_parse,json_stringify");

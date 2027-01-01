@@ -36,7 +36,7 @@ impl Vm {
 }
 
 impl Execution<'_> {
-    /// Publish already prepared Native, DTO or formatter output.
+    /// Publish already prepared Native, record or formatter output.
     pub(super) fn copy_string(&mut self, text: &str) -> Result<GcSlot, Fault> {
         self.materialize_string(StringInput::Prepared(text))
     }

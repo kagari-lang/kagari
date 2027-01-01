@@ -800,7 +800,7 @@ For example, a provider storing an array in a
 must supply an argument of the type bound at storage registration.
 Loading that field uses the same registration even after publication.
 Querying the provider again could yield a different type. Likewise, one
-[named conversion](../../../crates/kagari-runtime/src/vm/dto/named.rs)
+[named conversion](../../../crates/kagari-runtime/src/vm/conversion/named.rs)
 uses one declaration for admission, layout and root identity. Nested
 conversions still validate their actual children independently.
 

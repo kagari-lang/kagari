@@ -60,7 +60,7 @@ fn reflected_array_banks_match_script_storage_and_managed_reads_remain_rooted() 
     );
 
     let text = "outside".repeat(120) + "🦀";
-    let source = actor.root_string(&text, &cancel).unwrap();
+    let source = actor.root_string_with_cancel(&text, &cancel).unwrap();
     let labels = actor
         .reflect_indexed_field(&parent, "labels", &cancel)
         .unwrap();
@@ -68,7 +68,7 @@ fn reflected_array_banks_match_script_storage_and_managed_reads_remain_rooted() 
         .reflect_set_index::<StringRoot>(&labels, 0, &source, &cancel)
         .unwrap();
     let script_label = actor.call_with_cancel(label, (), &cancel).unwrap();
-    assert_eq!(actor.string(&script_label).unwrap(), text);
+    assert_eq!(actor.borrow(&script_label).unwrap(), text);
     assert_eq!(
         actor.reflect_type_of(&script_label).unwrap(),
         &Ty::builtin(BuiltinType::String)
@@ -82,19 +82,27 @@ fn reflected_array_banks_match_script_storage_and_managed_reads_remain_rooted() 
         .unwrap();
     drop(fresh_parent);
     let detached = actor
-        .root_string("only in the fresh array", &cancel)
+        .root_string_with_cancel("only in the fresh array", &cancel)
         .unwrap();
     actor
         .reflect_set_index::<StringRoot>(&fresh_labels, 0, &detached, &cancel)
         .unwrap();
     drop(detached);
-    drop(actor.root_string(&" ".repeat(512 * 1024), &cancel).unwrap());
+    drop(
+        actor
+            .root_string_with_cancel(&" ".repeat(512 * 1024), &cancel)
+            .unwrap(),
+    );
     let rooted = actor
         .reflect_get_index::<StringRoot>(&fresh_labels, 0, &cancel)
         .unwrap();
     drop(fresh_labels);
-    drop(actor.root_string(&" ".repeat(512 * 1024), &cancel).unwrap());
-    assert_eq!(actor.string(&rooted).unwrap(), "only in the fresh array");
+    drop(
+        actor
+            .root_string_with_cancel(&" ".repeat(512 * 1024), &cancel)
+            .unwrap(),
+    );
+    assert_eq!(actor.borrow(&rooted).unwrap(), "only in the fresh array");
 }
 
 #[test]
@@ -181,11 +189,11 @@ fn reflected_index_rejects_wrong_types_bounds_cancellation_and_foreign_roots() {
     let right = actor
         .reflect_get_index::<StringRoot>(&pair, 2, &cancel)
         .unwrap();
-    assert_eq!(actor.string(&right).unwrap(), "right");
+    assert_eq!(actor.borrow(&right).unwrap(), "right");
     assert!(actor.reflect_get_index::<bool>(&pair, 3, &cancel).unwrap());
 
     let mut sibling = program.runtime(RuntimeLimits::default());
-    let foreign = sibling.root_string("foreign", &cancel).unwrap();
+    let foreign = sibling.root_string_with_cancel("foreign", &cancel).unwrap();
     assert!(matches!(
         actor.reflect_type_of(&foreign),
         Err(ExecutionError {
@@ -228,7 +236,7 @@ fn reflected_index_rejects_wrong_types_bounds_cancellation_and_foreign_roots() {
     let unchanged = actor
         .reflect_get_index::<StringRoot>(&labels, 0, &cancel)
         .unwrap();
-    assert_eq!(actor.string(&unchanged).unwrap(), "initial");
+    assert_eq!(actor.borrow(&unchanged).unwrap(), "initial");
     assert!(matches!(
         actor.reflect_set_index::<StringRoot>(&pair, 2, &foreign, &cancel),
         Err(ReflectionAccessError::Fault(ExecutionError {
@@ -239,7 +247,7 @@ fn reflected_index_rejects_wrong_types_bounds_cancellation_and_foreign_roots() {
     let unchanged = actor
         .reflect_get_index::<StringRoot>(&pair, 2, &cancel)
         .unwrap();
-    assert_eq!(actor.string(&unchanged).unwrap(), "right");
+    assert_eq!(actor.borrow(&unchanged).unwrap(), "right");
 }
 
 #[test]
@@ -253,7 +261,9 @@ fn reflected_tuple_replacement_keeps_original_aliases_and_roots_both_banks() {
         max_heap_bytes: 16 * 1024,
         ..RuntimeLimits::default()
     });
-    let left = actor.root_string("managed left", &cancel).unwrap();
+    let left = actor
+        .root_string_with_cancel("managed left", &cancel)
+        .unwrap();
     let parent = actor.call_struct(&fresh, (&left,), &cancel).unwrap();
     let original = actor
         .reflect_indexed_field(&parent, "pair", &cancel)
@@ -266,7 +276,9 @@ fn reflected_tuple_replacement_keeps_original_aliases_and_roots_both_banks() {
     let scalar_copy = actor
         .reflect_set_index::<bool>(&original, 3, false, &cancel)
         .unwrap();
-    let right = actor.root_string("new managed right 🦀", &cancel).unwrap();
+    let right = actor
+        .root_string_with_cancel("new managed right 🦀", &cancel)
+        .unwrap();
     actor.vm.heap.collect_after_next_allocation();
     let both = actor
         .reflect_set_index::<StringRoot>(&scalar_copy, 2, &right, &cancel)
@@ -284,7 +296,7 @@ fn reflected_tuple_replacement_keeps_original_aliases_and_roots_both_banks() {
     let old_right = actor
         .reflect_get_index::<StringRoot>(&alias, 2, &cancel)
         .unwrap();
-    assert_eq!(actor.string(&old_right).unwrap(), "right");
+    assert_eq!(actor.borrow(&old_right).unwrap(), "right");
     drop((original, alias, scalar_copy, right));
 
     // SAFETY: there is no executing frame; the new tuple's external lease is
@@ -296,8 +308,8 @@ fn reflected_tuple_replacement_keeps_original_aliases_and_roots_both_banks() {
     let inserted = actor
         .reflect_get_index::<StringRoot>(&both, 2, &cancel)
         .unwrap();
-    assert_eq!(actor.string(&kept).unwrap(), "managed left");
-    assert_eq!(actor.string(&inserted).unwrap(), "new managed right 🦀");
+    assert_eq!(actor.borrow(&kept).unwrap(), "managed left");
+    assert_eq!(actor.borrow(&inserted).unwrap(), "new managed right 🦀");
     assert_eq!(
         actor.reflect_get_index::<i32>(&both, 1, &cancel).unwrap(),
         9

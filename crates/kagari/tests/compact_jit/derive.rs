@@ -50,7 +50,7 @@ fn derived_generic_dispatch_survives_rejection_and_two_native_updates() {
     actor.set_public_jit_entries(true);
     actor.start_backend_observation();
     let text = actor.call(fresh, ()).unwrap();
-    assert_eq!(actor.string(&text).unwrap(), "Label { inner: old }");
+    assert_eq!(actor.borrow(&text).unwrap(), "Label { inner: old }");
     let counts = actor.take_backend_observation().unwrap();
     assert_eq!(
         (counts.interpreted, counts.jit, counts.aot),
@@ -72,7 +72,7 @@ fn derived_generic_dispatch_survives_rejection_and_two_native_updates() {
     );
     let retained = actor.call(invoke, ()).unwrap();
     assert_eq!(
-        actor.string(&retained).unwrap(),
+        actor.borrow(&retained).unwrap(),
         "first Label { inner: old }"
     );
     let after = BEFORE
@@ -88,13 +88,13 @@ fn derived_generic_dispatch_survives_rejection_and_two_native_updates() {
         let retained = actor.call(invoke, ()).unwrap();
         let current = actor.call(fresh, ()).unwrap();
         let label = format!("Label {{ inner: {expected} }}");
-        assert_eq!(actor.string(&retained).unwrap(), format!("first {label}"));
-        assert_eq!(actor.string(&current).unwrap(), label);
+        assert_eq!(actor.borrow(&retained).unwrap(), format!("first {label}"));
+        assert_eq!(actor.borrow(&current).unwrap(), label);
     }
     actor.call(save, ()).unwrap();
     let newest = actor.call(invoke, ()).unwrap();
     assert_eq!(
-        actor.string(&newest).unwrap(),
+        actor.borrow(&newest).unwrap(),
         "second Label { inner: latest }"
     );
 }

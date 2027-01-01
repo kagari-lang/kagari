@@ -111,7 +111,7 @@ impl Writer<'_> {
             .host_schemas
             .iter()
             .chain(&module.native_storage)
-            .chain(&spec.dtos)
+            .chain(&spec.records)
         {
             cancel.check()?;
             let def = &schema.definition;
@@ -318,7 +318,11 @@ impl Writer<'_> {
                     .ok_or_else(|| Error::Configuration("unrenderable builtin type".into()))?
                     .name,
             ),
-            TyKind::Host(t) | TyKind::Struct(t) | TyKind::Enum(t) | TyKind::NativeObject(t) => {
+            TyKind::Host(t)
+            | TyKind::Struct(t)
+            | TyKind::ValueStruct(t)
+            | TyKind::Enum(t)
+            | TyKind::NativeObject(t) => {
                 self.nominal(&t.declaration)?;
                 if !t.arguments.is_empty() {
                     self.sequence("<", &t.arguments, ">")?;

@@ -78,7 +78,7 @@ updates. Never replace a mandatory executable or authorization field with a
 synthetic diagnostic label. Recheck relocated watches or drop them.
 
 **BP03.** Determine the keep set before private renaming: public paths and
-exports, installed Host and Native declarations, platform identities, DTO and
+exports, installed Host and Native declarations, platform identities, record and
 reflection contracts, plus explicit keeps. Decide manifest/build options versus
 source attributes and their HIR/lint policy. Preserve compatible identities
 using a stable build salt and canonical declaration with collision checks, or

@@ -1,5 +1,5 @@
 //! Generated converters reuse the runtime's checked scoped struct/variant helpers.
-use crate::support::{Support, parse_type_name, split_path};
+use crate::support::{Support, TypeName, check_name, resolve_type_name, split_path};
 use proc_macro2::TokenStream;
 use quote::{format_ident, quote};
 use syn::{Attribute, Data, DeriveInput, Error, Fields, LitStr, Result, ext::IdentExt, token};
@@ -34,7 +34,23 @@ pub(super) fn expand(input: &DeriveInput) -> Result<TokenStream> {
             ));
         }
     }
-    let (script_name, path) = parse_type_name(input)?;
+    let mut options = TypeName::default();
+    let mut value_struct = false;
+    for attribute in input.attrs.iter().filter(|a| a.path().is_ident("kagari")) {
+        attribute.parse_nested_meta(|meta| {
+            if meta.path.is_ident("value_struct") {
+                if !matches!(input.data, Data::Struct(_)) || value_struct {
+                    return Err(meta.error("value_struct may appear once on a struct"));
+                }
+                value_struct = true;
+                Ok(())
+            } else {
+                options.parse(meta)
+            }
+        })?;
+    }
+    let (script_name, path) = resolve_type_name(&input.ident, options.name, options.path)?;
+    check_name(&input.ident, &script_name)?;
     let ident = &input.ident;
     let (kind, shape, select_variant, encode, decode) = match &input.data {
         Data::Struct(data) => {
@@ -63,9 +79,14 @@ pub(super) fn expand(input: &DeriveInput) -> Result<TokenStream> {
                     decoders.push(quote! { #member: fields.field::<#ty>(#name)? });
                 }
             }
+            let kind = if value_struct {
+                quote!(ValueStruct)
+            } else {
+                quote!(Struct)
+            };
             (
-                quote! { Struct },
-                quote! { Struct(::std::vec![#(#schemas),*]) },
+                kind.clone(),
+                quote! { #kind(::std::vec![#(#schemas),*]) },
                 quote! {},
                 quote! { #(#encoders)* ::core::result::Result::Ok(()) },
                 quote! { ::core::result::Result::Ok(Self { #(#decoders),* }) },
@@ -130,7 +151,7 @@ pub(super) fn expand(input: &DeriveInput) -> Result<TokenStream> {
                 quote! { match self { #(#encoders),* } },
                 quote! { match fields.variant() {
                     #(#decoders,)*
-                    _ => ::core::result::Result::Err(#runtime::NativeFault::Failed("enum variant differs from the Rust DTO schema")),
+                    _ => ::core::result::Result::Err(#runtime::NativeFault::Failed("enum variant differs from the Rust record schema")),
                 } },
             )
         }
@@ -142,38 +163,40 @@ pub(super) fn expand(input: &DeriveInput) -> Result<TokenStream> {
         }
     };
     Ok(quote! {
-        impl #runtime::DtoCarrier for #ident {
+        impl #runtime::RecordCarrier for #ident {
             type Route = Self;
         }
 
-        impl #runtime::DtoDefinition for #ident {
+        impl #runtime::RecordDefinition for #ident {
             type Codec = Self;
 
             #path
             const NAME: &'static str = #script_name;
-            const KIND: #runtime::DtoKind = #runtime::DtoKind::#kind;
+            const KIND: #runtime::RecordKind = #runtime::RecordKind::#kind;
 
-            fn dto_shape(registration: &mut #runtime::DtoRegistration<'_>) -> ::core::result::Result<#runtime::DtoShape, #runtime::InstallError> {
+            fn record_shape(registration: &mut #runtime::RecordRegistration<'_>) -> ::core::result::Result<#runtime::RecordShape, #runtime::InstallError> {
                 let _ = &registration;
-                ::core::result::Result::Ok(#runtime::DtoShape::#shape)
+                ::core::result::Result::Ok(#runtime::RecordShape::#shape)
             }
         }
 
-        impl #runtime::DtoFieldType for #ident {
-            fn dto_field_type(registration: &mut #runtime::DtoRegistration<'_>) -> ::core::result::Result<#script_ty, #runtime::InstallError> {
+        impl #runtime::RecordFieldType for #ident {
+            fn record_field_type(registration: &mut #runtime::RecordRegistration<'_>) -> ::core::result::Result<#script_ty, #runtime::InstallError> {
                 registration.dependency::<Self>()
             }
         }
 
-        impl #runtime::DtoRecord for #ident {
+        impl #runtime::Record for #ident {
+            const RECORD_KIND: #runtime::RecordKind = <Self as #runtime::RecordDefinition>::KIND;
+
             #select_variant
 
-            fn write(self, fields: &mut #runtime::DtoWriter<'_, '_, '_>) -> ::core::result::Result<(), #runtime::NativeFault> {
+            fn write(self, fields: &mut #runtime::RecordWriter<'_, '_, '_>) -> ::core::result::Result<(), #runtime::NativeFault> {
                 let _ = &fields;
                 #encode
             }
 
-            fn read(fields: &mut #runtime::DtoReader<'_, '_, '_>) -> ::core::result::Result<Self, #runtime::NativeFault> {
+            fn read(fields: &mut #runtime::RecordReader<'_, '_, '_>) -> ::core::result::Result<Self, #runtime::NativeFault> {
                 let _ = &fields;
                 #decode
             }

@@ -81,7 +81,7 @@ fn reflected_public_fields_alias_script_storage_and_root_managed_values() {
 
     let fresh = runtime.call_struct(&fresh, (), &cancel).unwrap();
     let text = "a".repeat(200) + "🦀";
-    let replacement = runtime.root_string(&text, &cancel).unwrap();
+    let replacement = runtime.root_string_with_cancel(&text, &cancel).unwrap();
     runtime
         .reflect_set_field::<StringRoot>(&receiver, "label", &replacement, &cancel)
         .unwrap();
@@ -93,7 +93,9 @@ fn reflected_public_fields_alias_script_storage_and_root_managed_values() {
         .reflect_get_field::<StringRoot>(&fresh, "label", &cancel)
         .unwrap();
     let detached_text = "independent".repeat(32);
-    let source = runtime.root_string(&detached_text, &cancel).unwrap();
+    let source = runtime
+        .root_string_with_cancel(&detached_text, &cancel)
+        .unwrap();
     runtime
         .reflect_set_field::<StringRoot>(&fresh, "label", &source, &cancel)
         .unwrap();
@@ -104,13 +106,13 @@ fn reflected_public_fields_alias_script_storage_and_root_managed_values() {
     drop(fresh);
     drop(
         runtime
-            .root_string(&" ".repeat(512 * 1024), &cancel)
+            .root_string_with_cancel(&" ".repeat(512 * 1024), &cancel)
             .unwrap(),
     );
-    assert_eq!(runtime.string(&detached).unwrap(), detached_text);
-    assert_eq!(runtime.string(&independent).unwrap(), text);
+    assert_eq!(runtime.borrow(&detached).unwrap(), detached_text);
+    assert_eq!(runtime.borrow(&independent).unwrap(), text);
     let script = runtime.call_with_cancel(label, (), &cancel).unwrap();
-    assert_eq!(runtime.string(&script).unwrap(), text);
+    assert_eq!(runtime.borrow(&script).unwrap(), text);
 }
 
 #[test]
@@ -168,7 +170,9 @@ fn reflection_rejects_invalid_types_fields_and_actors_without_committing() {
             ..
         }))
     ));
-    let sibling_text = sibling.root_string("other actor", &cancel).unwrap();
+    let sibling_text = sibling
+        .root_string_with_cancel("other actor", &cancel)
+        .unwrap();
     assert!(matches!(
         runtime.reflect_set_field::<StringRoot>(&receiver, "label", &sibling_text, &cancel),
         Err(ReflectionAccessError::Fault(ExecutionError {
@@ -197,7 +201,7 @@ fn reflection_rejects_invalid_types_fields_and_actors_without_committing() {
     let label = runtime
         .reflect_get_field::<StringRoot>(&receiver, "label", &cancel)
         .unwrap();
-    assert_eq!(runtime.string(&label).unwrap(), "initial");
+    assert_eq!(runtime.borrow(&label).unwrap(), "initial");
 
     let old_count = shared
         .bind_struct_field::<i32>("PublicCounter", &[], "count")
@@ -238,25 +242,25 @@ fn reflection_rejects_invalid_types_fields_and_actors_without_committing() {
     assert!(old_count.is_mutable());
     assert!(!receiver.bind_field::<bool>("ready").unwrap().is_mutable());
     assert!(matches!(
-        runtime.set_struct_field(&new_object, &old_count, 0, &cancel),
+        runtime.set_with_cancel(&new_object, &old_count, 0, &cancel),
         Err(ReflectionAccessError::Generation)
     ));
     assert!(matches!(
-        runtime.get_struct_field(&reacquired, &new_count, &cancel),
+        runtime.get_with_cancel(&reacquired, &new_count, &cancel),
         Err(ReflectionAccessError::Generation)
     ));
     assert_eq!(
         runtime
-            .get_struct_field(&new_object, &new_count, &cancel)
+            .get_with_cancel(&new_object, &new_count, &cancel)
             .unwrap(),
         9
     );
     runtime
-        .set_struct_field(&reacquired, &old_count, 12, &cancel)
+        .set_with_cancel(&reacquired, &old_count, 12, &cancel)
         .unwrap();
     assert_eq!(
         runtime
-            .get_struct_field(&receiver, &old_count, &cancel)
+            .get_with_cancel(&receiver, &old_count, &cancel)
             .unwrap(),
         12
     );
@@ -264,12 +268,12 @@ fn reflection_rejects_invalid_types_fields_and_actors_without_committing() {
     let rebound = reacquired.bind_field::<i32>("count").unwrap();
     assert_eq!(
         runtime
-            .get_struct_field(&receiver, &rebound, &cancel)
+            .get_with_cancel(&receiver, &rebound, &cancel)
             .unwrap(),
         12
     );
     assert!(matches!(
-        sibling.get_struct_field(&reacquired, &old_count, &cancel),
+        sibling.get_with_cancel(&reacquired, &old_count, &cancel),
         Err(ReflectionAccessError::Fault(_))
     ));
 }

@@ -78,7 +78,7 @@ fn append_location(message: &mut String, location: &Location) {
 fn render_value(runtime: &Runtime, value: &EntryValue) -> Result<String, CliError> {
     if let Some(root) = value.string_root() {
         const MAX_PREVIEW_BYTES: usize = 4096;
-        let text = runtime.string(&root).map_err(execution_error)?;
+        let text = runtime.borrow(&root).map_err(execution_error)?;
         let end = text.floor_char_boundary(MAX_PREVIEW_BYTES);
         let mut preview = text[..end].to_owned();
         if end < text.len() {

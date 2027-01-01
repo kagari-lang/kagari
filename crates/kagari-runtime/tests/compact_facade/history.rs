@@ -10,9 +10,9 @@ use kagari_bytecode::{
 use kagari_exec::declarations::native::BufferMethod;
 use kagari_runtime::{
     compact::{
-        ArrayRoot, BindError, CompactProviders, ConversionLimits, DtoRoot, IndexedRoot, Program,
+        ArrayRoot, BindError, CompactProviders, ConversionLimits, IndexedRoot, Program,
         ReflectionAccessError, Runtime, RuntimeLimits, StringRoot, StructBindError,
-        StructFieldBindError,
+        StructFieldBindError, ValueRoot,
     },
     error::RuntimeErrorKind,
 };
@@ -50,7 +50,7 @@ fn script_history_runs_from_source_and_standalone_bytecode() {
     for program in [&from_source, &decoded] {
         let mut actor = program.runtime(RuntimeLimits::default());
         let result = actor.run_entry(&cancel).unwrap().string_root().unwrap();
-        assert_eq!(actor.string(&result).unwrap(), "-123456789|250|history 🦀");
+        assert_eq!(actor.borrow(&result).unwrap(), "-123456789|250|history 🦀");
     }
     check_access_and_recovery(&decoded, &cancel);
 
@@ -133,7 +133,9 @@ fn check_access_and_recovery(program: &Program, cancel: &CancellationToken) {
 
     // The callback's 4 KiB array cannot fit beside live ballast. A failed
     // revision must neither replace the entry nor strand the exclusive guard.
-    let ballast = actor.root_string(&"b".repeat(6 * 1024), cancel).unwrap();
+    let ballast = actor
+        .root_string_with_cancel(&"b".repeat(6 * 1024), cancel)
+        .unwrap();
     let Err(error) = actor.call_with_cancel(collect, (23,), cancel) else {
         panic!("the callback must exceed the live quota");
     };
@@ -142,10 +144,10 @@ fn check_access_and_recovery(program: &Program, cancel: &CancellationToken) {
         error.location().unwrap().function().declaration.name(),
         Some("step")
     );
-    assert_eq!(actor.string(&ballast).unwrap().len(), 6 * 1024);
+    assert_eq!(actor.borrow(&ballast).unwrap().len(), 6 * 1024);
     drop(ballast);
     let result = actor.call_with_cancel(collect, (23,), cancel).unwrap();
-    assert_eq!(actor.string(&result).unwrap(), "stored 17|fresh 🦀 23");
+    assert_eq!(actor.borrow(&result).unwrap(), "stored 17|fresh 🦀 23");
     assert_eq!(
         actor
             .call_method_with_cancel(&owner, &len, (), cancel)
@@ -173,7 +175,7 @@ fn buffer_edges_survive_a_publication_without_current_string_operations() {
     let step = shared.bind::<(), StringRoot>("step").unwrap();
     let assert_step = |actor: &mut Runtime, expected| {
         let result = actor.call_with_cancel(step, (), &cancel).unwrap();
-        assert_eq!(actor.string(&result).unwrap(), expected);
+        assert_eq!(actor.borrow(&result).unwrap(), expected);
     };
     assert_step(&mut actor, "A: staged");
 
@@ -227,8 +229,8 @@ fn buffer_edges_survive_a_publication_without_current_string_operations() {
 
 #[test]
 fn wide_buffer_snapshots_keep_absence_and_detached_readers_distinct() {
-    type Element = DtoRoot<Option<i64>>;
-    type Values = DtoRoot<Vec<Option<i64>>>;
+    type Element = ValueRoot<Option<i64>>;
+    type Values = ValueRoot<Vec<Option<i64>>>;
 
     let cancel = CancellationToken::default();
     let source = include_str!("../fixtures/providers/buffer-snapshot.kgr");
@@ -249,7 +251,7 @@ fn wide_buffer_snapshots_keep_absence_and_detached_readers_distinct() {
     let mut actor = program.runtime(limited_heap());
     let limits = ConversionLimits::default();
     let input = vec![Some(i64::MIN), None, Some(0), Some(i64::MAX)];
-    let values = actor.encode_dto(input.clone(), limits, &cancel).unwrap();
+    let values = actor.encode_value(input.clone(), limits, &cancel).unwrap();
 
     // The prefix starts with an initialized None. Releasing precisely
     // that slot must fail before the subsequent mutation of the input.
@@ -257,12 +259,12 @@ fn wide_buffer_snapshots_keep_absence_and_detached_readers_distinct() {
         panic!("the released slot cannot appear in a fixed array");
     };
     assert_eq!(error.kind(), RuntimeErrorKind::ScriptTrap);
-    assert_eq!(actor.decode_dto(&values, limits, &cancel).unwrap(), input);
+    assert_eq!(actor.decode_value(&values, limits, &cancel).unwrap(), input);
     let array = actor
         .call_with_cancel(snapshot, (&values, false), &cancel)
         .unwrap();
     assert_eq!(
-        actor.decode_dto(&values, limits, &cancel).unwrap(),
+        actor.decode_value(&values, limits, &cancel).unwrap(),
         [None, input[0], Some(0), Some(0)]
     );
     drop(values);
@@ -271,7 +273,7 @@ fn wide_buffer_snapshots_keep_absence_and_detached_readers_distinct() {
     // before overwriting it through a reflected alias.
     let array = IndexedRoot::from(array);
     assert!(matches!(
-        actor.reflect_get_index::<DtoRoot<Option<u64>>>(&array, 0, &cancel),
+        actor.reflect_get_index::<ValueRoot<Option<u64>>>(&array, 0, &cancel),
         Err(ReflectionAccessError::Type)
     ));
     let none = actor
@@ -290,24 +292,32 @@ fn wide_buffer_snapshots_keep_absence_and_detached_readers_distinct() {
         let child = actor
             .reflect_get_index::<Element>(&array, index as u64, &cancel)
             .unwrap();
-        assert_eq!(actor.decode_dto(&child, limits, &cancel).unwrap(), expected);
+        assert_eq!(
+            actor.decode_value(&child, limits, &cancel).unwrap(),
+            expected
+        );
     }
     drop(alias);
     drop(array);
     collect_under_quota(&mut actor, &cancel);
-    assert_eq!(actor.decode_dto(&last, limits, &cancel).unwrap(), input[3]);
+    assert_eq!(
+        actor.decode_value(&last, limits, &cancel).unwrap(),
+        input[3]
+    );
 }
 
 fn collect_under_quota(actor: &mut Runtime, cancel: &CancellationToken) {
-    let ballast = actor.root_string(&"b".repeat(6 * 1024), cancel).unwrap();
+    let ballast = actor
+        .root_string_with_cancel(&"b".repeat(6 * 1024), cancel)
+        .unwrap();
     let pressure = "p".repeat(4 * 1024);
-    let Err(error) = actor.root_string(&pressure, cancel) else {
+    let Err(error) = actor.root_string_with_cancel(&pressure, cancel) else {
         panic!("both live Strings must not fit in the 8 KiB heap");
     };
     assert_eq!(error.kind(), RuntimeErrorKind::ResourceLimitExceeded);
     drop(ballast);
-    let result = actor.root_string(&pressure, cancel).unwrap();
-    assert_eq!(actor.string(&result).unwrap(), pressure);
+    let result = actor.root_string_with_cancel(&pressure, cancel).unwrap();
+    assert_eq!(actor.borrow(&result).unwrap(), pressure);
 }
 
 fn contains_old_literal(draft: &CompactProgram) -> bool {

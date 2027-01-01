@@ -54,7 +54,7 @@ that rely on reducing checks or omitting charging, cold code or old work.
 * Keep arbitrary Rust callbacks behind validated authority, loans, polling,
   panic and sticky-error boundaries. Only [audited scalar leaves](../native-execution.md#scalar-call-contract)
   have their narrower contract. A borrowed receiver does not grant
-  collection or reentry. No Host buffer hoist without [BX04 evidence](../host-bulk-exchange.md#bx04-jit-access-to-external-buffers).
+  collection or reentry. No Host buffer hoist ([retired BX04](../../spec/host-interop.md#bulk-exchange-scope)).
 
 ## Recoverable native segment
 

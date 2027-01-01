@@ -1,4 +1,7 @@
-use crate::api::runtime::conversion::{CallArgument, CallResult};
+use crate::{
+    api::runtime::conversion::{CallArgument, CallResult},
+    vm::conversion::element::{Read, Write},
+};
 
 use kagari_exec::heap::ArrayKind;
 use kagari_types::{
@@ -19,7 +22,11 @@ pub trait Scalar:
 
 /// A fixed-width integer or float with an identical representation in
 /// Rust and in a dense Script array. Sealed by `Scalar`.
-pub trait ArrayElement: Scalar {
+#[allow(
+    private_bounds,
+    reason = "dense elements also support the sealed owned conversion"
+)]
+pub trait ArrayElement: Scalar + Read + Write {
     #[doc(hidden)]
     const KIND: ArrayKind;
 }

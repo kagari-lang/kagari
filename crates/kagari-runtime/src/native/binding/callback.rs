@@ -5,7 +5,7 @@ mod asynchronous;
 mod projection;
 mod slices;
 
-use std::sync::Arc;
+use std::{any::TypeId, iter, sync::Arc};
 
 use kagari_base::cancellation::CancellationToken;
 use kagari_exec::declarations::{host::HostPassingStyle, reference::ReferenceAccess};
@@ -23,9 +23,9 @@ use crate::{
     scalar::Scalar,
     vm::{
         Fault,
-        dto::{
-            DtoValue,
-            derive::DtoDefinition,
+        conversion::{
+            ConversionValue,
+            derive::RecordDefinition,
             element::Types,
             named::{RegisteredCodec, decode_registered, encode_registered},
             types::{Decode, Encode, Reference, reference},
@@ -34,7 +34,7 @@ use crate::{
     },
 };
 
-use self::slices::{PlainArg, check_aliases};
+use self::slices::{AllowsReturn, PlainArg, check_aliases};
 use super::{
     Adapter, Arguments, BoundThunk, Managed, ManagedOutput, NativeFault, NativeInvoker,
     NativeOutput, NativeRef, NativeValue, Operation, ResultEncoding,
@@ -135,7 +135,7 @@ impl<T: Reference + Encode + 'static> Return<Owned> for T {
     }
 }
 
-impl<T: DtoDefinition> Return<Record> for T
+impl<T: RecordDefinition> Return<Record> for T
 where
     T::Codec: RegisteredCodec<T>,
 {
@@ -268,7 +268,7 @@ impl<T: Reference + Decode + 'static> Input<Owned> for T {
         let argument = cursor.reference::<T>(cx);
         let root = cx.root_argument(&argument)?;
         Ok(T::decode(
-            DtoValue::from_root(root),
+            ConversionValue::from_root(root),
             &mut cx.conversion(),
             0,
         )?)
@@ -279,7 +279,7 @@ impl<T: Reference + Decode + 'static> Input<Owned> for T {
     }
 }
 
-impl<T: DtoDefinition> Input<Record> for T
+impl<T: RecordDefinition> Input<Record> for T
 where
     T::Codec: RegisteredCodec<T>,
 {
@@ -294,7 +294,7 @@ where
         let argument = cursor.reference::<T>(cx);
         let root = cx.root_argument(&argument)?;
         Ok(decode_registered(
-            DtoValue::from_root(root),
+            ConversionValue::from_root(root),
             &mut cx.conversion(),
             0,
         )?)
@@ -367,7 +367,7 @@ macro_rules! infer {
             Func: Fn($($param),*) -> R + Send + Sync + 'static,
             Func: for<'a> Fn($($param::View<'a>),*) -> R,
             R: Return<K>,
-            $($param: PlainArg<$kind>,)*
+            $($param: PlainArg<$kind>, $kind: AllowsReturn<K>,)*
         {
             fn prepare(self, resolve: &ProviderIndex) -> Option<Callback> {
                 let mut storage = Vec::new();
@@ -375,20 +375,48 @@ macro_rules! infer {
                     params: vec![$($param::parameter(resolve)?),*],
                     result: R::result(resolve, &mut storage)?,
                 };
-                Some(callback(signature,None,storage, Arc::new(move |mut cx, bases| {
+                let hosts: &[Option<TypeId>] = &[$($param::HOST),*];
+                let thunk: Arc<BoundThunk> = Arc::new(move |mut cx, bases| {
                     let mut next = Cursor { bases, next: bases };
                     let _ = &mut next;
                     $(let $arg = $param::stage(&mut cx, &mut next)?;)*
-                    let inputs = cx.plain_inputs();
-                    let _ = inputs;
+                    if const { false $(|| $param::HOST.is_some())* } {
+                        cx.check_cancel()?;
+                    }
                     if const { slices::needs_check(&[$($param::ACCESS),*]) } {
+                        let inputs = cx.string_inputs();
+                        let _ = inputs;
                         check_aliases(&[$($param::loan(inputs, &$arg)),*])?;
                     }
-                    // SAFETY: the exclusive window is rooted and stable after
-                    // staging. Every writer is disjoint and used exactly once.
-                    let value = self($(unsafe { $param::project(inputs, $arg)? }),*);
+                    // SAFETY: staging ended and all array writers are disjoint.
+                    // Each argument is projected once, in declaration order.
+                    let value = if const { false $(|| $param::HOST.is_some())* } {
+                        cx.with_borrowed_inputs(&[$($param::request(&$arg)),*], |inputs, views| {
+                            let _ = (inputs, &views);
+                            Ok(self($(unsafe { $param::project(inputs, $arg, views)? }),*))
+                        })?
+                    } else {
+                        let inputs = cx.plain_inputs();
+                        let _ = inputs;
+                        self($(unsafe { $param::project(inputs, $arg, &mut iter::empty())? }),*)
+                    };
                     value.finish(&mut cx)
-                })))
+                });
+                if hosts.iter().all(Option::is_none) {
+                    return Some(callback(signature, None, storage, thunk));
+                }
+                let payloads = hosts.iter().enumerate()
+                    .filter_map(|(i, ty)| Some((i, (*ty)?)))
+                    .collect();
+                let operation = Operation(Adapter::Exact {
+                    callbacks: Box::default(),
+                    signature: signature.clone(),
+                    receiver_access: None,
+                    invoker: NativeInvoker::HostHandles(HostAdapter::Inferred(thunk)),
+                    encoding: ResultEncoding::Direct,
+                    storage: storage.into_boxed_slice(),
+                });
+                Some(Callback::host_function(signature, vec![$($param::PASSING),*], payloads, operation))
             }
         }
 
@@ -525,7 +553,7 @@ macro_rules! host_method {
                     output.finish(&mut cx)
                 });
                 let operation = Operation(Adapter::Exact {
-                callbacks: Box::default(),
+                    callbacks: Box::default(),
                     signature: signature.clone(),
                     receiver_access: None,
                     invoker: NativeInvoker::HostHandles(HostAdapter::Method(thunk)),

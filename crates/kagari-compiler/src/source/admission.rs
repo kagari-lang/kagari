@@ -367,7 +367,7 @@ impl<'a> CheckedCompilation<'a> {
         self
     }
 
-    /// Attach field conversions to their admitted DTO owners. Registrations
+    /// Attach field conversions to their admitted record owners. Registrations
     /// outside this closure are unused. Dormant modules request no conversions
     /// until the scheduler activates them.
     pub fn with_collection_demands(

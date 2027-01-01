@@ -171,7 +171,7 @@ fn terminal(mut fault: &Fault) -> bool {
             Fault::NativeCallback(error) => &error.fault,
             Fault::TaskDependency(error) => &error.original.fault,
             Fault::PairBranch(error) => &error.fault,
-            Fault::DtoMember { cause, .. } | Fault::Conversion { cause, .. } => cause,
+            Fault::ConversionMember { cause, .. } | Fault::Conversion { cause, .. } => cause,
             _ => break,
         };
     }
@@ -184,7 +184,7 @@ fn terminal(mut fault: &Fault) -> bool {
             | Fault::ArrayTooLong
             | Fault::StringTooLong
             | Fault::StringFormatLimit
-            | Fault::DtoStringLimit
+            | Fault::ConversionStringLimit
             | Fault::Heap(
                 GcError::AllocationFailure
                     | GcError::LimitExceeded

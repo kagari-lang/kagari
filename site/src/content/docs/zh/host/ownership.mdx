@@ -1,6 +1,6 @@
 ---
 title: 宿主对象、作用域与协作式取消
-description: 在 DTO 拷贝、托管 native 对象与作用域 host 借用之间做选型，并掌握重入与协作式取消。
+description: 在记录拷贝、托管 native 对象与作用域 host 借用之间做选型，并掌握重入与协作式取消。
 ---
 
 import { source, zhPage } from '@site/links.mjs';
@@ -11,10 +11,25 @@ import { source, zhPage } from '@site/links.mjs';
 
 | 策略 | 所有者 | 脚本侧体验 | 适用场景 |
 | --- | --- | --- | --- |
-| **DTO 值转换**（`KagariSchema` / 基本类型） | 两侧各自独立拷贝 | 普通脚本值 | 请求参数、配置、事件、轻量返回值 |
+| **值转换**（`KagariValue` / `KagariSchema` / 基本类型） | 两侧各自独立拷贝 | 普通脚本值 | 请求参数、配置、事件、轻量返回值 |
+| **只读快照**（`Shared<T>` 与 `SharedType`） | 多个 Actor 共享的 Rust 存储 | 只读字段和集合视图 | 多个 Actor 查询同一张大型技能表 |
 | **托管原生对象**（`pub native struct` + `NativeRoot<T>`） | Kagari GC 堆 | 带声明方法的共享对象 | 由脚本创建、内部封装不透明 Rust 载荷的实体 |
 | **作用域宿主对象**（`pub host struct` + `Runtime::scope_host`） | 外部 Rust 宿主 | 仅在调用作用域内有效的受控句柄 | 在单次调用期间借出 `&mut World`、游戏状态或会话句柄 |
 | **Actor 数据**（`Program::actor_with_data`） | 单个跟随热更新的 Runtime | 仅能调用宿主开放的操作 | 多个房间或会话使用相同回调，各自保存状态 |
+
+## 在两次调用之间读取数据
+
+用 `actor.root_string("hello")?` 创建字符串根。用 `actor.borrow(&root)?` 直接读取字符串或固定数值数组，用 `actor.borrow_mut(&array)?` 原地修改数组。借用结束后才能再次执行脚本。要独立保存结果，用 `actor.snapshot(&root)?`，复制仍受转换预算限制。对已绑定的字段用 `actor.get(&obj, &field)?` 和 `actor.set(&obj, &field, value)?`。直接借用数值数组需要 `ArrayRoot<T>`。对 `Root<Vec<T>>` 可用 `snapshot` 复制数据。
+
+## 共享只读表
+
+用 `m.shared_type::<Table>()?` 注册表，并同样注册行类型，再把 `Shared::new(table)` 交给脚本。行可能不存在时用 `rows.get(i)`。严格索引 `rows[i]` 越界会触发运行时错误。读取标量字段会复制其值。只要还持有一行，原表就会保留，即使其他 Actor 已经开始读取新表。
+
+## 在同步函数中借用宿主对象
+
+为 `Player` 派生 `HostType` 并注册后，可以在另一个模块中使用
+`m.func("damage", |n: i32, p: &mut Player| { p.hp -= n; })?`。
+同一函数能同时接收多个宿主对象、字符串和数值切片。一个对象可以重复只读借用。只要有一个参数要写入，就不能再借用该对象。输出转换失败仍会保留已完成的写入。异步回调只能接收可脱离当前调用的参数。
 
 ## 在同步回调里访问 Actor 数据
 
@@ -30,7 +45,7 @@ Rust 可以在两次调用之间通过 `actor.actor_data::<Room>()` 查看房间
 
 ## 托管原生对象与借用检查
 
-用 `let player = actor.root_native(value, &cancel)?;` 创建托管载荷。`NativeRoot<T>` 在所属 Actor 上保活该对象，不实现 `Clone`。多次调用时传入 `(&player,)`，或将 `&player` 借给 `read_native` 和 `edit_native`，访问的都是同一个对象。
+用 `let player = actor.root_native(value)?;` 创建托管载荷。`NativeRoot<T>` 在所属 Actor 上保活该对象，不实现 `Clone`。多次调用时传入 `(&player,)`，或将 `&player` 借给 `read_native` 和 `edit_native`，访问的都是同一个对象。
 
 方法回调（`NativeLoanFn`）在调用期间通过 `SharedReceiver<T>` 或 `MutableReceiver<T>` 借用载荷：
 - 冲突的并发可变借用会在运行时被干净拒绝；

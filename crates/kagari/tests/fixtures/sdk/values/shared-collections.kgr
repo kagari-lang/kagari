@@ -6,7 +6,7 @@ use core::option::Option::{None, Some};
 
 use game::{Skill, Table};
 
-pub fn inventory(table: Table, group: i32) ->(u64, u64, bool, Option<(u64, bool)>) {
+pub fn inventory(table: Table, group: i32) -> (u64, u64, bool, Option<(u64, bool)>) {
     val groups = table.skills;
     val unlocked = table.unlocked;
     val enabled = groups.contains_key(group) && unlocked.contains(group);
@@ -39,4 +39,13 @@ pub fn label(table: Table, long_key: bool) -> Option<String> {
         "en"
     };
     table.labels.get(key)
+}
+
+pub fn price(table: Table, index: u64, strict: bool) -> Option<i32> {
+    val prices = table.prices;
+    if strict {
+        Some(prices[index])
+    } else {
+        prices.get(index)
+    }
 }

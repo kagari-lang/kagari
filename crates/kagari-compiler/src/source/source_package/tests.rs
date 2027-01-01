@@ -173,7 +173,7 @@ fn intrinsic_helpers_have_no_fabricated_authored_owner_and_round_trip() {
     let program = engine.link(reopen().into_parts().0, &cancel).unwrap();
     let mut actor = program.runtime(Default::default());
     let result = actor.run_entry(&cancel).unwrap().string_root().unwrap();
-    assert_eq!(actor.string(&result).unwrap(), "witness");
+    assert_eq!(actor.borrow(&result).unwrap(), "witness");
 }
 
 #[test]

@@ -105,7 +105,7 @@ fn derived_host_fields_execute_through_the_compact_package() {
     let label = runtime
         .scope_host_with_cancel(&read, &mut player, (), &cancel)
         .unwrap();
-    assert_eq!(runtime.string(&label).unwrap(), "keeper 🦀");
+    assert_eq!(runtime.borrow(&label).unwrap(), "keeper 🦀");
     assert_eq!(
         runtime
             .scope_host_with_cancel(&update, &mut player, (-17,), &cancel)

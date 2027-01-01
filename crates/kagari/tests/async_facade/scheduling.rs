@@ -116,7 +116,7 @@ fn try_join_failure_and_parent_cancellation_retire_parked_siblings() {
     assert!(right_done.complete(1).unwrap());
     assert_eq!(actor.drive_ready().unwrap(), DriveStatus::Idle);
     let value = failed.outcome().unwrap().result().unwrap();
-    assert_eq!(actor.string(&value).unwrap(), "right branch failed");
+    assert_eq!(actor.borrow(&value).unwrap(), "right branch failed");
     assert!(
         !left_done.complete(7).unwrap(),
         "the failed pair retired its parked sibling"
@@ -194,7 +194,7 @@ fn parked_collection_keeps_the_receiver_and_key_but_selects_the_current_put() {
     // Neither the partially built tally nor the second key has a named binding yet.
     let garbage = "parked-collection".repeat(64);
     for _ in 0..256 {
-        drop(actor.root_string(&garbage, &cancel).unwrap());
+        drop(actor.root_string_with_cancel(&garbage, &cancel).unwrap());
     }
     let successor = source
         .replace("key.n + value", "key.n + value + 100")
@@ -293,7 +293,11 @@ fn queued_factory_keeps_its_selected_body_and_same_handles_follow_publication() 
     // resume retains [11, 37]. Its later result must read both saved elements.
     let garbage = "parked-frame-root".repeat(64);
     for _ in 0..256 {
-        drop(first_actor.root_string(&garbage, &cancel).unwrap());
+        drop(
+            first_actor
+                .root_string_with_cancel(&garbage, &cancel)
+                .unwrap(),
+        );
     }
 
     editor(&first, &lowering)(&shared, V2);

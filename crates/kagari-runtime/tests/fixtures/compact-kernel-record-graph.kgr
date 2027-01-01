@@ -2,7 +2,7 @@ use core::option::{None, Option, Some};
 
 pub struct Node {
     var left: Option<Node>,
-    val right: Option<Node>
+    val right: Option<Node>,
 }
 
 pub fn graph(back_edge: bool) -> Node {
@@ -12,4 +12,14 @@ pub fn graph(back_edge: bool) -> Node {
         child.left = Some(root);
     }
     root
+}
+
+pub value struct Point {
+    pub val x: i32,
+    pub val y: i32,
+    pub val z: i32,
+}
+
+pub fn points() -> [Point] {
+    [Point { x: 1, y: 2, z: 3 }, Point { x: 4, y: 5, z: 6 }]
 }

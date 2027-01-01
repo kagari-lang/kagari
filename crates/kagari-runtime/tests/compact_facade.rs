@@ -31,10 +31,10 @@ fn verified_product_runs_through_the_compact_facade() {
     let text = failure.payload.string_root().unwrap();
     let mut sibling = program.runtime(RuntimeLimits::default());
     assert_eq!(
-        sibling.string(&text).unwrap_err().code(),
+        sibling.borrow(&text).unwrap_err().code(),
         "KG_RUNTIME_STALE_HANDLE"
     );
-    assert_eq!(runtime.string(&text).unwrap(), "original error");
+    assert_eq!(runtime.borrow(&text).unwrap(), "original error");
 
     let task = sibling.start_entry(&cancel).unwrap();
     assert!(task.outcome().is_none());

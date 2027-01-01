@@ -242,7 +242,7 @@ allocation costs separately for each language before choosing a default:
 | --- | --- | --- | --- |
 | **Tier 1: Immediate Scalars** | Stack-allocated `KagariVal` tagged union | Zero heap alloc | `Unit`, `Bool`, `I8..I64`, `U8..U64`, `F32`, `F64`, `Char` |
 | **Tier 2: Actor-Local GC Roots** | Opaque `KagariRoot` (`uint64_t`) handle stored in actor's root table | 1 handle slot; explicit `kagari_root_drop` | Passing live script structs/arrays/strings back into subsequent calls (for example, holding a player's `Player` root across ticks) |
-| **Tier 3: Bulk Binary DTO / Proto** | Single `(const uint8_t*, size_t)` / `KagariBytes` crossing | 1 FFI crossing per message | Passing Protobuf messages, game config tables, or large nested DTOs without N per-field FFI roundtrips |
+| **Tier 3: Bulk Binary record / Proto** | Single `(const uint8_t*, size_t)` / `KagariBytes` crossing | 1 FFI crossing per message | Passing Protobuf messages, game config tables, or large nested records without N per-field FFI roundtrips |
 
 ```c
 typedef enum KagariValTag {
@@ -555,7 +555,7 @@ program.ApplyPatch(patchBytes, writableOwners);
     returns.
 - **Performance note for Go:** Because each `cgo` call costs ~40–80 ns, Go
   servers should prefer coarse-grained script ticks (for example, `on_tick`,
-  `handle_packet(proto_bytes)`) and Tier 3 byte-slice DTOs rather than calling
+  `handle_packet(proto_bytes)`) and Tier 3 byte-slice records rather than calling
   into Kagari per tiny scalar getter.
 
 ```go
@@ -670,7 +670,7 @@ try (var engine = KagariEngine.builder()
 | **FFI01** | Core `crates/kagari-capi` + `cbindgen` | Engine/Program/Runtime lifecycle, `load_bytes`, `compile_source`, `prepare_patch`, `publish`, draft cleanup, `KagariVal`, `KagariRoot`, `KagariError`, `KagariCancel`, `include/kagari.h` | Pure C11 integration test compiled with host CC/MSVC covering load, call, root lifetime, reload, error/backtrace, cancellation, and panic-catch |
 | **FFI02** | Reverse FFI & Async Bridge | `KagariModuleBuilder`, `KagariHostFn` + `drop_userdata`, `CHostObject`, synchronous reentry, `submit` + `KagariCompleter` + `wake_cb` + `drive_ready` | Multi-threaded C11 async test (worker thread resolves `KagariCompleter` while actor thread drives), GC-during-callback test, scoped-host-escape rejection, ASan/leak check |
 | **FFI03** | C++20 Binding | Header-only `bindings/cpp/include/kagari.hpp` + CMake package | C++20 test suite: RAII cleanup, typed calls, lambda callbacks, custom `HostType`, reload & coroutine awaiter |
-| **FFI04** | C# / .NET / Unity Binding | `csbindgen` generation + `bindings/dotnet/Kagari.Net` | .NET 8 test suite with `[UnmanagedCallersOnly]` static callbacks, `GCHandle` leak check, `Task<T>` async RPC, `Span<byte>` DTO roundtrip, NativeAOT publish smoke test |
+| **FFI04** | C# / .NET / Unity Binding | `csbindgen` generation + `bindings/dotnet/Kagari.Net` | .NET 8 test suite with `[UnmanagedCallersOnly]` static callbacks, `GCHandle` leak check, `Task<T>` async RPC, `Span<byte>` record roundtrip, NativeAOT publish smoke test |
 | **FFI05** | Go Binding | `bindings/go/kagari` (`cgo`) | `go test -race` suite: multi-actor goroutine fan-out, `cgo.Handle` teardown, `context.WithTimeout` cancellation, goroutine async RPC + Proto bytes roundtrip |
 | **FFI06** | Java / Kotlin Binding | `jextract` pipeline + `bindings/java/kagari-java` (JDK 22+ FFM) | JUnit 5 suite: `Arena`/`AutoCloseable` cleanup, upcall host callbacks, `CompletableFuture` async RPC, hot reload across calls |
 

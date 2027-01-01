@@ -269,14 +269,14 @@ fn stripped_range_patch_publishes_first_string_layout_atomically() {
     let make = program
         .bind_struct::<(StringRoot, StringRoot)>("text", "Interval", &strings)
         .unwrap();
-    let lo = actor.root_string("left", &cancel).unwrap();
-    let hi = actor.root_string("right", &cancel).unwrap();
+    let lo = actor.root_string_with_cancel("left", &cancel).unwrap();
+    let hi = actor.root_string_with_cancel("right", &cancel).unwrap();
     let span = actor.call_struct(&make, (&lo, &hi), &cancel).unwrap();
     for (name, expected) in [("start", "left"), ("end", "right")] {
         let value = actor
             .reflect_get_field::<StringRoot>(&span, name, &cancel)
             .unwrap();
-        assert_eq!(actor.string(&value).unwrap(), expected);
+        assert_eq!(actor.borrow(&value).unwrap(), expected);
     }
 }
 

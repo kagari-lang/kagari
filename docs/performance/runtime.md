@@ -100,7 +100,7 @@ The December 14, 2026 Windows comparison used an Intel Core i7-10700F
 default build parallelism, a single synchronous interpreter actor and no
 JIT. The comparison uses independent path consumers with default features
 disabled, `source` enabled, and `cancellation` either off or on. The new
-consumer also enables `derive` for the DTO sample. The baseline at
+consumer also enables `derive` for the record sample. The baseline at
 `5af16022f` includes only the limits rename. It calls Runtime directly.
 The new consumer uses the [SDK surface](../spec/embedding-api.md) and the
 same Runtime call path as a direct user.

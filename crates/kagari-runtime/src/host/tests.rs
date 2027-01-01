@@ -20,11 +20,12 @@ use kagari_exec::declarations::{
 };
 use kagari_types::{scalar::BuiltinType, ty::Ty, visibility::Visibility};
 
-use crate::host::HostError;
+use crate::{heap::GcHeap, host::HostError};
 
 use super::{
     BoundHostField, HostBindings, HostBorrow, HostFault, HostFieldBinding, HostHandle, HostKind,
-    HostSchema, HostStore, store::loans::HostLoans,
+    HostSchema, HostStore,
+    store::{batch::Loan, loans::HostLoans},
 };
 
 pub(super) fn declaration(
@@ -479,4 +480,88 @@ fn scope_revokes_on_return_trap_and_unwind_without_undoing_a_commit() {
         );
         previous = Some(handle);
     }
+}
+
+#[test]
+fn inferred_batch_splits_live_entries_and_releases_all_reservations() {
+    let (bindings, schema, field) = counter();
+    let mut store = HostStore::new(&bindings);
+    let a = store.insert_host(&schema, 7).unwrap();
+    let b = store.insert_host(&schema, 11).unwrap();
+    let mut external = 3;
+    let mut heap = GcHeap::new();
+    let first = heap.alloc_host_handle(a).unwrap();
+    let second = heap.alloc_host_handle(a).unwrap();
+    assert_ne!(first, second);
+    // SAFETY: both proxies were just allocated without a collection.
+    let (alias, other) = unsafe {
+        (
+            heap.host_handle(first).unwrap(),
+            heap.host_handle(second).unwrap(),
+        )
+    };
+    let ty = schema.ty();
+    let read = |handle| (handle, ty, HostBorrow::Shared);
+    let write = |handle| (handle, ty, HostBorrow::Unique);
+    store
+        .scope_host(&schema, &mut external, |mut access, scoped| {
+            let c = access.admit_scoped(&scoped, ty).unwrap();
+            for (requests, fault) in [
+                ([write(a), read(a.readonly())], HostFault::BorrowConflict),
+                ([write(alias), write(other)], HostFault::BorrowConflict),
+                ([read(a), write(b.readonly())], HostFault::Readonly),
+            ] {
+                assert_eq!(access.reserve_batch(&requests).err(), Some(fault));
+            }
+            let mut outer = HostLoans::new(1).unwrap();
+            outer
+                .admit(&access, b, ty, Some(HostBorrow::Shared))
+                .unwrap();
+            assert!(matches!(
+                access.reserve_batch(&[write(a), write(b)]),
+                Err(HostFault::BorrowConflict)
+            ));
+            outer.release(&access);
+            assert!(
+                catch_unwind(AssertUnwindSafe(|| {
+                    let mut batch = access
+                        .reserve_batch(&[write(c), read(b), write(a), read(b.readonly())])
+                        .unwrap();
+                    let mut args = batch.views();
+                    let Some(Loan::Write(first)) = args.next() else {
+                        panic!()
+                    };
+                    let Some(Loan::Read(second)) = args.next() else {
+                        panic!()
+                    };
+                    let Some(Loan::Write(third)) = args.next() else {
+                        panic!()
+                    };
+                    let Some(Loan::Read(last)) = args.next() else {
+                        panic!()
+                    };
+                    assert!(std::ptr::eq(second, last));
+                    *first.downcast_mut::<i32>().unwrap() += second.downcast_ref::<i32>().unwrap();
+                    *third.downcast_mut::<i32>().unwrap() += last.downcast_ref::<i32>().unwrap();
+                    panic!("after both writes");
+                }))
+                .is_err()
+            );
+            assert_eq!(access.get_scalar(a, &field), Ok(18));
+            assert_eq!(access.get_scalar(c, &field), Ok(14));
+            drop(
+                access
+                    .reserve_batch(&[write(b), write(a), write(c)])
+                    .unwrap(),
+            );
+        })
+        .unwrap();
+    assert_eq!(external, 14);
+    store.access().remove_host(b).unwrap();
+    let next = store.insert_host(&schema, 42).unwrap();
+    assert_eq!(
+        store.access().reserve_batch(&[write(next), read(b)]).err(),
+        Some(HostFault::StaleHandle)
+    );
+    assert_eq!(store.access().get_scalar(next, &field), Ok(42));
 }

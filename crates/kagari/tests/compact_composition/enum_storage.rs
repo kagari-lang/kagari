@@ -19,7 +19,7 @@ use kagari_bytecode::{
 };
 use kagari_exec::{abi::representation::SlotBank, ids::FunctionRef};
 use kagari_runtime::{
-    compact::{DriveStatus, DtoRoot, FutureRoot, Program, RuntimeLimits},
+    compact::{DriveStatus, FutureRoot, Program, RuntimeLimits, ValueRoot},
     error::RuntimeErrorKind,
 };
 use kagari_source::source::SourceFile;
@@ -158,14 +158,14 @@ fn assert_storage(
     let pressure = "p".repeat(128 * 1024);
     for _ in 0..3 {
         let values = runtime.call_struct(&make, (INPUT,), cancel).unwrap();
-        let ballast = runtime.root_string(&ballast, cancel).unwrap();
-        let Err(error) = runtime.root_string(&pressure, cancel) else {
+        let ballast = runtime.root_string_with_cancel(&ballast, cancel).unwrap();
+        let Err(error) = runtime.root_string_with_cancel(&pressure, cancel) else {
             panic!("both Strings fit while ballast is still rooted: {name}");
         };
         assert_eq!(error.kind(), RuntimeErrorKind::ResourceLimitExceeded);
         drop(ballast);
         // This allocation needs the retired ballast to be swept while the Vec is rooted.
-        drop(runtime.root_string(&pressure, cancel).unwrap());
+        drop(runtime.root_string_with_cancel(&pressure, cancel).unwrap());
         assert_eq!(
             runtime
                 .call_method_with_cancel(&values, &len, (), cancel)
@@ -220,7 +220,7 @@ fn retained_map_cursors_cross_current_direct_and_erased_pulls_with_live_pairs() 
             .unwrap()
             .into_shared();
         let start = program.bind::<(), ()>("start").unwrap();
-        let finish = program.bind::<(), DtoRoot<Read>>("finish").unwrap();
+        let finish = program.bind::<(), ValueRoot<Read>>("finish").unwrap();
         let mut actor = program.runtime(RuntimeLimits {
             max_heap_bytes: 8192,
             ..Default::default()
@@ -237,7 +237,7 @@ fn retained_map_cursors_cross_current_direct_and_erased_pulls_with_live_pairs() 
             assert_eq!(actor.jit_entries() > before, jit);
             assert_eq!(
                 actor
-                    .decode_dto(&result, Default::default(), &cancel)
+                    .decode_value(&result, Default::default(), &cancel)
                     .unwrap(),
                 expected
             );
@@ -494,7 +494,7 @@ fn retained_calls_adapt_the_current_group_transport_in_both_directions() {
             assert!(task.outcome().is_none());
             let garbage = "parked-result".repeat(32);
             for _ in 0..24 {
-                drop(paused.root_string(&garbage, &cancel).unwrap());
+                drop(paused.root_string_with_cancel(&garbage, &cancel).unwrap());
             }
             edit(&program, text);
             assert!(done.complete(7).unwrap());
@@ -534,17 +534,17 @@ fn retained_calls_adapt_the_current_group_transport_in_both_directions() {
         let branch = program.bind::<(i64,), i64>("retained_branch").unwrap();
         assert_eq!(events.call(branch, (-7,)).unwrap(), -6);
         // The host always supplies a managed Option. Bind once, then keep
-        // the same mutable receiver and DTO across both publications.
+        // the same mutable receiver and record across both publications.
         let make = program
             .bind_struct::<(i64,)>("tracker", "Tracker", &[])
             .unwrap();
         let method = program
-            .bind_method::<(i64, DtoRoot<Option<i64>>), i64>("Tracker", &[], "record", &[])
+            .bind_method::<(i64, ValueRoot<Option<i64>>), i64>("Tracker", &[], "record", &[])
             .unwrap();
         let mut host = program.runtime(Default::default());
         let tracker = host.call_struct(&make, (40,), &cancel).unwrap();
         let reading = host
-            .encode_dto(Some(-9i64), Default::default(), &cancel)
+            .encode_value(Some(-9i64), Default::default(), &cancel)
             .unwrap();
         let mut record = || {
             host.call_method_with_cancel(&tracker, &method, (4, &reading), &cancel)
@@ -582,7 +582,11 @@ fn retained_calls_adapt_the_current_group_transport_in_both_directions() {
         assert_eq!(record(), 130);
         let pressure = "history".repeat(128);
         for _ in 0..8 {
-            drop(captured.root_string(&pressure, &cancel).unwrap());
+            drop(
+                captured
+                    .root_string_with_cancel(&pressure, &cancel)
+                    .unwrap(),
+            );
         }
         assert_eq!(captured.call(write_point, (i64::MAX,)).unwrap(), i64::MIN);
         assert_eq!(captured.call(last_point, (0,)).unwrap(), i64::MAX);

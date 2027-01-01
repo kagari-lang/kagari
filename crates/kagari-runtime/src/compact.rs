@@ -15,7 +15,7 @@ pub use crate::{
         runtime::{
             Outcome, Runtime, Task,
             completion::Completion,
-            conversion::{CallParameters, CallResult, Root},
+            conversion::{BorrowRoot, CallParameters, CallResult, Root, SnapshotRoot},
             diagnostics::ConversionStage,
             dynamic::{Func, ValType, Value},
             entry::{EntryFailure, EntryOutcome, EntryTask, EntryValue},
@@ -54,7 +54,7 @@ pub use crate::{
 };
 
 #[cfg(feature = "serde")]
-pub use crate::vm::dto::serde::SerdeDto;
+pub use crate::vm::conversion::serde::SerdeRecord;
 
 pub use crate::{
     api::{
@@ -68,16 +68,21 @@ pub use crate::{
 };
 
 pub use crate::{
-    api::value::DtoRoot,
-    vm::dto::{
-        derive::{DtoCarrier, DtoDefinition, DtoFieldType, DtoKind, DtoRegistration, DtoShape},
-        named::{DtoReader, DtoRecord, DtoSchema, DtoWriter, NamedDto},
-        types::{ConversionLimits, Dto, DtoDecode, DtoEncode, DtoReference, DtoType},
+    api::value::ValueRoot,
+    vm::conversion::{
+        derive::{
+            RecordCarrier, RecordDefinition, RecordFieldType, RecordKind, RecordRegistration,
+            RecordShape,
+        },
+        named::{NamedRecord, Record, RecordReader, RecordSchema, RecordWriter},
+        types::{
+            ConversionLimits, ConversionType, Converted, ValueDecode, ValueEncode, ValueReference,
+        },
     },
 };
 
 #[cfg(feature = "serde")]
-pub use crate::vm::dto::derive::SerdeFieldType;
+pub use crate::vm::conversion::derive::SerdeFieldType;
 
 pub use crate::api::value::ArrayRoot;
 

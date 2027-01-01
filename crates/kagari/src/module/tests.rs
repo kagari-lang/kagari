@@ -1,4 +1,5 @@
 mod array_loans;
+mod host_loans;
 
 use crate::{
     Completion, Engine, Error, HostType, KagariValue, ModuleBuilder, NativeCtx, NativeFault,
@@ -390,8 +391,7 @@ fn native_payloads_resolve_per_installation_before_call_binding() -> Result<()> 
         let program = engine.load_bytes(&engine.export_bytes(&source)?)?;
         let echo = program.bind::<(NativeRoot<BonusValue>,), NativeRoot<BonusValue>>("echo")?;
         let mut actor = program.actor();
-        let root =
-            actor.root_native(BonusValue { multiplier: 9 }, &CancellationToken::default())?;
+        let root = actor.root_native(BonusValue { multiplier: 9 })?;
         let alias = actor.call(echo, (&root,))?;
         actor.edit_native(&alias, |v| v.multiplier += 1)?;
         assert_eq!(actor.read_native(&root, |v| v.multiplier)?, 10);
@@ -544,7 +544,7 @@ fn unresolved_types_and_wrong_storage_targets_reject_during_registration() -> Re
             .add_module(inventory(2)?)?
             .module("game::combat", |module| module.host_type::<Player>())?
             .build(),
-        Err(Error::Configuration(message)) if message.contains("missing DTO")
+        Err(Error::Configuration(message)) if message.contains("missing record")
     ));
     NativeModule::builder("game::combat").host_type::<CombatPlayer>()?;
     let mut wrong = NativeModule::builder("game::inventory");

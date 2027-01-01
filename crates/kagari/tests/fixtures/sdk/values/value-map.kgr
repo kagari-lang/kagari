@@ -1,0 +1,5 @@
+use data::Board;
+
+pub fn echo(board: Board) -> Board {
+    board
+}

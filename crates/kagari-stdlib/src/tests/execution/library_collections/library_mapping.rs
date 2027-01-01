@@ -3,7 +3,7 @@ use crate::authored_standard;
 use kagari_analyzer::AnalyzerQueries;
 use kagari_base::cancellation::CancellationToken;
 use kagari_runtime::{
-    compact::{DtoRoot, RuntimeLimits},
+    compact::{RuntimeLimits, ValueRoot},
     error::RuntimeErrorKind,
 };
 use kagari_sema::db::SemanticDb;
@@ -47,7 +47,7 @@ fn callback_failure_consumes_once_and_releases_callback_and_iteration_scopes() {
         &cancel,
     );
     let start = program.bind::<(), ()>("start").unwrap();
-    let pull = program.bind::<(), DtoRoot<Pair>>("pull").unwrap();
+    let pull = program.bind::<(), ValueRoot<Pair>>("pull").unwrap();
     let calls = program.bind::<(), i32>("calls").unwrap();
     let clear = program.bind::<(), ()>("clear").unwrap();
     let mut actor = program.runtime(RuntimeLimits {
@@ -69,13 +69,15 @@ fn callback_failure_consumes_once_and_releases_callback_and_iteration_scopes() {
         let pair = actor.call_with_cancel(pull, (), &cancel).unwrap();
         assert_eq!(
             actor
-                .decode_dto(&pair, Default::default(), &cancel)
+                .decode_value(&pair, Default::default(), &cancel)
                 .unwrap(),
             Some((200, 21))
         );
         let end = actor.call_with_cancel(pull, (), &cancel).unwrap();
         assert_eq!(
-            actor.decode_dto(&end, Default::default(), &cancel).unwrap(),
+            actor
+                .decode_value(&end, Default::default(), &cancel)
+                .unwrap(),
             None
         );
         assert_eq!(actor.call_with_cancel(calls, (), &cancel).unwrap(), 2);
@@ -119,7 +121,7 @@ fn retained_zip_keeps_sources_and_closures_but_calls_current_methods() {
         .replace(bias, "fn bias() -> i32 {\n    100\n}");
     let (shared, update) = edited_compact(NAME, SOURCE, &updated_source, &cancel);
     let retain = shared.bind::<(), ()>("retain").unwrap();
-    let pull = shared.bind::<(), DtoRoot<Pair>>("pull").unwrap();
+    let pull = shared.bind::<(), ValueRoot<Pair>>("pull").unwrap();
     let release = shared.bind::<(), ()>("release").unwrap();
     let mut actor = shared.runtime(RuntimeLimits {
         max_heap_bytes: 4096,
@@ -130,7 +132,7 @@ fn retained_zip_keeps_sources_and_closures_but_calls_current_methods() {
     let first = actor.call_with_cancel(pull, (), &cancel).unwrap();
     assert_eq!(
         actor
-            .decode_dto(&first, Default::default(), &cancel)
+            .decode_value(&first, Default::default(), &cancel)
             .unwrap(),
         Some((11, 31))
     );
@@ -139,19 +141,21 @@ fn retained_zip_keeps_sources_and_closures_but_calls_current_methods() {
     shared.publish(update).unwrap();
 
     // The saved zipper is the only owner of the old closures and captured Vec.
-    let ballast = actor.root_string(&"b".repeat(3 * 1024), &cancel).unwrap();
+    let ballast = actor
+        .root_string_with_cancel(&"b".repeat(3 * 1024), &cancel)
+        .unwrap();
     let pressure = "p".repeat(2 * 1024);
-    let Err(error) = actor.root_string(&pressure, &cancel) else {
+    let Err(error) = actor.root_string_with_cancel(&pressure, &cancel) else {
         panic!("both live Strings must not fit in the 4 KiB heap");
     };
     assert_eq!(error.kind(), RuntimeErrorKind::ResourceLimitExceeded);
     drop(ballast);
-    drop(actor.root_string(&pressure, &cancel).unwrap());
+    drop(actor.root_string_with_cancel(&pressure, &cancel).unwrap());
 
     let pair = actor.call_with_cancel(pull, (), &cancel).unwrap();
     assert_eq!(
         actor
-            .decode_dto(&pair, Default::default(), &cancel)
+            .decode_value(&pair, Default::default(), &cancel)
             .unwrap(),
         Some((121, 141))
     );
@@ -160,7 +164,7 @@ fn retained_zip_keeps_sources_and_closures_but_calls_current_methods() {
     let pair = actor.call_with_cancel(pull, (), &cancel).unwrap();
     assert_eq!(
         actor
-            .decode_dto(&pair, Default::default(), &cancel)
+            .decode_value(&pair, Default::default(), &cancel)
             .unwrap(),
         Some((1210, 1230))
     );
@@ -168,7 +172,9 @@ fn retained_zip_keeps_sources_and_closures_but_calls_current_methods() {
     actor.call_with_cancel(release, (), &cancel).unwrap();
     let end = actor.call_with_cancel(pull, (), &cancel).unwrap();
     assert_eq!(
-        actor.decode_dto(&end, Default::default(), &cancel).unwrap(),
+        actor
+            .decode_value(&end, Default::default(), &cancel)
+            .unwrap(),
         None
     );
 }

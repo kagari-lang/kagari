@@ -240,13 +240,10 @@ fn compare(program: &Program, jit: bool, count: i32, reverse: bool) -> Result<()
             if step + 1 == steps {
                 for (index, actor) in actors.iter_mut().enumerate() {
                     let result = actor.call(inspect, (index == 1,))?;
-                    assert_eq!(actor.array_slice(&result)?, expected);
+                    assert_eq!(actor.borrow(&result)?, expected);
                     if copy {
                         let payload = actor.call(text, ())?;
-                        assert_eq!(
-                            &actor.array_slice(&payload)?[..bytes.len()],
-                            bytes.as_bytes()
-                        );
+                        assert_eq!(&actor.borrow(&payload)?[..bytes.len()], bytes.as_bytes());
                     }
                 }
             }

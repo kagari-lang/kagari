@@ -12,8 +12,8 @@ use kagari_types::ty::{Ty, TyKind};
 
 use crate::{
     api::value::{
-        ArrayRoot, DtoRoot, FutureRoot, HostRoot, NativeRoot, Parameter, StringRoot, TaskScopeRoot,
-        ValueType, sealed,
+        ArrayRoot, FutureRoot, HostRoot, NativeRoot, Parameter, StringRoot, TaskScopeRoot,
+        ValueRoot, ValueType, sealed,
     },
     code::Revision,
     native::{
@@ -21,15 +21,16 @@ use crate::{
         managed::NativeIdentity,
         shared::{Shared, SharedType},
     },
+    scalar::ArrayElement,
     vm::{
         Argument, ExecutionError, Fault, TypedRoot, Value, Vm,
-        driver::future_output,
-        dto::{
-            DtoValue,
-            derive::DtoDefinition,
+        conversion::{
+            ConversionValue,
+            derive::RecordDefinition,
             element::{Read, Types, Write},
-            types::{DtoReference, reference},
+            types::{ValueReference, reference},
         },
+        driver::future_output,
     },
 };
 
@@ -202,7 +203,7 @@ macro_rules! direct {
 direct_input!(TaskScopeRoot);
 direct!(
     (), bool, char, i8, i16, i32, i64, u8, u16, u32, u64, f32, f64, StringRoot,
-    ArrayRoot<T> [T: ValueType], DtoRoot<T> [T: DtoReference],
+    ArrayRoot<T> [T: ValueType], ValueRoot<T> [T: ValueReference],
     HostRoot<T> [T: HostDeclaration],
 );
 
@@ -299,7 +300,7 @@ pub(in crate::api) trait Owned: Read + Write + 'static {}
 // String has its own replayable representation for independent waiters.
 pub(in crate::api) trait Aggregate: Read + Write + 'static {}
 
-impl<T: DtoDefinition + Read + Write> Aggregate for T {}
+impl<T: RecordDefinition + Read + Write> Aggregate for T {}
 
 impl<T: SharedType> Aggregate for Shared<T> {}
 
@@ -374,12 +375,14 @@ fn encode<T: Owned>(
 }
 
 fn decode<T: Owned>(vm: &mut Vm, root: TypedRoot, cancel: &CancellationToken) -> Result<T, Fault> {
-    vm.convert(cancel, |scope| T::read(DtoValue::from_root(root), scope, 0))
-        .map_err(|e| ConversionStage::Output.failure(e))
+    vm.convert(cancel, |scope| {
+        T::read(ConversionValue::from_root(root), scope, 0)
+    })
+    .map_err(|e| ConversionStage::Output.failure(e))
 }
 
 /// An actor-local lease on a value with an owned conversion. Pass by shared
-/// reference to reuse the same script object, or copy via Runtime::read_root.
+/// reference to reuse the same script object, or copy via Runtime::snapshot.
 pub struct Root<T> {
     value: TypedRoot,
     data: PhantomData<fn() -> T>,
@@ -419,16 +422,16 @@ impl<T: Owned> Input for Root<T> {
         _: &CancellationToken,
         _: usize,
     ) -> Result<Prepared<'a>, Fault> {
-        check_root(vm, input)?;
+        check_root::<T>(vm, &input.value)?;
         Ok(Prepared::Direct(Argument::Ref(&input.value)))
     }
 }
 
-fn check_root<T: Owned>(vm: &Vm, root: &Root<T>) -> Result<(), Fault> {
+fn check_root<T: Owned>(vm: &Vm, root: &TypedRoot) -> Result<(), Fault> {
     // Root slab validation checks the owning actor and live slot generation.
     // An actor cannot change lineages, even when adopting a new publication.
-    vm.heap.root_slot(root.value.root())?;
-    if T::element_type(vm.dto_types()).as_ref() != Some(root.value.ty()) {
+    vm.heap.root_slot(root.root())?;
+    if T::element_type(vm.conversion_types()).as_ref() != Some(root.ty()) {
         return Err(Fault::InvalidAggregateLayout);
     }
     Ok(())
@@ -472,20 +475,101 @@ impl Runtime {
     }
 
     /// Copy the current contents of a live root into an owned Rust value.
-    pub fn read_root<T: Owned>(&mut self, value: &Root<T>) -> Result<T, ExecutionError> {
-        self.read_root_with_cancel(value, &CancellationToken::default())
+    pub fn snapshot<R: SnapshotRoot>(&mut self, root: &R) -> Result<R::Output, ExecutionError> {
+        self.snapshot_with_cancel(root, &CancellationToken::default())
     }
 
     /// Validate and copy a root under the supplied cancellation token.
-    pub fn read_root_with_cancel<T: Owned>(
+    pub fn snapshot_with_cancel<R: SnapshotRoot>(
         &mut self,
-        value: &Root<T>,
+        root: &R,
         cancel: &CancellationToken,
-    ) -> Result<T, ExecutionError> {
+    ) -> Result<R::Output, ExecutionError> {
         self.with_execution_cancel(cancel, |vm, cancel| {
             vm.admit(cancel)?;
-            check_root(vm, value)?;
-            Ok(decode(vm, value.value.clone(), cancel)?)
+            let value = root.source();
+            check_root::<R::Output>(vm, value)?;
+            Ok(decode(vm, value.clone(), cancel)?)
         })
+    }
+}
+
+/// A lease that can be copied through the actor's conversion budget.
+#[allow(private_bounds, reason = "the VM root and conversion codec are sealed")]
+pub trait SnapshotRoot: Source {
+    type Output: Owned;
+}
+
+pub(super) trait Source {
+    fn source(&self) -> &TypedRoot;
+}
+
+impl<T: Owned> SnapshotRoot for Root<T> {
+    type Output = T;
+}
+
+impl<T: Owned> Source for Root<T> {
+    fn source(&self) -> &TypedRoot {
+        &self.value
+    }
+}
+
+impl SnapshotRoot for StringRoot {
+    type Output = String;
+}
+
+impl Source for StringRoot {
+    fn source(&self) -> &TypedRoot {
+        &self.0
+    }
+}
+
+impl<T: ArrayElement> SnapshotRoot for ArrayRoot<T> {
+    type Output = Vec<T>;
+}
+
+impl<T: ArrayElement> Source for ArrayRoot<T> {
+    fn source(&self) -> &TypedRoot {
+        &self.root
+    }
+}
+
+/// A lease with a direct view bounded by the actor borrow.
+#[allow(
+    private_bounds,
+    reason = "only typed Runtime leases can project heap data"
+)]
+pub trait BorrowRoot: View<Self::View> {
+    type View: ?Sized;
+}
+
+pub(super) trait View<T: ?Sized> {
+    fn view<'a>(&self, actor: &'a Runtime) -> Result<&'a T, ExecutionError>;
+}
+
+impl BorrowRoot for StringRoot {
+    type View = str;
+}
+
+impl View<str> for StringRoot {
+    fn view<'a>(&self, actor: &'a Runtime) -> Result<&'a str, ExecutionError> {
+        let heap = &actor.vm.heap;
+        let slot = heap.root_slot(self.0.root()).map_err(Fault::from)?;
+        // SAFETY: the live string belongs to this actor. Its borrow excludes GC.
+        unsafe { heap.string(slot) }.map_err(|error| Fault::from(error).into())
+    }
+}
+
+impl<T: ArrayElement> BorrowRoot for ArrayRoot<T> {
+    type View = [T];
+}
+
+impl<T: ArrayElement> View<[T]> for ArrayRoot<T> {
+    fn view<'a>(&self, actor: &'a Runtime) -> Result<&'a [T], ExecutionError> {
+        let heap = &actor.vm.heap;
+        let slot = heap.root_slot(self.root.root()).map_err(Fault::from)?;
+        // SAFETY: the exact element type was bound at ingress. Root release
+        // is deferred until mutable actor access, excluded by this borrow.
+        unsafe { heap.array_slice(slot) }.map_err(|error| Fault::from(error).into())
     }
 }

@@ -2,7 +2,7 @@ use core::cmp::PartialOrd;
 
 use data::Table as ValueTable;
 
-use snapshots::Table as SharedTable;
+use snapshots::{Table as SharedTable, Row, Numbers};
 
 pub fn read_value(table: ValueTable, count: u64, all: bool) -> i32 {
     val rows = table.rows;
@@ -29,6 +29,37 @@ pub fn read_shared(table: SharedTable, count: u64, all: bool) -> i32 {
         if all {
             sum += row.damage + row.delay + row.range;
         }
+        i += 1u64;
+    }
+    sum
+}
+
+pub fn scalar(row: Row, count: u64) -> i32 {
+    var i = 0u64;
+    var sum = 0;
+    while i < count {
+        sum += row.price;
+        i += 1u64;
+    }
+    sum
+}
+
+pub fn index(numbers: Numbers, count: u64) -> i32 {
+    val data = numbers.data;
+    var i = 0u64;
+    var sum = 0;
+    while i < count {
+        sum += data[i];
+        i += 1u64;
+    }
+    sum
+}
+
+pub fn numeric(count: u64) -> i32 {
+    var i = 0u64;
+    var sum = 0;
+    while i < count {
+        sum += 13;
         i += 1u64;
     }
     sum

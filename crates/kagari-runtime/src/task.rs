@@ -24,7 +24,7 @@ use kagari_types::{
 use crate::{
     code::{Descriptors, Revision},
     host::HostError,
-    vm::{Fault, Value, dto::element::Types, futures::reply::OwnedReply, valid_scalar},
+    vm::{Fault, Value, conversion::element::Types, futures::reply::OwnedReply, valid_scalar},
 };
 
 use self::ready::Ticket;

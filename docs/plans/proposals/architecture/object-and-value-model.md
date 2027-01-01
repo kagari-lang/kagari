@@ -67,7 +67,7 @@ A concrete reason to move placement: [VM field access](../../../../crates/kagari
 and [native windows](../../../../crates/kagari-bytecode/src/verify/groups/windows.rs)
 both interpret `StoredField`. An inline child depends on remaining scalar-tail
 space, not just its type. Use one pure rule for construction, projection,
-reload comparison, [DTO-only types](../../../../crates/kagari-runtime/src/vm/dto.rs)
+reload comparison, [record-only types](../../../../crates/kagari-runtime/src/vm/conversion.rs)
 without a linked tail plan and [reflection](../../../../crates/kagari-runtime/src/code/reflection.rs)
 before filtering hidden fields. Do not grow a second layout graph or attach a
 descriptor to every object. Walk shared children in dependency order, bounding
@@ -146,7 +146,7 @@ can reuse a sole object payload; Buffer additionally needs installed storage.
 [Opaque field safety](../../../../crates/kagari-exec/src/abi/representation.rs) also
 admits enums, which can be immediate. It is not that proof. **Defer** the
 [proposed direct String](../compiler-optimization.md) until literal, short,
-heap and [DTO](../../../../crates/kagari-runtime/src/vm/dto.rs) paths establish a
+heap and [record](../../../../crates/kagari-runtime/src/vm/conversion.rs) paths establish a
 non-null, non-immediate carrier and retain escaped literal backing across reload.
 Keep target-width fallback. A present `PlayerId` can use every `u64` pattern.
 
@@ -260,7 +260,7 @@ and conversions erase the application win. A smaller repeat is not evidence.
   value semantics, UTF-8 checks and backing lifetime independent of slots.
 - Closure captures preserve snapshots or shared writable cells. An escaping
   value must no longer depend on temporary frame positions. Do not flatten a
-  scoped capability into durable storage. Keep checked Host roots and DTO
+  scoped capability into durable storage. Keep checked Host roots and record
   contracts. A retained result uses supplier descriptors for construction and
   the actual destination's layout for conversion, including a private machine
   caller with no VM predecessor. Follow [07](execution-engine.md) on failure.

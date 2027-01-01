@@ -76,7 +76,7 @@ impl Execution<'_> {
         {
             return false;
         }
-        while let Fault::Conversion { cause, .. } | Fault::DtoMember { cause, .. } = fault {
+        while let Fault::Conversion { cause, .. } | Fault::ConversionMember { cause, .. } = fault {
             fault = cause;
         }
         match fault {

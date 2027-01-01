@@ -6,8 +6,8 @@ use crate::{
     code::NamedEntry,
     heap::roots::Root,
     host::{
-        HostAccess, HostFault, HostHandle,
-        store::{MethodReceiver, loans::HostLoans},
+        HostAccess, HostBorrow, HostFault, HostHandle,
+        store::{MethodReceiver, batch::Loan, loans::HostLoans},
     },
     native::binding::{
         NativeFault, NativeOutput, NativeRef, NativeValue,
@@ -163,6 +163,45 @@ impl<'call, 'vm> NativeCtx<'call, 'vm> {
         // SAFETY: the coordinate is within the checked rooted outgoing window.
         unsafe { self.execution.heap.host_handle(slot) }
             .ok_or_else(|| HostFault::StaleHandle.into())
+    }
+
+    /// Resolve indices only after the final owned conversion. The caller
+    /// has already checked the complete set of writable array aliases.
+    pub(crate) fn with_borrowed_inputs<R>(
+        &mut self,
+        args: &[Option<(usize, HostBorrow)>],
+        run: impl for<'a> FnOnce(
+            InputWindow<'a>,
+            &mut dyn Iterator<Item = Loan<'a>>,
+        ) -> Result<R, NativeFault>,
+    ) -> Result<R, NativeFault> {
+        let mut requests = Vec::new();
+        requests
+            .try_reserve_exact(args.len())
+            .map_err(|_| Fault::AllocationFailure)?;
+        for (index, arg) in args.iter().enumerate() {
+            if let Some((slot, kind)) = *arg {
+                let handle = self.host_handle_at(slot)?;
+                let ty = self
+                    .linked
+                    .signature
+                    .params
+                    .get(index)
+                    .ok_or(Fault::InvalidEntry)?;
+                requests.push((handle, ty, kind));
+            }
+        }
+        let access = self
+            .execution
+            .host
+            .as_mut()
+            .ok_or(Fault::from(HostFault::MissingSchema))?;
+        // SAFETY: the linked argument bank stays rooted and exclusive for
+        // the entire call. The host store is disjoint from the managed heap.
+        let inputs =
+            unsafe { InputWindow::plain(self.execution.heap, &self.execution.scratch.refs) };
+        let mut batch = access.reserve_batch(&requests).map_err(Fault::from)?;
+        run(inputs, &mut batch.views())
     }
 
     /// Resolve the receiver after all potentially reentrant conversions.

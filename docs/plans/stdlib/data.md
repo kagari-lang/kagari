@@ -61,7 +61,7 @@ stripped consumer before freezing dispatch or adding code generation.
   compare it with existing explicit conversions. If accepted, migrate
   `ToJson` and `FromJson` consumers to one conversion owner and remove
   superseded traits in one checkpoint. Do not introduce parallel blanket
-  implementations. Rust SDK DTO conversion and script codecs have
+  implementations. Rust SDK record conversion and script codecs have
   different inputs and stay independent. Derive is a separate language choice.
 
 ## Text formats

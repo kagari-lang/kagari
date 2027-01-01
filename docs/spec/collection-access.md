@@ -524,6 +524,6 @@ rejects direct and tuple-wrapped Host handles as Buffer elements. A different
 admitted reference can still hide a scoped or actively borrowed capability;
 retention checks apply before publication. See [arrays, buffers and guards](../architecture/runtime.md#arrays-buffers-and-guards).
 
-The [single-entry Serde DTO witness](../../crates/kagari/tests/compact_composition/map_entry_dto.rs)
+The [single-entry Serde record witness](../../crates/kagari/tests/compact_composition/map_entry_record.rs)
 uses an explicit record conversion and ordinary `Map`/`MutableMap` calls. It
 is not transparent serialization of a collection or a Serde sequence/map codec.

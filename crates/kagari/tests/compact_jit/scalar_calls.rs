@@ -909,7 +909,9 @@ fn guarded_scalar_expansion_admits_only_the_reachable_child() {
         max_heap_bytes: 32 * 1024,
         ..Default::default()
     });
-    let message = fresh.root_string("from caller", &cancel).unwrap();
+    let message = fresh
+        .root_string_with_cancel("from caller", &cancel)
+        .unwrap();
     let captured = program
         .bind::<(i32, i32, StringRoot), i32>("captured")
         .unwrap();
@@ -932,9 +934,9 @@ fn guarded_scalar_expansion_admits_only_the_reachable_child() {
         // must still own its message after the intervening collection.
         let garbage = "a".repeat(4096);
         for _ in 0..12 {
-            drop(fresh.root_string(&garbage, &cancel).unwrap());
+            drop(fresh.root_string_with_cancel(&garbage, &cancel).unwrap());
         }
-        assert_eq!(fresh.string(&message).unwrap(), "from caller");
+        assert_eq!(fresh.borrow(&message).unwrap(), "from caller");
     }
 
     // A local operation can still fault. Neither speculate it across

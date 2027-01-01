@@ -12,7 +12,7 @@ use kagari_exec::declarations::{
 };
 use kagari_runtime::{
     compact::{HostPackage, InstallError},
-    native::provider::{Callback, DtoContract, ProviderIndex},
+    native::provider::{Callback, ProviderIndex, RecordContract},
 };
 use kagari_types::{
     callable::Signature,
@@ -25,7 +25,7 @@ use std::{
     result,
 };
 
-use super::{Binding, DtoAuthorization, NativeModule, Prepare, ProviderSpec, check_name, child};
+use super::{Binding, NativeModule, Prepare, ProviderSpec, RecordAuthorization, check_name, child};
 use crate::{Error, Result};
 
 pub(super) struct Callable {
@@ -63,7 +63,9 @@ impl CallbackMode {
         let kind = match self {
             Self::Direct | Self::Index => {
                 return prepare(providers).ok_or_else(|| {
-                    Error::Configuration(format!("missing DTO registration or receiver in {name}"))
+                    Error::Configuration(format!(
+                        "missing record registration or receiver in {name}"
+                    ))
                 });
             }
             Self::Projection(field) => {
@@ -81,7 +83,7 @@ impl CallbackMode {
         };
         prepare(providers).ok_or_else(|| {
             Error::Configuration(format!(
-                "{kind} {name} requires detached owned inputs and results with registered DTO schemas"
+                "{kind} {name} requires detached owned inputs and results with registered record schemas"
             ))
         })
     }
@@ -111,9 +113,9 @@ impl TypeIndex {
     pub fn new(
         mut providers: ProviderIndex,
         modules: &mut [NativeModule],
-        scripts: Vec<DtoAuthorization>,
+        scripts: Vec<RecordAuthorization>,
         cancel: &CancellationToken,
-    ) -> Result<(Self, Vec<DtoContract>)> {
+    ) -> Result<(Self, Vec<RecordContract>)> {
         let mut demands = Demands::new();
         for module in modules.iter() {
             for receiver in &module.builder.receivers {
@@ -154,7 +156,7 @@ impl TypeIndex {
                 }
             }
         }
-        let mut dtos = Vec::with_capacity(scripts.len());
+        let mut records = Vec::with_capacity(scripts.len());
         for script in scripts {
             cancel.check()?;
             let graph = (script.prepare)(&script.owner, &providers)?;
@@ -163,12 +165,12 @@ impl TypeIndex {
             for (id, _, _) in graph.declarations() {
                 if owners.contains_key(id.module()) {
                     return Err(Error::Configuration(format!(
-                        "script DTO conflicts with provider owner {id:?}"
+                        "script record conflicts with provider owner {id:?}"
                     )));
                 }
                 declarations.insert(id.clone());
             }
-            dtos.push(graph);
+            records.push(graph);
         }
         Ok((
             Self {
@@ -176,7 +178,7 @@ impl TypeIndex {
                 demands,
                 providers,
             },
-            dtos,
+            records,
         ))
     }
 }
@@ -208,7 +210,10 @@ impl Types {
                     && host.associated_types.is_empty()
                     && self.0.contains(&host.declaration)
             }
-            TyKind::Struct(nominal) | TyKind::NativeObject(nominal) | TyKind::Enum(nominal) => {
+            TyKind::Struct(nominal)
+            | TyKind::ValueStruct(nominal)
+            | TyKind::NativeObject(nominal)
+            | TyKind::Enum(nominal) => {
                 for ty in &nominal.arguments {
                     self.validate(ty)?;
                 }
@@ -233,7 +238,7 @@ impl Types {
     }
 }
 
-fn collect_demands(graph: &DtoContract, demands: &mut Demands) -> Result<()> {
+fn collect_demands(graph: &RecordContract, demands: &mut Demands) -> Result<()> {
     for demand in graph.collection_demands() {
         let key = (demand.owner.clone(), demand.field.clone());
         if let Some(previous) = demands.insert(key, demand.clone())
@@ -275,7 +280,7 @@ impl NativeModule {
                         || previous.definition != *value
                     {
                         return Err(Error::Configuration(format!(
-                            "conflicting DTO declaration {name}"
+                            "conflicting record declaration {name}"
                         )));
                     }
                     continue;
@@ -285,7 +290,7 @@ impl NativeModule {
                         && !builder.names.insert(name.to_owned()))
                 {
                     return Err(Error::Configuration(format!(
-                        "conflicting DTO declaration {name}"
+                        "conflicting record declaration {name}"
                     )));
                 }
                 let mut members = BTreeSet::new();
@@ -298,7 +303,7 @@ impl NativeModule {
                     check_name(field)?;
                     if !members.insert(field) {
                         return Err(Error::Configuration(format!(
-                            "duplicate DTO member {name}::{field}"
+                            "duplicate record member {name}::{field}"
                         )));
                     }
                 }
@@ -311,7 +316,7 @@ impl NativeModule {
             if !already_bound {
                 builder
                     .bindings
-                    .push(Box::new(move |package| package.bind_dto_contract(graph)));
+                    .push(Box::new(move |package| package.bind_record_contract(graph)));
             }
         }
         Ok(())
@@ -490,7 +495,7 @@ fn check_receiver(
         operation.host_policy(),
         first,
     ) {
-        (None, None, None, _) => return Ok(()),
+        (None, None, _, _) => return Ok(()),
         (Some(name), Some(_), None, Some(TyKind::NativeObject(target))) => (
             name,
             DefinitionKind::NativeType,
@@ -524,7 +529,7 @@ impl ProviderSpec {
                 host_schemas: Vec::new(),
                 host_fields: Vec::new(),
             },
-            dtos: Vec::new(),
+            records: Vec::new(),
             #[cfg(feature = "source")]
             snapshots: BTreeMap::new(),
             #[cfg(feature = "source")]

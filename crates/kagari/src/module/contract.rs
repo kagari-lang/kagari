@@ -36,7 +36,7 @@ impl HostContract {
         demands: &[CollectionDemand],
         cancel: &CancellationToken,
     ) -> Result<Self> {
-        // Script-owned DTO authorizations remain local to the installed engine.
+        // Script-owned record authorizations remain local to the installed engine.
         let registered = demands
             .iter()
             .filter(|demand| {

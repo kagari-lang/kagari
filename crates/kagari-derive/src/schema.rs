@@ -105,25 +105,25 @@ pub(super) fn expand(input: &DeriveInput) -> Result<TokenStream> {
         }
     };
     Ok(quote! {
-        impl #runtime::DtoCarrier for #ident {
+        impl #runtime::RecordCarrier for #ident {
             type Route = Self;
         }
 
-        impl #runtime::DtoDefinition for #ident {
-            type Codec = #runtime::SerdeDto<(), Self>;
+        impl #runtime::RecordDefinition for #ident {
+            type Codec = #runtime::SerdeRecord<(), Self>;
 
             #path
             const NAME: &'static str = #name;
-            const KIND: #runtime::DtoKind = #runtime::DtoKind::#kind;
+            const KIND: #runtime::RecordKind = #runtime::RecordKind::#kind;
 
-            fn dto_shape(registration: &mut #runtime::DtoRegistration<'_>) -> ::core::result::Result<#runtime::DtoShape, #runtime::InstallError> {
+            fn record_shape(registration: &mut #runtime::RecordRegistration<'_>) -> ::core::result::Result<#runtime::RecordShape, #runtime::InstallError> {
                 let _ = &registration;
-                ::core::result::Result::Ok(#runtime::DtoShape::#body)
+                ::core::result::Result::Ok(#runtime::RecordShape::#body)
             }
         }
 
-        impl #runtime::DtoFieldType for #ident {
-            fn dto_field_type(registration: &mut #runtime::DtoRegistration<'_>) -> ::core::result::Result<#script_ty, #runtime::InstallError> {
+        impl #runtime::RecordFieldType for #ident {
+            fn record_field_type(registration: &mut #runtime::RecordRegistration<'_>) -> ::core::result::Result<#script_ty, #runtime::InstallError> {
                 registration.dependency::<Self>()
             }
         }

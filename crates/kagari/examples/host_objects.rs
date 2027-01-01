@@ -20,8 +20,8 @@ use kagari_compiler::{
 };
 use kagari_derive::KagariValue;
 use kagari_runtime::compact::{
-    DriveStatus, DtoRoot, DtoSchema, NamedDto, Parameter, ReflectionAccessError, Runtime,
-    RuntimeLimits, StructField, Task,
+    DriveStatus, NamedRecord, Parameter, RecordSchema, ReflectionAccessError, Runtime,
+    RuntimeLimits, StructField, Task, ValueRoot,
 };
 use kagari_source::source::SourceFile;
 use std::collections::HashSet;
@@ -38,7 +38,7 @@ struct PlayerFields {
 
 struct PlayerSchema;
 
-impl DtoSchema for PlayerSchema {
+impl RecordSchema for PlayerSchema {
     fn declaration() -> DefinitionId {
         let module = ModuleIdentity::new(PACKAGE, ["players"]).unwrap();
         DefinitionId::root(module)
@@ -47,7 +47,7 @@ impl DtoSchema for PlayerSchema {
     }
 }
 
-type Player = DtoRoot<NamedDto<PlayerSchema, PlayerFields>>;
+type Player = ValueRoot<NamedRecord<PlayerSchema, PlayerFields>>;
 
 fn decode(bytes: &[u8], cancel: &CancellationToken) -> VerifiedCompactProgram {
     let artifact = CompactArtifact::from_bytes(bytes, cancel).unwrap();
@@ -129,13 +129,11 @@ fn main() {
     let hp = |actor: &mut Runtime, player: &Player, field: &StructField<i32>| {
         let root = actor.call_struct(&reflect, (player,), &cancel).unwrap();
         assert_eq!(actor.reflect_type_of(&root).unwrap(), &expected);
-        actor.get_struct_field(&root, field, &cancel).unwrap()
+        actor.get_with_cancel(&root, field, &cancel).unwrap()
     };
     let set_hp = |actor: &mut Runtime, player: &Player, field: &StructField<i32>, value| {
         let root = actor.call_struct(&reflect, (player,), &cancel).unwrap();
-        actor
-            .set_struct_field(&root, field, value, &cancel)
-            .unwrap();
+        actor.set_with_cancel(&root, field, value, &cancel).unwrap();
     };
 
     let player = actor.call_with_cancel(new, (), &cancel).unwrap();
@@ -200,7 +198,7 @@ fn main() {
     // its argument even after the Rust root drops and collections run.
     let scratch = " ".repeat(64 * 1024);
     for _ in 0..8 {
-        drop(actor.root_string(&scratch, &cancel).unwrap());
+        drop(actor.root_string_with_cancel(&scratch, &cancel).unwrap());
     }
 
     // The offline producer owns the checked source. The host admits
@@ -270,7 +268,7 @@ fn main() {
         .call_struct(&reflect, (&new_player,), &cancel)
         .unwrap();
     assert!(matches!(
-        actor.set_struct_field(&reflected, &initial_hp, 0, &cancel),
+        actor.set_with_cancel(&reflected, &initial_hp, 0, &cancel),
         Err(ReflectionAccessError::Generation)
     ));
     assert_eq!(hp(&mut actor, &new_player, &current_hp), 200);

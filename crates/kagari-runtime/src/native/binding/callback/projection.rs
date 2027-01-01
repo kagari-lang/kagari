@@ -17,7 +17,10 @@ use kagari_types::{
 use crate::{
     api::runtime::diagnostics::ConversionStage,
     native::{
-        binding::{NativeFault, NativeOutput, NativeValue, storage::StorageUse},
+        binding::{
+            Adapter, NativeFault, NativeInvoker, NativeOutput, NativeValue, Operation,
+            ResultEncoding, snapshot::SnapshotScalar, storage::StorageUse,
+        },
         provider::{Callback, ProviderIndex},
         shared::{
             Shared, SharedField, SharedType, Snapshot,
@@ -27,7 +30,7 @@ use crate::{
     scalar::Scalar,
     vm::{
         Fault,
-        dto::types::{Encode, reference},
+        conversion::types::{Encode, reference},
         native::NativeCtx,
     },
 };
@@ -64,6 +67,10 @@ impl<P: SharedType, T: Snapshot> Selection<T> for (&Shared<P>, &SharedField<P, T
 
 trait Element: Snapshot + Sized {
     fn register(_: &mut Vec<ViewRegistration>) {}
+
+    fn scalar() -> Option<fn(&Self) -> u64> {
+        None
+    }
 
     fn result(
         index: &ProviderIndex,
@@ -104,6 +111,23 @@ impl<T: Element> Projection for T {
             params: vec![parent],
             result: target.clone(),
         };
+        if let Some(encode) = Self::scalar() {
+            let receiver = Some(ReferenceAccess::Shared);
+            let operation = Operation(Adapter::Exact {
+                callbacks: Box::default(),
+                signature: signature.clone(),
+                receiver_access: receiver,
+                invoker: NativeInvoker::SnapshotScalar(SnapshotScalar::field(field, encode)),
+                encoding: ResultEncoding::Direct,
+                storage: storage.into_boxed_slice(),
+            });
+            return Some(Callback {
+                signature,
+                receiver,
+                host: None,
+                operation,
+            });
+        }
         Some(callback(
             signature,
             Some(ReferenceAccess::Shared),
@@ -122,6 +146,10 @@ impl<T: Element> Projection for T {
 macro_rules! scalars {
     ($($ty:ty),+ $(,)?) => {$(
         impl Element for $ty {
+            fn scalar() -> Option<fn(&Self) -> u64> {
+                Some(|value| Scalar::encode(*value))
+            }
+
             fn result(_: &ProviderIndex, _: &ModuleIdentity, _: &mut Vec<StorageUse>) -> Option<Ty> {
                 Some(Ty::builtin(Self::TYPE))
             }

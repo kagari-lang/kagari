@@ -87,7 +87,7 @@ pub(crate) trait StorageType: NativePayload + NativeIdentity {
 impl<T: NativeData + NativeIdentity> StorageType for T {}
 
 /// Only named payloads have one installation-wide reverse lookup. A view is
-/// selected by its declaring module and never qualifies as a detached DTO leaf.
+/// selected by its declaring module and never qualifies as a detached record leaf.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(in crate::native) enum Carrier {
     Native(TypeId),

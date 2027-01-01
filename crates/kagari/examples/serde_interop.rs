@@ -1,4 +1,4 @@
-//! Transport independently authorized DTOs using Serde field and variant names.
+//! Transport independently authorized records using Serde field and variant names.
 use kagari::prelude::{Engine, KagariSchema};
 use serde::{Deserialize, Serialize};
 

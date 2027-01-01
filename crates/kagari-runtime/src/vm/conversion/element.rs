@@ -15,22 +15,25 @@ use crate::{
 };
 
 use super::{
-    DtoValue,
-    derive::{DtoCarrier, DtoDefinition},
+    ConversionValue,
+    derive::{RecordCarrier, RecordDefinition},
     named::{RegisteredCodec, decode_registered, encode_registered},
-    schema::DtoSchemas,
+    schema::RecordSchemas,
     types::{Conversion, Decode, Encode},
 };
 
 #[derive(Clone, Copy)]
 pub(crate) enum Types<'a> {
     Preparing(&'a ProviderIndex),
-    Linked(&'a DtoSchemas, &'a ManagedStorage),
+    Linked(&'a RecordSchemas, &'a ManagedStorage),
 }
 
 impl<'a> Types<'a> {
     pub(crate) fn image(image: &'a Revision) -> Self {
-        Self::Linked(&image.code.descriptors.dto_schemas, image.native_storage())
+        Self::Linked(
+            &image.code.descriptors.record_schemas,
+            image.native_storage(),
+        )
     }
 
     /// Only the installed immutable carrier may cross the actor boundary.
@@ -58,14 +61,14 @@ impl<'a> Types<'a> {
 
     fn scope(scope: &'a Conversion<'_, '_>) -> Self {
         Self::Linked(
-            &scope.descriptors.dto_schemas,
+            &scope.descriptors.record_schemas,
             scope.execution.image.native_storage(),
         )
     }
 }
 
 /// Visit structural wrappers only. Nominal records are edges in the registration
-/// graph, so even a recursive DTO never recurses through declarations here.
+/// graph, so even a recursive record never recurses through declarations here.
 pub(super) fn detached_shape<'a>(
     types: Types<'_>,
     ty: &'a Ty,
@@ -86,7 +89,9 @@ pub(super) fn detached_shape<'a>(
             TyKind::NativeObject(_) => return types.is_snapshot(ty),
             TyKind::Array(item) => return visit(types, item, budget, depth + 1, record),
             TyKind::Tuple(items) => items,
-            TyKind::Struct(item) | TyKind::Enum(item) if !item.associated_types.is_empty() => {
+            TyKind::Struct(item) | TyKind::ValueStruct(item) | TyKind::Enum(item)
+                if !item.associated_types.is_empty() =>
+            {
                 return false;
             }
             TyKind::Enum(item) if item.declaration == binding::option_declaration() => {
@@ -101,7 +106,9 @@ pub(super) fn detached_shape<'a>(
                 }
                 &item.arguments
             }
-            TyKind::Struct(item) if item.declaration.kind() == Some(DefinitionKind::Struct) => {
+            TyKind::Struct(item) | TyKind::ValueStruct(item)
+                if item.declaration.kind() == Some(DefinitionKind::Struct) =>
+            {
                 return item.arguments.is_empty() && record(&item.declaration);
             }
             TyKind::Enum(item) if item.declaration.kind() == Some(DefinitionKind::Enum) => {
@@ -121,7 +128,7 @@ pub(crate) trait Resolve<Route = ()>: Sized {
     fn resolve(types: Types<'_>) -> Option<Ty>;
 }
 
-impl<T: Resolve> DtoCarrier for T {
+impl<T: Resolve> RecordCarrier for T {
     type Route = ();
 }
 
@@ -134,17 +141,21 @@ pub(crate) trait Element: Sized {
 }
 
 pub(crate) trait Write: Element {
-    fn write(self, scope: &mut Conversion<'_, '_>, depth: usize) -> Result<DtoValue, Fault>;
+    fn write(self, scope: &mut Conversion<'_, '_>, depth: usize) -> Result<ConversionValue, Fault>;
 }
 
 pub(crate) trait Read: Element {
-    fn read(value: DtoValue, scope: &mut Conversion<'_, '_>, depth: usize) -> Result<Self, Fault>;
+    fn read(
+        value: ConversionValue,
+        scope: &mut Conversion<'_, '_>,
+        depth: usize,
+    ) -> Result<Self, Fault>;
 }
 
 // Registered records and structural types share traversal without giving
 // a module-relative record a context-free Codec::ty(). The route also
 // keeps Box<T> disjoint from downstream record implementations.
-impl<T: DtoDefinition> Resolve<T> for T {
+impl<T: RecordDefinition> Resolve<T> for T {
     fn resolve(types: Types<'_>) -> Option<Ty> {
         match types {
             Types::Preparing(index) => index.resolve::<T>(),
@@ -153,38 +164,50 @@ impl<T: DtoDefinition> Resolve<T> for T {
     }
 }
 
-impl<T: DtoDefinition> Encode<T> for T
+impl<T: RecordDefinition> Encode<T> for T
 where
     T::Codec: RegisteredCodec<T>,
 {
-    fn encode(self, scope: &mut Conversion<'_, '_>, depth: usize) -> Result<DtoValue, Fault> {
+    fn encode(
+        self,
+        scope: &mut Conversion<'_, '_>,
+        depth: usize,
+    ) -> Result<ConversionValue, Fault> {
         encode_registered(self, scope, depth)
     }
 }
 
-impl<T: DtoDefinition> Decode<T> for T
+impl<T: RecordDefinition> Decode<T> for T
 where
     T::Codec: RegisteredCodec<T>,
 {
-    fn decode(value: DtoValue, scope: &mut Conversion<'_, '_>, depth: usize) -> Result<T, Fault> {
+    fn decode(
+        value: ConversionValue,
+        scope: &mut Conversion<'_, '_>,
+        depth: usize,
+    ) -> Result<T, Fault> {
         decode_registered(value, scope, depth)
     }
 }
 
-impl<T: DtoCarrier + Resolve<<T as DtoCarrier>::Route>> Element for T {
+impl<T: RecordCarrier + Resolve<<T as RecordCarrier>::Route>> Element for T {
     fn element_type(types: Types<'_>) -> Option<Ty> {
         Self::resolve(types)
     }
 }
 
-impl<T: DtoCarrier + Encode<<T as DtoCarrier>::Route>> Write for T {
-    fn write(self, scope: &mut Conversion<'_, '_>, depth: usize) -> Result<DtoValue, Fault> {
+impl<T: RecordCarrier + Encode<<T as RecordCarrier>::Route>> Write for T {
+    fn write(self, scope: &mut Conversion<'_, '_>, depth: usize) -> Result<ConversionValue, Fault> {
         self.encode(scope, depth)
     }
 }
 
-impl<T: DtoCarrier + Decode<<T as DtoCarrier>::Route>> Read for T {
-    fn read(value: DtoValue, scope: &mut Conversion<'_, '_>, depth: usize) -> Result<Self, Fault> {
+impl<T: RecordCarrier + Decode<<T as RecordCarrier>::Route>> Read for T {
+    fn read(
+        value: ConversionValue,
+        scope: &mut Conversion<'_, '_>,
+        depth: usize,
+    ) -> Result<Self, Fault> {
         Self::decode(value, scope, depth)
     }
 }

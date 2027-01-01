@@ -729,7 +729,7 @@ fn jit_retained_closure_uses_its_literal_and_helper_then_traps_in_current_body()
     actor.call_with_cancel(save, (0,), &cancel).unwrap();
     actor.call_with_cancel(save, (17,), &cancel).unwrap();
     let first = actor.call_with_cancel(invoke, (1,), &cancel).unwrap();
-    assert_eq!(actor.string(&first).unwrap(), "retained-v1");
+    assert_eq!(actor.borrow(&first).unwrap(), "retained-v1");
     let marker = actor.run_entry(&cancel).unwrap();
     let failure = actor.entry_failure(&marker).unwrap().expect("v1 hash");
     assert_eq!(failure.payload.scalar::<i32>(), Some(17));
@@ -787,12 +787,12 @@ fn jit_retained_closure_uses_its_literal_and_helper_then_traps_in_current_body()
 
     let retained = actor.call_with_cancel(invoke, (1,), &cancel).unwrap();
     assert!(ptr::eq(
-        actor.string(&first).unwrap(),
-        actor.string(&retained).unwrap()
+        actor.borrow(&first).unwrap(),
+        actor.borrow(&retained).unwrap()
     ));
     actor.call_with_cancel(save, (29,), &cancel).unwrap();
     let fresh = actor.call_with_cancel(invoke, (1,), &cancel).unwrap();
-    assert_eq!(actor.string(&fresh).unwrap(), "fresh-v2");
+    assert_eq!(actor.borrow(&fresh).unwrap(), "fresh-v2");
 
     // Only the peer still reaches the old callback. Adopt v2 before GC.
     assert_eq!(peer.call_with_cancel(current, (1,), &cancel).unwrap(), 91);
@@ -800,16 +800,16 @@ fn jit_retained_closure_uses_its_literal_and_helper_then_traps_in_current_body()
     // Reclaim v1 in the first actor before marking the peer's v1 instance.
     let text = "x".repeat(5000);
     for runtime in [&mut actor, &mut peer] {
-        drop(runtime.root_string(&text, &cancel).unwrap());
-        drop(runtime.root_string(&text, &cancel).unwrap());
+        drop(runtime.root_string_with_cancel(&text, &cancel).unwrap());
+        drop(runtime.root_string_with_cancel(&text, &cancel).unwrap());
     }
     let retained = peer.call_with_cancel(invoke, (1,), &cancel).unwrap();
-    assert_eq!(peer.string(&retained).unwrap(), "retained-v1");
+    assert_eq!(peer.borrow(&retained).unwrap(), "retained-v1");
     let marker = peer.run_entry(&cancel).unwrap();
     let failure = peer.entry_failure(&marker).unwrap().expect("peer v2 hash");
     assert_eq!(failure.payload.scalar::<i32>(), Some(141));
     let fresh = actor.call_with_cancel(invoke, (1,), &cancel).unwrap();
-    assert_eq!(actor.string(&fresh).unwrap(), "fresh-v2");
+    assert_eq!(actor.borrow(&fresh).unwrap(), "fresh-v2");
 }
 
 #[test]
@@ -1280,7 +1280,7 @@ fn literal_free_wrapper_cannot_lend_the_outer_modules_table_to_its_leaf() {
             actor.jit_entries() - before,
             counted_entries(1, if local { 1 } else { 3 })
         );
-        assert_eq!(actor.string(&result).unwrap(), expected);
+        assert_eq!(actor.borrow(&result).unwrap(), expected);
     }
     let writes = program.bind::<(), i32>("writes").unwrap();
     let Err(error) = actor.call(select, (false, true)) else {

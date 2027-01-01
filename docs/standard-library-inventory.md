@@ -1249,7 +1249,7 @@ cryptographic RNG is not installed by this module.
 **Implemented** — [`std::json`](spec/json.md): bounded `JsonValue` and
 `JsonError`, `parse`, `parse_with_limits`, `stringify`, `stringify_pretty`, and
 explicit `ToJson` / `FromJson` conversions. JSON values are ordinary script data,
-not Runtime reflection values or host-side Serde DTOs.
+not Runtime reflection values or host-side Serde records.
 
 See the [shared conversion proposal](plans/stdlib/data.md#shared-conversion-model)
 before introducing additional JSON-specific implementations. [Format

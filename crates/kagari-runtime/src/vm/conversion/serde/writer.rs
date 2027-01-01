@@ -11,8 +11,8 @@ use serde::{
 use crate::vm::Fault;
 
 use super::{Error, Shape, check_option, unsupported};
-use crate::vm::dto::{
-    DtoMember, DtoValue,
+use crate::vm::conversion::{
+    ConversionMember, ConversionValue,
     types::{Codec, Conversion, Encode},
 };
 
@@ -23,7 +23,7 @@ pub(super) struct Writer<'a, 'scope, 'vm> {
 }
 
 impl<'a, 'scope, 'vm> Writer<'a, 'scope, 'vm> {
-    fn scalar<T: Codec + Encode>(self, value: T) -> Result<DtoValue, Error> {
+    fn scalar<T: Codec + Encode>(self, value: T) -> Result<ConversionValue, Error> {
         if self.expected != &T::ty() {
             return Err(unsupported("scalar type"));
         }
@@ -69,22 +69,22 @@ impl<'a, 'scope, 'vm> Writer<'a, 'scope, 'vm> {
 
 macro_rules! scalars {
     ($($method:ident: $ty:ty),+ $(,)?) => {$(
-        fn $method(self, value: $ty) -> Result<DtoValue, Error> {
+        fn $method(self, value: $ty) -> Result<ConversionValue, Error> {
             self.scalar(value)
         }
     )+};
 }
 
 impl<'a, 'scope, 'vm> Serializer for Writer<'a, 'scope, 'vm> {
-    type Ok = DtoValue;
+    type Ok = ConversionValue;
     type Error = Error;
-    type SerializeSeq = Impossible<DtoValue, Error>;
+    type SerializeSeq = Impossible<ConversionValue, Error>;
     type SerializeTuple = Compound<'a, 'scope, 'vm>;
-    type SerializeTupleStruct = Impossible<DtoValue, Error>;
+    type SerializeTupleStruct = Impossible<ConversionValue, Error>;
     type SerializeTupleVariant = Compound<'a, 'scope, 'vm>;
-    type SerializeMap = Impossible<DtoValue, Error>;
+    type SerializeMap = Impossible<ConversionValue, Error>;
     type SerializeStruct = Compound<'a, 'scope, 'vm>;
-    type SerializeStructVariant = Impossible<DtoValue, Error>;
+    type SerializeStructVariant = Impossible<ConversionValue, Error>;
 
     scalars!(
         serialize_bool: bool, serialize_i8: i8, serialize_i16: i16,
@@ -93,21 +93,21 @@ impl<'a, 'scope, 'vm> Serializer for Writer<'a, 'scope, 'vm> {
         serialize_char: char,
     );
 
-    fn serialize_i128(self, _: i128) -> Result<DtoValue, Error> {
+    fn serialize_i128(self, _: i128) -> Result<ConversionValue, Error> {
         Err(unsupported("i128"))
     }
 
-    fn serialize_u128(self, _: u128) -> Result<DtoValue, Error> {
+    fn serialize_u128(self, _: u128) -> Result<ConversionValue, Error> {
         Err(unsupported("u128"))
     }
 
-    fn serialize_str(mut self, text: &str) -> Result<DtoValue, Error> {
+    fn serialize_str(mut self, text: &str) -> Result<ConversionValue, Error> {
         self.string()?;
         self.scope.string_bytes(text.len())?;
         Ok(self.scope.make_string(text)?)
     }
 
-    fn collect_str<T: Display + ?Sized>(mut self, value: &T) -> Result<DtoValue, Error> {
+    fn collect_str<T: Display + ?Sized>(mut self, value: &T) -> Result<ConversionValue, Error> {
         self.string()?;
         let mut writer = TextWriter {
             writer: &mut self,
@@ -122,25 +122,25 @@ impl<'a, 'scope, 'vm> Serializer for Writer<'a, 'scope, 'vm> {
         Ok(writer.writer.scope.make_string(&writer.text)?)
     }
 
-    fn serialize_bytes(self, _: &[u8]) -> Result<DtoValue, Error> {
+    fn serialize_bytes(self, _: &[u8]) -> Result<ConversionValue, Error> {
         Err(unsupported("byte encoding"))
     }
 
-    fn serialize_none(self) -> Result<DtoValue, Error> {
+    fn serialize_none(self) -> Result<ConversionValue, Error> {
         check_option(self.expected)?;
         self.variant("None", 0)?.finish()
     }
 
-    fn serialize_some<T: Serialize + ?Sized>(self, value: &T) -> Result<DtoValue, Error> {
+    fn serialize_some<T: Serialize + ?Sized>(self, value: &T) -> Result<ConversionValue, Error> {
         check_option(self.expected)?;
         self.serialize_newtype_variant("", 0, "Some", value)
     }
 
-    fn serialize_unit(self) -> Result<DtoValue, Error> {
+    fn serialize_unit(self) -> Result<ConversionValue, Error> {
         self.scalar(())
     }
 
-    fn serialize_unit_struct(self, _: &'static str) -> Result<DtoValue, Error> {
+    fn serialize_unit_struct(self, _: &'static str) -> Result<ConversionValue, Error> {
         Err(unsupported("unit struct"))
     }
 
@@ -149,7 +149,7 @@ impl<'a, 'scope, 'vm> Serializer for Writer<'a, 'scope, 'vm> {
         _: &'static str,
         _: u32,
         variant: &'static str,
-    ) -> Result<DtoValue, Error> {
+    ) -> Result<ConversionValue, Error> {
         self.variant(variant, 0)?.finish()
     }
 
@@ -157,7 +157,7 @@ impl<'a, 'scope, 'vm> Serializer for Writer<'a, 'scope, 'vm> {
         self,
         _: &'static str,
         _: &T,
-    ) -> Result<DtoValue, Error> {
+    ) -> Result<ConversionValue, Error> {
         Err(unsupported("newtype struct"))
     }
 
@@ -167,7 +167,7 @@ impl<'a, 'scope, 'vm> Serializer for Writer<'a, 'scope, 'vm> {
         _: u32,
         variant: &'static str,
         value: &T,
-    ) -> Result<DtoValue, Error> {
+    ) -> Result<ConversionValue, Error> {
         let mut output = self.variant(variant, 1)?;
         output.push(value)?;
         output.finish()
@@ -223,7 +223,7 @@ impl<'a, 'scope, 'vm> Serializer for Writer<'a, 'scope, 'vm> {
 pub(super) struct Compound<'a, 'scope, 'vm> {
     writer: Writer<'a, 'scope, 'vm>,
     shape: Shape,
-    values: Vec<Option<DtoValue>>,
+    values: Vec<Option<ConversionValue>>,
     next: usize,
     remaining: usize,
 }
@@ -254,12 +254,12 @@ impl Compound<'_, '_, '_> {
 
     fn push<T: Serialize + ?Sized>(&mut self, value: &T) -> Result<(), Error> {
         self.write(self.next, value)
-            .map_err(|error| error.at(DtoMember::Element(self.next)))?;
+            .map_err(|error| error.at(ConversionMember::Element(self.next)))?;
         self.next += 1;
         Ok(())
     }
 
-    fn finish(self) -> Result<DtoValue, Error> {
+    fn finish(self) -> Result<ConversionValue, Error> {
         if self.remaining != 0 {
             return Err(unsupported("missing fields"));
         }
@@ -274,7 +274,7 @@ impl Compound<'_, '_, '_> {
 }
 
 impl SerializeStruct for Compound<'_, '_, '_> {
-    type Ok = DtoValue;
+    type Ok = ConversionValue;
     type Error = Error;
 
     fn serialize_field<T: Serialize + ?Sized>(
@@ -289,10 +289,10 @@ impl SerializeStruct for Compound<'_, '_, '_> {
             .position(|field| field == name)
             .ok_or_else(|| unsupported("unknown struct field"))?;
         self.write(index, value)
-            .map_err(|error| error.at(DtoMember::Field(name.into())))
+            .map_err(|error| error.at(ConversionMember::Field(name.into())))
     }
 
-    fn end(self) -> Result<DtoValue, Error> {
+    fn end(self) -> Result<ConversionValue, Error> {
         self.finish()
     }
 }
@@ -300,14 +300,14 @@ impl SerializeStruct for Compound<'_, '_, '_> {
 macro_rules! pack {
     ($trait:ident, $method:ident) => {
         impl $trait for Compound<'_, '_, '_> {
-            type Ok = DtoValue;
+            type Ok = ConversionValue;
             type Error = Error;
 
             fn $method<T: Serialize + ?Sized>(&mut self, value: &T) -> Result<(), Error> {
                 self.push(value)
             }
 
-            fn end(self) -> Result<DtoValue, Error> {
+            fn end(self) -> Result<ConversionValue, Error> {
                 self.finish()
             }
         }

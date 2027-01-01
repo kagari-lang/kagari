@@ -117,7 +117,7 @@ value observation, not discarded results):
   - **C23:** moving GC requires a full inventory of address keys, barriers,
     pinned payloads and finalization; current nonmoving collector is not a bug.
 - **Call-boundary costs (SA21 / C20–C22 / B3):** compare warm scalar, borrowed
-  array, owned String, nested DTO and reentrant callback separately from
+  array, owned String, nested record and reentrant callback separately from
   registration parsing; measure [root slab](../crates/kagari-runtime/src/heap/roots.rs)
   pending drops (C21). For C22, compare [fixed and live actor entry](performance/runtime.md#fixed-and-live-actor-entry-on-windows)
   at the same revision and separate scratch ownership from adoption. Keep
@@ -175,13 +175,6 @@ to isolate DOM walk, tape construction and codec separately.
 
 ## Embedding and tooling gaps
 
-- **Host method arity (reproduced):** [generated adapters](../crates/kagari-runtime/src/native/binding/callback.rs)
-  and the [SDK](spec/embedding-api.md#synchronous-callbacks-and-typed-calls) allow 16 user arguments.
-  `&Report` plus seven `i32`s gives eight parameters, but [host_value_method](../crates/kagari-exec/src/declarations/host.rs)
-  permits seven including the receiver when [binding](../crates/kagari-runtime/src/api/engine/registration.rs).
-  [Both real receiver forms](performance/architecture/lifecycle.md#4-external-host-methods-reject-supported-arities)
-  failed installation at 7–16. Require stripped execution across 0–16 while retaining
-  receiver, policy and payload checks and Rust rejection at 17.
 - **SDK diagnostics & frame-paced compilation:** verify readable rendering of
   `source diagnostics emitted` ([error.rs](../crates/kagari/src/error.rs)) with
   detached reports, missing source, Unicode and rejected revisions; compare

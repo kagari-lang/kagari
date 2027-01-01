@@ -98,7 +98,7 @@ fn fault_chain(fault: &Fault) -> impl Iterator<Item = &Fault> {
         Fault::NativeCallback(error) => Some(&error.fault),
         Fault::TaskDependency(error) => Some(&error.original.fault),
         Fault::PairBranch(error) => Some(&error.fault),
-        Fault::DtoMember { cause, .. } | Fault::Conversion { cause, .. } => Some(cause),
+        Fault::ConversionMember { cause, .. } | Fault::Conversion { cause, .. } => Some(cause),
         _ => None,
     })
 }
@@ -141,17 +141,17 @@ pub(crate) fn fault_kind(fault: &Fault) -> RuntimeErrorKind {
         Fault::ArrayTooLong
         | Fault::StringTooLong
         | Fault::StringFormatLimit
-        | Fault::DtoStringLimit
+        | Fault::ConversionStringLimit
         | Fault::Heap(GcError::LimitExceeded) => RuntimeErrorKind::ResourceLimitExceeded,
         Fault::Heap(GcError::InvalidSlot) | Fault::StaleImage => RuntimeErrorKind::StaleHandle,
         Fault::InvalidCompletion
-        | Fault::DtoCycle
-        | Fault::DtoDuplicateMember
-        | Fault::DtoDuplicateKey
-        | Fault::DtoDuplicateElement
-        | Fault::DtoMissingMember => RuntimeErrorKind::ModuleValidation,
+        | Fault::ConversionCycle
+        | Fault::RecordDuplicateMember
+        | Fault::ConversionDuplicateKey
+        | Fault::ConversionDuplicateElement
+        | Fault::RecordMissingMember => RuntimeErrorKind::ModuleValidation,
         #[cfg(feature = "serde")]
-        Fault::DtoConversion(_) => RuntimeErrorKind::ModuleValidation,
+        Fault::ConversionError(_) => RuntimeErrorKind::ModuleValidation,
         Fault::RequiredAotSchedulerEntry | Fault::SuspensionUnavailable => {
             RuntimeErrorKind::UnsupportedExecution
         }

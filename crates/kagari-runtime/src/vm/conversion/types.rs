@@ -1,4 +1,4 @@
-//! Finite structural DTO carriers shared by the host and Native boundaries.
+//! Finite structural record carriers shared by the host and Native boundaries.
 
 use std::{marker::PhantomData, slice, sync::Arc};
 
@@ -24,40 +24,40 @@ use crate::{
 };
 
 use super::{
-    DtoAncestor, DtoLayout, DtoValue,
+    ConversionAncestor, ConversionLayout, ConversionValue,
     element::{Element, Read, Resolve, Types, Write},
     enum_storage,
 };
 
-/// An exact script-side type carried by an owned Rust DTO conversion.
+/// An exact script-side type carried by an owned Rust record conversion.
 #[allow(
     private_bounds,
     reason = "only checked conversion code can register structural carriers"
 )]
-pub trait DtoType: Codec + 'static {}
+pub trait ConversionType: Codec + 'static {}
 
-impl<T: Codec + 'static> DtoType for T {}
+impl<T: Codec + 'static> ConversionType for T {}
 
-/// A structural DTO that occupies the reference bank and can own an actor root.
-#[allow(private_bounds, reason = "only reference-bank DTOs may be rooted")]
-pub trait DtoReference: DtoType + Reference {}
+/// A structural record that occupies the reference bank and can own an actor root.
+#[allow(private_bounds, reason = "only reference-bank records may be rooted")]
+pub trait ValueReference: ConversionType + Reference {}
 
-impl<T: DtoType + Reference> DtoReference for T {}
+impl<T: ConversionType + Reference> ValueReference for T {}
 
 /// An owned Rust value that can enter the actor through its exact type.
 #[allow(private_bounds, reason = "conversion is implemented by checked codecs")]
-pub trait DtoEncode: DtoType + Encode {}
+pub trait ValueEncode: ConversionType + Encode {}
 
-impl<T: DtoType + Encode> DtoEncode for T {}
+impl<T: ConversionType + Encode> ValueEncode for T {}
 
 /// An independent Rust value that can be read from the actor.
 #[allow(private_bounds, reason = "conversion is implemented by checked codecs")]
-pub trait DtoDecode: DtoType + Decode {}
+pub trait ValueDecode: ConversionType + Decode {}
 
-impl<T: DtoType + Decode> DtoDecode for T {}
+impl<T: ConversionType + Decode> ValueDecode for T {}
 
-/// Select the exact reference type of a structural DTO at a Native boundary.
-pub struct Dto<T>(PhantomData<fn() -> T>);
+/// Select the exact reference type of a structural record at a Native boundary.
+pub struct Converted<T>(PhantomData<fn() -> T>);
 
 /// Resource bounds for one directional conversion.
 #[derive(Debug, Clone, Copy)]
@@ -84,12 +84,16 @@ pub(crate) trait Codec: Sized {
 }
 
 pub(crate) trait Encode<Route = ()>: Resolve<Route> {
-    fn encode(self, scope: &mut Conversion<'_, '_>, depth: usize) -> Result<DtoValue, Fault>;
+    fn encode(self, scope: &mut Conversion<'_, '_>, depth: usize)
+    -> Result<ConversionValue, Fault>;
 }
 
 pub(crate) trait Decode<Route = ()>: Resolve<Route> {
-    fn decode(value: DtoValue, scope: &mut Conversion<'_, '_>, depth: usize)
-    -> Result<Self, Fault>;
+    fn decode(
+        value: ConversionValue,
+        scope: &mut Conversion<'_, '_>,
+        depth: usize,
+    ) -> Result<Self, Fault>;
 }
 
 pub(crate) struct Conversion<'scope, 'vm> {
@@ -144,7 +148,7 @@ impl<'scope, 'vm> Conversion<'scope, 'vm> {
     pub(super) fn check_ancestry(
         &self,
         root: &TypedRoot,
-        mut ancestor: Option<&DtoAncestor>,
+        mut ancestor: Option<&ConversionAncestor>,
     ) -> Result<(), Fault> {
         let slot = self.execution.heap.root_slot(root.root())?;
         // Equal immediate bits can belong to different logical nodes,
@@ -154,7 +158,7 @@ impl<'scope, 'vm> Conversion<'scope, 'vm> {
         }
         while let Some(current) = ancestor {
             if self.execution.heap.root_slot(current.root.root())? == slot {
-                return Err(Fault::DtoCycle);
+                return Err(Fault::ConversionCycle);
             }
             ancestor = current.parent.as_deref();
         }
@@ -167,12 +171,12 @@ impl<'scope, 'vm> Conversion<'scope, 'vm> {
             .string_bytes
             .checked_add(bytes)
             .filter(|&used| used <= self.limits.max_string_bytes)
-            .ok_or(Fault::DtoStringLimit)?;
+            .ok_or(Fault::ConversionStringLimit)?;
         Ok(())
     }
 
-    fn tuple_layout<const N: usize>(&self, fields: [Ty; N]) -> Result<DtoLayout, Fault> {
-        DtoLayout::new(
+    fn tuple_layout<const N: usize>(&self, fields: [Ty; N]) -> Result<ConversionLayout, Fault> {
+        ConversionLayout::new(
             Ty::tuple(fields.to_vec()),
             FieldTag::Tuple,
             fields.into_iter(),
@@ -181,7 +185,7 @@ impl<'scope, 'vm> Conversion<'scope, 'vm> {
         )
     }
 
-    fn enum_layout(&self, ty: Ty, ordinal: u16) -> Result<DtoLayout, Fault> {
+    fn enum_layout(&self, ty: Ty, ordinal: u16) -> Result<ConversionLayout, Fault> {
         let variants = self
             .descriptors
             .aggregates
@@ -190,7 +194,7 @@ impl<'scope, 'vm> Conversion<'scope, 'vm> {
         let variant = variants
             .get(usize::from(ordinal))
             .ok_or(Fault::InvalidAggregateLayout)?;
-        DtoLayout::new(
+        ConversionLayout::new(
             ty,
             FieldTag::Enum(ordinal),
             variant.payload.iter().cloned(),
@@ -220,45 +224,45 @@ impl<'scope, 'vm> Conversion<'scope, 'vm> {
 
     pub(super) fn construct(
         &mut self,
-        layout: &DtoLayout,
-        values: &[DtoValue],
-    ) -> Result<DtoValue, Fault> {
+        layout: &ConversionLayout,
+        values: &[ConversionValue],
+    ) -> Result<ConversionValue, Fault> {
         self.execution
-            .dto_construct_in(&self.descriptors, layout, values)
-            .map(DtoValue::from_root)
+            .conversion_construct_in(&self.descriptors, layout, values)
+            .map(ConversionValue::from_root)
     }
 
     pub(super) fn snapshot(
         &mut self,
-        layout: &DtoLayout,
-        value: DtoValue,
-    ) -> Result<Vec<DtoValue>, Fault> {
-        let DtoValue::Ref(root, parent) = value else {
+        layout: &ConversionLayout,
+        value: ConversionValue,
+    ) -> Result<Vec<ConversionValue>, Fault> {
+        let ConversionValue::Ref(root, parent) = value else {
             return Err(Fault::InvalidAggregateLayout);
         };
         let storage = layout.storage(&self.descriptors)?;
         // A transparent enum aliases its payload. Check ancestry only when
-        // visiting that child, after applying the logical enum's DTO limits.
+        // visiting that child, after applying the logical enum's record limits.
         if storage.direct_tag().is_none() {
             self.check_ancestry(&root, parent.as_deref())?;
         }
         if layout.fields.len() > self.limits.max_nodes.saturating_sub(self.nodes) {
             return Err(GcError::LimitExceeded.into());
         }
-        let mut values = self.execution.dto_snapshot(layout, &root, storage)?;
+        let mut values = self.execution.conversion_snapshot(layout, &root, storage)?;
         // A direct enum owns no physical node. Propagate the parent chain
         // unchanged so that its child is not its own ancestor.
         if storage.direct_tag().is_some() {
-            if let [DtoValue::Ref(_, ancestry)] = values.as_mut_slice() {
+            if let [ConversionValue::Ref(_, ancestry)] = values.as_mut_slice() {
                 *ancestry = parent;
             }
         } else if values
             .iter()
-            .any(|value| matches!(value, DtoValue::Ref(_, _)))
+            .any(|value| matches!(value, ConversionValue::Ref(_, _)))
         {
-            let ancestry = Arc::new(DtoAncestor { root, parent });
+            let ancestry = Arc::new(ConversionAncestor { root, parent });
             for value in &mut values {
-                if let DtoValue::Ref(_, parent) = value {
+                if let ConversionValue::Ref(_, parent) = value {
                     *parent = Some(Arc::clone(&ancestry));
                 }
             }
@@ -267,10 +271,10 @@ impl<'scope, 'vm> Conversion<'scope, 'vm> {
     }
 }
 
-pub(crate) fn reference(value: DtoValue) -> Result<TypedRoot, Fault> {
+pub(crate) fn reference(value: ConversionValue) -> Result<TypedRoot, Fault> {
     match value {
-        DtoValue::Ref(root, _) => Ok(root),
-        DtoValue::Scalar { .. } => Err(Fault::InvalidAggregateLayout),
+        ConversionValue::Ref(root, _) => Ok(root),
+        ConversionValue::Scalar { .. } => Err(Fault::InvalidAggregateLayout),
     }
 }
 
@@ -286,7 +290,7 @@ impl Execution<'_> {
         reference(value.write(&mut scope, 0)?)
     }
 
-    pub(crate) fn encode_dto<T: DtoReference + DtoEncode>(
+    pub(crate) fn encode_value<T: ValueReference + ValueEncode>(
         &mut self,
         value: T,
         limits: ConversionLimits,
@@ -294,13 +298,13 @@ impl Execution<'_> {
         reference(T::encode(value, &mut Conversion::new(self, limits), 0)?)
     }
 
-    pub(crate) fn decode_dto<T: DtoReference + DtoDecode>(
+    pub(crate) fn decode_value<T: ValueReference + ValueDecode>(
         &mut self,
         root: TypedRoot,
         limits: ConversionLimits,
     ) -> Result<T, Fault> {
         T::decode(
-            DtoValue::from_root(root),
+            ConversionValue::from_root(root),
             &mut Conversion::new(self, limits),
             0,
         )
@@ -308,7 +312,7 @@ impl Execution<'_> {
 }
 
 impl Vm {
-    pub(crate) fn dto_types(&self) -> Types<'_> {
+    pub(crate) fn conversion_types(&self) -> Types<'_> {
         Types::image(&self.view.revision)
     }
 
@@ -335,25 +339,25 @@ impl Vm {
         })
     }
 
-    pub(crate) fn encode_dto<T: DtoReference + DtoEncode>(
+    pub(crate) fn encode_value<T: ValueReference + ValueEncode>(
         &mut self,
         value: T,
         limits: ConversionLimits,
         cancel: &CancellationToken,
     ) -> Result<TypedRoot, Fault> {
         self.with_execution([0, 0], cancel, |execution| {
-            execution.encode_dto(value, limits)
+            execution.encode_value(value, limits)
         })
     }
 
-    pub(crate) fn decode_dto<T: DtoReference + DtoDecode>(
+    pub(crate) fn decode_value<T: ValueReference + ValueDecode>(
         &mut self,
         root: TypedRoot,
         limits: ConversionLimits,
         cancel: &CancellationToken,
     ) -> Result<T, Fault> {
         self.with_execution([0, 0], cancel, |execution| {
-            execution.decode_dto(root, limits)
+            execution.decode_value(root, limits)
         })
     }
 }
@@ -377,15 +381,15 @@ macro_rules! scalars {
                 self,
                 scope: &mut Conversion<'_, '_>,
                 depth: usize,
-            ) -> Result<DtoValue, Fault> {
+            ) -> Result<ConversionValue, Fault> {
                 scope.node(depth)?;
-                Ok(DtoValue::from_scalar(self))
+                Ok(ConversionValue::from_scalar(self))
             }
         }
 
         impl Decode for $ty {
             fn decode(
-                value: DtoValue,
+                value: ConversionValue,
                 scope: &mut Conversion<'_, '_>,
                 depth: usize,
             ) -> Result<Self, Fault> {
@@ -431,7 +435,7 @@ macro_rules! host_width {
                 self,
                 scope: &mut Conversion<'_, '_>,
                 depth: usize,
-            ) -> Result<DtoValue, Fault> {
+            ) -> Result<ConversionValue, Fault> {
                 let value = <$script>::try_from(self).map_err(|_| Fault::InvalidAggregateLayout)?;
                 <$script as Encode>::encode(value, scope, depth)
             }
@@ -439,7 +443,7 @@ macro_rules! host_width {
 
         impl Decode for $ty {
             fn decode(
-                value: DtoValue,
+                value: ConversionValue,
                 scope: &mut Conversion<'_, '_>,
                 depth: usize,
             ) -> Result<Self, Fault> {
@@ -469,7 +473,11 @@ impl<T: SharedType> Resolve for Shared<T> {
 }
 
 impl<T: SharedType> Encode for Shared<T> {
-    fn encode(self, scope: &mut Conversion<'_, '_>, depth: usize) -> Result<DtoValue, Fault> {
+    fn encode(
+        self,
+        scope: &mut Conversion<'_, '_>,
+        depth: usize,
+    ) -> Result<ConversionValue, Fault> {
         scope.node(depth)?;
         let (ty, tag) = scope
             .execution
@@ -481,13 +489,13 @@ impl<T: SharedType> Encode for Shared<T> {
             .execution
             .alloc_payload_root(tag, self)
             .map_err(NativeFault::into_fault)?;
-        Ok(DtoValue::from_root(TypedRoot { ty, root }))
+        Ok(ConversionValue::from_root(TypedRoot { ty, root }))
     }
 }
 
 impl<T: SharedType> Decode for Shared<T> {
     fn decode(
-        value: DtoValue,
+        value: ConversionValue,
         scope: &mut Conversion<'_, '_>,
         depth: usize,
     ) -> Result<Self, Fault> {
@@ -512,14 +520,18 @@ impl<T: NativeData + ManagedType> Codec for NativeRoot<T> {
 }
 
 impl<T: NativeData + NativeIdentity> Encode for NativeRoot<T> {
-    fn encode(self, scope: &mut Conversion<'_, '_>, depth: usize) -> Result<DtoValue, Fault> {
+    fn encode(
+        self,
+        scope: &mut Conversion<'_, '_>,
+        depth: usize,
+    ) -> Result<ConversionValue, Fault> {
         self.encode_payload(scope, depth)
     }
 }
 
 impl<T: NativeData + NativeIdentity> Decode for NativeRoot<T> {
     fn decode(
-        value: DtoValue,
+        value: ConversionValue,
         scope: &mut Conversion<'_, '_>,
         depth: usize,
     ) -> Result<Self, Fault> {
@@ -532,14 +544,14 @@ impl<T: NativeData + NativeIdentity> NativeRoot<T> {
         self,
         scope: &mut Conversion<'_, '_>,
         depth: usize,
-    ) -> Result<DtoValue, Fault> {
+    ) -> Result<ConversionValue, Fault> {
         scope.node(depth)?;
         borrow_payload::<T>(scope, &self.root)?;
-        Ok(DtoValue::from_root(self.root))
+        Ok(ConversionValue::from_root(self.root))
     }
 
     pub(super) fn decode_payload(
-        value: DtoValue,
+        value: ConversionValue,
         scope: &mut Conversion<'_, '_>,
         depth: usize,
     ) -> Result<Self, Fault> {
@@ -581,14 +593,18 @@ impl Codec for String {
 }
 
 impl Encode for String {
-    fn encode(self, scope: &mut Conversion<'_, '_>, depth: usize) -> Result<DtoValue, Fault> {
+    fn encode(
+        self,
+        scope: &mut Conversion<'_, '_>,
+        depth: usize,
+    ) -> Result<ConversionValue, Fault> {
         scope.encode_str(&self, depth)
     }
 }
 
 impl Decode for String {
     fn decode(
-        value: DtoValue,
+        value: ConversionValue,
         scope: &mut Conversion<'_, '_>,
         depth: usize,
     ) -> Result<Self, Fault> {
@@ -620,17 +636,21 @@ impl Decode for String {
 
 impl Conversion<'_, '_> {
     /// Admit a borrowed string before copying its bytes into the actor.
-    pub(crate) fn encode_str(&mut self, text: &str, depth: usize) -> Result<DtoValue, Fault> {
+    pub(crate) fn encode_str(
+        &mut self,
+        text: &str,
+        depth: usize,
+    ) -> Result<ConversionValue, Fault> {
         self.node(depth)?;
         self.string_bytes(text.len())?;
         self.make_string(text)
     }
 
-    pub(super) fn make_string(&mut self, text: &str) -> Result<DtoValue, Fault> {
+    pub(super) fn make_string(&mut self, text: &str) -> Result<ConversionValue, Fault> {
         let slot = self.execution.copy_string(text)?;
         // SAFETY: this fresh String has not crossed a collecting operation.
         let root = unsafe { self.execution.heap.root(slot) }?;
-        Ok(DtoValue::from_root(TypedRoot {
+        Ok(ConversionValue::from_root(TypedRoot {
             ty: String::ty(),
             root,
         }))
@@ -652,14 +672,18 @@ impl<T: Element> Resolve for Box<T> {
 }
 
 impl<T: Write> Encode for Box<T> {
-    fn encode(self, scope: &mut Conversion<'_, '_>, depth: usize) -> Result<DtoValue, Fault> {
+    fn encode(
+        self,
+        scope: &mut Conversion<'_, '_>,
+        depth: usize,
+    ) -> Result<ConversionValue, Fault> {
         T::write(*self, scope, depth)
     }
 }
 
 impl<T: Read> Decode for Box<T> {
     fn decode(
-        value: DtoValue,
+        value: ConversionValue,
         scope: &mut Conversion<'_, '_>,
         depth: usize,
     ) -> Result<Self, Fault> {
@@ -682,7 +706,11 @@ impl<T: Element> Resolve for Option<T> {
 }
 
 impl<T: Write> Encode for Option<T> {
-    fn encode(self, scope: &mut Conversion<'_, '_>, depth: usize) -> Result<DtoValue, Fault> {
+    fn encode(
+        self,
+        scope: &mut Conversion<'_, '_>,
+        depth: usize,
+    ) -> Result<ConversionValue, Fault> {
         scope.node(depth)?;
         let ty = Self::checked(scope)?;
         let (none, some) = scope.option_tags(&ty)?;
@@ -699,7 +727,7 @@ impl<T: Write> Encode for Option<T> {
 
 impl<T: Read> Decode for Option<T> {
     fn decode(
-        value: DtoValue,
+        value: ConversionValue,
         scope: &mut Conversion<'_, '_>,
         depth: usize,
     ) -> Result<Self, Fault> {
@@ -738,7 +766,11 @@ impl<T: Element, E: Element> Resolve for Result<T, E> {
 }
 
 impl<T: Write, E: Write> Encode for Result<T, E> {
-    fn encode(self, scope: &mut Conversion<'_, '_>, depth: usize) -> Result<DtoValue, Fault> {
+    fn encode(
+        self,
+        scope: &mut Conversion<'_, '_>,
+        depth: usize,
+    ) -> Result<ConversionValue, Fault> {
         scope.node(depth)?;
         let layout = result_layout(scope, Self::checked(scope)?, u16::from(self.is_err()))?;
         let payload = match self {
@@ -751,7 +783,7 @@ impl<T: Write, E: Write> Encode for Result<T, E> {
 
 impl<T: Read, E: Read> Decode for Result<T, E> {
     fn decode(
-        value: DtoValue,
+        value: ConversionValue,
         scope: &mut Conversion<'_, '_>,
         depth: usize,
     ) -> Result<Self, Fault> {
@@ -769,7 +801,7 @@ impl<T: Read, E: Read> Decode for Result<T, E> {
     }
 }
 
-fn result_layout(scope: &Conversion<'_, '_>, ty: Ty, tag: u16) -> Result<DtoLayout, Fault> {
+fn result_layout(scope: &Conversion<'_, '_>, ty: Ty, tag: u16) -> Result<ConversionLayout, Fault> {
     let TyKind::Enum(app) = ty.kind() else {
         return Err(Fault::InvalidAggregateLayout);
     };
@@ -814,7 +846,7 @@ macro_rules! tuple {
                 self,
                 scope: &mut Conversion<'_, '_>,
                 depth: usize,
-            ) -> Result<DtoValue, Fault> {
+            ) -> Result<ConversionValue, Fault> {
                 scope.node(depth)?;
                 let ($($value,)+) = self;
                 let layout = scope.tuple_layout([$($ty::checked(scope)?),+])?;
@@ -825,7 +857,7 @@ macro_rules! tuple {
 
         impl<$($ty: Read),+> Decode for ($($ty,)+) {
             fn decode(
-                value: DtoValue,
+                value: ConversionValue,
                 scope: &mut Conversion<'_, '_>,
                 depth: usize,
             ) -> Result<Self, Fault> {

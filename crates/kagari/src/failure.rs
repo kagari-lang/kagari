@@ -14,7 +14,7 @@ use kagari_runtime::compact::AotAdmissionError;
 use kagari_runtime::{
     compact::{
         BindError, ExecutionError, InherentBindError, InstallError, LinkError,
-        patch::Error as PatchError,
+        ReflectionAccessError, patch::Error as PatchError,
     },
     error::RuntimeErrorKind,
 };
@@ -54,6 +54,8 @@ pub enum Error {
     Member(#[from] InherentBindError),
     #[error(transparent)]
     Execution(#[from] Box<ExecutionError>),
+    #[error(transparent)]
+    Reflection(#[from] Box<ReflectionAccessError>),
     #[error("operation cancelled")]
     Cancelled,
     #[error("this program has no replayable source inputs")]
@@ -76,6 +78,7 @@ macro_rules! boxed {
 }
 
 boxed!(ExecutionError, Execution);
+boxed!(ReflectionAccessError, Reflection);
 boxed!(CompactArtifactError, Artifact);
 boxed!(LinkError, Link);
 #[cfg(all(feature = "aot-load", not(target_family = "wasm")))]
@@ -137,6 +140,9 @@ impl Error {
                         DefinitionReferenceError::Cancelled
                     ))
             ),
+            Self::Reflection(error) => {
+                matches!(&**error, ReflectionAccessError::Fault(error) if error.kind() == RuntimeErrorKind::Cancelled)
+            }
             Self::Execution(error) => error.kind() == RuntimeErrorKind::Cancelled,
             _ => false,
         }

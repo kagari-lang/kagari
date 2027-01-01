@@ -138,7 +138,7 @@ If the update depends on an asynchronous reply, send an owned player ID
 and acquire fresh checked access when applying the reply. Any reservation
 that spans the wait belongs to the service.
 
-Passing a DTO by value copies its ordinary data without an intermediate
+Passing a record by value copies its ordinary data without an intermediate
 byte stream. Explicit `advanced::NativeRoot<T>` fields preserve object identity.
 Roots keep actor-local objects or [Host proxies](host-interop.md#external-host-access-and-scope)
 alive. A `NativeRef<'call, T>` lasts only for the callback. A
@@ -259,29 +259,32 @@ must provide `NAME` and may set `PATH`. These names do not grant Host access.
 A module-relative Native type may have different owners in independent
 engines. One installation must resolve each Rust payload type uniquely.
 The builder indexes all Native registrations before resolving Value fields
-or callback types. A DTO can contain a `NativeRoot<T>` even when another
+or callback types. A record can contain a `NativeRoot<T>` even when another
 module registers `T` later. Linked images admit only their own payloads.
 For low-level operations requiring a static `ManagedType`, supply an exact
 Native path or descriptor. `NativeData` still proves storage safety for
 nested data independent of its declaration.
 
-Register a provider DTO with `module.value_type::<T>()`. A nested DTO may
+Register a provider record with `module.value_type::<T>()`. A nested record may
 also be registered explicitly once, before or after its containing type.
 Repeated explicit registration or conflicting Rust carriers and schemas fail.
-For a script-owned DTO, give
+For a script-owned record, give
 the derive an exact `#[kagari(path = "game::players::Score")]` and opt in
-with `authorize_dto::<Score>()?`. Use `compile_module("game::players", text)`
+with `authorize_value::<Score>()?`. Use `compile_module("game::players", text)`
 for a loose document with that identity. Matching field names alone never
 grant access. See [value interop](../../crates/kagari/examples/value_interop.rs)
 and [Serde](../../crates/kagari/examples/serde_interop.rs).
 
 ### Value collections
 
-The writable public-field Rust DTO mapping requires the exact ordinary
-struct category, including for zero fields. A same-path value struct
-does not satisfy it. Report `DtoSchema` on a schema mismatch even for
-an empty Marker. Scripts may use values behind scalar exports. Existing
-Host handle, loan, storage and access checks apply through nested fields.
+By default `KagariValue` maps named fields to public `var` fields on an
+ordinary struct. Add `#[kagari(value_struct)]` for a value struct with
+public `val` fields. The attribute is invalid on enums. Both forms use
+`value_type` or `authorize_value`. The category is exact even for zero
+fields. A mismatch reports `RecordSchema`. A value struct retains snapshot
+semantics through roots and reflection. Its referenced children may still
+have mutable aliases. The Serde derive keeps its ordinary struct and enum
+contract.
 
 For direct `KagariValue` fields, owned calls and module callbacks, `Vec<T>`,
 `Box<[T]>`, `VecDeque<T>` and sets convert to packed `[T]`. Maps convert
@@ -314,7 +317,7 @@ representation. The adapter accepts a pair-array carrier and follows the
 script map's equality and replacement rules when constructing the map.
 
 The compiler retains the public synchronous `HashMap<K, V>::from_entries`
-constructor and `to_entries(self)` exporter whenever the DTO's module
+constructor and `to_entries(self)` exporter whenever the record's module
 participates, even if no script names them. Installation checks the exact
 provider, concrete type arguments and signatures in both directions,
 including when loading stripped bytecode. A matching record alone cannot
@@ -325,11 +328,23 @@ loans and borrowed string views. Both the collection and its temporary
 array consume a node and a level of nesting. A conversion error retains
 the field path and the failing script location when available.
 
+### Actor access
+
+Use `root_string(text)` or `root_string_with_cancel(text, cancel)` for a
+string lease and `root_native(payload)` for a registered native payload.
+`snapshot(&root)` copies a `Root<T>` to `T`, a `StringRoot` to `String`, or a
+numeric `ArrayRoot<T>` to `Vec<T>`. Both snapshot methods validate the actor
+and apply output conversion limits. Use `snapshot_with_cancel` for interruptible
+copies. The sealed `advanced::SnapshotRoot` and `advanced::BorrowRoot` traits
+select the result from the lease. `borrow` also views strings as `&str`.
+Borrowing takes constant time and excludes mutable actor operations.
+`Root<Vec<T>>` supports snapshots only.
+
 ### Fixed numeric array loans
 
 Use `ArrayRoot<T>` for a fixed Script `[T]` returned by a typed entry. Between
-calls, `actor.array_slice(&root)?` borrows the elements for reading and
-`actor.array_slice_mut(&root)?` borrows them exclusively. The actor validates
+calls, `actor.borrow(&root)?` borrows the elements for reading and
+`actor.borrow_mut(&root)?` borrows them exclusively. The actor validates
 the root before access. A foreign or expired root fails with `StaleHandle`.
 The slice borrows the actor, preventing execution and collection while the
 slice is in use. Releasing a root queues cleanup for mutable actor access.
@@ -376,6 +391,15 @@ example, `Ok::<_, NativeFault>(score)` selects a fallible callback that
 returns `Score` to the script. An owned `Result<Score, String>` carries the
 script's business result instead.
 
+Synchronous `m.func` closures may borrow registered `HostType` arguments
+as `&T` or `&mut T` in any position, including types from another module.
+For example, `m.func("damage", |n: i32, p: &mut Player| { p.hp -= n; })?`
+lends the player only during the call. Repeated shared loans are legal.
+A writer conflicts with any other loan of that entry. Host arguments
+restrict results to scalars, owned conversions and their checked failures.
+Opaque `ManagedOutput` remains available to functions without Host arguments.
+Async and pending callbacks cannot borrow Host payloads.
+
 A context callback using a `NativeRef` can name the shared call lifetime
 explicitly, as in the [module tests](../../crates/kagari/src/module/tests.rs).
 Register a synchronous `method` in the same module as its receiver. An
@@ -390,7 +414,7 @@ Use `host_func` with a `HostFn` for explicit handle arguments and reentry.
 
 Use `T` for independent snapshots or `Root<T>` to preserve identity across
 calls and collections. Pass a root argument as `(&root,)`. `actor.root(value)`
-creates a lease and `actor.read_root(&root)` takes a fresh snapshot. See
+creates a lease and `actor.snapshot(&root)` takes a fresh snapshot. See
 [error boundaries](#error-boundaries) for conversion failures. Configure
 `with_conversion_limits` separately from `with_runtime_limits`. All
 [actor constructors](#installed-programs-and-public-paths) inherit the conversion budget.
@@ -423,7 +447,7 @@ operations. Changing the Rust type behind an identical Value schema, a
 callback capture, a spawner or the contents of a snapshot leaves it unchanged.
 
 Built-in providers, importer aliases, source documents and script-owned
-DTO authorizations are separate build inputs. An editor export can supply
+record authorizations are separate build inputs. An editor export can supply
 names and signatures for diagnostics. Neither that export nor a matching
 digest grants authority to call Rust or approves a reload. Each installation
 validates its own [bindings and imports](#authored-source-providers).
@@ -506,7 +530,7 @@ limit before copying bytes.
 Use `module.method("Skill", "damage_at", |s: &Skill, level: i32| ...)`
 for a read. The adapter checks the payload tag and retains a snapshot
 before decoding other arguments. It cannot lend `&mut Skill`. Actor calls,
-callbacks and DTO fields carry `Shared<Skill>` by value. Encoding creates
+callbacks and record fields carry `Shared<Skill>` by value. Encoding creates
 an actor-local Native slot. Decoding clones the handle after checking
 the installed type. Neither operation copies the table. GC releases each
 slot's share and an outstanding Rust handle remains valid independently.
@@ -533,7 +557,7 @@ Let the compiler infer the view type. Each module generates names such as
 `SharedMap0` and `SharedList1` from its projected fields. Identical Rust
 views in different modules have distinct script identities and storage
 tags. A collision with an explicit declaration fails installation.
-Script views stay local to their actor and cannot serve as detached DTO
+Script views stay local to their actor and cannot serve as detached record
 fields. Pass a registered `Shared<T>` to a worker to share the underlying
 data across actors.
 
@@ -732,7 +756,7 @@ boundary.
 `bind_struct_field` and `bind_method` check their exact type, member and
 application. Direct Runtime consumers can also use `bind_struct` and the
 interface and Native member binding APIs.
-Reflection and DTO APIs only inspect or convert values supported by the checked
+Reflection and record APIs only inspect or convert values supported by the checked
 contract. Readonly capabilities do not gain write access. The APIs do not expose
 raw pointers or add arbitrary types/member metadata to the installation.
 
@@ -747,7 +771,7 @@ For example, an exported [range](syntax.md#range-expressions) of closed type
 `core::ops::Range<u8>` retains that exact application, not `RangeInclusive<u8>`
 or a same-shaped user struct. Its opaque root permits public field reads,
 not writes or transfer to another actor. Even the empty `RangeFull` fails
-[writable DTO binding](#value-collections) with `DtoSchema`.
+[writable record binding](#value-collections) with `RecordSchema`.
 
 ## Compile and load flow
 
@@ -906,7 +930,7 @@ returns, traps, is cancelled or unwinds. See [Host interop](host-interop.md#exte
 
 `HostPackage::install` configures authorized provider records in one transaction.
 Use `bind_native`, `bind_native_loan`, `bind_host_native`, and `bind_native_storage`
-for their respective checked records. Field and DTO bindings have separate
+for their respective checked records. Field and record bindings have separate
 schema validation. A Rust adapter uses typed scalar/reference carriers or an
 explicit borrowed receiver, with fresh scoped checking of ownership and access
 at invocation. Installation and invocation errors cannot create a partially

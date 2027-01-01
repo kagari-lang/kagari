@@ -21,7 +21,7 @@ use crate::{
     host::{HostBindings, HostBorrow, HostHandle},
     scalar::Scalar,
     vm::{
-        dto::types::DtoEncode,
+        conversion::types::ValueEncode,
         native::{NativeCtx, host::HostCtx},
     },
 };
@@ -142,13 +142,13 @@ macro_rules! tuple_result {
         impl<$($item: HostReturn),+> HostReturn for ($($item,)+) {}
 
         // Only scalars and nested scalar tuples implement both sealed codecs.
-        // The DTO encoder checks each field and roots children across allocation.
-        impl<$($item: HostReturn + DtoEncode),+> NativeReturn for ($($item,)+) {
+        // The record encoder checks each field and roots children across allocation.
+        impl<$($item: HostReturn + ValueEncode),+> NativeReturn for ($($item,)+) {
             fn into_native_output(
                 self,
                 cx: &mut NativeCtx<'_, '_>,
             ) -> Result<NativeOutput, NativeFault> {
-                Ok(Output::encode(cx.encode_dto(self)?))
+                Ok(Output::encode(cx.encode_value(self)?))
             }
         }
     };
@@ -238,6 +238,7 @@ pub(crate) enum HostAdapter {
     /// The closure converts owned arguments and results outside its one
     /// receiver loan. It never exposes the reentrant Host context.
     Method(Arc<BoundThunk>),
+    Inferred(Arc<BoundThunk>),
 }
 
 impl HostAdapter {
@@ -248,7 +249,7 @@ impl HostAdapter {
     ) -> Result<NativeOutput, NativeFault> {
         match self {
             Self::Handles { thunk, plan } => thunk(cx, next, plan),
-            Self::Method(thunk) => thunk(cx, next),
+            Self::Method(thunk) | Self::Inferred(thunk) => thunk(cx, next),
         }
     }
 }

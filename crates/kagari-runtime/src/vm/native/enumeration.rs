@@ -17,7 +17,7 @@ use crate::{
     vm::{
         Fault, Returned, TypedRoot,
         aggregate::{check_variant, enum_tag, read_tail_element},
-        dto::{DtoLayout, DtoValue},
+        conversion::{ConversionLayout, ConversionValue},
     },
 };
 
@@ -42,7 +42,7 @@ impl NativeEnumVariant {
 
 /// One exact payload value. A reference remains rooted for this call.
 pub struct NativeEnumField<'call> {
-    value: DtoValue,
+    value: ConversionValue,
     brand: PhantomData<fn(&'call ()) -> &'call ()>,
 }
 
@@ -50,14 +50,14 @@ impl NativeEnumField<'_> {
     /// Store a scalar with its exact script type.
     pub fn scalar<T: Scalar>(value: T) -> Self {
         Self {
-            value: DtoValue::from_scalar(value),
+            value: ConversionValue::from_scalar(value),
             brand: PhantomData,
         }
     }
 
     fn rooted(root: TypedRoot) -> Self {
         Self {
-            value: DtoValue::from_root(root),
+            value: ConversionValue::from_root(root),
             brand: PhantomData,
         }
     }
@@ -95,7 +95,7 @@ impl<'call> NativeCtx<'call, '_> {
         let (ordinal, contract) = self.enum_variant(&ty, variant)?;
         let layout = self.enum_layout(ty, ordinal, &contract.variants[usize::from(ordinal)])?;
         let fields = fields.map(|field| field.value);
-        let root = self.execution.dto_construct(&layout, &fields)?;
+        let root = self.execution.conversion_construct(&layout, &fields)?;
         Ok(ManagedOutput::new(root))
     }
 
@@ -192,7 +192,7 @@ impl<'call> NativeCtx<'call, '_> {
                 }
                 read_tail_element(heap, slot, bank, offset)?.ok_or(Fault::InvalidAggregateLayout)?
             };
-            self.execution.dto_child(&ty, child)?
+            self.execution.conversion_child(&ty, child)?
         };
         Ok(NativeEnumField {
             value,
@@ -234,8 +234,8 @@ impl<'call> NativeCtx<'call, '_> {
         ty: Ty,
         ordinal: u16,
         variant: &EnumVariantLayout,
-    ) -> Result<DtoLayout, Fault> {
-        DtoLayout::new(
+    ) -> Result<ConversionLayout, Fault> {
+        ConversionLayout::new(
             ty,
             FieldTag::Enum(ordinal),
             variant.payload.iter().cloned(),

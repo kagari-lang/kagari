@@ -129,7 +129,7 @@ impl<'a> Requirements<'a> {
         self.activated.pop()
     }
 
-    // The DTO can be the only caller of the conversion pair. Resolve
+    // The record can be the only caller of the conversion pair. Resolve
     // against the provider's public contracts in the same discovery batch.
     pub fn collection(
         &mut self,

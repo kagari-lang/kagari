@@ -79,6 +79,22 @@ returns. Release views before converting the result. A callback error,
 failed result conversion or observed cancellation preserves completed
 writes. A loan neither copies the payload nor extends its lifetime.
 
+### Bulk exchange scope
+
+BX01 uses fixed numeric array loans for the Retro-NES pixel and audio
+streams and the packed KUIF UI frame. KUIF v1 uses three header words,
+17 words per preorder node, exclusive subtree ends and a separate UTF-8
+byte array. The host validates the used ranges before building its own tree.
+See [frame transfer](../../benchmarks/README.md#frame-transfer) and
+[UI production costs](../performance/records.md#ip20-validation).
+
+BX02–04 are closed. External scoped slices (BX02a) would require
+non-escape proofs on every backend and in source-free verification.
+Persistent exchange channels (BX02b) belong to host Rust code.
+The UI measurements do not justify layout-dependent record loans (BX03).
+External-buffer hoisting and C typed views (BX04) depend on the retired
+buffer model. Each Native projection remains a separate call.
+
 ### Character Host boundary
 
 Rust `char` uses the checked script character carrier. Integer code points and
@@ -102,6 +118,17 @@ the actor, schema, generation and borrow conflicts before lending a Rust value.
 intermediate views remain in their callback scope. A reentrant trap unwinds the
 inner suffix and restores outer access before the callback continues.
 
+A synchronous free function can combine several Host loans with strings,
+fixed numeric array loans and owned arguments. Its installation validates
+each Host parameter against the corresponding payload and passing style.
+Array access stays local to the installed adapter. After staging owned
+inputs, resolve current slots, check cancellation, array aliases, actor,
+generation, scope, schema and readonly authority. A unique request conflicts
+with any other loan of that entry, even through distinct proxies or an
+outer Host call. Reserve the batch before exposing any views. End all
+views and release reservations on return, error or unwind. Encode results
+after release. A failed output conversion preserves completed writes.
+
 For a synchronous SDK Host method, the first parameter is the exact Host
 receiver. Its passing style grants a shared or exclusive loan. Borrowed
 `&str` inputs use shared String views. Other arguments and the result use
@@ -111,7 +138,7 @@ Value conversion, including registered records, collections, `Option` and
 a structural wrapper such as `Option<Shared<Skill>>`. The verifier requires
 the visible opaque declaration. Installation also checks the snapshot
 carrier. An ordinary `NativeRoot<T>` can only cross this adapter in a
-registered DTO, which retains its own actor and type checks.
+registered record, which retains its own actor and type checks.
 
 The verifier checks the closed signature. The [Compact import](bytecode/records.md)
 records the Native receiver loan. The selected installation supplies Host
@@ -185,10 +212,18 @@ The implementation relies on all of the following conditions.
   A shared owner therefore cannot remove a selected element, move it or
   reallocate its collection.
 - **Selection.** A `SharedField` selects a direct member without callbacks.
+  For a direct scalar or unit result, the interpreter may borrow the exact
+  tagged snapshot, select the field and encode the result within one
+  non-collecting operation. The installation supplies the tag at link
+  time. Interface results still require the linked result adapter.
   An audited [collection view](../../crates/kagari-runtime/src/native/shared/collections.rs)
   selects an element borrowed from its immutable source. The child retains
   the same original owner after every ancestor drops. A matching Rust
   lifetime alone cannot prove that an arbitrary selector returned a member.
+  A `SharedList<T>` indexes vectors, boxed slices, fixed arrays and deques
+  with checked `u64` indices. Out-of-range indexing traps at the expression,
+  while `get` returns `None`. Empty lists and zero-sized elements follow
+  the same logical length checks.
 - **Transfer and release.** [`NonNull::as_ref`](https://github.com/rust-lang/rust/blob/1.100.0/library/core/src/ptr/non_null.rs#L425-L456)
   reborrows the target only for the handle's lifetime. The implementation
   never writes through it. Both owner and target are `Send + Sync`.
@@ -279,7 +314,7 @@ access contract.
 
 ### Host conversions
 
-Host results use the checked scalar, protected reference, schema or DTO boundary
+Host results use the checked scalar, protected reference, schema or record boundary
 chosen for their declaration. A conversion must preserve exact owner/type and
 never turns a borrowed payload into an unrestricted reference.
 

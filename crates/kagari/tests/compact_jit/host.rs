@@ -77,7 +77,7 @@ fn check_capture_materialization(
     };
     let mut actor = tiny();
     let host = actor.register_host::<Player, _>(schema, 17_i32).unwrap();
-    let text = actor.root_string("abc", cancel).unwrap();
+    let text = actor.root_string_with_cancel("abc", cancel).unwrap();
     actor.set_public_jit_entries(true);
     let error = actor.call(pure, (&text,)).unwrap_err();
     assert_eq!(error.kind(), RuntimeErrorKind::ResourceLimitExceeded);

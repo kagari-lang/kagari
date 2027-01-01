@@ -21,7 +21,7 @@ use crate::{
     },
     vm::{
         Argument, Fault, RuntimeLimits, Value, Vm,
-        dto::types::Dto,
+        conversion::types::Converted,
         native::{NativeCtx, enumeration::NativeEnumVariant},
     },
 };
@@ -59,7 +59,7 @@ impl NativeFn for MaybeText {
     }
 }
 
-type Pair = Dto<(String, bool)>;
+type Pair = Converted<(String, bool)>;
 
 struct MaybePair;
 
@@ -72,7 +72,7 @@ impl NativeFn for MaybePair {
         (present,): Self::Args,
     ) -> Result<Self::Output, NativeFault> {
         present
-            .then(|| cx.encode_dto(("pair payload".to_owned(), true)))
+            .then(|| cx.encode_value(("pair payload".to_owned(), true)))
             .transpose()
     }
 }

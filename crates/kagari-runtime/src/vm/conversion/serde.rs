@@ -19,39 +19,43 @@ use serde::{
 use crate::{code::aggregate::FieldTag, vm::Fault};
 
 use super::{
-    DtoLayout, DtoMember, DtoValue, at_member,
+    ConversionLayout, ConversionMember, ConversionValue, at_member,
     element::{Resolve, Types},
-    named::{DtoSchema, RegisteredCodec, nominal},
+    named::{RecordSchema, RegisteredCodec, nominal},
     types::{Codec, Conversion, Decode, Encode, Reference},
 };
 
-/// An owned DTO transported through the ordinary Serde visitor protocol. The
+/// An owned record transported through the ordinary Serde visitor protocol. The
 /// Rust provider installs its exact script declaration independently of the artifact.
 #[derive(Debug, PartialEq, Eq)]
-pub struct SerdeDto<S, T>(pub T, PhantomData<fn() -> S>);
+pub struct SerdeRecord<S, T>(pub T, PhantomData<fn() -> S>);
 
-impl<S, T> SerdeDto<S, T> {
+impl<S, T> SerdeRecord<S, T> {
     pub fn new(value: T) -> Self {
         Self(value, PhantomData)
     }
 }
 
-impl<S: DtoSchema, T: 'static> Reference for SerdeDto<S, T> {}
+impl<S: RecordSchema, T: 'static> Reference for SerdeRecord<S, T> {}
 
-impl<S: DtoSchema, T: 'static> Resolve for SerdeDto<S, T> {
+impl<S: RecordSchema, T: 'static> Resolve for SerdeRecord<S, T> {
     fn resolve(_: Types<'_>) -> Option<Ty> {
         Some(Self::ty())
     }
 }
 
-impl<S: DtoSchema, T: 'static> Codec for SerdeDto<S, T> {
+impl<S: RecordSchema, T: 'static> Codec for SerdeRecord<S, T> {
     fn ty() -> Ty {
         nominal(S::declaration())
     }
 }
 
-impl<S: DtoSchema, T: Serialize + 'static> Encode for SerdeDto<S, T> {
-    fn encode(self, scope: &mut Conversion<'_, '_>, depth: usize) -> Result<DtoValue, Fault> {
+impl<S: RecordSchema, T: Serialize + 'static> Encode for SerdeRecord<S, T> {
+    fn encode(
+        self,
+        scope: &mut Conversion<'_, '_>,
+        depth: usize,
+    ) -> Result<ConversionValue, Fault> {
         let ty = require_schema::<S>(scope)?;
         self.0
             .serialize(writer::Writer {
@@ -63,9 +67,9 @@ impl<S: DtoSchema, T: Serialize + 'static> Encode for SerdeDto<S, T> {
     }
 }
 
-impl<S: DtoSchema, T: DeserializeOwned + 'static> Decode for SerdeDto<S, T> {
+impl<S: RecordSchema, T: DeserializeOwned + 'static> Decode for SerdeRecord<S, T> {
     fn decode(
-        value: DtoValue,
+        value: ConversionValue,
         scope: &mut Conversion<'_, '_>,
         depth: usize,
     ) -> Result<Self, Fault> {
@@ -81,14 +85,14 @@ impl<S: DtoSchema, T: DeserializeOwned + 'static> Decode for SerdeDto<S, T> {
     }
 }
 
-impl<T: Serialize + DeserializeOwned> RegisteredCodec<T> for SerdeDto<(), T> {
+impl<T: Serialize + DeserializeOwned> RegisteredCodec<T> for SerdeRecord<(), T> {
     fn encode(
         value: T,
         scope: &mut Conversion<'_, '_>,
         depth: usize,
         ty: Ty,
         _: &TypeDef,
-    ) -> Result<DtoValue, Fault> {
+    ) -> Result<ConversionValue, Fault> {
         value
             .serialize(writer::Writer {
                 scope,
@@ -99,7 +103,7 @@ impl<T: Serialize + DeserializeOwned> RegisteredCodec<T> for SerdeDto<(), T> {
     }
 
     fn decode(
-        value: DtoValue,
+        value: ConversionValue,
         scope: &mut Conversion<'_, '_>,
         depth: usize,
         ty: Ty,
@@ -115,11 +119,11 @@ impl<T: Serialize + DeserializeOwned> RegisteredCodec<T> for SerdeDto<(), T> {
     }
 }
 
-fn require_schema<S: DtoSchema>(scope: &Conversion<'_, '_>) -> Result<Ty, Fault> {
+fn require_schema<S: RecordSchema>(scope: &Conversion<'_, '_>) -> Result<Ty, Fault> {
     let id = S::declaration();
     scope
         .descriptors
-        .dto_schemas
+        .record_schemas
         .definition::<S>(&id)
         .ok_or(Fault::InvalidAggregateLayout)?;
     Ok(nominal(id))
@@ -129,7 +133,7 @@ fn require_schema<S: DtoSchema>(scope: &Conversion<'_, '_>) -> Result<Ty, Fault>
 struct Error(Fault);
 
 impl Error {
-    fn at(self, member: DtoMember) -> Self {
+    fn at(self, member: ConversionMember) -> Self {
         Self(at_member(self.0, member))
     }
 }
@@ -150,18 +154,18 @@ impl StdError for Error {}
 
 impl ser::Error for Error {
     fn custom<T: fmt::Display>(message: T) -> Self {
-        Self(Fault::DtoConversion(message.to_string()))
+        Self(Fault::ConversionError(message.to_string()))
     }
 }
 
 impl de::Error for Error {
     fn custom<T: fmt::Display>(message: T) -> Self {
-        Self(Fault::DtoConversion(message.to_string()))
+        Self(Fault::ConversionError(message.to_string()))
     }
 }
 
 fn unsupported(model: &str) -> Error {
-    Error(Fault::DtoConversion(format!(
+    Error(Fault::ConversionError(format!(
         "unsupported representation or shape: {model}"
     )))
 }
@@ -195,7 +199,7 @@ impl Shape {
         };
         let definition = scope
             .descriptors
-            .dto_schemas
+            .record_schemas
             .for_declaration(&nominal.declaration)
             .filter(|_| nominal.arguments.is_empty() && nominal.associated_types.is_empty())
             .ok_or_else(|| unsupported("unregistered nested struct"))?;
@@ -230,7 +234,7 @@ impl Shape {
         } else if nominal.declaration != result {
             let definition = scope
                 .descriptors
-                .dto_schemas
+                .record_schemas
                 .for_declaration(&nominal.declaration)
                 .filter(|_| nominal.arguments.is_empty() && nominal.associated_types.is_empty())
                 .ok_or_else(|| unsupported("unregistered nested enum"))?;
@@ -281,8 +285,8 @@ impl Shape {
         })
     }
 
-    fn layout(&self, ty: &Ty, scope: &Conversion<'_, '_>) -> Result<DtoLayout, Error> {
-        Ok(DtoLayout::new(
+    fn layout(&self, ty: &Ty, scope: &Conversion<'_, '_>) -> Result<ConversionLayout, Error> {
+        Ok(ConversionLayout::new(
             ty.clone(),
             self.tag,
             self.fields.iter().cloned(),

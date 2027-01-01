@@ -185,11 +185,11 @@ fn assert_core_behavior(program: &Program, cancel: &CancellationToken) {
     let trim = program
         .bind::<(StringRoot,), StringRoot>("trim_text")
         .unwrap();
-    let input = actor.root_string("  café  ", cancel).unwrap();
+    let input = actor.root_string_with_cancel("  café  ", cancel).unwrap();
     let default = actor.call_with_cancel(default, (), cancel).unwrap();
     let trimmed = actor.call_with_cancel(trim, (&input,), cancel).unwrap();
-    assert_eq!(actor.string(&default).unwrap(), "");
-    assert_eq!(actor.string(&trimmed).unwrap(), "café");
+    assert_eq!(actor.borrow(&default).unwrap(), "");
+    assert_eq!(actor.borrow(&trimmed).unwrap(), "café");
     let length = program.bind::<(StringRoot,), u64>("byte_length").unwrap();
     assert_eq!(
         actor.call_with_cancel(length, (&trimmed,), cancel).unwrap(),

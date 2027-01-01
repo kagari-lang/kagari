@@ -162,7 +162,7 @@ AggregateContracts = HashTrieMapSync<Ty, LayoutContract>
 LayoutContract     = Struct(Vec<StructFieldLayout>) | Enum(EnumContract)
 EnumContract       = { variants: Vec<EnumVariantLayout>, storage: EnumStorage }
 Descriptors        = { image_id, lineage_id, epoch, aggregates, storage_layouts,
-                       dto_schemas, collections }
+                       record_schemas, collections }
 struct_fields(&self, ty: &Ty) -> Option<&[StructFieldLayout]>
 enumeration(&self, ty: &Ty) -> Result<&EnumContract, NativeLinkFault>
 ```

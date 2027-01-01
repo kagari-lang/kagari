@@ -11,9 +11,9 @@ CARGO = ("cargo", "+nightly-2026-10-22")
 RUNTIME_TEST = ("--locked", "-p", "kagari-runtime", "--lib")
 FIXTURES = (
     (
-        "dto.kbc",
-        "KAGARI_MIRI_DTO",
-        "vm::dto::tests::recursive_dto_rejects_back_edges_without_rejecting_shared_children",
+        "record.kbc",
+        "KAGARI_MIRI_RECORD",
+        "vm::conversion::tests::recursive_record_rejects_back_edges_without_rejecting_shared_children",
     ),
     (
         "native-policy.kbc",
@@ -31,7 +31,7 @@ FILTERS = (
     "native_reentry_rebases",
     "vm::native::buffer::tests",
     "vm::native::guard::tests",
-    "vm::dto",
+    "vm::conversion",
     "host::tests",
     "vm::scratch",
     "task::tests",

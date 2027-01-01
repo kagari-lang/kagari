@@ -6,7 +6,7 @@ use crate::{
 };
 use kagari_base::cancellation::CancellationToken;
 use kagari_runtime::{
-    compact::{DtoRoot, ExecutionError, RuntimeLimits},
+    compact::{ExecutionError, RuntimeLimits, ValueRoot},
     error::RuntimeErrorKind,
 };
 
@@ -37,7 +37,9 @@ fn vec_nc04a_equality_checks_revisions_only_on_the_next_read() {
         &cancel,
     );
     let attempt = program.bind::<(i32,), bool>("attempt").unwrap();
-    let effects = program.bind::<(), DtoRoot<(i32, u64)>>("effects").unwrap();
+    let effects = program
+        .bind::<(), ValueRoot<(i32, u64)>>("effects")
+        .unwrap();
     for (mode, expected) in [(0, (1426, 0)), (1, (1425, 0)), (2, (1425, 0)), (3, (11, 2))] {
         let mut actor = program.runtime(Default::default());
         let result = actor.call_with_cancel(attempt, (mode,), &cancel);
@@ -59,7 +61,7 @@ fn vec_nc04a_equality_checks_revisions_only_on_the_next_read() {
         let snapshot = actor.call_with_cancel(effects, (), &cancel).unwrap();
         assert_eq!(
             actor
-                .decode_dto(&snapshot, Default::default(), &cancel)
+                .decode_value(&snapshot, Default::default(), &cancel)
                 .unwrap(),
             expected,
             "mode {mode}"
@@ -119,7 +121,7 @@ fn vec_nc02_cursor_survives_set_and_reserve_but_not_push() {
     let invalid = program.bind::<(), ()>("invalid_alias_write").unwrap();
     let nonstructural = program.bind::<(), bool>("after_set_and_reserve").unwrap();
     let push = program.bind::<(), bool>("push").unwrap();
-    let read = program.bind::<(), DtoRoot<Option<i32>>>("read").unwrap();
+    let read = program.bind::<(), ValueRoot<Option<i32>>>("read").unwrap();
     let mut actor = program.runtime(Default::default());
     actor.call_with_cancel(start, (), &cancel).unwrap();
     assert_vec_fault(
@@ -167,8 +169,8 @@ fn vec_nc02_sort_keeps_reference_multiset_across_traps_and_cancellation_modes() 
     let program = engine.link(verified, &cancel).unwrap();
     let start = program.bind::<(), ()>("start").unwrap();
     let attempt = program.bind::<(bool,), ()>("attempt").unwrap();
-    let contents = program.bind::<(), DtoRoot<Contents>>("contents").unwrap();
-    let effects = program.bind::<(), DtoRoot<Effects>>("effects").unwrap();
+    let contents = program.bind::<(), ValueRoot<Contents>>("contents").unwrap();
+    let effects = program.bind::<(), ValueRoot<Effects>>("effects").unwrap();
     let read = program.bind::<(), ()>("read_cursor").unwrap();
 
     // The third comparison is in a later merge, after descending pairs have
@@ -196,7 +198,7 @@ fn vec_nc02_sort_keeps_reference_multiset_across_traps_and_cancellation_modes() 
         }
         let snapshot = actor.call_with_cancel(contents, (), &cancel).unwrap();
         let (len, a, b, c, d) = actor
-            .decode_dto(&snapshot, Default::default(), &cancel)
+            .decode_value(&snapshot, Default::default(), &cancel)
             .unwrap();
         assert_eq!(len, 4);
         let mut keys = [a, b, c, d];
@@ -215,7 +217,7 @@ fn vec_nc02_sort_keeps_reference_multiset_across_traps_and_cancellation_modes() 
         };
         assert_eq!(
             actor
-                .decode_dto(&snapshot, Default::default(), &cancel)
+                .decode_value(&snapshot, Default::default(), &cancel)
                 .unwrap(),
             expected
         );
@@ -234,8 +236,8 @@ fn vec_nc02_retain_and_dedup_keep_completed_removals_on_trap() {
         include_str!("../../../../tests/fixtures/collections/retain-callback-failure.kgr"),
         &cancel,
     );
-    let retained = program.bind::<(), DtoRoot<Retained>>("retained").unwrap();
-    let deduped = program.bind::<(), DtoRoot<Deduped>>("deduped").unwrap();
+    let retained = program.bind::<(), ValueRoot<Retained>>("retained").unwrap();
+    let deduped = program.bind::<(), ValueRoot<Deduped>>("deduped").unwrap();
     let mut actor = program.runtime(Default::default());
 
     let retain = program.bind::<(), ()>("retain_attempt").unwrap();
@@ -244,7 +246,7 @@ fn vec_nc02_retain_and_dedup_keep_completed_removals_on_trap() {
     assert_eq!(error.to_string(), "integer division by zero");
     let snapshot = actor.call_with_cancel(retained, (), &cancel).unwrap();
     let (calls, len, kept, a, b) = actor
-        .decode_dto(&snapshot, Default::default(), &cancel)
+        .decode_value(&snapshot, Default::default(), &cancel)
         .unwrap();
     assert_eq!((calls, len, kept), (3, 3, 2));
     let mut unvisited = [a, b];
@@ -257,7 +259,7 @@ fn vec_nc02_retain_and_dedup_keep_completed_removals_on_trap() {
     assert_eq!(error.to_string(), "integer division by zero");
     let snapshot = actor.call_with_cancel(deduped, (), &cancel).unwrap();
     let (calls, len, first, second, a, b) = actor
-        .decode_dto(&snapshot, Default::default(), &cancel)
+        .decode_value(&snapshot, Default::default(), &cancel)
         .unwrap();
     assert_eq!((calls, len, first, second), (3, 4, 10, 20));
     let mut unvisited = [a, b];
@@ -272,7 +274,7 @@ fn aliased_list_edits_commit_before_wrapped_invalidation_and_allow_cutoff() {
     let cancel = CancellationToken::default();
     let program = linked_compact("wrapped-source-failure.kgr", SOURCE, &cancel);
     let attempt = program.bind::<(), ()>("attempt").unwrap();
-    let committed = program.bind::<(), DtoRoot<State>>("committed").unwrap();
+    let committed = program.bind::<(), ValueRoot<State>>("committed").unwrap();
     let cutoff = program.bind::<(), bool>("cutoff").unwrap();
     let mut actor = program.runtime(RuntimeLimits {
         max_heap_bytes: 4096,
@@ -289,7 +291,7 @@ fn aliased_list_edits_commit_before_wrapped_invalidation_and_allow_cutoff() {
         );
         let snapshot = actor.call_with_cancel(committed, (), &cancel).unwrap();
         let snapshot = actor
-            .decode_dto(&snapshot, Default::default(), &cancel)
+            .decode_value(&snapshot, Default::default(), &cancel)
             .unwrap();
         // On the failed pair, zip consumes the second left item before the
         // right cursor checks its generation. The right predicate and loop

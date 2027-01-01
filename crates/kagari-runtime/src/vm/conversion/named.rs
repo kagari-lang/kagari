@@ -1,10 +1,12 @@
-//! Typed access to a host-authorized nominal DTO in one Compact execution.
+//! Typed access to a host-authorized nominal record in one Compact execution.
 
 use std::{fmt, marker::PhantomData};
 
-use kagari_base::identity::{DefinitionKind, definition::DefinitionId};
+#[cfg(feature = "serde")]
+use kagari_base::identity::DefinitionKind;
+use kagari_base::identity::definition::DefinitionId;
 use kagari_exec::declarations::{TypeDef, TypeDefKind};
-use kagari_types::ty::{NominalTy, Ty};
+use kagari_types::ty::Ty;
 
 use crate::{
     code::{aggregate::FieldTag, entry::CollectionCodec},
@@ -13,47 +15,47 @@ use crate::{
 };
 
 use super::{
-    DtoLayout, DtoMember, DtoValue, at_member,
-    derive::DtoDefinition,
+    ConversionLayout, ConversionMember, ConversionValue, at_member,
+    derive::{RecordDefinition, RecordKind},
     element::{Element, Read, Resolve, Types, Write},
-    schema::DtoSchemas,
+    schema::RecordSchemas,
     types::{Codec, Conversion, Decode, Encode, Reference},
 };
 
 /// Select one exact, closed script declaration. Providers authorize its full
-/// contract separately with `HostPackage::bind_dto`.
-pub trait DtoSchema: 'static {
+/// contract separately with `HostPackage::bind_record`.
+pub trait RecordSchema: 'static {
     fn declaration() -> DefinitionId;
 }
 
 /// A Rust codec associated with an independently installed script schema.
-pub struct NamedDto<S, T>(pub T, PhantomData<fn() -> S>);
+pub struct NamedRecord<S, T>(pub T, PhantomData<fn() -> S>);
 
-impl<S, T> NamedDto<S, T> {
+impl<S, T> NamedRecord<S, T> {
     pub fn new(value: T) -> Self {
         Self(value, PhantomData)
     }
 }
 
-impl<S, T: Clone> Clone for NamedDto<S, T> {
+impl<S, T: Clone> Clone for NamedRecord<S, T> {
     fn clone(&self) -> Self {
         Self::new(self.0.clone())
     }
 }
 
-impl<S, T: fmt::Debug> fmt::Debug for NamedDto<S, T> {
+impl<S, T: fmt::Debug> fmt::Debug for NamedRecord<S, T> {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         self.0.fmt(formatter)
     }
 }
 
-impl<S, T: PartialEq> PartialEq for NamedDto<S, T> {
+impl<S, T: PartialEq> PartialEq for NamedRecord<S, T> {
     fn eq(&self, other: &Self) -> bool {
         self.0 == other.0
     }
 }
 
-impl<S, T: Eq> Eq for NamedDto<S, T> {}
+impl<S, T: Eq> Eq for NamedRecord<S, T> {}
 
 /// Convert a Rust record using bounded, typed access to its immediate fields.
 /// An owned record cannot be borrowed as a Native payload. A Native receiver
@@ -88,46 +90,48 @@ impl<S, T: Eq> Eq for NamedDto<S, T> {}
 ///     }
 /// }
 /// ```
-pub trait DtoRecord: Sized + 'static {
+pub trait Record: Sized + 'static {
+    const RECORD_KIND: RecordKind;
+
     /// Unit and payload enum variants select their authored name. Structs return `None`.
     fn variant(&self) -> Option<&'static str> {
         None
     }
 
-    fn write(self, fields: &mut DtoWriter<'_, '_, '_>) -> Result<(), NativeFault>;
+    fn write(self, fields: &mut RecordWriter<'_, '_, '_>) -> Result<(), NativeFault>;
 
-    fn read(fields: &mut DtoReader<'_, '_, '_>) -> Result<Self, NativeFault>;
+    fn read(fields: &mut RecordReader<'_, '_, '_>) -> Result<Self, NativeFault>;
 }
 
-pub struct DtoWriter<'a, 'scope, 'vm> {
+pub struct RecordWriter<'a, 'scope, 'vm> {
     scope: &'a mut Conversion<'scope, 'vm>,
     fields: &'a Members,
-    children: Vec<Option<DtoValue>>,
+    children: Vec<Option<ConversionValue>>,
     depth: usize,
 }
 
 #[allow(
     private_bounds,
-    reason = "only checked field codecs may cross a DTO boundary"
+    reason = "only checked field codecs may cross a record boundary"
 )]
-impl DtoWriter<'_, '_, '_> {
+impl RecordWriter<'_, '_, '_> {
     /// Write an exact field once in a script struct.
     pub fn field<T: Write>(&mut self, name: &str, value: T) -> Result<(), NativeFault> {
         let index = self.fields.index(name)?;
         self.write(index, value)
-            .map_err(|error| at_member(error, DtoMember::Field(name.into())).into())
+            .map_err(|error| at_member(error, ConversionMember::Field(name.into())).into())
     }
 
     /// Write one field through its registered batch constructor.
     pub fn collection<T: Write>(&mut self, name: &str, value: T) -> Result<(), NativeFault> {
         self.write_collection(name, value)
-            .map_err(|error| at_member(error, DtoMember::Field(name.into())).into())
+            .map_err(|error| at_member(error, ConversionMember::Field(name.into())).into())
     }
 
     fn write_collection<T: Write>(&mut self, name: &str, value: T) -> Result<(), Fault> {
         let (index, adapter) = self.fields.collection::<T>(name, self.scope)?;
         if self.children[index].is_some() {
-            return Err(Fault::DtoDuplicateMember);
+            return Err(Fault::RecordDuplicateMember);
         }
         self.children[index] = Some(adapter.construct(value, self.scope, self.depth)?);
         Ok(())
@@ -136,7 +140,7 @@ impl DtoWriter<'_, '_, '_> {
     /// Write one exact positional element in an enum payload.
     pub fn element<T: Write>(&mut self, index: usize, value: T) -> Result<(), NativeFault> {
         self.write(index, value)
-            .map_err(|error| at_member(error, DtoMember::Element(index)).into())
+            .map_err(|error| at_member(error, ConversionMember::Element(index)).into())
     }
 
     fn write<T: Write>(&mut self, index: usize, value: T) -> Result<(), Fault> {
@@ -151,18 +155,18 @@ impl DtoWriter<'_, '_, '_> {
     }
 }
 
-pub struct DtoReader<'a, 'scope, 'vm> {
+pub struct RecordReader<'a, 'scope, 'vm> {
     scope: &'a mut Conversion<'scope, 'vm>,
     fields: &'a Members,
-    children: Vec<Option<DtoValue>>,
+    children: Vec<Option<ConversionValue>>,
     depth: usize,
 }
 
 #[allow(
     private_bounds,
-    reason = "only checked field codecs may cross a DTO boundary"
+    reason = "only checked field codecs may cross a record boundary"
 )]
-impl DtoReader<'_, '_, '_> {
+impl RecordReader<'_, '_, '_> {
     pub fn variant(&self) -> Option<&str> {
         self.fields.variant.as_deref()
     }
@@ -171,27 +175,27 @@ impl DtoReader<'_, '_, '_> {
     pub fn field<T: Read>(&mut self, name: &str) -> Result<T, NativeFault> {
         let index = self.fields.index(name)?;
         self.read(index)
-            .map_err(|error| at_member(error, DtoMember::Field(name.into())).into())
+            .map_err(|error| at_member(error, ConversionMember::Field(name.into())).into())
     }
 
     /// Read one field through its registered batch exporter.
     pub fn collection<T: Read>(&mut self, name: &str) -> Result<T, NativeFault> {
         self.read_collection(name)
-            .map_err(|error| at_member(error, DtoMember::Field(name.into())).into())
+            .map_err(|error| at_member(error, ConversionMember::Field(name.into())).into())
     }
 
     fn read_collection<T: Read>(&mut self, name: &str) -> Result<T, Fault> {
         let (index, adapter) = self.fields.collection::<T>(name, self.scope)?;
         let child = self.children[index]
             .take()
-            .ok_or(Fault::DtoDuplicateMember)?;
+            .ok_or(Fault::RecordDuplicateMember)?;
         adapter.export(child, self.scope, self.depth)
     }
 
     /// Copy an exact positional element from the captured enum payload.
     pub fn element<T: Read>(&mut self, index: usize) -> Result<T, NativeFault> {
         self.read(index)
-            .map_err(|error| at_member(error, DtoMember::Element(index)).into())
+            .map_err(|error| at_member(error, ConversionMember::Element(index)).into())
     }
 
     fn read<T: Read>(&mut self, index: usize) -> Result<T, Fault> {
@@ -200,7 +204,7 @@ impl DtoReader<'_, '_, '_> {
         }
         let child = self.children[index]
             .take()
-            .ok_or(Fault::DtoDuplicateMember)?;
+            .ok_or(Fault::RecordDuplicateMember)?;
         T::read(child, self.scope, self.depth)
     }
 }
@@ -208,14 +212,14 @@ impl DtoReader<'_, '_, '_> {
 fn member<'a>(
     ty: Ty,
     types: &[Ty],
-    children: &'a mut [Option<DtoValue>],
+    children: &'a mut [Option<ConversionValue>],
     index: usize,
-) -> Result<&'a mut Option<DtoValue>, Fault> {
+) -> Result<&'a mut Option<ConversionValue>, Fault> {
     if types.get(index) != Some(&ty) {
         return Err(Fault::InvalidAggregateLayout);
     }
     if children[index].is_some() {
-        return Err(Fault::DtoDuplicateMember);
+        return Err(Fault::RecordDuplicateMember);
     }
     Ok(&mut children[index])
 }
@@ -247,7 +251,7 @@ impl Members {
                 types: variant.payload.clone(),
                 variant: Some(variant.name.clone()),
             })
-        } else if schema.kind == TypeDefKind::Struct {
+        } else if matches!(schema.kind, TypeDefKind::Struct | TypeDefKind::ValueStruct) {
             Ok(Self {
                 owner,
                 tag: FieldTag::Struct,
@@ -288,8 +292,8 @@ impl Members {
         Ok((index, adapter.clone()))
     }
 
-    fn layout(&self, scope: &Conversion<'_, '_>) -> Result<DtoLayout, Fault> {
-        DtoLayout::new(
+    fn layout(&self, scope: &Conversion<'_, '_>) -> Result<ConversionLayout, Fault> {
+        ConversionLayout::new(
             self.owner.clone(),
             self.tag,
             self.types.iter().cloned(),
@@ -299,58 +303,64 @@ impl Members {
     }
 }
 
+#[cfg(feature = "serde")]
 pub(super) fn nominal(declaration: DefinitionId) -> Ty {
-    let kind = declaration.kind();
-    let nominal = NominalTy {
-        declaration,
-        arguments: Vec::new(),
-        associated_types: Default::default(),
-    };
-    if kind == Some(DefinitionKind::Enum) {
-        Ty::enumeration(nominal)
+    // Serde is restricted to ordinary structs and enums.
+    let kind = if declaration.kind() == Some(DefinitionKind::Enum) {
+        RecordKind::Enum
     } else {
-        Ty::structure(nominal)
-    }
+        RecordKind::Struct
+    };
+    kind.ty(declaration)
 }
 
-impl<S: DtoSchema, T: DtoRecord> Reference for NamedDto<S, T> {}
+impl<S: RecordSchema, T: Record> Reference for NamedRecord<S, T> {}
 
-impl<S: DtoSchema, T: DtoRecord> Resolve for NamedDto<S, T> {
+impl<S: RecordSchema, T: Record> Resolve for NamedRecord<S, T> {
     fn resolve(_: Types<'_>) -> Option<Ty> {
         Some(Self::ty())
     }
 }
 
-impl<S: DtoSchema, T: DtoRecord> Codec for NamedDto<S, T> {
+impl<S: RecordSchema, T: Record> Codec for NamedRecord<S, T> {
     fn ty() -> Ty {
-        nominal(S::declaration())
+        T::RECORD_KIND.ty(S::declaration())
     }
 }
 
-fn named_schema<S: DtoSchema, T: DtoRecord>(schemas: &DtoSchemas) -> Result<(Ty, &TypeDef), Fault> {
+fn named_schema<S: RecordSchema, T: Record>(
+    schemas: &RecordSchemas,
+) -> Result<(Ty, &TypeDef), Fault> {
     let id = S::declaration();
     let schema = schemas
         .definition_for_value::<S, T>(&id)
         .ok_or(Fault::InvalidAggregateLayout)?;
-    Ok((nominal(id), schema))
+    if schema.kind != T::RECORD_KIND.definition() {
+        return Err(Fault::InvalidAggregateLayout);
+    }
+    Ok((T::RECORD_KIND.ty(id), schema))
 }
 
-impl<S: DtoSchema, T: DtoRecord> Encode for NamedDto<S, T> {
-    fn encode(self, scope: &mut Conversion<'_, '_>, depth: usize) -> Result<DtoValue, Fault> {
+impl<S: RecordSchema, T: Record> Encode for NamedRecord<S, T> {
+    fn encode(
+        self,
+        scope: &mut Conversion<'_, '_>,
+        depth: usize,
+    ) -> Result<ConversionValue, Fault> {
         scope.node(depth)?;
         let descriptors = scope.descriptors.clone();
-        let (ty, schema) = named_schema::<S, T>(&descriptors.dto_schemas)?;
+        let (ty, schema) = named_schema::<S, T>(&descriptors.record_schemas)?;
         encode_record(self.0, scope, depth, ty, schema)
     }
 }
 
-fn encode_record<T: DtoRecord>(
+fn encode_record<T: Record>(
     value: T,
     scope: &mut Conversion<'_, '_>,
     depth: usize,
     ty: Ty,
     schema: &TypeDef,
-) -> Result<DtoValue, Fault> {
+) -> Result<ConversionValue, Fault> {
     let ordinal = value
         .variant()
         .map(|name| {
@@ -363,7 +373,7 @@ fn encode_record<T: DtoRecord>(
         .transpose()?;
     let fields = Members::new(ty, schema, ordinal)?;
     let layout = fields.layout(scope)?;
-    let mut writer = DtoWriter {
+    let mut writer = RecordWriter {
         scope,
         fields: &fields,
         children: (0..fields.types.len()).map(|_| None).collect(),
@@ -374,25 +384,25 @@ fn encode_record<T: DtoRecord>(
         .children
         .into_iter()
         .collect::<Option<Vec<_>>>()
-        .ok_or(Fault::DtoMissingMember)?;
+        .ok_or(Fault::RecordMissingMember)?;
     writer.scope.construct(&layout, &children)
 }
 
-impl<S: DtoSchema, T: DtoRecord> Decode for NamedDto<S, T> {
+impl<S: RecordSchema, T: Record> Decode for NamedRecord<S, T> {
     fn decode(
-        value: DtoValue,
+        value: ConversionValue,
         scope: &mut Conversion<'_, '_>,
         depth: usize,
     ) -> Result<Self, Fault> {
         scope.node(depth)?;
         let descriptors = scope.descriptors.clone();
-        let (ty, schema) = named_schema::<S, T>(&descriptors.dto_schemas)?;
+        let (ty, schema) = named_schema::<S, T>(&descriptors.record_schemas)?;
         decode_record(value, scope, depth, ty, schema).map(Self::new)
     }
 }
 
-fn decode_record<T: DtoRecord>(
-    value: DtoValue,
+fn decode_record<T: Record>(
+    value: ConversionValue,
     scope: &mut Conversion<'_, '_>,
     depth: usize,
     ty: Ty,
@@ -409,7 +419,7 @@ fn decode_record<T: DtoRecord>(
         .into_iter()
         .map(Some)
         .collect();
-    let mut reader = DtoReader {
+    let mut reader = RecordReader {
         scope,
         fields: &fields,
         children,
@@ -417,7 +427,7 @@ fn decode_record<T: DtoRecord>(
     };
     let result = T::read(&mut reader).map_err(NativeFault::into_fault)?;
     if reader.children.iter().any(Option::is_some) {
-        return Err(Fault::DtoMissingMember);
+        return Err(Fault::RecordMissingMember);
     }
     Ok(result)
 }
@@ -431,10 +441,10 @@ pub(crate) trait RegisteredCodec<T> {
         depth: usize,
         ty: Ty,
         schema: &TypeDef,
-    ) -> Result<DtoValue, Fault>;
+    ) -> Result<ConversionValue, Fault>;
 
     fn decode(
-        value: DtoValue,
+        value: ConversionValue,
         scope: &mut Conversion<'_, '_>,
         depth: usize,
         ty: Ty,
@@ -442,20 +452,20 @@ pub(crate) trait RegisteredCodec<T> {
     ) -> Result<T, Fault>;
 }
 
-impl<T: DtoRecord> RegisteredCodec<T> for T {
+impl<T: Record> RegisteredCodec<T> for T {
     fn encode(
         value: T,
         scope: &mut Conversion<'_, '_>,
         depth: usize,
         ty: Ty,
         schema: &TypeDef,
-    ) -> Result<DtoValue, Fault> {
+    ) -> Result<ConversionValue, Fault> {
         scope.node(depth)?;
         encode_record(value, scope, depth, ty, schema)
     }
 
     fn decode(
-        value: DtoValue,
+        value: ConversionValue,
         scope: &mut Conversion<'_, '_>,
         depth: usize,
         ty: Ty,
@@ -466,21 +476,21 @@ impl<T: DtoRecord> RegisteredCodec<T> for T {
     }
 }
 
-pub(crate) fn encode_registered<T: DtoDefinition>(
+pub(crate) fn encode_registered<T: RecordDefinition>(
     value: T,
     scope: &mut Conversion<'_, '_>,
     depth: usize,
-) -> Result<DtoValue, Fault>
+) -> Result<ConversionValue, Fault>
 where
     T::Codec: RegisteredCodec<T>,
 {
     let descriptors = scope.descriptors.clone();
-    let (ty, schema) = registered::<T>(&descriptors.dto_schemas)?;
+    let (ty, schema) = registered::<T>(&descriptors.record_schemas)?;
     <T::Codec as RegisteredCodec<T>>::encode(value, scope, depth, ty, schema)
 }
 
-pub(crate) fn decode_registered<T: DtoDefinition>(
-    value: DtoValue,
+pub(crate) fn decode_registered<T: RecordDefinition>(
+    value: ConversionValue,
     scope: &mut Conversion<'_, '_>,
     depth: usize,
 ) -> Result<T, Fault>
@@ -488,11 +498,11 @@ where
     T::Codec: RegisteredCodec<T>,
 {
     let descriptors = scope.descriptors.clone();
-    let (ty, schema) = registered::<T>(&descriptors.dto_schemas)?;
+    let (ty, schema) = registered::<T>(&descriptors.record_schemas)?;
     <T::Codec as RegisteredCodec<T>>::decode(value, scope, depth, ty, schema)
 }
 
-fn registered<T: DtoDefinition>(schemas: &DtoSchemas) -> Result<(Ty, &TypeDef), Fault> {
+fn registered<T: RecordDefinition>(schemas: &RecordSchemas) -> Result<(Ty, &TypeDef), Fault> {
     let id = schemas.target::<T>().ok_or(Fault::InvalidAggregateLayout)?;
     let schema = schemas
         .for_declaration(id)

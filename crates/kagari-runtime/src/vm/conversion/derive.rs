@@ -1,4 +1,4 @@
-//! Prepare a finite Rust DTO dependency graph before installing any contracts.
+//! Prepare a finite Rust record dependency graph before installing any contracts.
 
 use std::{
     any::TypeId,
@@ -27,42 +27,49 @@ use crate::{
 
 use super::{
     element::{Types, detached_shape},
-    named::{DtoSchema, NamedDto},
+    named::{NamedRecord, RecordSchema},
     types::Codec,
 };
 
 /// Select the checked codec used inside structural carriers. A derived record
 /// selects itself so nested uses retain its installation-local declaration.
 #[doc(hidden)]
-pub trait DtoCarrier {
+pub trait RecordCarrier {
     type Route;
 }
 
 /// Rust's static record description, independent of an individual value.
-pub trait DtoDefinition: 'static {
+pub trait RecordDefinition: 'static {
     /// Select direct field conversion or the optional Serde representation.
     type Codec;
 
     const NAME: &'static str;
-    const KIND: DtoKind;
+    const KIND: RecordKind;
     /// Optional canonical script path for explicit authorization.
     const PATH: Option<&'static str> = None;
 
-    fn dto_shape(registration: &mut DtoRegistration<'_>) -> Result<DtoShape, InstallError>;
+    fn record_shape(registration: &mut RecordRegistration<'_>)
+    -> Result<RecordShape, InstallError>;
 }
 
 #[derive(Clone, Copy)]
-pub enum DtoKind {
+pub enum RecordKind {
     Struct,
+    ValueStruct,
     Enum,
 }
 
-impl DtoKind {
-    fn identity(self) -> DefinitionKind {
+impl RecordKind {
+    pub(super) fn definition(self) -> TypeDefKind {
         match self {
-            Self::Struct => DefinitionKind::Struct,
-            Self::Enum => DefinitionKind::Enum,
+            Self::Struct => TypeDefKind::Struct,
+            Self::ValueStruct => TypeDefKind::ValueStruct,
+            Self::Enum => TypeDefKind::Enum,
         }
+    }
+
+    pub(crate) fn identity(self) -> DefinitionKind {
+        self.definition().definition_kind()
     }
 
     pub(crate) fn ty(self, declaration: DefinitionId) -> Ty {
@@ -73,22 +80,29 @@ impl DtoKind {
         };
         match self {
             Self::Struct => Ty::structure(nominal),
+            Self::ValueStruct => Ty::value_struct(nominal),
             Self::Enum => Ty::enumeration(nominal),
         }
     }
 }
 
 /// The finite structural descriptions supported by the public derives.
-pub enum DtoShape {
+pub enum RecordShape {
     Struct(Vec<(&'static str, Ty)>),
+    ValueStruct(Vec<(&'static str, Ty)>),
     Enum(Vec<(&'static str, Vec<Ty>)>),
 }
 
-impl DtoShape {
+impl RecordShape {
     fn definition(self, name: &str) -> TypeDef {
+        let mutable = matches!(self, Self::Struct(_));
         let (kind, fields, variants) = match self {
-            Self::Struct(fields) => (
-                TypeDefKind::Struct,
+            Self::Struct(fields) | Self::ValueStruct(fields) => (
+                if mutable {
+                    TypeDefKind::Struct
+                } else {
+                    TypeDefKind::ValueStruct
+                },
                 fields
                     .into_iter()
                     .map(|(name, ty)| FieldDef {
@@ -96,7 +110,7 @@ impl DtoShape {
                         visibility: Visibility::Public,
                         name: name.into(),
                         ty,
-                        mutable: true,
+                        mutable,
                     })
                     .collect(),
                 Vec::new(),
@@ -127,7 +141,7 @@ impl DtoShape {
 
 /// Stage typed dependencies relative to the selected module. Headers precede
 /// recursive children, and an incomplete graph is discarded on error.
-pub struct DtoRegistration<'a> {
+pub struct RecordRegistration<'a> {
     owner: &'a DefinitionId,
     providers: &'a ProviderIndex,
     drafts: BTreeMap<DefinitionId, Draft>,
@@ -195,14 +209,14 @@ fn detached_records(
     detached
 }
 
-impl<'a> DtoRegistration<'a> {
-    pub(crate) fn prepare<T: DtoDefinition>(
+impl<'a> RecordRegistration<'a> {
+    pub(crate) fn prepare<T: RecordDefinition>(
         target: &'a DefinitionId,
         providers: &'a ProviderIndex,
     ) -> Result<DerivedSchemas, InstallError> {
         let owner = target
             .parent()
-            .ok_or_else(|| InstallError::DtoSchema(target.clone()))?;
+            .ok_or_else(|| InstallError::RecordSchema(target.clone()))?;
         let mut registration = Self {
             owner,
             providers,
@@ -210,7 +224,7 @@ impl<'a> DtoRegistration<'a> {
             active: Vec::new(),
         };
         if registration.target::<T>()? != *target {
-            return Err(InstallError::DtoSchema(target.clone()));
+            return Err(InstallError::RecordSchema(target.clone()));
         }
         registration.dependency::<T>()?;
         let mut records = Vec::with_capacity(registration.drafts.len());
@@ -218,7 +232,7 @@ impl<'a> DtoRegistration<'a> {
         for (id, draft) in registration.drafts {
             let definition = draft
                 .body
-                .ok_or_else(|| InstallError::DtoSchema(id.clone()))?;
+                .ok_or_else(|| InstallError::RecordSchema(id.clone()))?;
             records.push((id, draft.data_type, definition));
             demands.extend(draft.demands);
         }
@@ -231,17 +245,17 @@ impl<'a> DtoRegistration<'a> {
     }
 
     /// Include the ordinary schema of a named owned field or payload.
-    pub fn dependency<T: DtoDefinition>(&mut self) -> Result<Ty, InstallError> {
+    pub fn dependency<T: RecordDefinition>(&mut self) -> Result<Ty, InstallError> {
         let id = self.target::<T>()?;
         let data_type = TypeId::of::<T>();
         if let Some(previous) = self.drafts.get(&id) {
             if previous.data_type != data_type {
-                return Err(InstallError::DtoSchema(id));
+                return Err(InstallError::RecordSchema(id));
             }
             return Ok(T::KIND.ty(id));
         }
         if self.active.len() >= 64 || self.drafts.len() >= 4_096 {
-            return Err(InstallError::DtoSchema(id));
+            return Err(InstallError::RecordSchema(id));
         }
         self.drafts.insert(
             id.clone(),
@@ -252,11 +266,11 @@ impl<'a> DtoRegistration<'a> {
             },
         );
         self.active.push(data_type);
-        let body = T::dto_shape(self);
+        let body = T::record_shape(self);
         self.active.pop();
         let body = body?.definition(T::NAME);
-        let draft = self.drafts.get_mut(&id).expect("staged DTO header");
-        if T::KIND.identity() != body.kind.definition_kind()
+        let draft = self.drafts.get_mut(&id).expect("staged record header");
+        if T::KIND.definition() != body.kind
             || draft.demands.iter().any(|demand| {
                 !body
                     .fields
@@ -264,36 +278,36 @@ impl<'a> DtoRegistration<'a> {
                     .any(|field| field.name == demand.field && field.ty == demand.collection)
             })
         {
-            return Err(InstallError::DtoSchema(id));
+            return Err(InstallError::RecordSchema(id));
         }
         draft.body = Some(body);
         Ok(T::KIND.ty(id))
     }
 
     /// Include the exact declared type produced by a Rust field carrier.
-    pub fn field<T: DtoFieldType>(&mut self) -> Result<Ty, InstallError> {
-        T::dto_field_type(self)
+    pub fn field<T: RecordFieldType>(&mut self) -> Result<Ty, InstallError> {
+        T::record_field_type(self)
     }
 
     fn payload<T: NativeIdentity>(&self) -> Result<Ty, InstallError> {
         self.providers
             .native::<T>()
-            .ok_or_else(|| InstallError::DtoSchema(self.owner.clone()))
+            .ok_or_else(|| InstallError::RecordSchema(self.owner.clone()))
     }
 
     /// Select a registered script collection for a named field. Its Rust
     /// carrier supplies the packed entries for both conversion operations.
-    pub fn collection<O: DtoDefinition, T: DtoFieldType>(
+    pub fn collection<O: RecordDefinition, T: RecordFieldType>(
         &mut self,
         field: &'static str,
         path: &'static str,
     ) -> Result<Ty, InstallError> {
         let owner = self.target::<O>()?;
         if self.active.last() != Some(&TypeId::of::<O>()) {
-            return Err(InstallError::DtoSchema(owner));
+            return Err(InstallError::RecordSchema(owner));
         }
         let target = self.providers.collection(path).cloned().ok_or_else(|| {
-            InstallError::DtoCollection {
+            InstallError::RecordCollection {
                 owner: owner.clone(),
                 field,
                 path,
@@ -301,14 +315,14 @@ impl<'a> DtoRegistration<'a> {
         })?;
         let entries = self.field::<T>()?;
         let demand = CollectionDemand::new(owner.clone(), field, path, target, entries)
-            .ok_or_else(|| InstallError::DtoCollection {
+            .ok_or_else(|| InstallError::RecordCollection {
                 owner: owner.clone(),
                 field,
                 path,
             })?;
-        let draft = self.drafts.get_mut(&owner).expect("active DTO header");
+        let draft = self.drafts.get_mut(&owner).expect("active record header");
         if draft.demands.iter().any(|prior| prior.field == field) {
-            return Err(InstallError::DtoSchema(owner));
+            return Err(InstallError::RecordSchema(owner));
         }
         let ty = demand.collection.clone();
         draft.demands.push(demand);
@@ -318,60 +332,60 @@ impl<'a> DtoRegistration<'a> {
     /// Describe a Serde field using the reviewed owned representation subset.
     #[cfg(feature = "serde")]
     pub fn serde_field<T: SerdeFieldType>(&mut self) -> Result<Ty, InstallError> {
-        T::dto_field_type(self)
+        T::record_field_type(self)
     }
 
-    fn target<T: DtoDefinition>(&self) -> Result<DefinitionId, InstallError> {
+    fn target<T: RecordDefinition>(&self) -> Result<DefinitionId, InstallError> {
         if let Some(path) = T::PATH {
             let module = self.owner.module();
             let expected = iter::once(module.package().as_str())
                 .chain(module.segments())
                 .chain([T::NAME]);
             if !path.split("::").eq(expected) {
-                return Err(InstallError::DtoSchema(self.owner.clone()));
+                return Err(InstallError::RecordSchema(self.owner.clone()));
             }
         }
         self.owner
             .child(T::KIND.identity(), T::NAME, 0)
-            .map_err(|_| InstallError::DtoSchema(self.owner.clone()))
+            .map_err(|_| InstallError::RecordSchema(self.owner.clone()))
     }
 }
 
 /// Obtain a field's exact type and recursively stage any owned schemas.
-pub trait DtoFieldType {
-    fn dto_field_type(registration: &mut DtoRegistration<'_>) -> Result<Ty, InstallError>;
+pub trait RecordFieldType {
+    fn record_field_type(registration: &mut RecordRegistration<'_>) -> Result<Ty, InstallError>;
 }
 
 /// The static subset with a Serde representation, independent of direction.
 #[cfg(feature = "serde")]
-pub trait SerdeFieldType: DtoFieldType {}
+pub trait SerdeFieldType: RecordFieldType {}
 
-impl<S: DtoSchema, T: DtoDefinition> DtoFieldType for NamedDto<S, T> {
-    fn dto_field_type(registration: &mut DtoRegistration<'_>) -> Result<Ty, InstallError> {
+impl<S: RecordSchema, T: RecordDefinition> RecordFieldType for NamedRecord<S, T> {
+    fn record_field_type(registration: &mut RecordRegistration<'_>) -> Result<Ty, InstallError> {
         let id = S::declaration();
         if id != registration.target::<T>()? {
-            return Err(InstallError::DtoSchema(id));
+            return Err(InstallError::RecordSchema(id));
         }
         registration.dependency::<T>()
     }
 }
 
-impl<T: NativeData + NativeIdentity> DtoFieldType for NativeRoot<T> {
-    fn dto_field_type(registration: &mut DtoRegistration<'_>) -> Result<Ty, InstallError> {
+impl<T: NativeData + NativeIdentity> RecordFieldType for NativeRoot<T> {
+    fn record_field_type(registration: &mut RecordRegistration<'_>) -> Result<Ty, InstallError> {
         registration.payload::<T>()
     }
 }
 
-impl<T: SharedType> DtoFieldType for Shared<T> {
-    fn dto_field_type(registration: &mut DtoRegistration<'_>) -> Result<Ty, InstallError> {
+impl<T: SharedType> RecordFieldType for Shared<T> {
+    fn record_field_type(registration: &mut RecordRegistration<'_>) -> Result<Ty, InstallError> {
         registration.payload::<Self>()
     }
 }
 
 macro_rules! leaf {
     ($($ty:ty),+ $(,)?) => {$(
-        impl DtoFieldType for $ty {
-            fn dto_field_type(_: &mut DtoRegistration<'_>) -> Result<Ty, InstallError> {
+        impl RecordFieldType for $ty {
+            fn record_field_type(_: &mut RecordRegistration<'_>) -> Result<Ty, InstallError> {
                 Ok(<Self as Codec>::ty())
             }
         }
@@ -400,20 +414,20 @@ leaf!(
     String
 );
 
-impl<T: DtoFieldType> DtoFieldType for Box<T> {
-    fn dto_field_type(registration: &mut DtoRegistration<'_>) -> Result<Ty, InstallError> {
+impl<T: RecordFieldType> RecordFieldType for Box<T> {
+    fn record_field_type(registration: &mut RecordRegistration<'_>) -> Result<Ty, InstallError> {
         registration.field::<T>()
     }
 }
 
-impl<T: DtoFieldType> DtoFieldType for Option<T> {
-    fn dto_field_type(registration: &mut DtoRegistration<'_>) -> Result<Ty, InstallError> {
+impl<T: RecordFieldType> RecordFieldType for Option<T> {
+    fn record_field_type(registration: &mut RecordRegistration<'_>) -> Result<Ty, InstallError> {
         registration.field::<T>().map(binding::option)
     }
 }
 
-impl<T: DtoFieldType, E: DtoFieldType> DtoFieldType for Result<T, E> {
-    fn dto_field_type(registration: &mut DtoRegistration<'_>) -> Result<Ty, InstallError> {
+impl<T: RecordFieldType, E: RecordFieldType> RecordFieldType for Result<T, E> {
+    fn record_field_type(registration: &mut RecordRegistration<'_>) -> Result<Ty, InstallError> {
         Ok(binding::result(
             registration.field::<T>()?,
             registration.field::<E>()?,
@@ -432,8 +446,8 @@ impl<T: SerdeFieldType, E: SerdeFieldType> SerdeFieldType for Result<T, E> {}
 
 macro_rules! tuple {
     ($($ty:ident),+ $(,)?) => {
-        impl<$($ty: DtoFieldType),+> DtoFieldType for ($($ty,)+) {
-            fn dto_field_type(registration: &mut DtoRegistration<'_>) -> Result<Ty, InstallError> {
+        impl<$($ty: RecordFieldType),+> RecordFieldType for ($($ty,)+) {
+            fn record_field_type(registration: &mut RecordRegistration<'_>) -> Result<Ty, InstallError> {
                 Ok(Ty::tuple(vec![$(registration.field::<$ty>()?),+]))
             }
         }
@@ -470,12 +484,12 @@ mod tests {
         api::value::NativeRoot,
         native::{
             binding::NativeBindings,
-            provider::{DtoContract, ProviderIndex},
+            provider::{ProviderIndex, RecordContract},
             shared::Shared,
         },
-        vm::dto::{
+        vm::conversion::{
             element::{Element, Types},
-            schema::DtoSchemas,
+            schema::RecordSchemas,
         },
     };
 
@@ -507,7 +521,7 @@ mod tests {
 
     #[test]
     fn detached_graph_propagates_local_capabilities_through_cycles() {
-        let owner = DefinitionId::root(ModuleIdentity::single_file("dto")).unwrap();
+        let owner = DefinitionId::root(ModuleIdentity::single_file("record")).unwrap();
         let mut providers = ProviderIndex::default();
         providers.register_collection(
             "std::collections::HashMap",
@@ -532,9 +546,9 @@ mod tests {
         providers
             .insert_native::<Shared<Leaf>>(&snapshot.declaration)
             .unwrap();
-        let graph = DtoContract::prepare::<Branch>(&owner, &providers).unwrap();
+        let graph = RecordContract::prepare::<Branch>(&owner, &providers).unwrap();
         providers.insert(&graph).unwrap();
-        let mut schemas = DtoSchemas::default();
+        let mut schemas = RecordSchemas::default();
         schemas
             .bind_graph(&graph.root, graph.carrier, graph.derived)
             .unwrap();

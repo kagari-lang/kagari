@@ -312,11 +312,11 @@ fn builtin_interpolation_keeps_exact_format_modes() {
         .bind::<(StringRoot, i32), StringRoot>("render_builtin")
         .unwrap();
     let mut actor = program.runtime(Default::default());
-    let left = actor.root_string("left\n", &cancel).unwrap();
+    let left = actor.root_string_with_cancel("left\n", &cancel).unwrap();
     let value = actor
         .call_with_cancel(render, (&left, -42), &cancel)
         .unwrap();
-    assert_eq!(actor.string(&value).unwrap(), "«\"left\\n\"|-42»");
+    assert_eq!(actor.borrow(&value).unwrap(), "«\"left\\n\"|-42»");
 }
 
 #[test]

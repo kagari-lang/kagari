@@ -452,11 +452,19 @@ impl<'a> NativeTargets<'a> {
                 }
             })
             .collect();
-        let payload_tags = if matches!(invoker, NativeInvoker::Plain(_) | NativeInvoker::Bound(_)) {
+        let payload_tags = if matches!(
+            invoker,
+            NativeInvoker::Plain(_) | NativeInvoker::Bound(_) | NativeInvoker::SnapshotScalar(_)
+        ) {
             storage.payload_tags(&import.signature.params)
         } else {
             Box::default()
         };
+        if matches!(invoker, NativeInvoker::SnapshotScalar(_))
+            && !matches!(&*payload_tags, [Some(_)])
+        {
+            return Err(NativeLinkFault::Mismatch);
+        }
         Ok(PendingImport::Ordinary(PendingCall {
             payload_tags,
             invoker,

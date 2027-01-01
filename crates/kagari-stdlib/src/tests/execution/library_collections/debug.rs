@@ -5,7 +5,7 @@ use crate::{
 };
 use kagari_base::cancellation::CancellationToken;
 use kagari_runtime::{
-    compact::{DtoRoot, RuntimeLimits, StringRoot},
+    compact::{RuntimeLimits, StringRoot, ValueRoot},
     error::RuntimeErrorKind,
 };
 
@@ -21,12 +21,12 @@ fn nc04b_debug_reads_live_entries_but_keeps_both_fields_of_the_current_row() {
     let nested = program.bind::<(), StringRoot>("nested").unwrap();
     let mut actor = program.runtime(RuntimeLimits::default());
     let result = actor.call_with_cancel(nested, (), &cancel).unwrap();
-    assert_eq!(actor.string(&result).unwrap(), "[[\"中\\n\"], []]");
+    assert_eq!(actor.borrow(&result).unwrap(), "[[\"中\\n\"], []]");
 
     let map = program.bind::<(i32, bool), StringRoot>("map").unwrap();
     let vec = program.bind::<(i32, bool), StringRoot>("vec").unwrap();
     let effects = program
-        .bind::<(), DtoRoot<(Trace, i32, u64, u64)>>("effects")
+        .bind::<(), ValueRoot<(Trace, i32, u64, u64)>>("effects")
         .unwrap();
 
     for (entry, is_map, mode, view) in [
@@ -46,7 +46,7 @@ fn nc04b_debug_reads_live_entries_but_keeps_both_fields_of_the_current_row() {
         let result = actor.call_with_cancel(entry, (mode, view), &cancel);
         let snapshot = actor.call_with_cancel(effects, (), &cancel).unwrap();
         let (trace, work, rows, items) = actor
-            .decode_dto(&snapshot, Default::default(), &cancel)
+            .decode_value(&snapshot, Default::default(), &cancel)
             .unwrap();
         let expected = if is_map {
             let (a, av, b, bv, c, cv) = trace;
@@ -73,7 +73,7 @@ fn nc04b_debug_reads_live_entries_but_keeps_both_fields_of_the_current_row() {
             (mode == 1).then(|| "[1, 3]".to_owned())
         };
         if let Some(text) = expected {
-            assert_eq!(actor.string(&result.unwrap()).unwrap(), text);
+            assert_eq!(actor.borrow(&result.unwrap()).unwrap(), text);
         } else {
             let Err(error) = result else {
                 panic!("read after structural mutation succeeded");
@@ -123,11 +123,11 @@ fn nc04b_debug_large_output_and_failure_cleanup() {
     let mut actor = program.runtime(RuntimeLimits::default());
     // A three-byte codepoint straddles the builder's copy chunk boundary.
     let large = "中".repeat(1500);
-    let text = actor.root_string(&large, &cancel).unwrap();
+    let text = actor.root_string_with_cancel(&large, &cancel).unwrap();
     let result = actor
         .call_with_cancel(render, (512, 0, &text), &cancel)
         .unwrap();
-    assert_eq!(actor.string(&result).unwrap(), expected(512, &large));
+    assert_eq!(actor.borrow(&result).unwrap(), expected(512, &large));
     assert_eq!(actor.call_with_cancel(calls, (), &cancel).unwrap(), 512);
     drop(result);
     let result = actor.call_with_cancel(render, (512, 47, &text), &interrupt);
@@ -141,7 +141,7 @@ fn nc04b_debug_large_output_and_failure_cleanup() {
     #[cfg(not(feature = "cancellation"))]
     {
         assert_eq!(
-            actor.string(&result.unwrap()).unwrap(),
+            actor.borrow(&result.unwrap()).unwrap(),
             expected(512, &large)
         );
         assert_eq!(actor.call_with_cancel(calls, (), &cancel).unwrap(), 512);
@@ -149,14 +149,14 @@ fn nc04b_debug_large_output_and_failure_cleanup() {
     let result = actor
         .call_with_cancel(render, (2, 0, &text), &cancel)
         .unwrap();
-    assert_eq!(actor.string(&result).unwrap(), expected(2, &large));
+    assert_eq!(actor.borrow(&result).unwrap(), expected(2, &large));
 
     let mut limited = program.runtime(RuntimeLimits {
         max_heap_bytes: 40 * 1024,
         ..RuntimeLimits::default()
     });
     let short = "0123456789abcdef中0123456789abcdef";
-    let text = limited.root_string(short, &cancel).unwrap();
+    let text = limited.root_string_with_cancel(short, &cancel).unwrap();
     // The input and a small prefix fit; growing the rendered bytes does not.
     // Retry to expose leaked capacity, then render on the same actor successfully.
     let mut previous = None;
@@ -172,5 +172,5 @@ fn nc04b_debug_large_output_and_failure_cleanup() {
     let result = limited
         .call_with_cancel(render, (4, 0, &text), &cancel)
         .unwrap();
-    assert_eq!(limited.string(&result).unwrap(), expected(4, short));
+    assert_eq!(limited.borrow(&result).unwrap(), expected(4, short));
 }

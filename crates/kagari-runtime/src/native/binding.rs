@@ -4,6 +4,7 @@ mod callback;
 pub(crate) mod host;
 mod link;
 mod scalar;
+mod snapshot;
 pub(crate) mod storage;
 
 use kagari_base::{
@@ -54,9 +55,9 @@ use crate::{
     scalar::Scalar,
     vm::{
         ExecutionError, Fault, TypedRoot,
-        dto::{
-            schema::DtoSchemas,
-            types::{Codec, Dto, DtoReference},
+        conversion::{
+            schema::RecordSchemas,
+            types::{Codec, Converted, ValueReference},
         },
         native::{NativeCtx, guard::GuardOperation},
     },
@@ -65,6 +66,7 @@ use crate::{
 use self::{
     carrier::{NativeReturn, NominalArguments, Output, Parameters, ReceiverLoan},
     host::HostAdapter,
+    snapshot::SnapshotScalar,
     storage::{ManagedStorage, NativeStorageFault, StorageUse},
 };
 use super::{
@@ -472,6 +474,7 @@ pub(crate) enum NativeInvoker {
     Buffer(PreparedBuffer),
     Guard(GuardOperation),
     Scalar(ScalarPrimitive),
+    SnapshotScalar(SnapshotScalar),
     IntegerPair(IntegerMethodContract),
     Task(PreparedTaskOperation),
 }
@@ -490,6 +493,7 @@ impl fmt::Debug for NativeInvoker {
             Self::Buffer(_) => "Buffer",
             Self::Guard(_) => "Guard",
             Self::Scalar(_) => "Scalar",
+            Self::SnapshotScalar(_) => "SnapshotScalar",
             Self::IntegerPair(_) => "IntegerPair",
             Self::Task(_) => "Task",
         })
@@ -560,7 +564,7 @@ pub(crate) trait ReferenceType: 'static {
     fn ty() -> Ty;
 }
 
-impl<T: DtoReference> ReferenceType for Dto<T> {
+impl<T: ValueReference> ReferenceType for Converted<T> {
     fn ty() -> Ty {
         <T as Codec>::ty()
     }
@@ -686,7 +690,7 @@ pub(crate) struct NativeBindings {
     /// Trusted executable reference for comparing concrete applications.
     pub(crate) official_core: Option<&'static VerifiedCompactProgram>,
     storage: ManagedStorage,
-    pub(crate) dtos: DtoSchemas,
+    pub(crate) records: RecordSchemas,
 }
 
 #[derive(Debug)]
@@ -829,7 +833,7 @@ pub enum NativeLinkFault {
 
 impl NativeBindings {
     pub(crate) fn is_empty(&self) -> bool {
-        self.providers.is_empty() && self.storage.is_empty() && self.dtos.is_empty()
+        self.providers.is_empty() && self.storage.is_empty() && self.records.is_empty()
     }
 
     pub(crate) fn contains_declaration(&self, id: &DefinitionId) -> bool {

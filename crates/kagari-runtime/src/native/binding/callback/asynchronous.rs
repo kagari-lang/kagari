@@ -25,7 +25,7 @@ use crate::{
         provider::{Async, Callback, IntoCallback, Pending, ProviderIndex},
     },
     task::{ProducerOwner, discard_panic},
-    vm::{Fault, dto::element::Types, native::NativeCtx},
+    vm::{Fault, conversion::element::Types, native::NativeCtx},
 };
 
 use super::{Cursor, Input, callback};

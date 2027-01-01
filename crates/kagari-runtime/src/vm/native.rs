@@ -59,11 +59,11 @@ use super::{
     aggregate::value::Components,
     backtrace::ErrorTrace,
     call::{CallHandoff, Reply},
-    driver::TaskOrigin,
-    dto::{
+    conversion::{
         element::Types,
-        types::{Conversion, Dto, DtoDecode, DtoEncode, DtoReference},
+        types::{Conversion, Converted, ValueDecode, ValueEncode, ValueReference},
     },
+    driver::TaskOrigin,
     text::compare_utf8,
     valid_scalar,
 };
@@ -247,7 +247,7 @@ impl<'call, 'vm> NativeCtx<'call, 'vm> {
         start: impl FnOnce(Completion<T>, CancellationToken) -> Result<(), NativeFault> + Send + 'static,
     ) -> Result<PendingNative<T::Carrier>, NativeFault> {
         let types = Types::Linked(
-            &self.execution.native_descriptors().dto_schemas,
+            &self.execution.native_descriptors().record_schemas,
             self.execution.image.native_storage(),
         );
         let result = T::pending_type(types).ok_or(Fault::InvalidCompletion)?;
@@ -323,28 +323,28 @@ impl<'call, 'vm> NativeCtx<'call, 'vm> {
     }
 
     /// Convert an owned Rust structural value to this call's exact rooted result.
-    pub fn encode_dto<T: DtoReference + DtoEncode>(
+    pub fn encode_value<T: ValueReference + ValueEncode>(
         &mut self,
         value: T,
-    ) -> Result<ManagedOutput<Dto<T>>, NativeFault> {
+    ) -> Result<ManagedOutput<Converted<T>>, NativeFault> {
         let root = self
             .execution
-            .encode_dto(value, self.execution.conversion_limits)?;
+            .encode_value(value, self.execution.conversion_limits)?;
         Ok(ManagedOutput::new(root))
     }
 
     /// Copy an admitted structural argument into independent Rust data.
-    pub fn decode_dto<T: DtoReference + DtoDecode>(
+    pub fn decode_value<T: ValueReference + ValueDecode>(
         &mut self,
-        value: &NativeRef<'call, Managed<Dto<T>>>,
+        value: &NativeRef<'call, Managed<Converted<T>>>,
     ) -> Result<T, NativeFault> {
         let root = self.root_argument(value)?;
         Ok(self
             .execution
-            .decode_dto(root, self.execution.conversion_limits)?)
+            .decode_value(root, self.execution.conversion_limits)?)
     }
 
-    /// Inspect an owned DTO's retained Native identity during this call.
+    /// Inspect an owned record's retained Native identity during this call.
     pub fn read_native<T: NativeData + NativeIdentity, R>(
         &self,
         owner: &NativeRoot<T>,
@@ -359,7 +359,7 @@ impl<'call, 'vm> NativeCtx<'call, 'vm> {
         Ok(read(payload))
     }
 
-    /// Mutate the edge-free payload retained by an owned DTO during this call.
+    /// Mutate the edge-free payload retained by an owned record during this call.
     pub fn edit_native<T: NativeData + NativeIdentity, R>(
         &mut self,
         owner: &NativeRoot<T>,
@@ -535,7 +535,7 @@ impl Execution<'_> {
     ) -> Result<Root, NativeFault> {
         let upcoming = self.heap.upcoming_native_bytes::<T>();
         // SAFETY: live VM edges are in Scratch or registered roots, including
-        // the children already encoded by an enclosing DTO conversion.
+        // the children already encoded by an enclosing record conversion.
         unsafe { self.poll_heap(upcoming) }?;
         let slot = self.heap.alloc_native(tag, payload)?;
         // SAFETY: allocation does not collect and this is the fresh slot.
@@ -668,6 +668,12 @@ impl Execution<'_> {
                 compare_utf8(left, right, || cx.check_cancel()).map(NativeOutput::Ordering)
             }),
             NativeInvoker::Bound(invoke) => invoke(cx, bases),
+            NativeInvoker::SnapshotScalar(reader) => cx.check_cancel().and_then(|()| {
+                let slot = cx.execution.scratch.refs[bases[0]];
+                // SAFETY: the outgoing argument or selected call owns the live receiver.
+                unsafe { reader.read(cx.execution.heap, slot, &linked.payload_tags) }
+                    .map(|bits| NativeOutput::Value(NativeValue::Scalar(bits)))
+            }),
             NativeInvoker::HostHandles(adapter) => adapter.invoke(cx, bases),
             NativeInvoker::HostText(sink) => cx.string_at(bases[0]).and_then(|text| {
                 sink(text, cx.cancel())?;

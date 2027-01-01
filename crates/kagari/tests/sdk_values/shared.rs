@@ -380,6 +380,7 @@ fn snapshot_fields_materialize_only_the_requested_member() -> kagari::Result<()>
 
 #[derive(SharedType)]
 struct Table {
+    prices: Box<[i32]>,
     labels: BTreeMap<String, String>,
     skills: BTreeMap<i32, Vec<Skill>>,
     unlocked: BTreeSet<i32>,
@@ -401,6 +402,7 @@ fn actors_read_the_same_nested_skill_by_lookup_and_index() -> kagari::Result<()>
         program.bind::<(Shared<Table>, i32, u64, bool), Option<Shared<Skill>>>("select")?;
     let label = program.bind::<(Shared<Table>, bool), Option<String>>("label")?;
     let table = Shared::new(Table {
+        prices: Box::new([3, 19]),
         labels: BTreeMap::from([("en".into(), "Fire".into())]),
         skills: BTreeMap::from([
             (7, vec![Skill { damage: 5 }, Skill { damage: 22 }]),
@@ -431,6 +433,20 @@ fn actors_read_the_same_nested_skill_by_lookup_and_index() -> kagari::Result<()>
             .call(label, (table.clone(), false))?
             .as_deref(),
         Some("Fire")
+    );
+    let price = program.bind::<(Shared<Table>, u64, bool), Option<i32>>("price")?;
+    assert_eq!(limited.call(price, (table.clone(), 1, true))?, Some(19));
+    assert_eq!(limited.call(price, (table.clone(), 1, false))?, Some(19));
+    assert_eq!(limited.call(price, (table.clone(), u64::MAX, false))?, None);
+    let error = limited
+        .call(price, (table.clone(), u64::MAX, true))
+        .unwrap_err();
+    assert_eq!(error.kind(), RuntimeErrorKind::IndexOutOfBounds);
+    assert_eq!(error.conversion_stage(), None);
+    let span = error.location().unwrap().source().unwrap().span();
+    assert_eq!(
+        &source[span.start as usize..span.end as usize],
+        "prices[index]"
     );
     let retained = thread::scope(|scope| -> kagari::Result<_> {
         let preview = scope.spawn(|| {
@@ -470,5 +486,51 @@ fn actors_read_the_same_nested_skill_by_lookup_and_index() -> kagari::Result<()>
     assert!(ptr::eq(retained.as_ref(), &table.as_ref().skills[&7][1]));
     drop(table);
     assert_eq!(retained.as_ref().damage, 22);
+    Ok(())
+}
+
+#[derive(SharedType)]
+struct Gauge {
+    amount: i32,
+    marker: (),
+}
+
+#[test]
+fn snapshot_scalars_follow_installation_tags_and_reload() -> kagari::Result<()> {
+    let source = include_str!("../fixtures/sdk/values/gauge.kgr");
+    let install = || Engine::builder().module("config", |m| m.shared_type::<Gauge>());
+    let engine = install()?.build()?;
+    let bytes = engine.export_bytes(source)?;
+    // An earlier unrelated storage declaration changes the installed tag.
+    let other = install()?
+        .module("before", |m| m.shared_type::<Skill>())?
+        .build()?;
+    for (reload, program) in [
+        (true, engine.compile(source)?),
+        (false, other.load_bytes(&bytes)?),
+        #[cfg(all(feature = "jit", not(target_family = "wasm")))]
+        (false, install()?.with_jit().build()?.load_bytes(&bytes)?),
+    ] {
+        let read = program.bind::<(Root<Shared<Gauge>>,), i32>("read")?;
+        let mut actor = program.actor();
+        let owner = Arc::new(Gauge {
+            amount: 19,
+            marker: (),
+        });
+        let root = actor.root(Shared::from_arc(owner.clone()))?;
+        assert_eq!(actor.call(read, (&root,))?, 19);
+        if cfg!(feature = "cancellation") {
+            let cancel = CancellationToken::default();
+            cancel.cancel();
+            let error = actor.call_with_cancel(read, (&root,), &cancel).unwrap_err();
+            assert_eq!(error.kind(), RuntimeErrorKind::Cancelled);
+        }
+        if reload {
+            program.reload_source(&source.replace("gauge.amount", "gauge.amount + 1"))?;
+            assert_eq!(actor.call(read, (&root,))?, 20);
+        }
+        actor.collect_idle()?;
+        assert_eq!(Arc::strong_count(&owner), 2);
+    }
     Ok(())
 }

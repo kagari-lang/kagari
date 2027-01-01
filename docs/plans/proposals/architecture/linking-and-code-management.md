@@ -29,7 +29,7 @@ can share verified bytes yet select different [Std groups and sinks](../../../..
 [Bundled installation](../../../../crates/kagari-runtime/src/native/bundled/installation/compact.rs)
 checks foundation, owner cohorts, dependencies, selector maps and storage.
 [Published::install](../../../../crates/kagari-runtime/src/code.rs) binds actual providers,
-importer rights, DTOs, layouts, callable dependencies, statics and entry.
+importer rights, records, layouts, callable dependencies, statics and entry.
 Keep dynamic generation, receiver, loan and resource checks at use. Reject
 [trust tier 0](../compact-bytecode-slimming.md) as installation authority. Only
 consider sharing parsed declarations with the exact immutable image/map pair
@@ -229,7 +229,7 @@ fallback keeps unchanged and exact mounted code, never starts a JIT.
   Future, queue item, frame or installed static recipe can still own a unit.
   Reading one actor's static cannot release the recipe needed by future actors.
 - **No reverse edge from metadata.** `Descriptors` already holds IDs, aggregate
-  contracts, storage layouts, DTO schemas and collection codecs. Codecs store
+  contracts, storage layouts, record schemas and collection codecs. Codecs store
   `NamedEntry` values, not bodies. [Pending conversion](../../../../crates/kagari-runtime/src/task.rs)
   may need those descriptors; a diagnostic needs [symbols](../../../../crates/kagari-runtime/src/code/symbols.rs),
   not the frame. Retain actual backing for escaped [literal leaves](../../../../crates/kagari-runtime/src/heap/strings.rs).
@@ -279,7 +279,7 @@ scanning or deoptimization. Weak expiry does not establish OS page release.
    first successful retry. Never add overlapping sampled and indexed totals.
    Reject premature refund, lost neighbor, stale reinstall or stalled progress
    under repeated eligible pressure after final release. Isolate [R13](../../../review.md#r13--type-and-layout-provenance-retains-retired-code)
-   DTO/provider holders and mounted libraries separately through teardown.
+   record/provider holders and mounted libraries separately through teardown.
 4. **Rolling backlog.** Keep the [alternating-reader gate](../../../../crates/kagari-runtime/src/compact/jit/tier/tests/publication.rs#L456-L488):
    replace 512 cold projections across 23 images, rotating two Unit readers.
    After each edit require at most `4 × 512` detached projections and **zero**

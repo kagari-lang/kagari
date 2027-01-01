@@ -344,7 +344,7 @@ impl Discovery {
         Ok(())
     }
 
-    // An installed DTO can be the only use of these operations. Resolve against
+    // An installed record can be the only use of these operations. Resolve against
     // the provider's checked declarations even before its first executable use.
     fn request_collection(
         &self,

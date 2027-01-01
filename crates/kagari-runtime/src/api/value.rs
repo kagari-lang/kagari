@@ -17,7 +17,7 @@ use crate::{
     task::scope::scope_type,
     vm::{
         Argument, TypedRoot, Value,
-        dto::types::{Codec, DtoReference},
+        conversion::types::{Codec, ValueReference},
     },
 };
 
@@ -71,13 +71,13 @@ impl<T: ValueType> sealed::ValueType for ArrayRoot<T> {
     }
 }
 
-/// An actor-owned root for an exact structural DTO. Decode it with its actor.
-pub struct DtoRoot<T> {
+/// An actor-owned root for an exact structural record. Decode it with its actor.
+pub struct ValueRoot<T> {
     pub(super) root: TypedRoot,
     result: PhantomData<fn() -> T>,
 }
 
-impl<T> DtoRoot<T> {
+impl<T> ValueRoot<T> {
     pub(super) fn new(root: TypedRoot) -> Self {
         Self {
             root,
@@ -234,7 +234,7 @@ impl sealed::ValueType for StringRoot {
     }
 }
 
-impl<T: DtoReference> Parameter for DtoRoot<T> {
+impl<T: ValueReference> Parameter for ValueRoot<T> {
     type Input<'a> = &'a Self;
 
     fn ty() -> Ty {
@@ -242,7 +242,7 @@ impl<T: DtoReference> Parameter for DtoRoot<T> {
     }
 }
 
-impl<T: DtoReference> sealed::Parameter for DtoRoot<T> {
+impl<T: ValueReference> sealed::Parameter for ValueRoot<T> {
     type Arg<'a> = <Self as Parameter>::Input<'a>;
 
     fn argument<'a>(input: Self::Arg<'a>) -> Argument<'a> {
@@ -250,9 +250,9 @@ impl<T: DtoReference> sealed::Parameter for DtoRoot<T> {
     }
 }
 
-impl<T: DtoReference> ValueType for DtoRoot<T> {}
+impl<T: ValueReference> ValueType for ValueRoot<T> {}
 
-impl<T: DtoReference> sealed::ValueType for DtoRoot<T> {
+impl<T: ValueReference> sealed::ValueType for ValueRoot<T> {
     fn read(value: Value) -> Self {
         Self::new(bound_root(value))
     }

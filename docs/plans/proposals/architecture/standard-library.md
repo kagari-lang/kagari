@@ -89,7 +89,7 @@ Keep Vec optional; select resources per [application policy](../../stdlib.md#whe
 - [`HashMapIter.next`](../../../../library/std/std/collections/hash/map.kgr)
   advances after `Some((key,value))` succeeds, not after Host delivery. The
   [quota witness](../../../../crates/kagari-stdlib/src/tests/execution/library_collections/hash_tables.rs)
-  retries the same row after a failed Option but not after a later DTO failure.
+  retries the same row after a failed Option but not after a later record failure.
 
 ### 3. Keep Guard a rooted synchronous scope, not a field optimization
 

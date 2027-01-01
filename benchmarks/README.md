@@ -775,6 +775,16 @@ evidence for a throughput gain.
 
 ### Reusing a table
 
+Append `-- --tables` to either command to isolate table queries. Compare
+`held_row` (one rooted Shared row), `index_i32` (one list projection then
+4,096 scalar indices), `read_shared` (one or four fields per projected row),
+`read_value` (ordinary Value records) and `numeric` (the arithmetic loop).
+Use matching 4,096-element reads and record installation and compilation
+separately. Keep the allocation counter out of the timing build.
+See the [controlled projection comparison](../docs/performance/host-interop.md)
+for the scalar and list decisions. The setup and reuse study below uses
+the original projection implementation.
+
 Each [row](examples/host_interop/tables.rs) has four i32 fields. Building the
 common Rust source takes two allocations (296 or 65576 bytes, about 0.1 or
 1.9 µs). Setup creates an actor and roots a Value copy or a Shared handle.
@@ -855,8 +865,17 @@ outside that window.
 The unchanged 4,096-call scalar control took 311.7 µs before the adapter
 and 177.6 µs after. The ranges overlapped (176.6–338.7 and 174.2–183.4 µs).
 The separate baseline process also varied substantially on A. This sample
-does not establish a scalar speedup. The [Retro-NES comparison](../docs/plans/host-bulk-exchange.md#retro-nes-integration)
-includes the producer and actual JIT execution.
+does not establish a scalar speedup. The [BX01](../docs/spec/host-interop.md#bulk-exchange-scope)
+Retro-NES comparison includes the producer and final copy. On Kagari
+`44d723d6a` (Windows x64, i9-12900K, 24 logical processors, rustc 1.101.0
+MSVC, release ThinLTO, default build parallelism, source, collections,
+math, JSON and JIT), the replay warmed each backend for
+12 frames before sampling 48 frames. Median emission with groups of 15
+and with array loans took 0.8303 and 0.2324 ms on JIT, 12.9149 and
+10.4914 ms on VM. RGBA and PCM matched byte for byte. JIT emission
+entered native code once with zero interpreted entries. Compilation
+was measured separately. Single runs under variable load leave the
+whole-frame JIT difference inconclusive.
 
 ### UI record production
 
@@ -878,7 +897,7 @@ for retention. The earlier exploratory numbers below use fewer samples.
 
 The same row builder writes 17 consecutive `i32` words or one `UiNode`
 value. This isolates the data representation within the
-[UI workload](../docs/plans/host-bulk-exchange.md#ui-baseline).
+[UI workload](../docs/spec/host-interop.md#bulk-exchange-scope).
 It excludes the KUIF header, UI routing, growth, callback, Host validation
 and GPUI. Each variant gets a fresh actor with fixed row and byte capacity.
 `reserve` includes array initialization. `backfill` closes parents with a
@@ -922,7 +941,7 @@ charges per 10,001-node frame with UTF-8 enabled.
 Skipping the byte loop saved 5,000 VM objects and 160,000 charged bytes
 in both representations. The record delta remained. These are managed
 allocation charges, independent of the 68-byte inline array stride.
-See the [decision and next experiment](../docs/plans/host-bulk-exchange.md#bx03-implementation-stages).
+See the [retired BX03 decision](../docs/spec/host-interop.md#bulk-exchange-scope).
 
 ## Incremental builds and source reload
 

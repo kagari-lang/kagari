@@ -6,10 +6,10 @@ pub(crate) mod async_failure;
 pub(crate) mod backtrace;
 mod call;
 mod closures;
+pub(crate) mod conversion;
 pub(crate) mod debug;
 pub(super) mod dispatch;
 pub(crate) mod driver;
-pub(crate) mod dto;
 mod frame;
 pub(crate) mod futures;
 mod hashing;
@@ -60,7 +60,7 @@ use thiserror::Error;
 
 use self::{
     async_failure::TaskFailure,
-    dto::types::ConversionLimits,
+    conversion::types::ConversionLimits,
     futures::PendingAwait,
     jit::{ActorNative, NativeActivation},
     publication::SharedProgram,
@@ -141,34 +141,34 @@ pub(super) enum Fault {
     #[error("object does not match the linked aggregate layout")]
     InvalidAggregateLayout,
 
-    #[error("cycle in owned DTO conversion")]
-    DtoCycle,
+    #[error("cycle in owned record conversion")]
+    ConversionCycle,
 
-    #[error("DTO string byte limit exceeded")]
-    DtoStringLimit,
+    #[error("record string byte limit exceeded")]
+    ConversionStringLimit,
 
-    #[error("duplicate DTO aggregate member")]
-    DtoDuplicateMember,
+    #[error("duplicate record aggregate member")]
+    RecordDuplicateMember,
 
     #[error("duplicate map key")]
-    DtoDuplicateKey,
+    ConversionDuplicateKey,
 
     #[error("duplicate set element")]
-    DtoDuplicateElement,
+    ConversionDuplicateElement,
 
-    #[error("missing DTO aggregate member")]
-    DtoMissingMember,
+    #[error("missing record aggregate member")]
+    RecordMissingMember,
 
-    #[error("DTO {member}: {cause}")]
-    DtoMember {
-        member: dto::DtoMember,
+    #[error("record {member}: {cause}")]
+    ConversionMember {
+        member: conversion::ConversionMember,
         #[source]
         cause: Box<Fault>,
     },
 
     #[cfg(feature = "serde")]
-    #[error("Serde DTO conversion: {0}")]
-    DtoConversion(String),
+    #[error("Serde record conversion: {0}")]
+    ConversionError(String),
 
     #[error("array index out of bounds")]
     ArrayIndexOutOfBounds,
@@ -367,7 +367,7 @@ impl ExecutionError {
     fn conversion_location(mut fault: &Fault) -> Option<&Location> {
         loop {
             fault = match fault {
-                Fault::Conversion { cause, .. } | Fault::DtoMember { cause, .. } => cause,
+                Fault::Conversion { cause, .. } | Fault::ConversionMember { cause, .. } => cause,
                 Fault::NativeCallback(error) => return error.location.as_ref(),
                 _ => return None,
             };

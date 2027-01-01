@@ -1,4 +1,4 @@
-//! Serde executes its representation against admitted source-free DTO schemas.
+//! Serde executes its representation against admitted source-free record schemas.
 
 mod snapshot;
 
@@ -9,8 +9,8 @@ use kagari_base::{
 use kagari_derive::KagariSchema;
 use kagari_runtime::{
     compact::{
-        ConversionLimits, DtoDecode, DtoEncode, DtoRoot, DtoSchema, Program, RuntimeLimits,
-        SerdeDto,
+        ConversionLimits, Program, RecordSchema, RuntimeLimits, SerdeRecord, ValueDecode,
+        ValueEncode, ValueRoot,
     },
     error::RuntimeErrorKind,
 };
@@ -50,7 +50,7 @@ enum Choice {
 
 struct InputSchema;
 
-impl DtoSchema for InputSchema {
+impl RecordSchema for InputSchema {
     fn declaration() -> DefinitionId {
         declaration("serde", DefinitionKind::Struct, "Request")
     }
@@ -71,7 +71,7 @@ impl Serialize for Transformed {
 
 struct TransformSchema;
 
-impl DtoSchema for TransformSchema {
+impl RecordSchema for TransformSchema {
     fn declaration() -> DefinitionId {
         declaration("serde", DefinitionKind::Struct, "Transformed")
     }
@@ -79,9 +79,9 @@ impl DtoSchema for TransformSchema {
 
 fn fixture(cancel: &CancellationToken) -> Program {
     let engine = install(None, cancel, |package| {
-        package.bind_derived_dto::<InputSchema, Input>()?;
-        package.bind_derived_dto::<TransformSchema, Transformed>()?;
-        package.bind_derived_dto::<CharSchema, Chars>()
+        package.bind_derived_record::<InputSchema, Input>()?;
+        package.bind_derived_record::<TransformSchema, Transformed>()?;
+        package.bind_derived_record::<CharSchema, Chars>()
     })
     .unwrap();
     let client = include_str!("fixtures/native/serde_request.kgr");
@@ -118,11 +118,11 @@ fn variants() -> (Choice, Choice, Choice, Choice, Choice) {
 
 #[test]
 fn serde_checks_renamed_fields_skipped_members_and_all_variant_shapes() {
-    type Value = SerdeDto<InputSchema, Input>;
+    type Value = SerdeRecord<InputSchema, Input>;
 
     let cancel = CancellationToken::default();
     let program = fixture(&cancel);
-    let inspect = program.bind::<(DtoRoot<Value>,), i32>("inspect").unwrap();
+    let inspect = program.bind::<(ValueRoot<Value>,), i32>("inspect").unwrap();
     let mut actor = program.runtime(RuntimeLimits {
         max_heap_bytes: 4096,
         ..Default::default()
@@ -146,10 +146,10 @@ fn serde_checks_renamed_fields_skipped_members_and_all_variant_shapes() {
         ),
     ] {
         let root = actor
-            .encode_dto(Value::new(input), Default::default(), &cancel)
+            .encode_value(Value::new(input), Default::default(), &cancel)
             .unwrap();
         let decoded = actor
-            .decode_dto(&root, Default::default(), &cancel)
+            .decode_value(&root, Default::default(), &cancel)
             .unwrap()
             .0;
         assert_eq!(
@@ -160,29 +160,29 @@ fn serde_checks_renamed_fields_skipped_members_and_all_variant_shapes() {
         assert_eq!(decoded.damage, 20);
         assert_eq!(decoded.local, LocalState);
         let copy = actor
-            .encode_dto(Value::new(decoded), Default::default(), &cancel)
+            .encode_value(Value::new(decoded), Default::default(), &cancel)
             .unwrap();
         let original = actor
-            .decode_dto(&root, Default::default(), &cancel)
+            .decode_value(&root, Default::default(), &cancel)
             .unwrap()
             .0;
         let copied = actor
-            .decode_dto(&copy, Default::default(), &cancel)
+            .decode_value(&copy, Default::default(), &cancel)
             .unwrap()
             .0;
         assert_eq!(original, copied);
     }
 
     let root = actor
-        .encode_dto(
-            SerdeDto::<TransformSchema, _>::new(Transformed { value: 7 }),
+        .encode_value(
+            SerdeRecord::<TransformSchema, _>::new(Transformed { value: 7 }),
             Default::default(),
             &cancel,
         )
         .unwrap();
     assert_eq!(
         actor
-            .decode_dto(&root, Default::default(), &cancel)
+            .decode_value(&root, Default::default(), &cancel)
             .unwrap()
             .0
             .value,
@@ -199,7 +199,7 @@ struct Chars {
 
 struct CharSchema;
 
-impl DtoSchema for CharSchema {
+impl RecordSchema for CharSchema {
     fn declaration() -> DefinitionId {
         declaration("serde", DefinitionKind::Struct, "Chars")
     }
@@ -223,8 +223,8 @@ fn serde_char_roundtrips_scalar_domains_in_nested_values() {
             maybe: Some('a'),
         };
         let root = actor
-            .encode_dto(
-                SerdeDto::<CharSchema, _>::new(Chars {
+            .encode_value(
+                SerdeRecord::<CharSchema, _>::new(Chars {
                     raw: character,
                     nested: expected.nested,
                     maybe: expected.maybe,
@@ -235,7 +235,7 @@ fn serde_char_roundtrips_scalar_domains_in_nested_values() {
             .unwrap();
         assert_eq!(
             actor
-                .decode_dto(&root, Default::default(), &cancel)
+                .decode_value(&root, Default::default(), &cancel)
                 .unwrap()
                 .0,
             expected
@@ -246,8 +246,8 @@ fn serde_char_roundtrips_scalar_domains_in_nested_values() {
             maybe: expected.maybe,
         };
         let rejected = actor
-            .encode_dto(
-                SerdeDto::<CharSchema, _>::new(wrong),
+            .encode_value(
+                SerdeRecord::<CharSchema, _>::new(wrong),
                 Default::default(),
                 &cancel,
             )
@@ -261,9 +261,9 @@ fn serde_char_roundtrips_scalar_domains_in_nested_values() {
 fn serde_reports_nested_limits_without_recharging_completed_children() {
     let cancel = CancellationToken::default();
     let mut actor = fixture(&cancel).runtime(Default::default());
-    let value = SerdeDto::<InputSchema, _>::new(request(None, Ok((false, 0, 0)), variants()));
+    let value = SerdeRecord::<InputSchema, _>::new(request(None, Ok((false, 0, 0)), variants()));
     let error = actor
-        .encode_dto(
+        .encode_value(
             value,
             ConversionLimits {
                 max_string_bytes: 2,
@@ -278,15 +278,15 @@ fn serde_reports_nested_limits_without_recharging_completed_children() {
     assert!(message.contains("field nested"), "{message}");
     assert!(message.contains("element 2"), "{message}");
 
-    let value = || SerdeDto::<TransformSchema, _>::new(Transformed { value: 2 });
+    let value = || SerdeRecord::<TransformSchema, _>::new(Transformed { value: 2 });
     let at_limit = ConversionLimits {
         max_nodes: 2,
         ..Default::default()
     };
-    let encoded = actor.encode_dto(value(), at_limit, &cancel).unwrap();
+    let encoded = actor.encode_value(value(), at_limit, &cancel).unwrap();
     assert_eq!(
         actor
-            .decode_dto(&encoded, at_limit, &cancel)
+            .decode_value(&encoded, at_limit, &cancel)
             .unwrap()
             .0
             .value,
@@ -296,7 +296,7 @@ fn serde_reports_nested_limits_without_recharging_completed_children() {
         max_nodes: 1,
         ..Default::default()
     };
-    let error = actor.encode_dto(value(), fewer, &cancel).err().unwrap();
+    let error = actor.encode_value(value(), fewer, &cancel).err().unwrap();
     assert_eq!(error.kind(), RuntimeErrorKind::ResourceLimitExceeded);
     assert!(error.to_string().contains("field value"));
 }
@@ -315,11 +315,11 @@ struct InputOnly {
 
 #[test]
 fn serde_capabilities_are_directional() {
-    fn outbound<T: DtoEncode>() {}
+    fn outbound<T: ValueEncode>() {}
 
-    fn inbound<T: DtoDecode>() {}
+    fn inbound<T: ValueDecode>() {}
 
-    outbound::<SerdeDto<TransformSchema, OutputOnly>>();
-    inbound::<SerdeDto<TransformSchema, InputOnly>>();
+    outbound::<SerdeRecord<TransformSchema, OutputOnly>>();
+    inbound::<SerdeRecord<TransformSchema, InputOnly>>();
     assert_eq!(InputOnly { value: 4 }.value, 4);
 }

@@ -111,7 +111,7 @@ The last example uses source tooling rather than a runtime installation:
 | Boundary | Command | Result |
 | --- | --- | --- |
 | Runtime-owned Opaque methods, checked Rust read/edit loans and shared identity | `cargo run -p kagari --example scoped_host --features stdlib` | Script heals to hp=70; after a Rust edit, script inspects hp=71 through an alias |
-| DTO derive with a retained Opaque field | `cargo run -p kagari --example value_interop --features derive` | `Applied(Response { amount: 40 })` |
+| record derive with a retained Opaque field | `cargo run -p kagari --example value_interop --features derive` | `Applied(Response { amount: 40 })` |
 | Optional schema-backed Serde | `cargo run -p kagari --example serde_interop --no-default-features --features source,derive,serde` | `Applied(7, 20)` and `Rejected("negative damage")` |
 | Registered callback through stripped bytecode | `cargo run -p kagari --example typed_native` | `Some(("hello", "雪,"))` and `None` |
 | Checked source attributes for a route table | `cargo run -p kagari-reflect --example routes` | Prints generated `route_info` source without executing handlers |
@@ -119,7 +119,7 @@ The last example uses source tooling rather than a runtime installation:
 The [embedding guide](../docs/spec/embedding-api.md#typed-native-registration)
 describes supported schemas and payload capabilities. The
 [host interop contract](../docs/spec/host-interop.md) defines scope/loan and explicit
-Kagari trait registration; Rust methods/traits are never exposed by DTO registration.
+Kagari trait registration; Rust methods/traits are never exposed by record registration.
 
 The examples cover executable forms; parser-only recovery cases remain in the
 syntax crate tests. The [grammar-witnesses.kgr](syntax/grammar-witnesses.kgr)

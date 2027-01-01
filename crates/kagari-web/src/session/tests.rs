@@ -91,8 +91,8 @@ fn owned_string_response_does_not_keep_the_actors_result_root() {
     // collectible. Keep the JSON result alive across that collection.
     let ballast = "x".repeat(limit - 4096);
     let runtime = browser.session.runtime.as_mut().unwrap();
-    let root = runtime.root_string(&ballast, &cancel).unwrap();
-    assert_eq!(runtime.string(&root).unwrap(), ballast);
+    let root = runtime.root_string_with_cancel(&ballast, &cancel).unwrap();
+    assert_eq!(runtime.borrow(&root).unwrap(), ballast);
     assert_eq!(
         complete["result"],
         json!({"tag":"string", "value":"x".repeat(crate::protocol::RESULT_BYTES - 1), "truncated":true})

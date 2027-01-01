@@ -3,7 +3,7 @@ use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::word::Opcode;
 use kagari_exec::abi::native_call::EXECUTION_CANCELLATION;
 use kagari_runtime::{
-    compact::{DebugPoint, DriveStatus, DtoRoot, FutureRoot, RuntimeLimits},
+    compact::{DebugPoint, DriveStatus, FutureRoot, RuntimeLimits, ValueRoot},
     error::RuntimeErrorKind,
 };
 
@@ -16,7 +16,7 @@ fn vec_nc06_owned_park_keeps_the_cursor_and_observes_alias_edits() {
         &cancel,
     );
     let read = program
-        .bind_async::<(FutureRoot<i32>, i32, bool), DtoRoot<Option<String>>>("read_after_park")
+        .bind_async::<(FutureRoot<i32>, i32, bool), ValueRoot<Option<String>>>("read_after_park")
         .unwrap();
     let set = program.bind::<(i32,), bool>("set_alias").unwrap();
     let push = program.bind::<(i32,), bool>("push_alias").unwrap();
@@ -44,15 +44,15 @@ fn vec_nc06_owned_park_keeps_the_cursor_and_observes_alias_edits() {
             assert!(actor.call_with_cancel(edit, (41,), &cancel).unwrap());
         }
 
-        let ballast = actor.root_string(&ballast, &cancel).unwrap();
-        let Err(error) = actor.root_string(&pressure, &cancel) else {
+        let ballast = actor.root_string_with_cancel(&ballast, &cancel).unwrap();
+        let Err(error) = actor.root_string_with_cancel(&pressure, &cancel) else {
             panic!("both live Strings must not fit in the 8 KiB heap");
         };
         assert_eq!(error.kind(), RuntimeErrorKind::ResourceLimitExceeded);
         drop(ballast);
         // The retry needs a sweep. Without an alias, the parked map is the only
         // root for the cursor, its Vec and the captured suffix.
-        drop(actor.root_string(&pressure, &cancel).unwrap());
+        drop(actor.root_string_with_cancel(&pressure, &cancel).unwrap());
         assert!(task.outcome().is_none());
 
         assert!(done.complete(7).unwrap());
@@ -63,7 +63,7 @@ fn vec_nc06_owned_park_keeps_the_cursor_and_observes_alias_edits() {
             Ok(text) => {
                 let result = outcome.result().unwrap();
                 let value = actor
-                    .decode_dto(&result, Default::default(), &cancel)
+                    .decode_value(&result, Default::default(), &cancel)
                     .unwrap();
                 assert_eq!(value.as_deref(), Some(text));
             }

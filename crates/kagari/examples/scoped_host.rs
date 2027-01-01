@@ -192,7 +192,7 @@ fn main() {
         .bind::<(NativeRoot<Player>,), i32>("inspect")
         .unwrap();
     let mut actor = program.runtime(Default::default());
-    let player = actor.root_native(Player { hp: 60 }, &cancel).unwrap();
+    let player = actor.root_native(Player { hp: 60 }).unwrap();
     let owned_hp = actor.call_with_cancel(heal, (&player,), &cancel).unwrap();
     assert_eq!(owned_hp, 70);
     assert_eq!(actor.read_native(&player, |data| data.hp).unwrap(), 70);

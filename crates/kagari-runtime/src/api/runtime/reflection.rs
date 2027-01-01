@@ -407,7 +407,16 @@ impl Runtime {
     }
 
     /// Read a bound field with the exact applied type and allocation generation.
-    pub fn get_struct_field<T: ValueType>(
+    pub fn get<T: ValueType>(
+        &mut self,
+        receiver: &StructRoot,
+        field: &StructField<T>,
+    ) -> Result<T, ReflectionAccessError> {
+        self.get_with_cancel(receiver, field, &CancellationToken::default())
+    }
+
+    /// Perform the bound field get with cooperative cancellation.
+    pub fn get_with_cancel<T: ValueType>(
         &mut self,
         receiver: &StructRoot,
         field: &StructField<T>,
@@ -425,7 +434,17 @@ impl Runtime {
     }
 
     /// Replace a bound public var only on its matching actor and generation.
-    pub fn set_struct_field<T: ValueType>(
+    pub fn set<T: ValueType>(
+        &mut self,
+        receiver: &StructRoot,
+        field: &StructField<T>,
+        value: T::Input<'_>,
+    ) -> Result<(), ReflectionAccessError> {
+        self.set_with_cancel(receiver, field, value, &CancellationToken::default())
+    }
+
+    /// Perform the bound field set with cooperative cancellation.
+    pub fn set_with_cancel<T: ValueType>(
         &mut self,
         receiver: &StructRoot,
         field: &StructField<T>,

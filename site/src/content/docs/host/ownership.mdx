@@ -1,6 +1,6 @@
 ---
 title: Host objects, scopes and cancellation
-description: Choose between DTO copies, runtime-managed native payloads and scoped host borrows with cooperative cancellation.
+description: Choose between record copies, runtime-managed native payloads and scoped host borrows with cooperative cancellation.
 ---
 
 import { page, source } from '@site/links.mjs';
@@ -13,10 +13,38 @@ Rust's aliasing rules.
 
 | Strategy | Owner | Script sees | Best for |
 | --- | --- | --- | --- |
-| **DTO conversion** (`KagariSchema` / primitives) | Independent copies on each side | Ordinary script values | Requests, configs, events, small return payloads |
+| **Value conversion** (`KagariValue` / `KagariSchema` / primitives) | Independent copies on each side | Ordinary script values | Requests, configs, events, small return payloads |
+| **Immutable snapshot** (`Shared<T>` + `SharedType`) | Rust allocation shared across actors | Readonly fields and collection views | A large skill table accessed by many actors |
 | **Managed native object** (`pub native struct` + `NativeRoot<T>`) | Kagari GC heap | Shared object with declared methods | Script-created entities holding opaque Rust payloads |
 | **Scoped host object** (`pub host struct` + `Runtime::scope_host`) | External Rust owner | Checked handle valid only inside the scope | Lending `&mut World`, game state, or session handles during a call |
 | **Actor data** (`Program::actor_with_data`) | One live Runtime | Only operations exposed by the host | Independent room or session state behind the same callbacks |
+
+## Access between calls
+
+Create a string lease with `actor.root_string("hello")?`. Read a string or
+fixed numeric array with `actor.borrow(&root)?` and edit an array in place
+with `actor.borrow_mut(&array)?`. End the borrow before running Script.
+Keep an independent copy with `actor.snapshot(&root)?` under the conversion
+budget. For bound fields use `actor.get(&obj, &field)?` and
+`actor.set(&obj, &field, value)?`. Use `ArrayRoot<T>` for direct numeric
+array access. A `Root<Vec<T>>` supports copying with `snapshot`.
+
+## Sharing immutable tables
+
+Register `m.shared_type::<Table>()?` and the row type, then pass
+`Shared::new(table)` to the script. Use `rows.get(i)` when a row might be
+absent. Strict indexing with `rows[i]` traps outside the list. A scalar
+read copies the field. Keeping a row alive retains the original table,
+even after another actor starts reading a replacement.
+
+## Borrowing Host objects in a synchronous function
+
+After deriving and registering `HostType` for `Player`, another module can
+register `m.func("damage", |n: i32, p: &mut Player| { p.hp -= n; })?`.
+Mix several Host arguments with strings and numeric slices. Two readers can
+share a player. A writer needs exclusive access even through another proxy.
+Completed writes survive output conversion errors. Async callbacks require
+inputs that can outlive the call.
 
 ## Actor data in synchronous callbacks
 
@@ -33,7 +61,7 @@ suspension. Send owned inputs to workers and reacquire state on resume.
 
 ## Managed native objects and loans
 
-Create a managed payload with `let player = actor.root_native(value, &cancel)?;`.
+Create a managed payload with `let player = actor.root_native(value)?;`.
 The `NativeRoot<T>` lease keeps it alive on that actor. It is not `Clone`:
 pass `(&player,)` to successive typed calls, or borrow `&player` for
 `read_native` and `edit_native`. Each access refers to the same object.

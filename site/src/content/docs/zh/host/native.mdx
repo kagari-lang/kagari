@@ -1,12 +1,16 @@
 ---
 title: 原生函数、类型与 Serde 互操作
-description: 注册 Rust 闭包、Serde DTO、托管 native struct，并为编辑器导出原生声明。
+description: 注册 Rust 闭包、Serde 记录、托管 native struct，并为编辑器导出原生声明。
 ---
 
 import SourceExample from '@components/SourceExample.astro';
 import { source, zhPage } from '@site/links.mjs';
 
 脚本只能使用宿主声明并安装的 Rust API。类型化回调可用 `Engine::builder()` 注册；已有提供者声明时可用 `HostPackage` 显式绑定。反射不会授予任意访问 Rust 状态的权限。
+
+## 按值传递记录
+
+用 `#[derive(KagariValue)]` 描述具名字段。普通结构体对应 `pub var`；加上 `#[kagari(value_struct)]` 后，对应脚本的 `value struct` 与 `pub val`。两种声明都用 `m.value_type::<Point>()?` 注册。若声明由脚本提供，指定完整的 `#[kagari(path = "game::Point")]` 并使用 `authorize_value::<Point>()?`。可直接用 `Vec<Point>` 收发脚本数组 `[Point]`。
 
 ## 注册 Rust 闭包
 
@@ -25,17 +29,17 @@ let engine = Engine::builder()
 ```
 
 - 字符串入参可在回调期间直接借用为 `&str`。
-- 若 Rust 回调需要触发运行时 Trap，请返回 `Result<T, NativeFault>`；业务错误则应返回普通 Kagari `Result` DTO。
+- 若 Rust 回调需要触发运行时 Trap，请返回 `Result<T, NativeFault>`；业务错误则应返回普通 Kagari `Result` 记录。
 - 需要访问运行时上下文（如开启 `cancellation` 后调用 `cx.check_cancel()` 或主动采集调用栈 `cx.capture_backtrace()`）时，使用 `func_with_ctx` 接收 `NativeCtx`。
 
 ## 用 Serde 与 `KagariSchema` 传递结构体和枚举
 
-为 `kagari` 同时启用 `derive` 和 `serde`，在要注册的 DTO 上派生 `KagariSchema`、`Serialize` 和 `Deserialize`：
+为 `kagari` 同时启用 `derive` 和 `serde`，在要注册的记录上派生 `KagariSchema`、`Serialize` 和 `Deserialize`：
 
 <SourceExample
   path="crates/kagari/examples/serde_interop.rs"
   command="cargo run -p kagari --example serde_interop --features derive,serde"
-  result="将 Request DTO 传入脚本并接收强类型的 DamageResult 变体。"
+  result="将 Request 记录传入脚本并接收强类型的 DamageResult 变体。"
 />
 
 调用 `m.value_type::<T>()?` 会注册对应 Schema，脚本侧自动获得与你的 Serde 重命名规则（包括 `#[serde(rename = ...)]` 和 `rename_all`）一致的类型定义。
@@ -51,7 +55,7 @@ package.bind_native_loan::<Inspect>(&provider.native_declarations[1].declaration
 ```
 
 - 实现 `NativeLoanFn`，只读方法使用 `SharedReceiver<Player>`，可变方法使用 `MutableReceiver<Player>`。
-- 在 Rust 中通过 `actor.root_native(Player { hp: 60 }, &cancel)?` 创建托管实例，并通过 `actor.read_native(&player, ...)` / `actor.edit_native(&player, ...)` 读写。
+- 在 Rust 中通过 `actor.root_native(Player { hp: 60 })?` 创建托管实例，并通过 `actor.read_native(&player, ...)` / `actor.edit_native(&player, ...)` 读写。
 - 完整示例见 <a href={source('crates/kagari/examples/scoped_host.rs')}><code>scoped_host</code></a>。
 
 ## 外部宿主结构体（`pub host struct`）

@@ -8,11 +8,10 @@
 [Selection](linking-and-code-management.md) · [Calls](execution-engine.md) ·
 [Scheduling](async-and-scheduling.md) · [Library](standard-library.md).
 
-**P0: remove the second Host method arity limit (§3).** Preserve independent
-installation and live authority checks. Adopt [10's notification guarantee](async-and-scheduling.md#4-order-cancellation-by-the-decision-it-can-still-affect)
-at the SDK boundary (§7). These corrections lead the converged P0–P3 sequence in
-[Host interop and async](../host-interop-and-async.md) and require neither a new
-executor nor the optional reservation experiment. D measured behavior, not latency.
+Preserve independent installation and live authority checks. Adopt
+[10's notification guarantee](async-and-scheduling.md#4-order-cancellation-by-the-decision-it-can-still-affect)
+at the SDK boundary (§7). See [Host interop and async](../host-interop-and-async.md)
+for the remaining P0–P3 sequence.
 
 ## Goal and non-goals
 
@@ -39,14 +38,14 @@ already written. Smaller calls have exactly the same distinction between
 | Owner and lifetime | Data to keep | What it cannot establish |
 | --- | --- | --- |
 | [`kagari-derive`](../../../../crates/kagari-derive/src/lib.rs) and SDK module construction | Rust schema, carrier requirements and typed binding builders. `ModuleBuilder` gathers unresolved references. | Public membership, installation or access to an instance. |
-| [SDK assembly](../../../../crates/kagari/src/module.rs), one provider set | Sorted module roots, `TypeIndex`, then `ProviderSpec { executable, dtos, snapshots, index_impls }` (last two source-only), collection demands keyed by owner and field. Keep Rust installers separate. | Analysis of an importing package; permission to use a similarly named declaration. |
+| [SDK assembly](../../../../crates/kagari/src/module.rs), one provider set | Sorted module roots, `TypeIndex`, then `ProviderSpec { executable, records, snapshots, index_impls }` (last two source-only), collection demands keyed by owner and field. Keep Rust installers separate. | Analysis of an importing package; permission to use a similarly named declaration. |
 | Source session / editor revision | Captured documents, package bindings, origins, checked declarations and separate evidence. Drop revision scratch after its last reader. | Authority to call Rust; a running body must not need the session. |
-| Runtime installation / linked supplier | Exact schema and field bindings, storage tags, DTO codecs, typed thunks and prepared import rows. Keep selected descriptors and captures while usable by retained code. | A live actor, non-conflicting loan or permanently valid machine address. |
+| Runtime installation / linked supplier | Exact schema and field bindings, storage tags, record codecs, typed thunks and prepared import rows. Keep selected descriptors and captures while usable by retained code. | A live actor, non-conflicting loan or permanently valid machine address. |
 | Actor / activation | Actor data, Host store and heap proxies; scope owner holds external `&mut T`. Call guard owns only this call's reservations and temporary protections. | A root keeps a proxy alive, not a revoked registration. A reservation is not a Rust reference. |
 
 **Assembly protocol.** Collect all type identities before resolving callbacks;
 reject duplicates and missing owners regardless of input order. Stage schema and
-storage bindings before callbacks, bind DTO graphs, and fail the whole candidate
+storage bindings before callbacks, bind record graphs, and fail the whole candidate
 on any error or cancellation. [`HostPackage`](../../../../crates/kagari-runtime/src/api/engine/registration.rs)
 checks authorized records before configuration and requires complete binding.
 Link independent bytes against the selected providers, including carried but
@@ -67,7 +66,7 @@ not when its name stops selecting it. No actor pointer in a reusable thunk plan.
 
 - [`HostContract`](../../../../crates/kagari/src/module/contract.rs) holds canonical specs
   and registered demands, not Rust closures, service state, aliases or local
-  Script DTO grants. Preserve the compiler match, 8 MiB framed bound, checksum,
+  Script record grants. Preserve the compiler match, 8 MiB framed bound, checksum,
   canonical order and [structural checks](../../../../crates/kagari/src/module/contract/validation.rs).
   A fingerprint detects disagreement; it authenticates neither publisher nor grant.
 - Both local `install` and detached `project` [render](../../../../crates/kagari/src/module/source.rs)
@@ -86,52 +85,14 @@ Measure rendering, parsing and root checks separately before sharing immutable
 capture within a revision and provider environment. Never share admission across
 roots. Generated headers would first need an origins, overlay and AST contract.
 
-### 3. Correct the count at the Rust boundary
+### 3. Preserve the Rust boundary
 
-**Reproduced at installation, not registration or invocation.** The [SDK contract](../../../spec/embedding-api.md#synchronous-callbacks-and-typed-calls)
-counts 0–16 **user** arguments. [D's full sweep](../../../performance/architecture/lifecycle.md#boundary-extensions-and-negative-controls)
-used real external `&Report` with `i32` users and `&mut Report` with an injected
-cancellation token and mixed text/`i32` users. Per VM and JIT configuration:
-
-| Users per method | Declared positions including `self` | Observed boundary |
-| --- | --- | --- |
-| 0–6 | 1–7 | 14 registered and installed; contract round-trip and 28 stripped invocations passed. |
-| 7–16 | 8–17 | 20 registered; all failed engine build with `Installation(Native, Method score, Mismatch)` before export. |
-| 17 | No generated shape | Separate Rust rejection `E0277` at `IntoCallback<Method, _>`; a 17-input dynamic Script call returned 1,785. |
-
-A wide [NativeType method](../../../../crates/kagari/tests/sdk_values.rs) bypasses this Host
-check. Two receiver families locate the discontinuity, not all carrier combinations.
-
-**Single authority: construct the typed adapter, then match it exactly.**
-
-1. `kagari-runtime` generates user prefixes 1–16 with [`call_arities!`](../../../../crates/kagari-runtime/src/call_arities.rs)
-   plus [zero](../../../../crates/kagari-runtime/src/native/binding/callback.rs#L494-L558).
-   `host_method!` prepares the exact thunk, storage, signature and passing vector.
-   `self` precedes the users in both vectors and occupies reference slot zero
-   relative to the call. The optional leading Rust token occupies neither vector
-   nor bank. Sixteen users therefore require **17** declared parameters, not 16
-   or 18. [Wasmtime 36 `IntoFunc`](https://github.com/bytecodealliance/wasmtime/blob/v36.0.2/crates/wasmtime/src/runtime/func.rs#L1917-L1950)
-   similarly generates forms with and without an injected `Caller`. Borrow the
-   distinction, not its argument types; Kagari's receiver is a real operand.
-2. `kagari`'s [`ModuleBuilder::method`](../../../../crates/kagari/src/module.rs#L192-L228)
-   accepts a typed builder, not a grant. [Resolution](../../../../crates/kagari/src/module/resolve.rs#L385-L425)
-   prepares against the provider index, verifies the local receiver and types,
-   derives declaration facts and retains that same [callback](../../../../crates/kagari-runtime/src/native/provider.rs#L59-L95)
-   for installation. No second Rust arity ceiling in SDK, derive or import data.
-3. `kagari-exec`'s [`host_value_method`](../../../../crates/kagari-exec/src/declarations/host.rs#L258-L307)
-   currently rejects `self + 7` via `signature.params.len() <= 7`. **Delete only
-   that conjunct.** Replacing 7 with 17 still duplicates Rust generation. Keep
-   exact method/impl and local Host identity, immutable `self` binding even for
-   a unique payload loan, [closed obligations](../../../spec/standard-declarations.md#closed-provider-declarations),
-   policy length, effects and receiver mode, immutable users, borrowed text only,
-   recursive input/result carriers, wire limits and registered snapshots.
-4. Runtime's [`HostPackage::bind_callback`](../../../../crates/kagari-runtime/src/api/engine/registration.rs#L112-L150)
-   still requires an authorized ID, admissible storage, **ordered equality** of
-   all parameter types (including length), result, receiver access and Host policy.
-   Then check the Exec predicate, [schema and Rust payload](../../../../crates/kagari-runtime/src/host/binding.rs#L133-L147)
-   before binding. Never zip a shorter list, truncate, retry dynamically or
-   publish an incomplete package. A legal declaration alone constructs no thunk.
-   No change to Script widths, tuple codecs, wire format or ABI.
+The [SDK contract](../../../spec/embedding-api.md#synchronous-callbacks-and-typed-calls)
+counts user arguments separately from the receiver and injected token.
+Keep [installation checks](../../../../crates/kagari-runtime/src/api/engine/registration.rs)
+for the authorized declaration, exact ordered parameters, result, receiver
+access, Host policy, schema and Rust payload. A legal declaration alone
+constructs no thunk.
 
 ### 4. Prepare the adapter, not a signature-derived effect class
 
@@ -178,7 +139,7 @@ Check sticky failure **before** nested admission, even before invalid arguments
 or loan conflicts. It belongs to the outer activation, not the actor's store;
 [teardown](../../../../crates/kagari-runtime/src/vm/scratch.rs) clears it for the next outer call.
 
-**SDK method** — decode owned arguments in order; a DTO map conversion can run
+**SDK method** — decode owned arguments in order; a record map conversion can run
 Script. Preserve original bases for parameter diagnostics, starting user cursors
 at `(ref_base + 1, scalar_base)`. Recheck termination after decode, before
 resolving the live receiver from the rooted window. Form string views and borrow
@@ -291,14 +252,14 @@ an Await rejection nor a check only at first drive establishes this.
 
 ## Remaining steps and acceptance
 
-1. **P0 positive.** Replay [all 34 shapes](../../../../benchmarks/tools/architecture_cases/arity.rs)
+1. **Host arity regression controls.** Replay [all 34 shapes](../../../../benchmarks/tools/architecture_cases/arity.rs)
    per backend with `derive`. Require registration, installation, canonical
    contract round-trip, export without source attachment, reload, scoped binding
    and two calls each. Assert every sentinel and token, shared 501 twice with
    state 500, unique 501 then 502 with matching state. Require VM zero and JIT
    two entries per case, not merely a feature flag. Separately build against a
    detached contract. Keep 17-user Rust `E0277` and dynamic 17 success / 16 refusal.
-2. **P0 negative.** Extend [Exec tests](../../../../crates/kagari-exec/src/declarations/host/tests.rs)
+2. **Negative controls.** Exercise [Exec tests](../../../../crates/kagari-exec/src/declarations/host/tests.rs)
    at 7/16 with illegal final carrier, missing snapshot, forged receiver, policy
    length/mode and effects. At the owning boundary assert SDK configuration
    failure for wrong local receiver, `Undeclared` for absent ID, Native `Mismatch`
@@ -306,8 +267,7 @@ an Await rejection nor a check only at first drive establishes this.
    check. No partial installation. Force bad last input, output failure after
    mutation, readonly receiver and a nested method conflicting with an outer
    `HostFn` reservation. Check fault/stage, unchanged destination, completed
-   effects, balanced loans/roots and successful reacquisition. Retire
-   the [finding](../../../review.md#embedding-and-tooling-gaps) only after both gates.
+   effects, balanced loans/roots and successful reacquisition.
 3. **P0 SDK cross-check.** Use [10's owner and notification cases](async-and-scheduling.md#remaining-steps-and-acceptance).
    Finish the winning cancel before the next poll with a failing subscriber on
    either side of forwarding; require retirement without a reply, no +37 and rejection

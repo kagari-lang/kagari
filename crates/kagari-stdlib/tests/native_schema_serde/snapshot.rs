@@ -12,8 +12,8 @@ use kagari_base::{
 use kagari_derive::KagariSchema;
 use kagari_runtime::{
     compact::{
-        DtoFieldType, DtoRegistration, DtoRoot, DtoSchema, InstallError, Program, RuntimeLimits,
-        SerdeDto, SerdeFieldType,
+        InstallError, Program, RecordFieldType, RecordRegistration, RecordSchema, RuntimeLimits,
+        SerdeFieldType, SerdeRecord, ValueRoot,
     },
     error::RuntimeErrorKind,
 };
@@ -31,7 +31,7 @@ struct Graph {
 
 struct GraphSchema;
 
-impl DtoSchema for GraphSchema {
+impl RecordSchema for GraphSchema {
     fn declaration() -> DefinitionId {
         declaration("serde", DefinitionKind::Struct, "Graph")
     }
@@ -42,8 +42,8 @@ struct FallibleVisitor(i32);
 
 thread_local! { static PANIC: Cell<bool> = const { Cell::new(false) }; }
 
-impl DtoFieldType for FallibleVisitor {
-    fn dto_field_type(registration: &mut DtoRegistration<'_>) -> Result<Ty, InstallError> {
+impl RecordFieldType for FallibleVisitor {
+    fn record_field_type(registration: &mut RecordRegistration<'_>) -> Result<Ty, InstallError> {
         registration.field::<i32>()
     }
 }
@@ -66,7 +66,7 @@ impl<'de> Deserialize<'de> for FallibleVisitor {
 
 fn fixture(cancel: &CancellationToken) -> Program {
     let engine = install(None, cancel, |package| {
-        package.bind_derived_dto::<GraphSchema, Graph>()
+        package.bind_derived_record::<GraphSchema, Graph>()
     })
     .unwrap();
     engine
@@ -83,7 +83,7 @@ fn fixture(cancel: &CancellationToken) -> Program {
         .unwrap()
 }
 
-type Value = SerdeDto<GraphSchema, Graph>;
+type Value = SerdeRecord<GraphSchema, Graph>;
 
 fn graph() -> Value {
     Value::new(Graph {
@@ -99,18 +99,18 @@ fn graph() -> Value {
 fn a_panicking_owned_visitor_retires_partial_graphs_before_the_next_call() {
     let cancel = CancellationToken::default();
     let program = fixture(&cancel);
-    let read = program.bind::<(DtoRoot<Value>,), i32>("inspect").unwrap();
+    let read = program.bind::<(ValueRoot<Value>,), i32>("inspect").unwrap();
     let mut actor = program.runtime(RuntimeLimits {
         max_heap_bytes: 4096,
         ..Default::default()
     });
     for _ in 0..100 {
         let root = actor
-            .encode_dto(graph(), Default::default(), &cancel)
+            .encode_value(graph(), Default::default(), &cancel)
             .unwrap();
         PANIC.set(true);
         assert!(
-            catch_unwind(AssertUnwindSafe(|| actor.decode_dto(
+            catch_unwind(AssertUnwindSafe(|| actor.decode_value(
                 &root,
                 Default::default(),
                 &cancel
@@ -120,10 +120,10 @@ fn a_panicking_owned_visitor_retires_partial_graphs_before_the_next_call() {
         assert_eq!(actor.call_with_cancel(read, (&root,), &cancel).unwrap(), 1);
     }
     let root = actor
-        .encode_dto(graph(), Default::default(), &cancel)
+        .encode_value(graph(), Default::default(), &cancel)
         .unwrap();
     let decoded = actor
-        .decode_dto(&root, Default::default(), &cancel)
+        .decode_value(&root, Default::default(), &cancel)
         .unwrap()
         .0;
     assert_eq!(decoded.children.unwrap().value, FallibleVisitor(2));
@@ -133,15 +133,15 @@ fn a_panicking_owned_visitor_retires_partial_graphs_before_the_next_call() {
 fn serde_owned_graph_rejects_actual_cycles_through_recursive_enums() {
     let cancel = CancellationToken::default();
     let program = fixture(&cancel);
-    let cycle = program.bind::<(DtoRoot<Value>,), ()>("cycle").unwrap();
-    let clear = program.bind::<(DtoRoot<Value>,), ()>("clear").unwrap();
+    let cycle = program.bind::<(ValueRoot<Value>,), ()>("cycle").unwrap();
+    let clear = program.bind::<(ValueRoot<Value>,), ()>("clear").unwrap();
     let mut actor = program.runtime(Default::default());
     let root = actor
-        .encode_dto(graph(), Default::default(), &cancel)
+        .encode_value(graph(), Default::default(), &cancel)
         .unwrap();
     actor.call_with_cancel(cycle, (&root,), &cancel).unwrap();
     let failure = actor
-        .decode_dto(&root, Default::default(), &cancel)
+        .decode_value(&root, Default::default(), &cancel)
         .err()
         .unwrap();
     assert_eq!(failure.kind(), RuntimeErrorKind::ModuleValidation);
@@ -152,7 +152,7 @@ fn serde_owned_graph_rejects_actual_cycles_through_recursive_enums() {
     );
     actor.call_with_cancel(clear, (&root,), &cancel).unwrap();
     let recovered = actor
-        .decode_dto(&root, Default::default(), &cancel)
+        .decode_value(&root, Default::default(), &cancel)
         .unwrap()
         .0;
     assert_eq!(recovered.value, FallibleVisitor(1));

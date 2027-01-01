@@ -2,7 +2,7 @@
 
 [IP20 decision](../implementation-roadmap.md#interpreter-performance-follow-up) · 26 December 2026
 
-In the [UI replay](../plans/host-bulk-exchange.md#ui-baseline) a VM
+In the [UI replay](../spec/host-interop.md#bulk-exchange-scope) a VM
 frame of 10,001 nodes took 22.34 ms packed vs 4.94 ms for merged labels.
 A separate fixed-frame probe resubmitted the completed arrays through
 the same callback, validating and copying into an owned tree. It took

@@ -12,7 +12,7 @@ use crate::{
     },
     vm::{
         Fault, Vm,
-        dto::types::{Conversion, ConversionLimits},
+        conversion::types::{Conversion, ConversionLimits},
     },
 };
 
@@ -55,7 +55,7 @@ fn failed_formatting_and_duplicate_fields_bound_effects_before_publish() {
             depth: 0,
         };
         let failure = Formatted(&calls).serialize(writer);
-        assert!(matches!(failure, Err(error) if matches!(error.0, Fault::DtoStringLimit)));
+        assert!(matches!(failure, Err(error) if matches!(error.0, Fault::ConversionStringLimit)));
         assert_eq!(calls.get(), 2);
         Ok::<_, Fault>(())
     })

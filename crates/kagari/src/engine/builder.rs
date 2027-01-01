@@ -8,7 +8,7 @@ use crate::module::HostContract;
 use crate::{
     ModuleBuilder, NativeBundle, NativeModule, Result, RuntimeLimits,
     error::EmbeddingError,
-    module::{self, DtoAuthorization},
+    module::{self, RecordAuthorization},
     program::Limits,
 };
 use kagari_base::cancellation::CancellationToken;
@@ -74,7 +74,7 @@ pub struct EngineBuilder {
     modules: Vec<NativeModule>,
     #[cfg(feature = "source")]
     provider_imports: Vec<(PackageFamily, String, String)>,
-    dtos: Vec<DtoAuthorization>,
+    records: Vec<RecordAuthorization>,
     async_spawner: Option<AsyncSpawner>,
     limits: Limits,
     #[cfg(all(feature = "debug-server", not(target_family = "wasm")))]
@@ -96,7 +96,7 @@ impl Engine {
     /// Fingerprint the script-visible contracts of explicitly registered modules.
     ///
     /// Returns `None` without custom modules. The digest excludes Core, Std,
-    /// script DTO authorizations, callback bodies and captured state. Compare
+    /// script record authorizations, callback bodies and captured state. Compare
     /// within one SDK build only. A match does not authorize an installation
     /// or establish that a live program can reload.
     #[cfg(feature = "source")]
@@ -160,8 +160,8 @@ impl EngineBuilder {
     }
 
     /// Authorize a Rust codec for an independently declared script type.
-    pub fn authorize_dto<T: compact::DtoDefinition>(mut self) -> Result<Self> {
-        self.dtos.push(module::authorize_dto::<T>()?);
+    pub fn authorize_value<T: compact::RecordDefinition>(mut self) -> Result<Self> {
+        self.records.push(module::authorize_value::<T>()?);
         Ok(self)
     }
 
@@ -332,7 +332,7 @@ impl EngineBuilder {
             index,
             providers.map_err(|error| EmbeddingError::Registration { error })?,
             self.modules,
-            self.dtos,
+            self.records,
             cancel,
         )?;
         let engine = if self.require_patch_support {

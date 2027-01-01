@@ -141,7 +141,7 @@ fn queued_resume_keeps_its_body_but_calls_and_submissions_see_publication() {
         max_heap_bytes: 0,
     });
     assert!(matches!(
-        small.root_string("limited", &cancel),
+        small.root_string_with_cancel("limited", &cancel),
         Err(error) if error.code() == "KG_RUNTIME_RESOURCE_LIMIT_EXCEEDED"
     ));
     let update = prepare(&shared);
@@ -181,7 +181,7 @@ fn queued_resume_keeps_its_body_but_calls_and_submissions_see_publication() {
     );
     assert_eq!(small.take_backend_observation().unwrap().interpreted, 1);
     assert!(matches!(
-        small.root_string("limited", &cancel),
+        small.root_string_with_cancel("limited", &cancel),
         Err(error) if error.code() == "KG_RUNTIME_RESOURCE_LIMIT_EXCEEDED"
     ));
 }

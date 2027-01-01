@@ -12,7 +12,7 @@ use crate::{
     task::Completion as Endpoint,
     vm::{
         ExecutionError, Fault, Value,
-        dto::element::{Element, Types},
+        conversion::element::{Element, Types},
         futures::reply::OwnedReply,
     },
 };
@@ -34,7 +34,7 @@ impl Runtime {
         if T::NEEDS_LEASE {
             self.vm.admit(&CancellationToken::default())?;
         }
-        let ty = T::pending_type(self.vm.dto_types()).ok_or(Fault::InvalidCompletion)?;
+        let ty = T::pending_type(self.vm.conversion_types()).ok_or(Fault::InvalidCompletion)?;
         let (root, endpoint) = if T::NEEDS_LEASE {
             self.vm.pending_owned(ty)?
         } else {

@@ -1,0 +1,9 @@
+use data::{Page, copy_pages};
+
+pub fn echo(pages: [Page]) -> [Page] {
+    copy_pages(pages)
+}
+
+pub fn read(pages: [Page]) -> i64 {
+    pages[0].rows[0].point.y
+}

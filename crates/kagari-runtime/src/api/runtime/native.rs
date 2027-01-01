@@ -52,9 +52,7 @@ impl Runtime {
     pub fn root_native<T: NativeData + NativeIdentity>(
         &mut self,
         payload: T,
-        cancel: &CancellationToken,
     ) -> Result<NativeRoot<T>, ExecutionError> {
-        cancel.check().map_err(|_| Fault::Cancelled)?;
         let (ty, tag) = self.vm.native_allocation::<T>()?;
         let heap = &mut self.vm.heap;
         let upcoming = heap.upcoming_native_bytes::<T>();

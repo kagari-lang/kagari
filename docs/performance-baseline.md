@@ -18,6 +18,7 @@ owns open work. A measured result is not necessarily a passing result.
 | Why is a small application slow to start? | [Startup](performance/startup.md): admission versus installation, failed pruning, Host costs, modular bytecode, browser and SDK controls. |
 | Why did the Windows VM lose ground to Lua? | [Interpreter regression](performance/vm-regression.md): full AWFY score, untaken tuple and `u64` controls, x64 dispatch, closures and short slices. |
 | Which interpreter changes missed? | [Interpreter](performance/interpreter.md): IP12 lifecycle, bytecode gates, dispatch and propagation. [Records](performance/records.md): IP20 packet and text production. See [open interpreter gates](implementation-roadmap.md#interpreter-performance-follow-up). |
+| Which snapshot projections pay off? | [Host interop](performance/host-interop.md) compares scalar reads and list indexing against full scans and Value controls. |
 | Does storage survive a call or escape? | [Values](performance/values.md): allocation slopes, calls, joins, element access and register returns. The [layout plan](plans/value-layout.md) defines the remaining proofs and gates. |
 | Is a faster codec equivalent? | [Collections and JSON](performance/collections.md): construction, retained storage, rejected prototype and matched codec. |
 | Would test workers help? | [ST06](architecture/script-testing.md#st06-execution-measurements): short assertions slowed down and ordered capture retained more output. Execution stays serial; `-j` controls compilation. |

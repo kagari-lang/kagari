@@ -81,7 +81,7 @@ fn backtrace_reads_the_capture_stack_after_its_caller_returns() {
     let program = engine.link(program, &cancel).unwrap();
     let mut runtime = program.runtime(Default::default());
     let saved = runtime.run_entry(&cancel).unwrap().string_root().unwrap();
-    let text = runtime.string(&saved).unwrap();
+    let text = runtime.borrow(&saved).unwrap();
     let mut frames = text.lines();
     let capture = frames
         .find(|line| line.contains("::remember (word PC "))

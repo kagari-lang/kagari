@@ -1,12 +1,14 @@
 //! Only plain synchronous functions can opt into array loans. Other adapters
 //! use Input directly, including the owned-only async snapshot path.
 
-use kagari_exec::declarations::reference::ReferenceAccess;
+use std::any::TypeId;
+
+use kagari_exec::declarations::{host::HostPassingStyle, reference::ReferenceAccess};
 use kagari_types::ty::Ty;
 
 use crate::{
     heap::GcSlot,
-    host::HostFault,
+    host::{HostBorrow, HostFault, HostType, store::batch::Loan},
     scalar::ArrayElement,
     vm::{
         Fault,
@@ -14,7 +16,23 @@ use crate::{
     },
 };
 
-use super::{Cursor, Input, NativeFault, ProviderIndex};
+use super::{Cursor, HostResult, Input, NativeFault, ProviderIndex};
+
+pub(super) trait AllowsReturn<RK> {}
+
+impl<K, RK> AllowsReturn<RK> for (K,) {}
+
+impl<RK> AllowsReturn<RK> for ReadArray {}
+
+impl<RK> AllowsReturn<RK> for WriteArray {}
+
+impl<RK: HostResult> AllowsReturn<RK> for ReadHost {}
+
+impl<RK: HostResult> AllowsReturn<RK> for WriteHost {}
+
+pub enum ReadHost {}
+
+pub enum WriteHost {}
 
 pub enum ReadArray {}
 
@@ -24,6 +42,12 @@ pub enum WriteArray {}
 // Ordinary inputs cannot borrow arrays from the heap.
 pub(super) trait PlainArg<K> {
     const ACCESS: Option<ReferenceAccess> = None;
+    const PASSING: HostPassingStyle = HostPassingStyle::Owned;
+    const HOST: Option<TypeId> = None;
+
+    fn request(_: &Self::Staged) -> Option<(usize, HostBorrow)> {
+        None
+    }
 
     type Staged;
     type View<'a>;
@@ -42,10 +66,12 @@ pub(super) trait PlainArg<K> {
     unsafe fn project<'a>(
         window: InputWindow<'a>,
         value: Self::Staged,
+        _: &mut dyn Iterator<Item = Loan<'a>>,
     ) -> Result<Self::View<'a>, NativeFault>;
 }
 
 impl<T: Input<K>, K> PlainArg<(K,)> for T {
+    const PASSING: HostPassingStyle = T::PASSING;
     type Staged = T::Staged;
     type View<'a> = T::View<'a>;
 
@@ -60,6 +86,7 @@ impl<T: Input<K>, K> PlainArg<(K,)> for T {
     unsafe fn project<'a>(
         window: InputWindow<'a>,
         value: Self::Staged,
+        _: &mut dyn Iterator<Item = Loan<'a>>,
     ) -> Result<Self::View<'a>, NativeFault> {
         T::view(window, value)
     }
@@ -89,7 +116,7 @@ macro_rules! array {
                 Some((window.slot(*index), matches!(Self::ACCESS, Some(ReferenceAccess::Mutable))))
             }
 
-            unsafe fn project<'a>(window: InputWindow<'a>, index: usize) -> Result<Self::View<'a>, NativeFault> {
+            unsafe fn project<'a>(window: InputWindow<'a>, index: usize, _: &mut dyn Iterator<Item = Loan<'a>>) -> Result<Self::View<'a>, NativeFault> {
                 // SAFETY: the linked parameter is a complete array of T.
                 // Its slot stays rooted and no writer aliases another view.
                 Ok(unsafe { &$($mut)? *window.slot(index).numeric_tail::<T>()? })
@@ -100,6 +127,45 @@ macro_rules! array {
 
 array!(ReadArray);
 array!(WriteArray, mut);
+
+macro_rules! host {
+    ($kind:ident, $passing:ident, $borrow:ident, $view:ident, $downcast:ident $(, $mut:tt)?) => {
+        impl<T: HostType> PlainArg<$kind> for &'static $($mut)? T {
+            const PASSING: HostPassingStyle = HostPassingStyle::$passing;
+            const HOST: Option<TypeId> = Some(TypeId::of::<T>());
+            type Staged = usize;
+            type View<'a> = &'a $($mut)? T;
+
+            fn parameter(resolve: &ProviderIndex) -> Option<Ty> {
+                resolve.host::<T>()
+            }
+
+            fn stage(_: &mut NativeCtx<'_, '_>, cursor: &mut Cursor) -> Result<usize, NativeFault> {
+                let index = cursor.next[0];
+                cursor.next[0] += 1;
+                Ok(index)
+            }
+
+            fn request(index: &usize) -> Option<(usize, HostBorrow)> {
+                Some((*index, HostBorrow::$borrow))
+            }
+
+            unsafe fn project<'a>(
+                _: InputWindow<'a>,
+                _: usize,
+                views: &mut dyn Iterator<Item = Loan<'a>>,
+            ) -> Result<Self::View<'a>, NativeFault> {
+                let Some(Loan::$view(value)) = views.next() else {
+                    return Err(Fault::InvalidEntry.into());
+                };
+                value.$downcast::<T>().ok_or_else(|| Fault::Host(HostFault::WrongRustType).into())
+            }
+        }
+    };
+}
+
+host!(ReadHost, SharedBorrow, Shared, Read, downcast_ref);
+host!(WriteHost, UniqueBorrow, Unique, Write, downcast_mut, mut);
 
 // Evaluate once per monomorphization. No per-call loan list is needed
 // for a read-only signature or a single writer without other arrays.
@@ -157,9 +223,12 @@ mod tests {
         .unwrap();
         // SAFETY: each checked slot is projected once in the same window.
         unsafe {
-            let a = <Write as PlainArg<WriteArray>>::project(inputs, 0).unwrap();
-            let b = <Read as PlainArg<ReadArray>>::project(inputs, 1).unwrap();
-            let c = <Write as PlainArg<WriteArray>>::project(inputs, 2).unwrap();
+            let a = <Write as PlainArg<WriteArray>>::project(inputs, 0, &mut std::iter::empty())
+                .unwrap();
+            let b =
+                <Read as PlainArg<ReadArray>>::project(inputs, 1, &mut std::iter::empty()).unwrap();
+            let c = <Write as PlainArg<WriteArray>>::project(inputs, 2, &mut std::iter::empty())
+                .unwrap();
             a[1] = 42;
             c.copy_from_slice(a);
             a.copy_from_slice(b);

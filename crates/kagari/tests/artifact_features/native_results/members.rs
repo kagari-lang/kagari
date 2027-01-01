@@ -362,7 +362,7 @@ fn closed_native_members_retain_prepared_calls_across_publication() {
     );
     let scratch = " ".repeat(20 * 1024);
     for _ in 0..3 {
-        drop(actor.root_string(&scratch, &cancel).unwrap());
+        drop(actor.root_string_with_cancel(&scratch, &cancel).unwrap());
     }
     assert_eq!(
         actor
@@ -494,11 +494,11 @@ fn closed_native_members_retain_prepared_calls_across_publication() {
     let text = actor
         .call_native_method(&player, &inspect, (), &cancel)
         .unwrap();
-    assert_eq!(actor.string(&text).unwrap(), "hp=68");
+    assert_eq!(actor.borrow(&text).unwrap(), "hp=68");
     let text = actor
         .call_with_cancel(describe, (&player,), &cancel)
         .unwrap();
-    assert_eq!(actor.string(&text).unwrap(), "trait hp=68");
+    assert_eq!(actor.borrow(&text).unwrap(), "trait hp=68");
     let text = actor.call_with_cancel(ordinary, (), &cancel).unwrap();
-    assert_eq!(actor.string(&text).unwrap(), "script");
+    assert_eq!(actor.borrow(&text).unwrap(), "script");
 }

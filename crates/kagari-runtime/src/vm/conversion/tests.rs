@@ -1,5 +1,5 @@
 use super::{
-    DtoLayout, DtoValue, FieldTag,
+    ConversionLayout, ConversionValue, FieldTag,
     types::{Conversion, Decode, Encode},
 };
 use crate::{
@@ -18,17 +18,18 @@ use kagari_base::{
     cancellation::CancellationToken,
     identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId},
 };
+use kagari_bytecode::verify::VerifiedCompactProgram;
 use kagari_exec::abi::native_call::EXECUTION_CANCELLATION;
 use kagari_source::source::SourceFile;
 use kagari_types::{
     language::binding,
     scalar::BuiltinType,
-    ty::{NominalTy, Ty},
+    ty::{NominalTy, Ty, TyKind},
 };
 
-fn fixture(cancel: &CancellationToken) -> (Vm, DtoLayout) {
-    let image = Published::link(verify(empty_product("dto")), cancel).unwrap();
-    let declaration = DefinitionId::root(ModuleIdentity::single_file("dto"))
+fn fixture(cancel: &CancellationToken) -> (Vm, ConversionLayout) {
+    let image = Published::link(verify(empty_product("record")), cancel).unwrap();
+    let declaration = DefinitionId::root(ModuleIdentity::single_file("record"))
         .unwrap()
         .child(DefinitionKind::Struct, "Mixed", 0)
         .unwrap();
@@ -37,7 +38,7 @@ fn fixture(cancel: &CancellationToken) -> (Vm, DtoLayout) {
         arguments: vec![],
         associated_types: Default::default(),
     });
-    let layout = DtoLayout::new(
+    let layout = ConversionLayout::new(
         ty,
         FieldTag::Struct,
         [BuiltinType::Char, BuiltinType::String, BuiltinType::U64]
@@ -71,17 +72,17 @@ fn captured_children_keep_scalar_domains_and_survive_a_changed_only_parent_edge(
     let old = string(&mut vm, "old 😀");
     let old_slot = vm.heap.root_slot(old.root()).unwrap();
     let parent = vm
-        .dto_construct(
+        .conversion_construct(
             &layout,
             &[
-                DtoValue::from_scalar('é'),
-                DtoValue::from_root(old),
-                DtoValue::from_scalar(u64::MAX),
+                ConversionValue::from_scalar('é'),
+                ConversionValue::from_root(old),
+                ConversionValue::from_scalar(u64::MAX),
             ],
             &cancel,
         )
         .unwrap();
-    let children = vm.dto_snapshot(&layout, &parent, &cancel).unwrap();
+    let children = vm.conversion_snapshot(&layout, &parent, &cancel).unwrap();
     assert_eq!(children[0].scalar::<char>(), Some('é'));
     assert_eq!(children[0].scalar::<u32>(), None);
     assert_eq!(children[2].scalar::<u64>(), Some(u64::MAX));
@@ -96,7 +97,7 @@ fn captured_children_keep_scalar_domains_and_survive_a_changed_only_parent_edge(
     // SAFETY: there are no active execution frames.
     unsafe { vm.heap.collect(&[]) }.unwrap();
 
-    let DtoValue::Ref(captured, _) = &children[1] else {
+    let ConversionValue::Ref(captured, _) = &children[1] else {
         panic!("expected an independent String root");
     };
     let captured_slot = vm.heap.root_slot(captured.root()).unwrap();
@@ -195,37 +196,45 @@ fn aggregate_ingress_rejects_equal_bits_of_the_wrong_type_and_foreign_roots() {
     let (mut sibling, _) = fixture(&cancel);
     let source = string(&mut first, "owned by first");
     let values = [
-        DtoValue::from_scalar(u32::from('x')),
-        DtoValue::from_root(source),
-        DtoValue::from_scalar(7_u64),
+        ConversionValue::from_scalar(u32::from('x')),
+        ConversionValue::from_root(source),
+        ConversionValue::from_scalar(7_u64),
     ];
     assert!(matches!(
-        first.dto_construct(&layout, &values, &cancel),
+        first.conversion_construct(&layout, &values, &cancel),
         Err(Fault::InvalidAggregateLayout)
     ));
     let [_, text, last] = values;
-    let values = [DtoValue::from_scalar('x'), text, last];
+    let values = [ConversionValue::from_scalar('x'), text, last];
     assert!(matches!(
-        sibling.dto_construct(&layout, &values, &cancel),
+        sibling.conversion_construct(&layout, &values, &cancel),
         Err(Fault::Heap(GcError::InvalidSlot))
     ));
-    assert!(first.dto_construct(&layout, &values, &cancel).is_ok());
+    assert!(
+        first
+            .conversion_construct(&layout, &values, &cancel)
+            .is_ok()
+    );
+}
+
+fn record_fixture(cancel: &CancellationToken) -> VerifiedCompactProgram {
+    let file = SourceFile::new(
+        "compact-kernel-record-graph.kgr",
+        include_str!("../../../tests/fixtures/compact-kernel-record-graph.kgr"),
+    );
+    let draft = miri_fixture(
+        "record.kbc",
+        option_env!("KAGARI_MIRI_RECORD"),
+        || compile_fixture_with_foundation(file, None, |module| foundation(module, &[]), cancel),
+        cancel,
+    );
+    stripped_product(draft, cancel)
 }
 
 #[test]
-fn recursive_dto_rejects_back_edges_without_rejecting_shared_children() {
+fn recursive_record_rejects_back_edges_without_rejecting_shared_children() {
     let cancel = CancellationToken::default();
-    let file = SourceFile::new(
-        "compact-kernel-dto-graph.kgr",
-        include_str!("../../../tests/fixtures/compact-kernel-dto-graph.kgr"),
-    );
-    let draft = miri_fixture(
-        "dto.kbc",
-        option_env!("KAGARI_MIRI_DTO"),
-        || compile_fixture_with_foundation(file, None, |module| foundation(module, &[]), &cancel),
-        &cancel,
-    );
-    let product = stripped_product(draft, &cancel);
+    let product = record_fixture(&cancel);
     let (make, _) = function(&product, "graph");
     let graph = product.function(make).unwrap();
     let ty = graph.signature.result.clone();
@@ -235,7 +244,7 @@ fn recursive_dto_rejects_back_edges_without_rejecting_shared_children() {
     let mut vm = Vm::dedicated(linked.revision, RuntimeLimits::default());
     let option = binding::option(ty.clone());
     let packed = &vm.view.revision.code.descriptors.storage_layouts;
-    let node = DtoLayout::new(
+    let node = ConversionLayout::new(
         ty.clone(),
         FieldTag::Struct,
         [option.clone(), option.clone()].into_iter(),
@@ -243,7 +252,7 @@ fn recursive_dto_rejects_back_edges_without_rejecting_shared_children() {
         &cancel,
     )
     .unwrap();
-    let some = DtoLayout::new(
+    let some = ConversionLayout::new(
         option.clone(),
         FieldTag::Enum(0),
         [ty].into_iter(),
@@ -251,7 +260,8 @@ fn recursive_dto_rejects_back_edges_without_rejecting_shared_children() {
         &cancel,
     )
     .unwrap();
-    let none = DtoLayout::new(option, FieldTag::Enum(1), [].into_iter(), packed, &cancel).unwrap();
+    let none =
+        ConversionLayout::new(option, FieldTag::Enum(1), [].into_iter(), packed, &cancel).unwrap();
     for back_edge in [false, true] {
         let Value::Ref(root) = vm
             .run(make, &[Argument::Scalar(u64::from(back_edge))], &cancel)
@@ -261,16 +271,19 @@ fn recursive_dto_rejects_back_edges_without_rejecting_shared_children() {
         };
         vm.with_execution([0, 0], &cancel, |execution| {
             let mut scope = Conversion::new(execution, Default::default());
-            for edge in scope.snapshot(&node, DtoValue::from_root(root))? {
+            for edge in scope.snapshot(&node, ConversionValue::from_root(root))? {
                 // The two siblings share one child. A direct Some and that child
                 // also occupy the same slot, yet neither pair is a back edge.
                 let child = scope.snapshot(&some, edge)?.remove(0);
                 let link = scope.snapshot(&node, child)?.remove(0);
                 if back_edge {
-                    // Logical DTO depth and node limits apply to the enum
+                    // Logical record depth and node limits apply to the enum
                     // before checking for a cycle on its struct payload.
                     let child = scope.snapshot(&some, link)?.remove(0);
-                    assert!(matches!(scope.snapshot(&node, child), Err(Fault::DtoCycle)));
+                    assert!(matches!(
+                        scope.snapshot(&node, child),
+                        Err(Fault::ConversionCycle)
+                    ));
                 } else {
                     assert!(scope.snapshot(&none, link)?.is_empty());
                 }
@@ -279,4 +292,62 @@ fn recursive_dto_rejects_back_edges_without_rejecting_shared_children() {
         })
         .unwrap();
     }
+}
+
+#[test]
+fn product_snapshot_precedes_the_first_visitor() {
+    let cancel = CancellationToken::default();
+    let product = record_fixture(&cancel);
+    let (make, _) = function(&product, "points");
+    let entry = product.function(make).unwrap();
+    let TyKind::Array(item) = entry.signature.result.kind() else {
+        panic!("expected an array")
+    };
+    let item = item.as_ref().clone();
+    let identity = entry.identity.clone();
+    let linked = link_core_fixture(product, &cancel);
+    let make = linked.function_ref(&identity).unwrap();
+    let mut vm = Vm::dedicated(linked.revision, RuntimeLimits::default());
+    let Value::Ref(root) = vm.run(make, &[], &cancel).unwrap() else {
+        panic!("expected a root")
+    };
+    let alias = root.clone();
+    let mut first = true;
+    let result = vm
+        .convert(&cancel, |scope| {
+            let layout = ConversionLayout::new(
+                item.clone(),
+                FieldTag::Struct,
+                [BuiltinType::I32; 3].map(Ty::builtin).into_iter(),
+                &scope.descriptors.storage_layouts,
+                &cancel,
+            )?;
+            scope.unpack(
+                item.clone(),
+                ConversionValue::from_root(root),
+                0,
+                |child, scope, depth| {
+                    if first {
+                        first = false;
+                        let heap = &mut scope.execution.heap;
+                        let array = heap.root_slot(alias.root())?;
+                        let layouts = &scope.descriptors.storage_layouts;
+                        let plan = layouts.product(layouts.array(&item)).unwrap();
+                        // SAFETY: the alias retains this exact two-element Point array.
+                        // Its three scalar words contain no GC edges.
+                        unsafe {
+                            heap.array_insert_product(array, 1, 0, plan, &[7, 8, 9])?;
+                            heap.collect(&scope.execution.scratch.refs)?;
+                        }
+                    }
+                    let fields = scope.snapshot(&layout, child)?;
+                    fields
+                        .into_iter()
+                        .map(|field| i32::decode(field, scope, depth + 1))
+                        .collect::<Result<Vec<_>, _>>()
+                },
+            )
+        })
+        .unwrap();
+    assert_eq!(result, [[1, 2, 3], [4, 5, 6]]);
 }

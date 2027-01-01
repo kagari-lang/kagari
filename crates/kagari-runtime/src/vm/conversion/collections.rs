@@ -9,8 +9,8 @@ use kagari_types::ty::Ty;
 use crate::{api::engine::registration::InstallError, vm::Fault};
 
 use super::{
-    DtoValue,
-    derive::{DtoFieldType, DtoRegistration},
+    ConversionValue,
+    derive::{RecordFieldType, RecordRegistration},
     element::{Element, Read, Resolve, Types, Write},
     types::{Codec, Conversion, Decode, Encode, Reference},
 };
@@ -23,8 +23,8 @@ fn array(item: Ty) -> Ty {
 // Registration, typing and encoding all describe the same iterator item.
 macro_rules! collection {
     ($container:ty, [$($arg:ident),+ $(; $hasher:ident)?], $item:ty) => {
-        impl<$($arg: DtoFieldType),+ $(, $hasher)?> DtoFieldType for $container {
-            fn dto_field_type(registration: &mut DtoRegistration<'_>) -> Result<Ty, InstallError> {
+        impl<$($arg: RecordFieldType),+ $(, $hasher)?> RecordFieldType for $container {
+            fn record_field_type(registration: &mut RecordRegistration<'_>) -> Result<Ty, InstallError> {
                 registration.field::<$item>().map(array)
             }
         }
@@ -48,7 +48,7 @@ macro_rules! collection {
                 self,
                 scope: &mut Conversion<'_, '_>,
                 depth: usize,
-            ) -> Result<DtoValue, Fault> {
+            ) -> Result<ConversionValue, Fault> {
                 let item = <$item as Element>::checked(scope)?;
                 scope.pack(item, self.into_iter(), depth, <$item as Write>::write)
             }
@@ -66,7 +66,7 @@ collection!(HashMap<K, V, S>, [K, V; S], (K, V));
 
 impl<T: Read> Decode for Vec<T> {
     fn decode(
-        value: DtoValue,
+        value: ConversionValue,
         scope: &mut Conversion<'_, '_>,
         depth: usize,
     ) -> Result<Self, Fault> {
@@ -76,7 +76,7 @@ impl<T: Read> Decode for Vec<T> {
 
 impl<T: Read> Decode for Box<[T]> {
     fn decode(
-        value: DtoValue,
+        value: ConversionValue,
         scope: &mut Conversion<'_, '_>,
         depth: usize,
     ) -> Result<Self, Fault> {
@@ -86,7 +86,7 @@ impl<T: Read> Decode for Box<[T]> {
 
 impl<T: Read> Decode for VecDeque<T> {
     fn decode(
-        value: DtoValue,
+        value: ConversionValue,
         scope: &mut Conversion<'_, '_>,
         depth: usize,
     ) -> Result<Self, Fault> {
@@ -98,7 +98,7 @@ impl<T: Read> Decode for VecDeque<T> {
 // attaches the original element index to both read and insertion failures.
 // Its unit output needs no second allocation for the decoded elements.
 fn unique<C: Default, T: Read>(
-    value: DtoValue,
+    value: ConversionValue,
     scope: &mut Conversion<'_, '_>,
     depth: usize,
     mut insert: impl FnMut(&mut C, T) -> Result<(), Fault>,
@@ -112,18 +112,20 @@ fn unique<C: Default, T: Read>(
 
 fn check_key<V>(previous: Option<V>) -> Result<(), Fault> {
     match previous {
-        Some(_) => Err(Fault::DtoDuplicateKey),
+        Some(_) => Err(Fault::ConversionDuplicateKey),
         None => Ok(()),
     }
 }
 
 fn check_element(inserted: bool) -> Result<(), Fault> {
-    inserted.then_some(()).ok_or(Fault::DtoDuplicateElement)
+    inserted
+        .then_some(())
+        .ok_or(Fault::ConversionDuplicateElement)
 }
 
 impl<T: Read + Ord> Decode for BTreeSet<T> {
     fn decode(
-        value: DtoValue,
+        value: ConversionValue,
         scope: &mut Conversion<'_, '_>,
         depth: usize,
     ) -> Result<Self, Fault> {
@@ -135,7 +137,7 @@ impl<T: Read + Ord> Decode for BTreeSet<T> {
 
 impl<T: Read + Eq + Hash, S: BuildHasher + Default> Decode for HashSet<T, S> {
     fn decode(
-        value: DtoValue,
+        value: ConversionValue,
         scope: &mut Conversion<'_, '_>,
         depth: usize,
     ) -> Result<Self, Fault> {
@@ -148,7 +150,7 @@ impl<T: Read + Eq + Hash, S: BuildHasher + Default> Decode for HashSet<T, S> {
 
 impl<K: Read + Ord, V: Read> Decode for BTreeMap<K, V> {
     fn decode(
-        value: DtoValue,
+        value: ConversionValue,
         scope: &mut Conversion<'_, '_>,
         depth: usize,
     ) -> Result<Self, Fault> {
@@ -160,7 +162,7 @@ impl<K: Read + Ord, V: Read> Decode for BTreeMap<K, V> {
 
 impl<K: Read + Eq + Hash, V: Read, S: BuildHasher + Default> Decode for HashMap<K, V, S> {
     fn decode(
-        value: DtoValue,
+        value: ConversionValue,
         scope: &mut Conversion<'_, '_>,
         depth: usize,
     ) -> Result<Self, Fault> {

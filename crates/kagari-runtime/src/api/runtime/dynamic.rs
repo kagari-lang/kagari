@@ -14,7 +14,9 @@ use crate::{
     api::program::BindError,
     code::{NamedEntry, Published, reflection::ReflectedStruct},
     scalar::Scalar,
-    vm::{Argument, ExecutionError, Fault, Value as Returned, Vm, dto::types::ConversionLimits},
+    vm::{
+        Argument, ExecutionError, Fault, Value as Returned, Vm, conversion::types::ConversionLimits,
+    },
 };
 
 use super::{Runtime, conversion::Prepared, diagnostics::ConversionStage, reflection::StructRoot};
@@ -221,7 +223,7 @@ impl Runtime {
                 Returned::Ref(root) => match &function.layout {
                     Some(layout) => Ok(Value::Struct(StructRoot::new(vm, layout, root)?)),
                     None => Ok(Value::String(
-                        vm.decode_dto(root, limits, cancel)
+                        vm.decode_value(root, limits, cancel)
                             .map_err(|e| ConversionStage::Output.failure(e))?,
                     )),
                 },

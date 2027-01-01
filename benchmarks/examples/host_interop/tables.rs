@@ -19,6 +19,11 @@ struct Table {
     rows: Vec<Row>,
 }
 
+#[derive(SharedType)]
+struct Numbers {
+    data: Vec<i32>,
+}
+
 impl Table {
     fn new(count: i32) -> Self {
         Self {
@@ -71,7 +76,8 @@ pub(super) fn run() -> Result<()> {
         .module("data", |m| m.value_type::<Table>())?
         .module("snapshots", |m| {
             m.shared_type::<Table>()?;
-            m.shared_type::<Row>()
+            m.shared_type::<Row>()?;
+            m.shared_type::<Numbers>()
         })?
         .build()?;
     let program = engine.compile(include_str!("tables.kgr"))?;
@@ -81,6 +87,34 @@ pub(super) fn run() -> Result<()> {
     );
     let value = program.bind::<(Root<Table>, u64, bool), i32>("read_value")?;
     let shared = program.bind::<(Root<Shared<Table>>, u64, bool), i32>("read_shared")?;
+    let scalar = program.bind::<(Root<Shared<Row>>, u64), i32>("scalar")?;
+    let index = program.bind::<(Root<Shared<Numbers>>, u64), i32>("index")?;
+    let numeric = program.bind::<(u64,), i32>("numeric")?;
+    let mut actor = program.actor();
+    let row = actor.root(Shared::from_arc(Arc::new(Row {
+        price: 13,
+        damage: 3,
+        delay: 7,
+        range: 11,
+    })))?;
+    let numbers = actor.root(Shared::from_arc(Arc::new(Numbers {
+        data: (0..4096).collect(),
+    })))?;
+    sample(
+        "held_row,count=4096",
+        || actor.call(scalar, (&row, 4096)).unwrap(),
+        |sum| assert_eq!(*sum, 4096 * 13),
+    );
+    sample(
+        "index_i32,count=4096",
+        || actor.call(index, (&numbers, 4096)).unwrap(),
+        |sum| assert_eq!(*sum, 4096 * 4095 / 2),
+    );
+    sample(
+        "numeric,count=4096",
+        || actor.call(numeric, (4096,)).unwrap(),
+        |sum| assert_eq!(*sum, 4096 * 13),
+    );
     for rows in [16, 4096] {
         let source = sample(
             &format!("source,rows={rows}"),

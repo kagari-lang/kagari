@@ -56,7 +56,7 @@ use crate::{
         Argument, CallFrame, Execution, Fault, Returned, RuntimeLimits, Scratch, SharedProgram,
         Value, Vm,
         call::Reply,
-        dto::types::Dto,
+        conversion::types::Converted,
         interfaces::{InterfaceDispatch, InterfaceMode},
         native::{
             NativeCtx,
@@ -133,14 +133,14 @@ struct Samples;
 
 impl NativeFn for Samples {
     type Args = (Managed<Meter>,);
-    type Output = ManagedOutput<Dto<(i32, i32)>>;
+    type Output = ManagedOutput<Converted<(i32, i32)>>;
 
     fn call<'call>(
         cx: &mut NativeCtx<'call, '_>,
         (receiver,): (NativeRef<'call, Managed<Meter>>,),
     ) -> Result<Self::Output, NativeFault> {
         let reading = cx.borrow(&receiver)?.0;
-        let samples = cx.encode_dto((reading, 17))?;
+        let samples = cx.encode_value((reading, 17))?;
         if reading < 0 {
             return Err(NativeFault::Failed("no sample"));
         }
