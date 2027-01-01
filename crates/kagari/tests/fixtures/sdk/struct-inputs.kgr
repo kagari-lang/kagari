@@ -1,0 +1,19 @@
+use alloc::string::String;
+
+use game::Bonus;
+
+pub struct Summary {
+    pub val label: String,
+    pub var score: i32,
+}
+
+static var CALLS: i32 = 0;
+
+pub fn summarize(label: String, scores: [i32], bonus: Bonus) -> Summary {
+    CALLS += 1;
+    Summary { label, score: scores[0] + scores[1] + bonus.points }
+}
+
+pub fn calls() -> i32 {
+    CALLS
+}

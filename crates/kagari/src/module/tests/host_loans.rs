@@ -12,7 +12,6 @@ fn install() -> Result<EngineBuilder> {
         .module("game::combat", |m| {
             m.host_type::<Player>()?;
             m.method(
-                "Player",
                 "total",
                 |p: &Player,
                  a: i32,

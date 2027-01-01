@@ -191,6 +191,12 @@ mutation or indirectly owned allocations. Script collections and
 Rust payload registrations. An exact struct carrier can preserve identity but
 cannot expose private storage or imply a Rust collection conversion.
 
+A synchronous NativeData method stages owned inputs in declaration order
+before checking cancellation and resolving the rooted receiver again. Only
+validated string views and one edge-free payload loan may coexist. Collection,
+reentry and output conversion cannot run in that window. A subsequent output
+failure does not undo a committed receiver edit.
+
 Traceable payloads expose declared typed edges. Native
 callbacks use protected values and a bounded dynamic loan while accessing the
 payload. A displaced edge remains temporarily rooted through a collecting
@@ -257,6 +263,15 @@ the old generation. A [scoped entry](embedding-api.md#scoped-external-host-entry
 instead lends `&mut T` for one synchronous activation. Its capability expires
 on return, trap, cancellation or unwind. A nested call can return that
 capability within the active scope, but it cannot escape to Rust.
+
+SDK registration resolves the exact `HostType` in the current installation.
+Only `RegisteredHost<T>` authorizes SDK payload access. A `HostRoot<T>`
+result requires the originating actor, exact schema, live generation,
+retention permission and transfer authority at conversion. A readonly alias
+cannot become a writable SDK result. Low-level `register_host_as::<D, P>`
+instead uses an explicit schema for `HostDeclaration` D and payload P,
+producing `RegisteredHost<D, Declared>` and proxies `HostRoot<D, Declared>`.
+These identities remain distinct even when one type implements both traits.
 
 Both routes check actor, schema, generation, access and loan conflicts.
 Shared loans can coexist. An exclusive loan conflicts with any other

@@ -56,7 +56,7 @@ Release roots when finished. A root retains identity, not frozen contents.
 | --- | --- |
 | `reflect_type_of` | Check a supported `ReflectedRoot` against the actor and return its canonical `Ty`. |
 | `reflect_get_field::<T>` / `reflect_set_field::<T>` | Select a public field of a `StructRoot` by name. Require exact `T`; replacement requires writable `var` access. A rejected replacement commits nothing. |
-| `bind_struct_field` / `StructRoot::bind_field` | Bind the public field once to its applied layout and allocation generation. `get`, `set` and their `_with_cancel` forms require mutable actor access and validate the receiver. The SDK preserves `ReflectionAccessError` in `Error::Reflection` and detects cancellation through it. A binding does not keep an instance alive. |
+| `bind_struct_field` / `StructRoot::bind_field` | Bind the public field once to its applied layout and allocation generation. `get`, `set` and their `_with_cancel` forms require mutable actor access and validate the receiver. The SDK preserves `ReflectionAccessError` in `Error::Reflection` and detects cancellation through it. A binding does not keep an instance alive. After publication, use `root.bind_field` for a retained older allocation. Unlike fields, ordinary bound methods select the current compatible implementation. |
 | `reflect_indexed_field` | Root a public array or tuple field independently as an `IndexedRoot`. A typed array root can also convert to this handle. |
 | `reflect_get_index::<T>` / `reflect_set_index::<T>` | Check the nonnegative index and exact element type. A successful array write returns a lease on the same mutated array. A tuple update returns a new tuple; the original is unchanged. |
 

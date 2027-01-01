@@ -60,7 +60,7 @@ fn semantic_origins_survive_selection_and_nonzero_entry_order() {
     let linked = standard::engine(&cancel).link(emitted, &cancel).unwrap();
     let result = linked
         .runtime(Default::default())
-        .run_entry(&cancel)
+        .run_entry_with_cancel(&cancel)
         .unwrap();
     assert_eq!(result.scalar::<i32>(), Some(3));
 }

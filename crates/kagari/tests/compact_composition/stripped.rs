@@ -205,11 +205,13 @@ fn stripped_range_patch_publishes_first_string_layout_atomically() {
         .into_shared();
     let previous = program.patch_predecessor().unwrap();
     let pair = program
-        .bind_struct::<(i32, i32)>("pair", "Interval", &[Ty::builtin(BuiltinType::I32)])
+        .bind_struct_as::<(i32, i32)>("pair", "Interval", &[Ty::builtin(BuiltinType::I32)])
         .unwrap();
     let mut actor = program.runtime(Default::default());
     let mut endpoints = || {
-        let span = actor.call_struct(&pair, (2, 7), &cancel).unwrap();
+        let span = actor
+            .call_struct_with_cancel(&pair, (2, 7), &cancel)
+            .unwrap();
         ["start", "end"].map(|name| {
             actor
                 .reflect_get_field::<i32>(&span, name, &cancel)
@@ -267,11 +269,13 @@ fn stripped_range_patch_publishes_first_string_layout_atomically() {
     assert_eq!(endpoints(), [7, 2]);
     assert_eq!(program.public_type("Interval", &strings).unwrap().ty, text);
     let make = program
-        .bind_struct::<(StringRoot, StringRoot)>("text", "Interval", &strings)
+        .bind_struct_as::<(StringRoot, StringRoot)>("text", "Interval", &strings)
         .unwrap();
     let lo = actor.root_string_with_cancel("left", &cancel).unwrap();
     let hi = actor.root_string_with_cancel("right", &cancel).unwrap();
-    let span = actor.call_struct(&make, (&lo, &hi), &cancel).unwrap();
+    let span = actor
+        .call_struct_with_cancel(&make, (&lo, &hi), &cancel)
+        .unwrap();
     for (name, expected) in [("start", "left"), ("end", "right")] {
         let value = actor
             .reflect_get_field::<StringRoot>(&span, name, &cancel)

@@ -1,4 +1,7 @@
-//! Presentation-neutral diagnostics, independent of semantic analysis and runtime.
+//! Source diagnostics, independent of semantic analysis and runtime.
+
+#[cfg(feature = "presentation")]
+pub mod render;
 
 use crate::{
     diagnostic::{Diagnostic, Severity},

@@ -96,7 +96,7 @@ fn reference_named_user_types_execute_as_ordinary_structs() {
     assert_eq!(
         linked
             .runtime(Default::default())
-            .run_entry(&cancel)
+            .run_entry_with_cancel(&cancel)
             .unwrap()
             .scalar::<i32>(),
         Some(42)

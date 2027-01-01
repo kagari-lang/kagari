@@ -1,4 +1,4 @@
-use std::any::Any;
+use std::{any::Any, iter};
 
 use kagari_base::cancellation::CancellationToken;
 
@@ -15,7 +15,7 @@ use crate::{
             Host, HostDeclaration, HostOutput, HostPlan, HostReturnPlan, SharedHost, UniqueHost,
         },
     },
-    vm::{Argument, Execution, Fault, Value, check_execution_cancel},
+    vm::{ActorData, Argument, Execution, Fault, Value, check_execution_cancel},
 };
 
 use super::{InputWindow, NativeCtx};
@@ -166,11 +166,14 @@ impl<'call, 'vm> NativeCtx<'call, 'vm> {
     }
 
     /// Resolve indices only after the final owned conversion. The caller
-    /// has already checked the complete set of writable array aliases.
+    /// has already checked cancellation and writable array aliases. An empty
+    /// slice means there are no Host parameters, even in a nonempty signature.
     pub(crate) fn with_borrowed_inputs<R>(
         &mut self,
         args: &[Option<(usize, HostBorrow)>],
         run: impl for<'a> FnOnce(
+            &'a CancellationToken,
+            &'a mut ActorData,
             InputWindow<'a>,
             &mut dyn Iterator<Item = Loan<'a>>,
         ) -> Result<R, NativeFault>,
@@ -191,17 +194,30 @@ impl<'call, 'vm> NativeCtx<'call, 'vm> {
                 requests.push((handle, ty, kind));
             }
         }
+        // SAFETY: the linked argument bank stays rooted and exclusive for
+        // the entire call. The host store is disjoint from the managed heap.
+        let inputs =
+            unsafe { InputWindow::plain(self.execution.heap, &self.execution.scratch.refs) };
+        if args.is_empty() {
+            return run(
+                self.execution.cancel,
+                self.execution.actor_data,
+                inputs,
+                &mut iter::empty(),
+            );
+        }
         let access = self
             .execution
             .host
             .as_mut()
             .ok_or(Fault::from(HostFault::MissingSchema))?;
-        // SAFETY: the linked argument bank stays rooted and exclusive for
-        // the entire call. The host store is disjoint from the managed heap.
-        let inputs =
-            unsafe { InputWindow::plain(self.execution.heap, &self.execution.scratch.refs) };
         let mut batch = access.reserve_batch(&requests).map_err(Fault::from)?;
-        run(inputs, &mut batch.views())
+        run(
+            self.execution.cancel,
+            self.execution.actor_data,
+            inputs,
+            &mut batch.views(),
+        )
     }
 
     /// Resolve the receiver after all potentially reentrant conversions.

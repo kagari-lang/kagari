@@ -436,7 +436,10 @@ fn run_package(
     ));
     let mut actor = program.runtime(Default::default());
     actor.start_backend_observation();
-    assert_eq!(actor.run_entry(cancel).unwrap().scalar::<i32>(), Some(42));
+    assert_eq!(
+        actor.run_entry_with_cancel(cancel).unwrap().scalar::<i32>(),
+        Some(42)
+    );
     assert_eq!(actor.take_backend_observation(), Some(expected));
     program
 }

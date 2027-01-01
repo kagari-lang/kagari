@@ -14,9 +14,9 @@ use crate::{Engine, Result, Runtime, RuntimeLimits};
 use kagari_bytecode::source_package::SourcePackage;
 use kagari_exec::exports::path::PublicPathError;
 use kagari_runtime::compact::{
-    self, AsyncFunc, CallParameters, CallResult, ConversionLimits, Func, FunctionMetadata,
-    ScopedFunc, StructField, StructFieldBindError, StructMethod, TypeMetadata, TypeMetadataError,
-    TypedFunc, ValueType,
+    self, AsyncFunc, AsyncStructMethod, CallParameters, CallResult, ConversionLimits, Func,
+    FunctionMetadata, ScopedFunc, StructField, StructFunc, StructMethod, TypeMetadata,
+    TypeMetadataError, TypedFunc, ValueType,
 };
 use kagari_types::ty::Ty;
 #[cfg(any(
@@ -230,6 +230,48 @@ impl Program {
             .bind_associated_function(ty, owner_args, name, args)?)
     }
 
+    /// Bind an instance Future factory without type arguments.
+    pub fn bind_async_method<A: CallParameters, R: CallResult>(
+        &self,
+        ty: &str,
+        name: &str,
+    ) -> Result<AsyncStructMethod<A, R>> {
+        self.bind_async_method_with_types(ty, &[], name, &[])
+    }
+
+    /// Bind a linked instance Future factory with exact owner and member arguments.
+    pub fn bind_async_method_with_types<A: CallParameters, R: CallResult>(
+        &self,
+        ty: &str,
+        owner_args: &[Ty],
+        name: &str,
+        args: &[Ty],
+    ) -> Result<AsyncStructMethod<A, R>> {
+        Ok(self.inner.bind_async_method(ty, owner_args, name, args)?)
+    }
+
+    /// Bind an associated Future factory without type arguments.
+    pub fn bind_async_associated<A: CallParameters, R: CallResult>(
+        &self,
+        ty: &str,
+        name: &str,
+    ) -> Result<AsyncFunc<A, R>> {
+        self.bind_async_associated_with_types(ty, &[], name, &[])
+    }
+
+    /// Bind a linked associated Future factory with exact owner and member arguments.
+    pub fn bind_async_associated_with_types<A: CallParameters, R: CallResult>(
+        &self,
+        ty: &str,
+        owner_args: &[Ty],
+        name: &str,
+        args: &[Ty],
+    ) -> Result<AsyncFunc<A, R>> {
+        Ok(self
+            .inner
+            .bind_async_associated_function(ty, owner_args, name, args)?)
+    }
+
     /// Inspect a public function with no type arguments.
     pub fn function_metadata(&self, path: &str) -> RustResult<FunctionMetadata, PublicPathError> {
         self.inner.function_metadata(path)
@@ -253,13 +295,33 @@ impl Program {
         self.inner.public_type(path, args)
     }
 
-    /// Resolve a typed public field.
-    pub fn bind_struct_field<T: ValueType>(
+    /// Infer the public struct layout from the factory's verified return type.
+    pub fn bind_struct<A: CallParameters>(&self, function: &str) -> Result<StructFunc<A>> {
+        Ok(self.inner.bind_struct(function)?)
+    }
+
+    /// Require a factory to return this exact public struct application.
+    pub fn bind_struct_as<A: CallParameters>(
+        &self,
+        function: &str,
+        ty: &str,
+        args: &[Ty],
+    ) -> Result<StructFunc<A>> {
+        Ok(self.inner.bind_struct_as(function, ty, args)?)
+    }
+
+    /// Resolve a typed public field on a type without arguments.
+    pub fn bind_struct_field<T: ValueType>(&self, ty: &str, field: &str) -> Result<StructField<T>> {
+        self.bind_struct_field_with_types(ty, &[], field)
+    }
+
+    /// Resolve a typed public field on a linked type application.
+    pub fn bind_struct_field_with_types<T: ValueType>(
         &self,
         path: &str,
         args: &[Ty],
         field: &str,
-    ) -> RustResult<StructField<T>, StructFieldBindError> {
-        self.inner.bind_struct_field(path, args, field)
+    ) -> Result<StructField<T>> {
+        Ok(self.inner.bind_struct_field(path, args, field)?)
     }
 }

@@ -334,7 +334,7 @@ mod tests {
         visible: bool,
         cancel: &CancellationToken,
     ) {
-        let task = actor.start_entry(cancel).unwrap();
+        let task = actor.start_entry_with_cancel(cancel).unwrap();
         let cancelled = CancellationToken::default();
         cancelled.cancel();
         let mut observed = false;
@@ -395,12 +395,7 @@ mod tests {
         endpoint
             .send(DebugCommand::SetBreakpoints(vec![at]))
             .unwrap();
-        let worker = thread::spawn(move || {
-            actor
-                .run_entry(&CancellationToken::default())
-                .unwrap()
-                .scalar::<i32>()
-        });
+        let worker = thread::spawn(move || actor.run_entry().unwrap().scalar::<i32>());
         let DebugEvent::Stopped { id, site, .. } = endpoint.recv().unwrap() else {
             panic!("expected a breakpoint");
         };

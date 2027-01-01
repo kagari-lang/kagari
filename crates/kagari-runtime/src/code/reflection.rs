@@ -119,7 +119,7 @@ impl Published {
 
     /// Follow public module edges only. A public closed alias also authorizes
     /// its exact target, without granting access to other instantiations.
-    /// Only a dynamic result needs a field map. Parameter binding checks the
+    /// Only results need a field map. Dynamic parameter binding checks the
     /// same access and application without building an unused map.
     pub(crate) fn exported_layout<'a>(
         &'a self,

@@ -26,7 +26,7 @@ fn verified_product_runs_through_the_compact_facade() {
     let engine = CompactProviders::core(&cancel).unwrap().into_engine();
     let program = engine.link(product, &cancel).unwrap();
     let mut runtime = program.runtime(RuntimeLimits::default());
-    let value = runtime.run_entry(&cancel).unwrap();
+    let value = runtime.run_entry_with_cancel(&cancel).unwrap();
     let failure = runtime.entry_failure(&value).unwrap().expect("outer Err");
     let text = failure.payload.string_root().unwrap();
     let mut sibling = program.runtime(RuntimeLimits::default());
@@ -36,7 +36,7 @@ fn verified_product_runs_through_the_compact_facade() {
     );
     assert_eq!(runtime.borrow(&text).unwrap(), "original error");
 
-    let task = sibling.start_entry(&cancel).unwrap();
+    let task = sibling.start_entry_with_cancel(&cancel).unwrap();
     assert!(task.outcome().is_none());
     cancel.cancel();
     assert_eq!(sibling.drive_ready().unwrap(), DriveStatus::Idle);

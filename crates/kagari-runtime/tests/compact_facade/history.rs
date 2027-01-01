@@ -49,7 +49,11 @@ fn script_history_runs_from_source_and_standalone_bytecode() {
         .unwrap();
     for program in [&from_source, &decoded] {
         let mut actor = program.runtime(RuntimeLimits::default());
-        let result = actor.run_entry(&cancel).unwrap().string_root().unwrap();
+        let result = actor
+            .run_entry_with_cancel(&cancel)
+            .unwrap()
+            .string_root()
+            .unwrap();
         assert_eq!(actor.borrow(&result).unwrap(), "-123456789|250|history 🦀");
     }
     check_access_and_recovery(&decoded, &cancel);
@@ -85,10 +89,10 @@ fn script_history_runs_from_source_and_standalone_bytecode() {
 fn check_access_and_recovery(program: &Program, cancel: &CancellationToken) {
     let text = [Ty::builtin(BuiltinType::String)];
     let stage = program
-        .bind_struct::<(i32,)>("stage", "History", &text)
+        .bind_struct_as::<(i32,)>("stage", "History", &text)
         .unwrap();
     assert!(matches!(
-        program.bind_struct::<(i32,)>("stage", "History", &[Ty::builtin(BuiltinType::U8)]),
+        program.bind_struct_as::<(i32,)>("stage", "History", &[Ty::builtin(BuiltinType::U8)]),
         Err(StructBindError::Function(BindError::Signature))
     ));
     let len = program
@@ -99,7 +103,9 @@ fn check_access_and_recovery(program: &Program, cancel: &CancellationToken) {
     let read = program.bind::<(), ()>("read_during_revision").unwrap();
     let collect = program.bind::<(i32,), StringRoot>("collect").unwrap();
     let mut actor = program.runtime(limited_heap());
-    let owner = actor.call_struct(&stage, (17,), cancel).unwrap();
+    let owner = actor
+        .call_struct_with_cancel(&stage, (17,), cancel)
+        .unwrap();
     assert!(matches!(
         owner.bind_field::<u64>("count"),
         Err(StructFieldBindError::Missing)

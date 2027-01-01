@@ -31,8 +31,8 @@ use kagari_exec::{
 };
 use kagari_runtime::{
     compact::{
-        CompactProviders, HostDeclaration, HostFieldBinding, HostPackage, HostRoot, HostSchema,
-        Program, RuntimeLimits, StringRoot,
+        CompactProviders, Declared, HostDeclaration, HostFieldBinding, HostPackage, HostRoot,
+        HostSchema, Program, RuntimeLimits, StringRoot,
     },
     error::RuntimeErrorKind,
 };
@@ -79,7 +79,7 @@ fn check_capture_materialization(
         })
     };
     let mut actor = tiny();
-    let host = actor.register_host::<Player, _>(schema, 17_i32).unwrap();
+    let host = actor.register_host_as::<Player, _>(schema, 17_i32).unwrap();
     let text = actor.root_string_with_cancel("abc", cancel).unwrap();
     actor.set_public_jit_entries(true);
     let error = actor.call(pure, (&text,)).unwrap_err();
@@ -92,7 +92,7 @@ fn check_capture_materialization(
     actor.remove_host(&host).unwrap();
 
     let mut actor = tiny();
-    let host = actor.register_host::<Player, _>(schema, 17_i32).unwrap();
+    let host = actor.register_host_as::<Player, _>(schema, 17_i32).unwrap();
     actor.set_public_jit_entries(true);
     let error = actor.call(array, (42,)).unwrap_err();
     assert_eq!(error.kind(), RuntimeErrorKind::ResourceLimitExceeded);
@@ -106,7 +106,7 @@ fn check_capture_materialization(
     // An empty [Player] has no current edges, but its type cannot discharge retention.
     let mut actor = tiny();
     assert_eq!(actor.call(host_array, ()).unwrap(), 0);
-    let host = actor.register_host::<Player, _>(schema, 17_i32).unwrap();
+    let host = actor.register_host_as::<Player, _>(schema, 17_i32).unwrap();
     let before = actor.jit_entries();
     let error = actor.call(host_array, ()).unwrap_err();
     assert_eq!(actor.jit_entries() - before, 1);
@@ -118,7 +118,7 @@ fn check_capture_materialization(
     // constructor when the capture is a cell, even one containing an i32.
     let mut actor = tiny();
     assert_eq!(actor.call(cell, (23,)).unwrap(), 23);
-    let host = actor.register_host::<Player, _>(schema, 17_i32).unwrap();
+    let host = actor.register_host_as::<Player, _>(schema, 17_i32).unwrap();
     let before = actor.jit_entries();
     let error = actor.call(cell, (23,)).unwrap_err();
     assert_eq!(actor.jit_entries() - before, 1);
@@ -312,7 +312,7 @@ fn scoped_host_reference_returns_internally_but_cannot_escape_to_rust() {
         .bind_scoped::<i32, (), i32>("scoped", &schema)
         .unwrap();
     let escape = program
-        .bind_scoped::<i32, (), HostRoot<Player>>("escape", &schema)
+        .bind_scoped::<i32, (), HostRoot<Player, Declared>>("escape", &schema)
         .unwrap();
     let mut actor = program.runtime(RuntimeLimits::default());
 
@@ -469,7 +469,7 @@ fn scoped_host_reference_returns_internally_but_cannot_escape_to_rust() {
         .unwrap();
     let array_ref_rw = program.bind::<(), i32>("array_ref_rw").unwrap();
     let mut actor = program.runtime(Default::default());
-    actor.register_host::<Player, _>(&schema, 0_i32).unwrap();
+    actor.register_host_as::<Player, _>(&schema, 0_i32).unwrap();
     assert_eq!(
         actor.call_with_cancel(array_ref_rw, (), &cancel).unwrap(),
         8

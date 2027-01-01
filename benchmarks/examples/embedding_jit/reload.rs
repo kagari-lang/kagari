@@ -43,7 +43,7 @@ impl Suspended {
         let before = actor.jit_entries();
         // The Future is unclaimed even after its input becomes ready.
         assert_eq!(actor.drive_ready()?, DriveStatus::Waiting);
-        let queued = actor.start_entry(&cancel)?;
+        let queued = actor.start_entry_with_cancel(&cancel)?;
         assert!(queued.outcome().is_none());
         assert_eq!(actor.jit_entries(), before);
         Ok(Self {
@@ -281,7 +281,7 @@ pub(super) fn run(engine: &Engine, check: bool, reverse: bool) -> Result<()> {
     // Change only main. Confirm adoption independently of the unchanged loop.
     transition(&program, &mut live, current, "unrelated", &v3, 2)?;
     sums(&mut live, "unrelated", current, 2, None, check);
-    let entry = live.start_entry(&CancellationToken::default())?;
+    let entry = live.start_entry()?;
     assert_eq!(live.drive_ready()?, DriveStatus::Idle);
     assert_eq!(
         entry.outcome().unwrap().result().unwrap().scalar::<i32>(),

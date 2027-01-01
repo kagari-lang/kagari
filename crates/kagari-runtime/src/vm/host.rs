@@ -11,7 +11,10 @@ use kagari_types::ty::{Ty, TyKind};
 use crate::debugger::DebugController;
 use crate::{
     heap::{GcError, GcHeap, GcSlot},
-    host::{HostFault, HostHandle, HostRefKind, HostRefValue, HostSchema},
+    host::{
+        HostFault, HostHandle, HostRefKind, HostRefValue, HostSchema, HostType,
+        store::MethodReceiver,
+    },
 };
 
 #[cfg(test)]
@@ -33,6 +36,44 @@ use super::{
 const STRING_COPY_BYTES: usize = 4096;
 
 impl Vm {
+    pub(crate) fn sdk_host_schema<T: HostType>(&self) -> Result<&Arc<HostSchema>, Fault> {
+        self.view
+            .revision
+            .host_bindings()
+            .and_then(|bindings| bindings.sdk_schema::<T>())
+            .ok_or_else(|| HostFault::MissingSchema.into())
+    }
+
+    pub(crate) fn with_sdk_host<T: HostType, R>(
+        &mut self,
+        handle: HostHandle,
+        run: impl FnOnce(MethodReceiver<'_, '_>) -> Result<R, HostFault>,
+    ) -> Result<R, Fault> {
+        let schema = self.sdk_host_schema::<T>()?.clone();
+        let mut access = self.host.as_mut().ok_or(HostFault::MissingSchema)?.access();
+        Ok(run(access.method_receiver(handle, schema.ty())?)?)
+    }
+
+    /// A completed Future keeps its proxy alive, not its registration. Check
+    /// transfer on every read, including after the slot has been reused.
+    pub(crate) fn validate_sdk_host_result<T: HostType>(
+        &mut self,
+        root: &TypedRoot,
+    ) -> Result<(), Fault> {
+        let slot = self.heap.root_slot(root.root())?;
+        if root.ty() != self.sdk_host_schema::<T>()?.ty() {
+            return Err(HostFault::SchemaMismatch.into());
+        }
+        // SAFETY: the checked actor-local root stays live throughout this non-collecting read.
+        let handle = unsafe { self.heap.host_handle(slot) }.ok_or(HostFault::StaleHandle)?;
+        let access = self.host.as_mut().ok_or(HostFault::MissingSchema)?.access();
+        access.validate_transfer(handle, root.ty())?;
+        if handle.is_readonly() {
+            return Err(HostFault::Readonly.into());
+        }
+        Ok(())
+    }
+
     pub(crate) fn insert_host<T: Any + Send>(
         &mut self,
         schema: &Arc<HostSchema>,

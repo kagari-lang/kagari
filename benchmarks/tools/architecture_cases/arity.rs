@@ -49,7 +49,7 @@ macro_rules! arities {
         fn $shared() {
             let registration = Engine::builder().module("game", |m| {
                 m.host_type::<Report>()?;
-                m.method("Report", "score", |r: &Report $(, $arg: i32)*| {
+                m.method("score", |r: &Report $(, $arg: i32)*| {
                     $(assert_eq!($arg, $num);)*
                     r.base + 1
                 })
@@ -66,7 +66,7 @@ macro_rules! arities {
         fn $unique() {
             let registration = Engine::builder().module("game", |m| {
                 m.host_type::<Report>()?;
-                m.method("Report", "score", |token: &CancellationToken, r: &mut Report $(, $arg: $kind)*| {
+                m.method("score", |token: &CancellationToken, r: &mut Report $(, $arg: $kind)*| {
                     assert!(token.check().is_ok());
                     $(assert_eq!($arg, $val);)*
                     r.base += 1;

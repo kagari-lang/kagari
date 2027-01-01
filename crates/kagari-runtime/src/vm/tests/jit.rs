@@ -258,7 +258,7 @@ fn jit_update_preparation_and_publication_discard_failed_candidates() {
             // A fresh actor observes publication without retaining the retired image.
             program
                 .runtime(RuntimeLimits::default())
-                .run_entry(&cancel)
+                .run_entry_with_cancel(&cancel)
                 .unwrap()
                 .scalar::<i32>()
         };
@@ -412,7 +412,7 @@ fn jit_entry_exclusions_are_actor_local_and_exact_across_publication() {
     let old_owner = backend.last_owner();
     let mut actor_a = program.runtime(RuntimeLimits::default());
     let mut actor_b = program.runtime(RuntimeLimits::default());
-    let observed = actor_a.start_entry(&cancel).unwrap();
+    let observed = actor_a.start_entry_with_cancel(&cancel).unwrap();
     let mut leaf_return = None;
     assert_eq!(
         actor_a
@@ -449,7 +449,10 @@ fn jit_entry_exclusions_are_actor_local_and_exact_across_publication() {
         .expect("observed the target leaf return");
     assert_eq!(old.pc, RETURN_PC);
     assert_eq!(
-        actor_a.run_entry(&cancel).unwrap().scalar::<i32>(),
+        actor_a
+            .run_entry_with_cancel(&cancel)
+            .unwrap()
+            .scalar::<i32>(),
         Some(37)
     );
     assert_eq!(actor_a.jit_entries(), 1);
@@ -457,7 +460,10 @@ fn jit_entry_exclusions_are_actor_local_and_exact_across_publication() {
     actor_a.set_jit_exclusions(&[old]).unwrap();
     actor_a.start_backend_observation();
     assert_eq!(
-        actor_a.run_entry(&cancel).unwrap().scalar::<i32>(),
+        actor_a
+            .run_entry_with_cancel(&cancel)
+            .unwrap()
+            .scalar::<i32>(),
         Some(37)
     );
     assert_eq!(actor_a.jit_entries(), 1, "actor A interprets the leaf");
@@ -471,7 +477,10 @@ fn jit_entry_exclusions_are_actor_local_and_exact_across_publication() {
     );
     actor_b.start_backend_observation();
     assert_eq!(
-        actor_b.run_entry(&cancel).unwrap().scalar::<i32>(),
+        actor_b
+            .run_entry_with_cancel(&cancel)
+            .unwrap()
+            .scalar::<i32>(),
         Some(37)
     );
     assert_eq!(
@@ -490,7 +499,10 @@ fn jit_entry_exclusions_are_actor_local_and_exact_across_publication() {
 
     actor_a.set_jit_exclusions(&[]).unwrap();
     assert_eq!(
-        actor_a.run_entry(&cancel).unwrap().scalar::<i32>(),
+        actor_a
+            .run_entry_with_cancel(&cancel)
+            .unwrap()
+            .scalar::<i32>(),
         Some(37)
     );
     assert_eq!(actor_a.jit_entries(), 2, "clearing restores JIT entry");
@@ -516,7 +528,10 @@ fn jit_entry_exclusions_are_actor_local_and_exact_across_publication() {
     };
     let old_unit = replace(73);
     assert_eq!(
-        actor_a.run_entry(&cancel).unwrap().scalar::<i32>(),
+        actor_a
+            .run_entry_with_cancel(&cancel)
+            .unwrap()
+            .scalar::<i32>(),
         Some(73)
     );
     assert_eq!(
@@ -535,7 +550,10 @@ fn jit_entry_exclusions_are_actor_local_and_exact_across_publication() {
     assert!(old_owner.upgrade().is_some());
     replace(89);
     assert_eq!(
-        actor_a.run_entry(&cancel).unwrap().scalar::<i32>(),
+        actor_a
+            .run_entry_with_cancel(&cancel)
+            .unwrap()
+            .scalar::<i32>(),
         Some(89)
     );
     assert_eq!(actor_a.jit_entries(), 4);
@@ -552,7 +570,13 @@ fn jit_entry_exclusions_are_actor_local_and_exact_across_publication() {
     let mut fresh = program.runtime(RuntimeLimits::default());
     for actor in [&mut fresh, &mut actor_a] {
         actor.start_backend_observation();
-        assert_eq!(actor.run_entry(&cancel).unwrap().scalar::<i32>(), Some(89));
+        assert_eq!(
+            actor
+                .run_entry_with_cancel(&cancel)
+                .unwrap()
+                .scalar::<i32>(),
+            Some(89)
+        );
         assert_eq!(
             actor.take_backend_observation(),
             Some(BackendCounts {

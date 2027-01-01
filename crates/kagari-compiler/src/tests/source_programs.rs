@@ -559,7 +559,7 @@ fn source_program_keeps_module_identity_and_resolves_transitive_call_contracts()
         .unwrap();
     let result = program
         .runtime(Default::default())
-        .run_entry(&cancel)
+        .run_entry_with_cancel(&cancel)
         .unwrap();
     assert_eq!(result.scalar::<i32>(), Some(42));
 }
@@ -1156,7 +1156,7 @@ fn local_function_values_in_imported_default_methods_keep_source_ownership() {
     let program = standard::engine(&cancel).link(verified, &cancel).unwrap();
     let result = program
         .runtime(Default::default())
-        .run_entry(&cancel)
+        .run_entry_with_cancel(&cancel)
         .unwrap();
     assert_eq!(result.scalar::<i32>(), Some(42));
 }

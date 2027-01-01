@@ -3,6 +3,8 @@
 
 #[path = "support/edit.rs"]
 mod edit;
+#[path = "async_facade/inherent.rs"]
+mod inherent;
 #[path = "async_facade/runtime_transfer.rs"]
 mod runtime_transfer;
 #[path = "async_facade/scheduling.rs"]

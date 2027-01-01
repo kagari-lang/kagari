@@ -182,7 +182,7 @@ fn source_free_native_storage_requires_each_concrete_payload() {
     assert_eq!(
         program
             .runtime(Default::default())
-            .run_entry(&cancel)
+            .run_entry_with_cancel(&cancel)
             .unwrap()
             .scalar::<i32>(),
         Some(42)

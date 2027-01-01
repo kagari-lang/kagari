@@ -112,8 +112,8 @@ impl Work {
         let builder = Engine::builder().module("game", |m| {
             m.host_type::<Feed>()?;
             m.value_type::<rust::Player>()?;
-            m.method("Feed", "read", Feed::read)?;
-            m.method("Feed", "commit", Feed::commit)
+            m.method("read", Feed::read)?;
+            m.method("commit", Feed::commit)
         })?;
         let engine = if mode == "vm" {
             builder

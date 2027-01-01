@@ -439,7 +439,6 @@ fn map_adapter_keeps_implicit_batch_operations_in_stripped_bytecode() -> kagari:
             module.value_type::<Ranking>()?;
             module.host_type::<Referee>()?;
             module.method(
-                "Referee",
                 "apply_bonus",
                 |cancel: &CancellationToken,
                  referee: &mut Referee,
@@ -683,7 +682,6 @@ fn wide_callbacks_preserve_banks_and_injected_parameters() -> kagari::Result<()>
                 },
             )?;
             m.method(
-                "Counter",
                 "add",
                 |cancel: &CancellationToken,
                  counter: &mut GameCounter,

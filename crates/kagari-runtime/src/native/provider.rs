@@ -1,7 +1,7 @@
 //! Runtime-checked contracts used to compose independent SDK providers.
-use std::{any::TypeId, collections::BTreeMap, future::Future, iter, pin::Pin, sync::Arc};
+use std::{any::TypeId, collections::BTreeMap, future::Future, pin::Pin, sync::Arc};
 
-use kagari_base::identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId};
+use kagari_base::identity::{ModuleIdentity, definition::DefinitionId};
 use kagari_exec::declarations::{
     TypeDef,
     collection::CollectionDemand,
@@ -15,7 +15,7 @@ use kagari_types::{
 
 use crate::{
     api::engine::registration::InstallError,
-    host::{HostFault, HostType},
+    host::{HostFault, HostType, binding::matches_sdk_declaration},
     native::{
         binding::{
             Operation,
@@ -136,7 +136,11 @@ pub enum Async {}
 /// A cold callback that hands a completion endpoint to a host producer.
 pub enum Pending {}
 
-/// An ordinary closure whose borrowed strings cannot escape the call.
+/// A call-scoped actor loan injected before the script arguments, after an
+/// optional cancellation token. Use `ActorData<&T>` or `ActorData<&mut T>`.
+pub struct ActorData<T>(pub T);
+
+/// An ordinary closure whose borrowed inputs cannot escape the call.
 pub enum Plain {}
 
 /// An explicit checked context operation.
@@ -147,6 +151,11 @@ pub enum Method {}
 
 /// A Runtime-checked callback accepting closed, inferable carriers.
 pub trait IntoCallback<Mode, Shape>: Send + Sync + 'static {
+    /// Local declaration name for method registration, not proof of identity.
+    fn receiver_name(&self) -> Option<&'static str> {
+        None
+    }
+
     /// Resolve owned records and Native payloads against this installation.
     fn prepare(self, resolve: &ProviderIndex) -> Option<Callback>;
 }
@@ -296,17 +305,9 @@ impl ProviderIndex {
     /// Index a Host payload independently of any Value or Native representation.
     /// The installed schema also checks the Rust payload during binding.
     pub fn insert_host<T: HostType>(&mut self, id: &DefinitionId) -> Result<(), InstallError> {
-        let module = id.module();
-        let path = iter::once(module.package().as_str())
-            .chain(module.segments())
-            .chain([T::NAME]);
         let key = TypeId::of::<T>();
         let ty = Ty::host(id.clone());
-        if id.depth() != 1
-            || id.kind() != Some(DefinitionKind::HostType)
-            || id.name() != Some(T::NAME)
-            || id.occurrence() != Some(0)
-            || T::PATH.is_some_and(|target| !target.split("::").eq(path))
+        if !matches_sdk_declaration::<T>(id)
             || self.hosts.get(&key).is_some_and(|previous| previous != &ty)
         {
             return Err(InstallError::Host {

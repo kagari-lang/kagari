@@ -120,7 +120,13 @@ fn independent_image_requires_ordinary_calls_before_entry() {
         let ordinary = program.bind::<(i32,), i32>("ordinary").unwrap();
         let mut actor = program.runtime(Default::default());
         actor.start_backend_observation();
-        assert_eq!(actor.run_entry(&cancel).unwrap().scalar::<i32>(), Some(3));
+        assert_eq!(
+            actor
+                .run_entry_with_cancel(&cancel)
+                .unwrap()
+                .scalar::<i32>(),
+            Some(3)
+        );
         assert_eq!(actor.call(root, (81.0,)).unwrap(), 9.0);
         let range = program.bind::<(f64, f64, f64), f64>("range").unwrap();
         for args in [(f64::NAN, 1., 0.), (0., f64::NAN, 1.)] {

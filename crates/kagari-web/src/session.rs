@@ -116,7 +116,7 @@ impl Session {
         let Some(runtime) = &mut self.runtime else {
             return self.reject("WEB_NO_PROGRAM", "compile or load an artifact first");
         };
-        let response = match runtime.start_entry(&CancellationToken::default()) {
+        let response = match runtime.start_entry() {
             Ok(task) => {
                 self.active = Some(task);
                 Response::new("runnable")

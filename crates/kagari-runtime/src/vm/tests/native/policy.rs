@@ -7,13 +7,14 @@ use kagari_base::{
     identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId},
 };
 use kagari_bytecode::artifact::CompactArtifact;
-use kagari_derive::{KagariType, NativeData};
+use kagari_derive::{KagariType, KagariValue, NativeData};
 use kagari_exec::declarations::{
     NativeDeclaration, TypeDeclaration, TypeDef, TypeDefKind, executable::ExecutableModule,
     native::NativeStorageLayout, reference::ReferenceAccess,
 };
 use kagari_source::source::SourceFile;
 use kagari_types::{
+    declaration::Param,
     scalar::BuiltinType,
     ty::{NominalTy, Ty, TyKind},
 };
@@ -27,17 +28,26 @@ use crate::{
     },
     code::{Bindings, LinkError, Published},
     heap::storage::native::{NativeEdge, NativeEdges, NativePayload},
-    native::binding::{
-        Managed, ManagedOutput, MutableReceiver, NativeBindings, NativeFault, NativeFn,
-        NativeLinkFault, NativeLoanFn, NativeRef, ReferenceType, SharedReceiver,
-        storage::{NativeStorageFault, StorageType},
-        typed,
+    native::{
+        binding::{
+            Managed, ManagedOutput, MutableReceiver, NativeBindings, NativeFault, NativeFn,
+            NativeLinkFault, NativeLoanFn, NativeRef, ReferenceType, SharedReceiver,
+            storage::{NativeStorageFault, StorageType},
+            typed,
+        },
+        managed::{ManagedType, NativeTarget},
+        provider::{Callback, IntoCallback, Method, ProviderIndex, RecordContract},
     },
-    native::managed::{ManagedType, NativeTarget},
-    vm::{Argument, RuntimeLimits, TypedRoot, Value, Vm, native::NativeCtx, tests::miri_fixture},
+    vm::{
+        Argument, Fault, RuntimeLimits, TypedRoot, Value, Vm, native::NativeCtx,
+        tests::miri_fixture,
+    },
 };
 
-use super::{compile_file, declaration, function, native_import, param, verify};
+use super::{
+    assert_idle, compile_file, core_native, declaration, function, native_import, param,
+    root_string, verify,
+};
 
 const URI: &str = "compact-kernel-native-policy.kgr";
 const SOURCE: &str = include_str!("../../../../tests/fixtures/compact-kernel-native-policy.kgr");
@@ -217,46 +227,50 @@ impl<const CHECK_COLLECTION: bool> NativeFn for SetEdge<CHECK_COLLECTION> {
     }
 }
 
+fn method(name: &str, access: ReferenceAccess, tail: Vec<Param>, result: Ty) -> NativeDeclaration {
+    let owner = owner();
+    let mut import = native_import(&owner, name, vec![], result);
+    import.instance.declaration = DefinitionId::root(owner)
+        .unwrap()
+        .child(DefinitionKind::Impl, "", 0)
+        .unwrap()
+        .child(DefinitionKind::Method, name, 0)
+        .unwrap();
+    let mut params = vec![param("self", nominal("Counter"))];
+    params.extend(tail);
+    let mut declaration = declaration(import, params);
+    declaration.function.method_policy.receiver_access = Some(access);
+    declaration
+}
+
+fn opaque(name: &str) -> TypeDeclaration {
+    let ty = nominal(name);
+    let TyKind::NativeObject(nominal) = ty.kind() else {
+        unreachable!();
+    };
+    TypeDeclaration {
+        declaration: nominal.declaration.clone(),
+        definition: TypeDef {
+            name: name.into(),
+            kind: TypeDefKind::NativeStorage(NativeStorageLayout::Opaque),
+            generic_params: vec![],
+            bounds: vec![],
+            fields: vec![],
+            variants: vec![],
+        },
+    }
+}
+
 fn provider(owner: ModuleIdentity) -> ExecutableModule {
     let number = Ty::builtin(BuiltinType::I32);
     let pair = Ty::tuple(vec![number.clone(), Ty::builtin(BuiltinType::Bool)]);
-    let method = |name, access, tail: Vec<_>, result| {
-        let mut import = native_import(&owner, name, vec![], result);
-        import.instance.declaration = DefinitionId::root(owner.clone())
-            .unwrap()
-            .child(DefinitionKind::Impl, "", 0)
-            .unwrap()
-            .child(DefinitionKind::Method, name, 0)
-            .unwrap();
-        let mut params = vec![param("self", nominal("Counter"))];
-        params.extend(tail);
-        let mut declaration = declaration(import, params);
-        declaration.function.method_policy.receiver_access = Some(access);
-        declaration
-    };
     let edge = |name| {
         declaration(
             native_import(&owner, name, vec![], Ty::builtin(BuiltinType::Unit)),
             vec![param("holder", Holder::ty()), param("child", Child::ty())],
         )
     };
-    let native_storage = ["Counter", "Holder", "Child"].map(|name| {
-        let ty = nominal(name);
-        let TyKind::NativeObject(nominal) = ty.kind() else {
-            unreachable!();
-        };
-        TypeDeclaration {
-            declaration: nominal.declaration.clone(),
-            definition: TypeDef {
-                name: name.into(),
-                kind: TypeDefKind::NativeStorage(NativeStorageLayout::Opaque),
-                generic_params: vec![],
-                bounds: vec![],
-                fields: vec![],
-                variants: vec![],
-            },
-        }
-    });
+    let native_storage = ["Counter", "Holder", "Child"].map(opaque);
     ExecutableModule {
         native_declarations: vec![
             declaration(
@@ -437,6 +451,146 @@ fn receiver_policy_is_linked_to_the_typed_adapter_and_mutation_survives_the_loan
     let entry = linked.bind::<(i32,), i32>("exercise_loans").unwrap();
     let mut runtime = linked.runtime(RuntimeLimits::default());
     assert_eq!(runtime.call_with_cancel(entry, (3,), &cancel).unwrap(), 38);
+}
+
+#[derive(KagariValue)]
+#[kagari(value_struct)]
+struct Delta {
+    amount: i32,
+    scale: i32,
+}
+
+fn prepare_method<A>(index: &ProviderIndex, callback: impl IntoCallback<Method, A>) -> Callback {
+    assert_eq!(callback.receiver_name(), Some("Counter"));
+    callback.prepare(index).unwrap()
+}
+
+#[test]
+fn native_method_stages_mixed_inputs_before_the_loan_and_commits_before_output() {
+    let cancel = CancellationToken::default();
+    let mut index = ProviderIndex::default();
+    let record =
+        RecordContract::prepare::<Delta>(&DefinitionId::root(owner()).unwrap(), &index).unwrap();
+    index.insert(&record).unwrap();
+    let delta = index.resolve::<Delta>().unwrap();
+    let text = Ty::builtin(BuiltinType::String);
+    let number = Ty::builtin(BuiltinType::I32);
+    let apply = method(
+        "apply",
+        ReferenceAccess::Mutable,
+        vec![
+            param("start", number.clone()),
+            param("label", text.clone()),
+            param("suffix", text.clone()),
+            param("end", number.clone()),
+            param("changes", Ty::array(Box::new(delta.clone()))),
+            param("extra", delta),
+        ],
+        text,
+    );
+    let read = method("read", ReferenceAccess::Shared, vec![], number);
+    let module = ExecutableModule {
+        identity: owner(),
+        native_storage: vec![opaque("Counter")],
+        native_declarations: vec![apply.clone(), read.clone()],
+        host_schemas: vec![],
+        host_fields: vec![],
+    };
+    let file = SourceFile::new_in_module(
+        "method-inputs.kgr",
+        include_str!("../../../../tests/fixtures/native/method-inputs.kgr"),
+        owner(),
+    )
+    .unwrap();
+    let draft = compile_file(file, |_| module.clone(), &cancel);
+    let verified = verify(&draft, &cancel);
+    let mut native = core_native(&cancel);
+    native
+        .bind_storage::<RustCounter>(&module.native_storage[0])
+        .unwrap();
+    native
+        .records
+        .bind_graph(&record.root, record.carrier, record.derived)
+        .unwrap();
+    let update = prepare_method(
+        &index,
+        |token: &CancellationToken,
+         counter: &mut RustCounter,
+         start: i32,
+         label: &str,
+         suffix: String,
+         end: i32,
+         changes: Vec<Delta>,
+         extra: Delta| {
+            token.check().unwrap();
+            assert_eq!(
+                DROPPED.get(),
+                1,
+                "materializing value-array elements must collect before entry"
+            );
+            assert_eq!((start, label, end, suffix.as_str()), (2, "火灯", 9, "ok"));
+            counter.0 += changes
+                .into_iter()
+                .chain([extra])
+                .map(|d| d.amount * d.scale)
+                .sum::<i32>();
+            format!("{label}:{suffix}")
+        },
+    );
+    let current = prepare_method(&index, |counter: &RustCounter| counter.0);
+    native.bind_operation(apply, update.operation).unwrap();
+    native.bind_operation(read, current.operation).unwrap();
+    let ids = ["changes", "extra", "update", "current"].map(|name| function(&verified, name).1);
+    let linked = Published::link_with_bindings(
+        verified,
+        Bindings {
+            native: Some(Arc::new(native)),
+            ..Bindings::default()
+        },
+        &cancel,
+    )
+    .unwrap();
+    let [changes, extra, update, current] = ids.map(|id| linked.bind_named(&id).unwrap());
+    let mut vm = Vm::dedicated(linked.revision, RuntimeLimits::default());
+    let counter = payload(&mut vm, RustCounter(1));
+    let label = root_string(&mut vm, "火灯");
+    let [changes, extra] = [changes, extra].map(|entry| {
+        let Value::Ref(root) = vm.run_named(&entry, &[], &cancel).unwrap() else {
+            panic!("expected record or array")
+        };
+        root
+    });
+    let args = [&counter, &label, &changes, &extra].map(Argument::Ref);
+    DROPPED.set(0);
+    vm.heap.alloc_native(0, Child(1)).unwrap();
+    vm.heap.collect_after_next_allocation();
+    // Reject the first owned argument before the array decoder can allocate.
+    vm.conversion_limits.max_string_bytes = 1;
+    let Err(error) = vm.run_named(&update, &args, &cancel) else {
+        panic!("the suffix must exceed the string limit")
+    };
+    assert!(matches!(error.fault, Fault::ConversionStringLimit));
+    assert_eq!(DROPPED.get(), 0);
+    assert_idle(vm.dedicated.as_deref().unwrap());
+    vm.conversion_limits.max_string_bytes = 2;
+    let Err(error) = vm.run_named(&update, &args, &cancel) else {
+        panic!("output must exceed the string limit")
+    };
+    assert!(matches!(error.fault, Fault::ConversionStringLimit));
+    assert_idle(vm.dedicated.as_deref().unwrap());
+    let read = |vm: &mut Vm| {
+        vm.run_named(&current, &[Argument::Ref(&counter)], &cancel)
+            .unwrap()
+    };
+    assert!(matches!(read(&mut vm), Value::Scalar(99)));
+    vm.conversion_limits.max_string_bytes = 9;
+    let Value::Ref(output) = vm.run_named(&update, &args, &cancel).unwrap() else {
+        panic!("expected a String")
+    };
+    let slot = vm.heap.root_slot(output.root()).unwrap();
+    // SAFETY: the returned root retains this String until after inspection.
+    assert_eq!(unsafe { vm.heap.string(slot) }.unwrap(), "火灯:ok");
+    assert!(matches!(read(&mut vm), Value::Scalar(197)));
 }
 
 #[test]

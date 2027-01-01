@@ -119,7 +119,7 @@ fn linked_applications(#[case] module: &str, #[case] dependency: &str, #[case] c
     assert_eq!(
         source
             .runtime(Default::default())
-            .run_entry(&cancel)
+            .run_entry_with_cancel(&cancel)
             .unwrap()
             .scalar::<i32>(),
         Some(42)
@@ -131,7 +131,13 @@ fn linked_applications(#[case] module: &str, #[case] dependency: &str, #[case] c
         assert!(artifact.source_package().is_none());
         let linked = engine.link(artifact.into_parts().0, &cancel).unwrap();
         let mut actor = linked.runtime(Default::default());
-        assert_eq!(actor.run_entry(&cancel).unwrap().scalar::<i32>(), Some(42));
+        assert_eq!(
+            actor
+                .run_entry_with_cancel(&cancel)
+                .unwrap()
+                .scalar::<i32>(),
+            Some(42)
+        );
         for path in [&dependency, &caller] {
             stripped_route(path, jit, actor.jit_entries() > 0);
         }

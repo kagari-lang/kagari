@@ -62,19 +62,22 @@ fn main() {
     let program = engine.link(verified, &cancel).unwrap().into_shared();
     let mut vm = program.runtime(Default::default());
     let mut sibling = program.runtime(Default::default());
-    let entry = sibling.run_entry(&cancel).unwrap().scalar::<i32>();
+    let entry = sibling
+        .run_entry_with_cancel(&cancel)
+        .unwrap()
+        .scalar::<i32>();
     assert_eq!(entry, Some(31));
     println!("code_image_bytes={code_image_bytes}");
 
     const CALLS: u32 = 10_000;
     for _ in 0..100 {
-        black_box(vm.run_entry(&cancel).unwrap().scalar::<i32>());
+        black_box(vm.run_entry_with_cancel(&cancel).unwrap().scalar::<i32>());
     }
     let start = Instant::now();
     let mut checksum = 0_i64;
     for _ in 0..CALLS {
         let value = vm
-            .run_entry(&cancel)
+            .run_entry_with_cancel(&cancel)
             .unwrap()
             .scalar::<i32>()
             .expect("benchmark entry returns i32");

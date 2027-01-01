@@ -1,0 +1,40 @@
+mod hidden {
+    pub struct Slot<T> {
+        pub var value: T,
+        pub val id: i32,
+    }
+
+    pub struct Cell<T> {
+        pub var value: T,
+    }
+}
+
+pub mod api {
+    pub use crate::hidden::Slot as Entry;
+
+    pub type Count = crate::hidden::Cell<i32>;
+
+    pub fn number() -> Entry<i32> {
+        Entry { value: 7, id: 1 }
+    }
+
+    pub fn flag() -> Entry<bool> {
+        Entry { value: true, id: 2 }
+    }
+}
+
+pub fn count() -> hidden::Cell<i32> {
+    hidden::Cell { value: 19 }
+}
+
+pub fn hidden_flag() -> hidden::Cell<bool> {
+    hidden::Cell { value: false }
+}
+
+struct Private {
+    pub val value: i32,
+}
+
+pub fn private_value() -> Private {
+    Private { value: 23 }
+}

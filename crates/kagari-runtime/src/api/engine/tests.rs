@@ -32,7 +32,12 @@ use kagari_types::{
 };
 
 use crate::{
-    api::{compact_fixture::compile_fixture, program::TypedFunc, tests::stripped, value::HostRoot},
+    api::{
+        compact_fixture::compile_fixture,
+        program::TypedFunc,
+        tests::stripped,
+        value::{Declared, HostRoot},
+    },
     error::RuntimeErrorKind,
     host::{HostFault, HostFieldBinding, HostHandle, HostSchema},
     native::binding::{
@@ -50,6 +55,7 @@ use super::{Engine, registration::HostPackage};
 const URI: &str = "compact-kernel-native-owned-host.kgr";
 const SOURCE: &str = include_str!("../../../tests/fixtures/compact-kernel-native-owned-host.kgr");
 
+type PlayerRoot = HostRoot<Player, Declared>;
 type PlayerRef<'call> = NativeRef<'call, Host<Player>>;
 type PlayerRead<'call> = NativeRef<'call, SharedHost<Player, i32>>;
 type PlayerWrite<'call> = NativeRef<'call, UniqueHost<Player, i32>>;
@@ -198,11 +204,9 @@ fn reentrant_host_cannot_swallow_stack_exhaustion_or_keep_its_reservation() {
     let (engine, player) = install(&provider, &field, &cancel);
     let draft = compile_fixture(file, Some(&provider), &[], &cancel);
     let program = engine.link(stripped(draft, &cancel), &cancel).unwrap();
-    let call = program
-        .bind::<(HostRoot<Player>,), i32>("enter_host")
-        .unwrap();
+    let call = program.bind::<(PlayerRoot,), i32>("enter_host").unwrap();
     let adjust = program
-        .bind::<(HostRoot<Player>, HostRoot<Player>, i32, HostRoot<Player>), i32>("adjust")
+        .bind::<(PlayerRoot, PlayerRoot, i32, PlayerRoot), i32>("adjust")
         .unwrap();
     let recursive = program.bind::<(i32,), i32>("recursive").unwrap();
     let mut roomy = program.runtime(RuntimeLimits::default());
@@ -220,7 +224,7 @@ fn reentrant_host_cannot_swallow_stack_exhaustion_or_keep_its_reservation() {
         ..RuntimeLimits::default()
     });
     let [player, source, keep] = [7_i32, 3, 23].map(|hp| {
-        let registration = actor.register_host::<Player, _>(&player, hp).unwrap();
+        let registration = actor.register_host_as::<Player, _>(&player, hp).unwrap();
         actor.root_host(&registration).unwrap()
     });
     let error = actor

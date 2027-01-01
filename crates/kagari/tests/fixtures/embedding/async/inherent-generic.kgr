@@ -1,0 +1,25 @@
+use core::future::Future;
+
+pub struct Slot<T> {
+    pub var value: T,
+}
+
+impl<T> Slot<T> {
+    pub async fn put_after<U>(self, input: Future<T>, reply: U) -> U {
+        self.value = input.await;
+        reply
+    }
+
+    pub async fn after<U>(gate: Future<U>, value: T) -> T {
+        gate.await;
+        value
+    }
+}
+
+pub fn slot() -> Slot<i32> {
+    Slot { value: 0 }
+}
+
+pub fn linked(gate: Future<bool>) -> Future<bool> {
+    slot().put_after(Slot::after(gate, 1), true)
+}

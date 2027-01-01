@@ -582,6 +582,19 @@ a typed selector on the live receiver. Only direct scalar and unit results
 can bypass call handoff. Reentry errors and adapted results keep the
 ordinary return path.
 
+Immutable `HostBindings` indexes verified SDK registrations by Rust `TypeId`
+within the installation. Compatible revisions share that index. Explicit
+low-level schemas can reuse a payload type and do not populate it. The actor
+store, not a rooted proxy or a completed Future, owns revocable authority.
+SDK result conversion rechecks the live capability on each read.
+
+Synchronous `func` injection borrows the cancellation token and actor data
+from independent execution fields, not argument banks. Host reservations
+and array alias checks precede the actor-data downcast. Native receiver
+methods stage owned arguments before resolving the rooted payload again;
+the exclusive heap window exposes only the edge-free payload and checked
+string views. Both paths release loans before converting results.
+
 Collection views erase the storage layout. The [custom source wrappers](spec/embedding-api.md#custom-snapshot-collections)
 select the existing list, map or set adapter by associated types. Nested
 projections register the outer view before its element views. The SDK

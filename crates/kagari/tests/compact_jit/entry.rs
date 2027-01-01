@@ -110,7 +110,10 @@ fn required_eager_entry_survives_reload_and_rejected_replacement() {
     let check_entry = |actor: &mut Runtime, expected| {
         actor.start_backend_observation();
         assert_eq!(
-            actor.run_entry(&cancel).unwrap().scalar::<i32>(),
+            actor
+                .run_entry_with_cancel(&cancel)
+                .unwrap()
+                .scalar::<i32>(),
             Some(expected)
         );
         let seen = actor.take_backend_observation().unwrap();
@@ -161,13 +164,25 @@ fn optional_eager_entry_can_fall_back_on_replacement() {
         .unwrap()
         .into_shared();
     let mut actor = program.runtime(Default::default());
-    assert_eq!(actor.run_entry(&cancel).unwrap().scalar::<i32>(), Some(42));
+    assert_eq!(
+        actor
+            .run_entry_with_cancel(&cancel)
+            .unwrap()
+            .scalar::<i32>(),
+        Some(42)
+    );
     assert!(actor.jit_entries() > 0);
     program
         .publish(replace(&program, "main", true, &cancel).unwrap())
         .unwrap();
     actor.start_backend_observation();
-    assert_eq!(actor.run_entry(&cancel).unwrap().scalar::<i32>(), Some(7));
+    assert_eq!(
+        actor
+            .run_entry_with_cancel(&cancel)
+            .unwrap()
+            .scalar::<i32>(),
+        Some(7)
+    );
     let seen = actor.take_backend_observation().unwrap();
     assert!(seen.interpreted > 0 && seen.jit == 0, "{seen:?}");
 }

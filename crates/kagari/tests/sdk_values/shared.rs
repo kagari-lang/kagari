@@ -48,9 +48,7 @@ fn skill_engine(lookup: Arc<RwLock<SharedMap<i32, Skill>>>) -> kagari::Result<En
     Engine::builder()
         .module("game", |m| {
             m.shared_type::<Skill>()?;
-            m.method("Skill", "damage_at", |s: &Skill, level: i32| {
-                s.damage * level
-            })?;
+            m.method("damage_at", |s: &Skill, level: i32| s.damage * level)?;
             m.func("get_skill", move |id: i32| -> Option<Shared<Skill>> {
                 lookup.read().unwrap().get(&id)
             })
@@ -229,17 +227,12 @@ fn an_async_order_returns_the_original_snapshot_to_a_different_actor() -> kagari
         .module("shop", |m| {
             m.value_type::<Order>()?;
             m.host_type::<Buyer>()?;
-            m.method(
-                "Buyer",
-                "reserve",
-                |buyer: &mut Buyer, skill: Shared<Skill>| {
-                    buyer.reserved += skill.as_ref().damage;
-                    Some(skill)
-                },
-            )?;
+            m.method("reserve", |buyer: &mut Buyer, skill: Shared<Skill>| {
+                buyer.reserved += skill.as_ref().damage;
+                Some(skill)
+            })?;
             m.shared_type::<Skill>()?;
             m.method(
-                "Skill",
                 "fits",
                 |cancel: &CancellationToken,
                  skill: &Skill,
@@ -308,11 +301,9 @@ fn an_async_order_returns_the_original_snapshot_to_a_different_actor() -> kagari
         .module("shop", |m| {
             m.host_type::<Buyer>()?;
             m.native_type::<Editable>()?;
-            m.method(
-                "Buyer",
-                "reserve",
-                |_: &mut Buyer| -> Option<NativeRoot<Editable>> { None },
-            )
+            m.method("reserve", |_: &mut Buyer| -> Option<NativeRoot<Editable>> {
+                None
+            })
         })?
         .build();
     assert!(matches!(invalid, Err(Error::Installation(error))

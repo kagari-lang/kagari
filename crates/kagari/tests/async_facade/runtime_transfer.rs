@@ -24,9 +24,11 @@ fn task_owns_a_live_runtime_across_message_receive_awaits() {
         .link(prepare(&checked, &Default::default()).unwrap(), &cancel)
         .unwrap();
     let mut actor = program.runtime(RuntimeLimits::default());
-    let make = program.bind_struct::<()>("make", "Payload", &[]).unwrap();
+    let make = program
+        .bind_struct_as::<()>("make", "Payload", &[])
+        .unwrap();
     let healthy = program.bind::<(), i32>("healthy").unwrap();
-    let payload = actor.call_struct(&make, (), &cancel).unwrap();
+    let payload = actor.call_struct_with_cancel(&make, (), &cancel).unwrap();
     let array = actor
         .reflect_indexed_field(&payload, "items", &cancel)
         .unwrap();

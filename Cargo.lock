@@ -1017,6 +1017,8 @@ dependencies = [
  "serde",
  "thiserror",
  "toml",
+ "unicode-segmentation",
+ "unicode-width",
 ]
 
 [[package]]

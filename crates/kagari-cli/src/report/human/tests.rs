@@ -1,32 +1,47 @@
 use super::render;
-use crate::report::{Edit, Label, Location, Record, Suggestion, location};
+use crate::report::{Record, Report};
 use kagari_base::span::Span;
-use kagari_source::{presentation::LabelStyle, source::SourceFile};
+use kagari_source::{
+    diagnostic::Severity,
+    identity::FileSpan,
+    presentation::{
+        Applicability, DiagnosticLabel, DiagnosticRecord, LabelStyle, Suggestion, TextEdit,
+    },
+    source::SourceFile,
+};
 use unicode_width::UnicodeWidthStr;
 
-fn site(source: &SourceFile, start: usize, end: usize) -> Location {
-    location(source.span(Span::new(start, end)).unwrap(), source).unwrap()
+fn project(diagnostic: DiagnosticRecord, files: &[&SourceFile]) -> Record {
+    let mut report = Report::new("check");
+    report.diagnostic("", diagnostic, |span| {
+        files
+            .iter()
+            .copied()
+            .find(|source| source.origin_id() == span.file)
+    });
+    report.records.pop().unwrap()
 }
 
-fn secondary(location: Location, message: &str) -> Label {
-    Label {
-        location: Some(location),
+fn site(source: &SourceFile, start: usize, end: usize) -> FileSpan {
+    source.span(Span::new(start, end)).unwrap()
+}
+
+fn secondary(span: FileSpan, message: &str) -> DiagnosticLabel {
+    DiagnosticLabel {
+        span,
         style: LabelStyle::Secondary,
         message: message.into(),
     }
 }
 
-fn diagnostic(primary: Location) -> Record {
-    Record {
-        limited: true,
-        kind: "diagnostic",
-        context: String::new(),
-        mode: None,
+fn diagnostic(primary: FileSpan) -> DiagnosticRecord {
+    DiagnosticRecord {
+        truncated: false,
         code: "E0204".into(),
         slug: None,
-        severity: "error",
+        severity: Severity::Error,
         message: "mismatch".into(),
-        location: Some(primary),
+        span: Some(primary),
         labels: Vec::new(),
         notes: Vec::new(),
         helps: Vec::new(),
@@ -43,9 +58,10 @@ fn byte_headers_and_cell_markers_survive_escaping_and_partial_clusters() {
         secondary(site(&source, 7, 18), "whole emoji"),
         secondary(site(&source, 19, 20), "after\nescape"),
     ];
-    record.context = "app\r".into();
     record.notes.push("note\u{9b}\u{2028}".into());
     record.helps.push("help\x1b[2J".into());
+    let mut record = project(record, &[&source]);
+    record.context = "app\r".into();
     let plain = render(&record, 80, false);
     assert!(
         plain.contains("(app\\r)\n  --> a\\u{202e}.kgr:1:8"),
@@ -67,16 +83,15 @@ fn grouped_windows_keep_authored_file_identity_and_fall_back_to_locations() {
     let file = SourceFile::new("same.kgr", "a\nb\nc\nd\ne\nf\ng\nh\ni\nj");
     let other = SourceFile::new("same.kgr", "foreign");
     let mut record = diagnostic(site(&file, 8, 9));
+    let mut stale = site(&file, 0, 1);
+    stale.revision.0 += 1;
     record.labels = vec![
         secondary(site(&other, 0, 7), "other"),
         secondary(site(&file, 0, 1), "near"),
         secondary(site(&file, 18, 19), "far"),
-        Label {
-            location: None,
-            style: LabelStyle::Secondary,
-            message: "stale".into(),
-        },
+        secondary(stale, "stale"),
     ];
+    let record = project(record, &[&file, &other]);
     let text = render(&record, 60, false);
     assert_eq!(text.matches("--> same.kgr:").count(), 3, "{text}");
     assert!(text.contains("--> same.kgr:5:1\n 1 | a\n   | - near\n 2 | b\n 3 | c\n 4 | d\n 5 | e"));
@@ -87,7 +102,7 @@ fn grouped_windows_keep_authored_file_identity_and_fall_back_to_locations() {
     assert!(!narrow.contains(" | "));
     assert!(narrow.contains("same.kgr:1:1 - other"));
     assert!(narrow.contains("same.kgr:10:1 - far"));
-    assert!(narrow.ends_with("stale (location unavailable)"));
+    assert!(narrow.ends_with("stale (location unavailable)\n  = source location unavailable: retained source identity, revision or range does not match"));
 }
 
 #[test]
@@ -99,6 +114,7 @@ fn folded_multiline_ranges_keep_interior_labels_and_respect_exclusive_crlf_ends(
     record
         .labels
         .push(secondary(site(&file, interior, interior + 4), "inside"));
+    let record = project(record, &[&file]);
     let rendered = render(&record, 80, false);
     assert!(
         rendered.contains("1 | ╭ one\n   | │ ^^^\n 2 | │ \n   | │ ^"),
@@ -110,7 +126,7 @@ fn folded_multiline_ranges_keep_interior_labels_and_respect_exclusive_crlf_ends(
     assert!(rendered.contains("8 | ╰ eight"));
     assert!(!rendered.contains("skip"));
     assert!(!rendered.contains('\r'));
-    let eof = diagnostic(site(&file, text.len(), text.len()));
+    let eof = project(diagnostic(site(&file, text.len(), text.len())), &[&file]);
     assert!(render(&eof, 80, false).ends_with(":10:1\n 10 | \n    | ^"));
 }
 
@@ -125,6 +141,7 @@ fn long_lines_keep_distant_markers_aligned_to_their_own_crops() {
     record
         .labels
         .push(secondary(site(&file, y, y + 1), "second"));
+    let record = project(record, &[&file]);
     let rendered = render(&record, 34, false);
     let mut lines = rendered.lines().skip(2);
     for (target, symbol) in [('X', '^'), ('Y', '-')] {
@@ -147,29 +164,32 @@ fn alternatives_keep_multipart_previews_and_mark_only_changed_cells() {
     let second = SourceFile::new("other.kgr", "abc");
     let mut record = diagnostic(site(&first, 2, 3));
     record.suggestions = vec![
-        Suggestion {
-            message: "rename".into(),
-            applicability: "maybe_incorrect",
-            edits: vec![
-                Edit {
-                    location: site(&first, 2, 3),
+        Suggestion::new(
+            "rename".into(),
+            vec![
+                TextEdit {
+                    span: site(&first, 2, 3),
                     replacement: "界".into(),
                 },
-                Edit {
-                    location: site(&second, 1, 2),
+                TextEdit {
+                    span: site(&second, 1, 2),
                     replacement: String::new(),
                 },
             ],
-        },
-        Suggestion {
-            message: "insert".into(),
-            applicability: "maybe_incorrect",
-            edits: vec![Edit {
-                location: site(&first, 2, 2),
+            Applicability::MaybeIncorrect,
+        )
+        .unwrap(),
+        Suggestion::new(
+            "insert".into(),
+            vec![TextEdit {
+                span: site(&first, 2, 2),
                 replacement: "\r\n\t!".into(),
             }],
-        },
+            Applicability::MaybeIncorrect,
+        )
+        .unwrap(),
     ];
+    let record = project(record, &[&first, &second]);
     let rendered = render(&record, 60, false);
     assert_eq!(rendered.matches("help:").count(), 2);
     assert!(rendered.contains("help: rename (2 edits together)"));

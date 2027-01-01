@@ -1,11 +1,11 @@
 //! Preview each member of a suggestion against its original revision.
 
 use super::{
-    Renderer,
+    Edit, Renderer, Style,
     cells::{Line, MIN_CELLS},
     escape,
 };
-use crate::report::Edit;
+
 use std::{fmt::Write, iter};
 
 impl Renderer {
@@ -75,7 +75,11 @@ impl Renderer {
                 if let Some(visible) = crop.visible(&cells) {
                     let _ = write!(self.text, "\n    | {}", " ".repeat(visible.start));
                     self.styled(
-                        if deletion { 31 } else { 32 },
+                        if deletion {
+                            Style::Deletion
+                        } else {
+                            Style::Insertion
+                        },
                         &symbol.repeat(visible.len()),
                     );
                 }

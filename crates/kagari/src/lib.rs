@@ -40,13 +40,16 @@ pub use kagari_runtime::compact::jit::JitMode;
 pub use kagari_runtime::{
     compact::{
         ArrayElement, ArrayRoot, AsyncFunc, Completion, DriveStatus, ExecutionError, Func,
-        HostPackage, NativeCtx, NativeFault, NativeRef, Root, Runtime, RuntimeLimits, ScopedFunc,
-        Task, TypedFunc, ValType, Value,
+        HostPackage, HostRoot, NativeCtx, NativeFault, NativeRef, RegisteredHost, Root, Runtime,
+        RuntimeLimits, ScopedFunc, Task, TypedFunc, ValType, Value,
     },
     error::RuntimeErrorKind,
-    native::shared::{
-        Shared,
-        collections::{SharedList, SharedMap, SharedSet},
+    native::{
+        provider::ActorData,
+        shared::{
+            Shared,
+            collections::{SharedList, SharedMap, SharedSet},
+        },
     },
 };
 pub use program::Program;

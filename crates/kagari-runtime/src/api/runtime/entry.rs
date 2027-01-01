@@ -26,7 +26,15 @@ impl Runtime {
     /// Run the verified zero-argument entry synchronously. A required AOT
     /// entry never runs in the interpreter.
     /// A returned language value, including `Result::Err`, is not a VM fault.
-    pub fn run_entry(&mut self, cancel: &CancellationToken) -> Result<EntryValue, ExecutionError> {
+    pub fn run_entry(&mut self) -> Result<EntryValue, ExecutionError> {
+        self.run_entry_with_cancel(&CancellationToken::default())
+    }
+
+    /// Run the entry with the supplied cancellation token and any armed watchdog.
+    pub fn run_entry_with_cancel(
+        &mut self,
+        cancel: &CancellationToken,
+    ) -> Result<EntryValue, ExecutionError> {
         let (ty, value) = self.with_execution_cancel(cancel, Vm::run_entry)?;
         Ok(EntryValue { ty, value })
     }
@@ -34,10 +42,27 @@ impl Runtime {
     /// Admit an interpreted entry without executing it. Drive the actor with
     /// `drive_ready` and inspect the task for completion, not actor idleness.
     /// Required AOT entries must use `run_entry` instead.
-    pub fn start_entry(&mut self, cancel: &CancellationToken) -> Result<EntryTask, ExecutionError> {
-        let (handle, ty) = self.vm.start_entry(cancel)?;
+    pub fn start_entry(&mut self) -> Result<EntryTask, ExecutionError> {
+        self.admit_entry(None)
+    }
+
+    /// Admit the entry and forward cancellation for the lifetime of the task handle.
+    pub fn start_entry_with_cancel(
+        &mut self,
+        cancel: &CancellationToken,
+    ) -> Result<EntryTask, ExecutionError> {
+        self.admit_entry(Some(cancel))
+    }
+
+    fn admit_entry(
+        &mut self,
+        cancel: Option<&CancellationToken>,
+    ) -> Result<EntryTask, ExecutionError> {
+        let (handle, ty) = self
+            .vm
+            .start_entry(cancel.unwrap_or(&CancellationToken::default()))?;
         Ok(EntryTask {
-            _cancel: handle.forward_cancellation(cancel),
+            _cancel: cancel.map(|token| handle.forward_cancellation(token)),
             handle,
             ty,
         })
@@ -152,7 +177,7 @@ pub struct EntryFailure {
 pub struct EntryTask {
     handle: TaskHandle,
     ty: Ty,
-    _cancel: CancellationSubscription,
+    _cancel: Option<CancellationSubscription>,
 }
 
 impl EntryTask {

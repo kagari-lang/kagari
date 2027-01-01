@@ -6,6 +6,8 @@
 mod jit;
 #[path = "support/patch.rs"]
 mod patch;
+#[path = "sdk/structs.rs"]
+mod structs;
 
 #[cfg(all(feature = "jit", not(target_family = "wasm")))]
 use kagari::JitMode;
@@ -206,12 +208,7 @@ fn script_overflow_is_fixed_by_the_producer_and_survives_replay() -> kagari::Res
     let app = checked.load_bytes(&wrapped_app)?;
     assert!(!app.overflow_checks());
     let mut actor = app.actor();
-    assert_eq!(
-        actor
-            .run_entry(&CancellationToken::default())?
-            .scalar::<i32>(),
-        Some(i32::MIN)
-    );
+    assert_eq!(actor.run_entry()?.scalar::<i32>(), Some(i32::MIN));
     assert_eq!(actor.call(app.bind::<(), i32>("inspect")?, ())?, i32::MIN);
     assert!(actor.call(app.bind::<(i32,), bool>("methods")?, (i32::MAX,))?);
     assert_eq!(
@@ -442,7 +439,7 @@ fn package_edits_follow_the_winning_directory_and_revision() -> kagari::Result<(
         .unwrap_err();
     assert!(matches!(duplicate, Error::Preparation(_)));
     assert!(duplicate.diagnostics().is_none());
-    let invalid = "pub fn value() -> i32 { false }";
+    let invalid = "pub fn value() -> i32 { false } // 灯👩‍💻\x1b[31m\u{202e}";
     let rejected = shared
         .reload_files([("src/a.kgr", b), ("src/b.kgr", invalid)])
         .unwrap_err();
@@ -484,6 +481,12 @@ fn package_edits_follow_the_winning_directory_and_revision() -> kagari::Result<(
 
     // Both failed candidates remain inspectable after publication and teardown.
     let report = rejected.diagnostics().expect("candidate type error");
+    let text = report.to_string();
+    assert!(text.contains("error[E0229]"), "{text}");
+    assert!(text.contains("src/b.kgr:1:"), "{text}");
+    assert!(text.contains(r"false } // 灯👩‍💻\x1b[31m\u{202e}"), "{text}");
+    assert!(text.contains("^^^^^"), "{text}");
+    assert!(!text.contains(['\x1b', '\u{202e}']));
     let [diagnostic] = report.records() else {
         panic!("expected one type error, got {report:?}");
     };
@@ -516,6 +519,8 @@ fn package_edits_follow_the_winning_directory_and_revision() -> kagari::Result<(
 
     let report = broken.diagnostics().expect("package parse errors");
     assert_eq!(report.records().len(), 2);
+    let text = report.to_string();
+    assert!(text.find("error[E0012]").unwrap() < text.find("error[E0058]").unwrap());
     for (record, (code, text)) in report
         .records()
         .iter()
@@ -877,7 +882,7 @@ fn cached_package_rebinds_callbacks_and_rechecks_changed_signatures() -> kagari:
             .module("game", |module| module.func("points", move || points))?
             .build()?
             .compile_package(&project)?;
-        let result = program.actor().run_entry(&CancellationToken::default())?;
+        let result = program.actor().run_entry()?;
         assert_eq!(result.scalar::<i32>(), Some(points));
         Ok(())
     };
@@ -950,15 +955,24 @@ fn dependency_loading_is_request_local_and_patches_retain_the_installed_graph() 
     let cancel = CancellationToken::default();
     let inspected = engine.load(selected.debuggable())?;
     assert_eq!(
-        inspected.actor().run_entry(&cancel)?.scalar::<i32>(),
+        inspected
+            .actor()
+            .run_entry_with_cancel(&cancel)?
+            .scalar::<i32>(),
         Some(42)
     );
-    assert_eq!(loaded.actor().run_entry(&cancel)?.scalar::<i32>(), Some(42));
+    assert_eq!(
+        loaded
+            .actor()
+            .run_entry_with_cancel(&cancel)?
+            .scalar::<i32>(),
+        Some(42)
+    );
     assert_eq!(
         engine
             .load_file(&app_file)?
             .actor()
-            .run_entry(&cancel)?
+            .run_entry_with_cancel(&cancel)?
             .scalar::<i32>(),
         Some(42)
     );
@@ -1043,7 +1057,10 @@ fn dependency_loading_is_request_local_and_patches_retain_the_installed_graph() 
     let deployment =
         engine.load(ArtifactInput::bytes(&replacement[0].bytes).with_dependencies(&next))?;
     assert_eq!(
-        deployment.actor().run_entry(&cancel)?.scalar::<i32>(),
+        deployment
+            .actor()
+            .run_entry_with_cancel(&cancel)?
+            .scalar::<i32>(),
         Some(44)
     );
     let revised = engine.export_app(&manifest)?;
@@ -1076,7 +1093,7 @@ fn dependency_loading_is_request_local_and_patches_retain_the_installed_graph() 
         engine
             .load_bytes(&reduced)?
             .actor()
-            .run_entry(&cancel)?
+            .run_entry_with_cancel(&cancel)?
             .scalar::<i32>(),
         Some(4)
     );
@@ -1104,12 +1121,7 @@ fn signature_only_host_requires_an_installation_even_without_field_access() -> k
     let source = include_str!("fixtures/sdk/app-host.kgr");
     let package = engine.export_bytes(source)?;
     let mut actor = engine.load_bytes(&package)?.actor();
-    assert_eq!(
-        actor
-            .run_entry(&CancellationToken::default())?
-            .scalar::<i32>(),
-        Some(7)
-    );
+    assert_eq!(actor.run_entry()?.scalar::<i32>(), Some(7));
     assert!(matches!(
         Engine::builder().build()?.load_bytes(&package),
         Err(Error::Link(error)) if matches!(*error, LinkError::HostSchema { .. })
@@ -1130,12 +1142,7 @@ fn custom_service_is_a_package_requirement_and_cannot_ship_in_an_application() -
     let source = include_str!("fixtures/sdk/app-provider.kgr");
     let bytes = engine.export_bytes(source)?;
     let mut actor = engine.load_bytes(&bytes)?.actor();
-    assert_eq!(
-        actor
-            .run_entry(&CancellationToken::default())?
-            .scalar::<i32>(),
-        Some(17)
-    );
+    assert_eq!(actor.run_entry()?.scalar::<i32>(), Some(17));
     assert!(matches!(
         engine.export_app_bytes(source),
         Err(Error::Artifact(_))

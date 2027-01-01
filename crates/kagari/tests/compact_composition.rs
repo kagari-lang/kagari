@@ -229,7 +229,7 @@ fn authored_provider_sources_and_native_installation_are_independent() {
     let program = engine.link(verified, &cancel).unwrap();
     let value = program
         .runtime(Default::default())
-        .run_entry(&cancel)
+        .run_entry_with_cancel(&cancel)
         .unwrap();
     assert_eq!(value.scalar::<i32>(), Some(42));
 }
@@ -268,7 +268,7 @@ fn bundled_core_compiles_for_independent_source_free_engine() {
     assert_eq!(
         program
             .runtime(Default::default())
-            .run_entry(&cancel)
+            .run_entry_with_cancel(&cancel)
             .unwrap()
             .scalar::<()>(),
         Some(())
@@ -415,13 +415,16 @@ fn bundled_sdk_integrates_file_project_and_exact_memory_entry() {
         let program = engine.link(seal, &cancel).unwrap();
         let mut runtime = program.runtime(RuntimeLimits::default());
         assert_eq!(
-            runtime.run_entry(&cancel).unwrap().scalar::<i32>(),
+            runtime
+                .run_entry_with_cancel(&cancel)
+                .unwrap()
+                .scalar::<i32>(),
             Some(42)
         );
     }
     let program = engine.link(memory, &cancel).unwrap();
     let mut runtime = program.runtime(RuntimeLimits::default());
-    let entry = runtime.start_entry(&cancel).unwrap();
+    let entry = runtime.start_entry_with_cancel(&cancel).unwrap();
     assert!(entry.outcome().is_none());
     assert_eq!(runtime.drive_ready().unwrap(), DriveStatus::Idle);
     assert_eq!(
@@ -489,7 +492,7 @@ fn never_preserves_effects_and_releases_resources_on_traps_and_cancellation() {
         // Repeat under a small heap limit so leaked arrays from trapped calls
         // are detectable through the ordinary public entry.
         for iteration in 1..=64 {
-            let Err(error) = actor.run_entry(&cancel) else {
+            let Err(error) = actor.run_entry_with_cancel(&cancel) else {
                 panic!("expected the original arithmetic trap");
             };
             assert_eq!(error.kind(), RuntimeErrorKind::ScriptTrap);
@@ -600,7 +603,7 @@ fn output_requires_explicit_io_installation() {
     assert!(events.lock().unwrap().is_empty(), "loading must not write");
     program
         .runtime(Default::default())
-        .run_entry(&cancel)
+        .run_entry_with_cancel(&cancel)
         .unwrap();
     assert_eq!(
         *events.lock().unwrap(),
@@ -664,13 +667,18 @@ fn synchronous_entry_reload_preserves_dedicated_installations_and_call_cancellat
         .unwrap();
     let mut dedicated = program.fixed_actor();
     let mut actor = program.actor();
-    let value = |actor: &mut Runtime| actor.run_entry(&cancel).unwrap().scalar::<i32>();
+    let value = |actor: &mut Runtime| {
+        actor
+            .run_entry_with_cancel(&cancel)
+            .unwrap()
+            .scalar::<i32>()
+    };
     assert_eq!(value(&mut actor), Some(1));
     program.reload_source("fn main() -> i32 { 2 }").unwrap();
 
     let cancelled = CancellationToken::default();
     cancelled.cancel();
-    let Err(error) = actor.run_entry(&cancelled) else {
+    let Err(error) = actor.run_entry_with_cancel(&cancelled) else {
         panic!("the entry ignored the cancellation supplied for this call");
     };
     assert_eq!(error.kind(), RuntimeErrorKind::Cancelled);
@@ -707,7 +715,13 @@ fn source_free_shared_operator_contract_executes() {
         ..Default::default()
     });
     for _ in 0..128 {
-        assert_eq!(actor.run_entry(&cancel).unwrap().scalar::<i32>(), Some(42));
+        assert_eq!(
+            actor
+                .run_entry_with_cancel(&cancel)
+                .unwrap()
+                .scalar::<i32>(),
+            Some(42)
+        );
     }
 }
 
@@ -748,7 +762,13 @@ fn portable_exports_retain_relative_paths_and_nominal_fields_without_source() {
     ]
     .map(|entry| program.bind::<(), i32>(entry).unwrap());
     for _ in 0..128 {
-        assert_eq!(actor.run_entry(&cancel).unwrap().scalar::<i32>(), Some(42));
+        assert_eq!(
+            actor
+                .run_entry_with_cancel(&cancel)
+                .unwrap()
+                .scalar::<i32>(),
+            Some(42)
+        );
         for entry in functions {
             assert_eq!(actor.call_with_cancel(entry, (), &cancel).unwrap(), 42);
         }
@@ -776,7 +796,7 @@ fn portable_exports_retain_relative_paths_and_nominal_fields_without_source() {
     assert_eq!(nested.outcome().unwrap().result().unwrap(), 42);
 
     let make = program
-        .bind_struct::<()>(&path("make_cell"), &path("SharedCell"), &[])
+        .bind_struct_as::<()>(&path("make_cell"), &path("SharedCell"), &[])
         .unwrap();
     let unused = program.public_type(&path("UnusedCell"), &[]).unwrap();
     assert!(
@@ -786,10 +806,10 @@ fn portable_exports_retain_relative_paths_and_nominal_fields_without_source() {
             .any(|field| field.name == "value" && field.ty == Ty::builtin(BuiltinType::I32))
     );
     assert!(matches!(
-        program.bind_struct::<()>(&path("make_cell"), &path("UnusedCell"), &[]),
+        program.bind_struct_as::<()>(&path("make_cell"), &path("UnusedCell"), &[]),
         Err(StructBindError::Function(BindError::Signature))
     ));
-    let cell = actor.call_struct(&make, (), &cancel).unwrap();
+    let cell = actor.call_struct_with_cancel(&make, (), &cancel).unwrap();
     assert_eq!(
         actor
             .reflect_get_field::<i32>(&cell, "value", &cancel)
@@ -937,7 +957,7 @@ fn source_free_residuals_preserve_the_converted_error_payload() {
     });
     for _ in 0..128 {
         assert_eq!(actor.call_with_cancel(residuals, (), &cancel).unwrap(), 42);
-        let returned = actor.run_entry(&cancel).unwrap();
+        let returned = actor.run_entry_with_cancel(&cancel).unwrap();
         let failure = actor.entry_failure(&returned).unwrap().expect("outer Err");
         assert_eq!(failure.payload.scalar::<i64>(), Some(42));
     }

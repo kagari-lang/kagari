@@ -78,7 +78,7 @@ fn execute_chapter_14(engine: &Engine, cancel: &CancellationToken) {
         assert_eq!(shared.patch_predecessor(), None);
         let mut actor = shared.runtime(RuntimeLimits::default());
         assert_eq!(
-            actor.run_entry(cancel).unwrap().scalar::<i32>(),
+            actor.run_entry_with_cancel(cancel).unwrap().scalar::<i32>(),
             Some(expected)
         );
         assert!(matches!(
@@ -86,7 +86,7 @@ fn execute_chapter_14(engine: &Engine, cancel: &CancellationToken) {
             Err(LinkError::MissingReloadContract)
         ));
         assert_eq!(
-            actor.run_entry(cancel).unwrap().scalar::<i32>(),
+            actor.run_entry_with_cancel(cancel).unwrap().scalar::<i32>(),
             Some(expected)
         );
     }

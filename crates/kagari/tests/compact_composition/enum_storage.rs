@@ -125,7 +125,9 @@ fn assert_storage(
     let expected = struct_ty(module, "Vec", vec![element.clone()]);
     let args = [element];
     assert_eq!(program.public_type("Vec", &args).unwrap().ty, expected);
-    let make = program.bind_struct::<(u64,)>(name, "Vec", &args).unwrap();
+    let make = program
+        .bind_struct_as::<(u64,)>(name, "Vec", &args)
+        .unwrap();
     let check_probe = |probe: &str| {
         let signature = program.function_metadata(probe).unwrap().signature;
         assert_eq!(signature.params.len(), 1, "{probe}");
@@ -138,7 +140,7 @@ fn assert_storage(
         check_probe("option_storage_sum");
         let receiver = "RetainedOptions";
         let make = program
-            .bind_struct::<(u64,)>("retained_options", receiver, &[])
+            .bind_struct_as::<(u64,)>("retained_options", receiver, &[])
             .unwrap();
         let len = program
             .bind_method::<(), u64>(receiver, &[], "len", &[])
@@ -157,7 +159,9 @@ fn assert_storage(
     let ballast = "b".repeat(192 * 1024);
     let pressure = "p".repeat(128 * 1024);
     for _ in 0..3 {
-        let values = runtime.call_struct(&make, (INPUT,), cancel).unwrap();
+        let values = runtime
+            .call_struct_with_cancel(&make, (INPUT,), cancel)
+            .unwrap();
         let ballast = runtime.root_string_with_cancel(&ballast, cancel).unwrap();
         let Err(error) = runtime.root_string_with_cancel(&pressure, cancel) else {
             panic!("both Strings fit while ballast is still rooted: {name}");
@@ -536,13 +540,13 @@ fn retained_calls_adapt_the_current_group_transport_in_both_directions() {
         // The host always supplies a managed Option. Bind once, then keep
         // the same mutable receiver and record across both publications.
         let make = program
-            .bind_struct::<(i64,)>("tracker", "Tracker", &[])
+            .bind_struct_as::<(i64,)>("tracker", "Tracker", &[])
             .unwrap();
         let method = program
             .bind_method::<(i64, ValueRoot<Option<i64>>), i64>("Tracker", &[], "record", &[])
             .unwrap();
         let mut host = program.runtime(Default::default());
-        let tracker = host.call_struct(&make, (40,), &cancel).unwrap();
+        let tracker = host.call_struct_with_cancel(&make, (40,), &cancel).unwrap();
         let reading = host
             .encode_value(Some(-9i64), Default::default(), &cancel)
             .unwrap();

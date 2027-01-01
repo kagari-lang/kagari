@@ -1,12 +1,11 @@
 //! File and line windows preserve producer order for overlapping labels.
 
 use super::{
-    Renderer,
+    LabelStyle, Location, Renderer, ResolvedDiagnostic, Style,
     cells::{Line, MIN_CELLS},
     escape,
 };
-use crate::report::{Location, Record};
-use kagari_source::presentation::LabelStyle;
+
 use std::{collections::BTreeSet, fmt::Write};
 use unicode_width::UnicodeWidthStr;
 
@@ -86,7 +85,7 @@ impl<'a> Window<'a> {
 }
 
 impl Renderer {
-    pub(super) fn excerpts(&mut self, record: &Record) {
+    pub(super) fn excerpts(&mut self, record: &ResolvedDiagnostic) {
         let mut marks = Vec::new();
         if let Some(location) = &record.location {
             let primary = record
@@ -125,7 +124,7 @@ impl Renderer {
                 files.push(vec![mark]);
             }
         }
-        let primary_color = if record.severity == "warning" { 33 } else { 31 };
+        let primary_style = record.style();
         for mut file in files {
             file.sort_by_key(|mark| mark.start());
             let mut windows = Vec::new();
@@ -147,7 +146,7 @@ impl Renderer {
             }
             windows.sort_by_key(|window| window.marks[0].order);
             for window in windows {
-                self.window(&window, primary_color);
+                self.window(&window, primary_style);
             }
         }
     }
@@ -162,7 +161,7 @@ impl Renderer {
         );
     }
 
-    fn window(&mut self, window: &Window<'_>, primary_color: u8) {
+    fn window(&mut self, window: &Window<'_>, primary_style: Style) {
         let first = window.marks[0].location;
         let digits = (window.lines.last().unwrap() + 1).to_string().len();
         let prefix = window.gutter(first.start.line, digits, true);
@@ -170,7 +169,7 @@ impl Renderer {
             .width
             .saturating_sub(prefix.trim_start_matches('\n').width());
         let before = self.text.len();
-        if width >= MIN_CELLS && self.rows(window, digits, width, primary_color).is_some() {
+        if width >= MIN_CELLS && self.rows(window, digits, width, primary_style).is_some() {
             return;
         }
         self.text.truncate(before);
@@ -187,7 +186,7 @@ impl Renderer {
         window: &Window<'_>,
         digits: usize,
         width: usize,
-        primary_color: u8,
+        primary_style: Style,
     ) -> Option<()> {
         let first = window.marks[0].location;
         self.header(first);
@@ -229,12 +228,12 @@ impl Renderer {
                     };
                     self.text.push_str(&marker_row);
                     self.text.push_str(&" ".repeat(visible.start));
-                    let color = if mark.style == LabelStyle::Primary {
-                        primary_color
+                    let style = if mark.style == LabelStyle::Primary {
+                        primary_style
                     } else {
-                        34
+                        Style::Secondary
                     };
-                    self.styled(color, &mark.symbol().to_string().repeat(visible.len()));
+                    self.styled(style, &mark.symbol().to_string().repeat(visible.len()));
                     if index == mark.last()
                         && !mark.message.is_empty()
                         && !crops[slot + 1..]

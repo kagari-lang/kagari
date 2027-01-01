@@ -57,7 +57,7 @@ fn bundled_standard_links_exact_output_and_executes_after_source_drop() {
     assert!(messages.lock().unwrap().is_empty());
     let result = program
         .runtime(Default::default())
-        .run_entry(&cancel)
+        .run_entry_with_cancel(&cancel)
         .unwrap();
     assert_eq!(result.scalar::<i32>(), Some(42));
     assert_eq!(
@@ -80,7 +80,11 @@ fn backtrace_reads_the_capture_stack_after_its_caller_returns() {
         .into_engine();
     let program = engine.link(program, &cancel).unwrap();
     let mut runtime = program.runtime(Default::default());
-    let saved = runtime.run_entry(&cancel).unwrap().string_root().unwrap();
+    let saved = runtime
+        .run_entry_with_cancel(&cancel)
+        .unwrap()
+        .string_root()
+        .unwrap();
     let text = runtime.borrow(&saved).unwrap();
     let mut frames = text.lines();
     let capture = frames
@@ -110,7 +114,7 @@ fn plain_err_propagates_without_a_backtrace_provider() {
     let engine = CompactProviders::core(&cancel).unwrap().into_engine();
     let program = engine.link(program, &cancel).unwrap();
     let mut runtime = program.runtime(Default::default());
-    let value = runtime.run_entry(&cancel).unwrap();
+    let value = runtime.run_entry_with_cancel(&cancel).unwrap();
     let EntryFailure { payload } = runtime.entry_failure(&value).unwrap().unwrap();
     assert_eq!(payload.scalar::<i32>(), Some(37));
 }
@@ -143,7 +147,7 @@ fn core_only_script_reductions_execute_from_stripped_bytecode() {
     assert_eq!(
         program
             .runtime(Default::default())
-            .run_entry(&cancel)
+            .run_entry_with_cancel(&cancel)
             .unwrap()
             .scalar::<bool>(),
         Some(true)
@@ -166,7 +170,7 @@ fn concrete_conversions_forward_to_intrinsic_and_native_methods() {
     assert_eq!(
         program
             .runtime(Default::default())
-            .run_entry(&cancel)
+            .run_entry_with_cancel(&cancel)
             .unwrap()
             .scalar::<bool>(),
         Some(true)
@@ -189,7 +193,7 @@ fn struct_field_updates_mutate_shared_struct_handle_in_place() {
     assert_eq!(
         program
             .runtime(Default::default())
-            .run_entry(&cancel)
+            .run_entry_with_cancel(&cancel)
             .unwrap()
             .scalar::<i32>(),
         Some(9)

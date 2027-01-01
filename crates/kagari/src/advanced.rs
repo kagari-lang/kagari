@@ -21,12 +21,12 @@ pub use kagari_base::{
     identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId},
 };
 pub use kagari_runtime::compact::{
-    BindError, BorrowRoot, CallParameters, CallResult, CompactProviders, ConversionLimits,
-    ConversionStage, FunctionMetadata, FutureRoot, Host, HostCtx, HostDeclaration, HostError,
-    HostFn, HostOutput, HostSchema, InherentBindError, InstallError, LinkError, Managed,
-    ManagedOutput, NativeRoot, Outcome, ReflectionAccessError, SharedHost, SnapshotRoot,
-    StringRoot, StructField, StructMethod, StructRoot, TaskScopeRoot, TypeMetadata, UniqueHost,
-    Watchdog,
+    AsyncStructMethod, BindError, BorrowRoot, CallParameters, CallResult, CompactProviders,
+    ConversionLimits, ConversionStage, Declared, FunctionMetadata, FutureRoot, Host, HostCtx,
+    HostDeclaration, HostError, HostFn, HostOutput, HostSchema, InherentBindError, InstallError,
+    LinkError, Managed, ManagedOutput, NativeRoot, Outcome, ReflectionAccessError, SharedHost,
+    SnapshotRoot, StringRoot, StructBindError, StructField, StructFieldBindError, StructFunc,
+    StructMethod, StructRoot, TaskScopeRoot, TypeMetadata, TypeMetadataError, UniqueHost, Watchdog,
 };
 #[cfg(feature = "debugger")]
 pub use kagari_runtime::debugger::{

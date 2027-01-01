@@ -29,7 +29,7 @@ use crate::{
     code::Bindings,
     host::{
         HostBindings, HostFault, HostField, HostFieldBinding, HostSchema, HostType,
-        binding::FieldCarrier,
+        binding::{FieldCarrier, matches_sdk_declaration},
     },
     native::{
         binding::{
@@ -296,11 +296,29 @@ impl<'a> HostPackage<'a> {
         &mut self,
         id: &DefinitionId,
     ) -> Result<Arc<HostSchema>, InstallError> {
-        self.bind_host_fields(id, T::host_fields())
+        self.bind_fields(id, T::host_fields())
     }
 
-    /// Bind previously projected fields against the checked installation.
-    pub fn bind_host_fields<T: HostType>(
+    /// Bind the SDK's projected fields and select this declaration for `T`
+    /// in this installation. Low-level bindings do not participate in selection.
+    pub fn bind_sdk_host_fields<T: HostType>(
+        &mut self,
+        id: &DefinitionId,
+        fields: Vec<HostField<T>>,
+    ) -> Result<Arc<HostSchema>, InstallError> {
+        if !matches_sdk_declaration::<T>(id) {
+            return Err(host_error(id, HostFault::SchemaMismatch));
+        }
+        let schema = self.bind_fields(id, fields)?;
+        self.host
+            .as_mut()
+            .expect("bound Host type has a registry")
+            .index_sdk_schema(&schema)
+            .map_err(|source| host_error(id, source))?;
+        Ok(schema)
+    }
+
+    fn bind_fields<T: HostType>(
         &mut self,
         id: &DefinitionId,
         fields: Vec<HostField<T>>,

@@ -322,7 +322,10 @@ fn project_builds_select_roots_and_store_independent_artifacts() {
         let program = engine.link(image.into_parts().0, &cancel).unwrap();
         let mut actor = program.runtime(Default::default());
         assert_eq!(
-            actor.run_entry(&cancel).unwrap().scalar::<i32>(),
+            actor
+                .run_entry_with_cancel(&cancel)
+                .unwrap()
+                .scalar::<i32>(),
             Some(expected)
         );
     }

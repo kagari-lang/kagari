@@ -1123,7 +1123,7 @@ fn execute(session: &SourceSession, engine: &Engine, inputs: &ProgramInputs) -> 
     let program = engine.link(verified, &cancel).unwrap();
     program
         .runtime(Default::default())
-        .run_entry(&cancel)
+        .run_entry_with_cancel(&cancel)
         .unwrap()
         .scalar::<i32>()
         .unwrap()

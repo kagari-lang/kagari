@@ -91,7 +91,7 @@ different Static image as a new installation. The host independently selects
 an entry requirement.
 
 - `AotPolicy::RequireEntry` requires DLL code for the normal entry. Use
-  `program.actor_with_limits(limits).run_entry(&cancel)` for synchronous execution;
+  `program.actor_with_limits(limits).run_entry_with_cancel(&cancel)` for synchronous execution;
   scheduler entry and bytecode-only successor preparation are rejected.
   Internal callees may still interpret.
 - `AotPolicy::AllowFallback` accepts named script functions without `main`. A Reloadable

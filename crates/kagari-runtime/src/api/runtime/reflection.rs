@@ -186,23 +186,35 @@ pub trait ReflectedRoot: sealed::Root {}
 impl<T: sealed::Root> ReflectedRoot for T {}
 
 impl Runtime {
-    pub fn call_struct<A: Parameters>(
+    /// Call the current implementation and retain its public struct result on this actor.
+    pub fn call_struct<A: CallParameters>(
         &mut self,
         function: &StructFunc<A>,
-        inputs: A::Inputs<'_>,
+        inputs: A::Arguments<'_>,
+    ) -> Result<StructRoot, ExecutionError> {
+        self.call_struct_with_cancel(function, inputs, &CancellationToken::default())
+    }
+
+    /// Call a checked struct factory with the supplied cancellation token.
+    pub fn call_struct_with_cancel<A: CallParameters>(
+        &mut self,
+        function: &StructFunc<A>,
+        inputs: A::Arguments<'_>,
         cancel: &CancellationToken,
     ) -> Result<StructRoot, ExecutionError> {
-        if !self.vm.owns_struct_layout(&function.layout) {
-            return Err(Fault::InvalidHandle.into());
-        }
-        let args = A::encode(inputs);
-        let value = self.with_execution_cancel(cancel, |vm, cancel| {
-            vm.run_named(&function.entry, args.as_ref(), cancel)
-        })?;
-        let Value::Ref(root) = value else {
-            return Err(Fault::InvalidAggregateLayout.into());
-        };
-        Ok(StructRoot::new(&self.vm, &function.layout, root)?)
+        self.with_execution_cancel(cancel, |vm, cancel| {
+            let slot = vm.select_named(&function.entry, cancel)?;
+            if !vm.owns_struct_layout(&function.layout) {
+                return Err(Fault::InvalidHandle.into());
+            }
+            let value = A::execute(inputs, vm, cancel, None, |vm, args| {
+                vm.run_current(slot, args, cancel)
+            })?;
+            let Value::Ref(root) = value else {
+                return Err(Fault::InvalidAggregateLayout.into());
+            };
+            Ok(StructRoot::new(vm, &function.layout, root)?)
+        })
     }
 
     /// Call the current body of a checked Script method on this actor's struct.
@@ -249,6 +261,21 @@ impl Runtime {
 
     /// Evaluate the method factory and admit the resulting Future before returning.
     pub fn submit_async_method<A: CallParameters, R: CallResult>(
+        &mut self,
+        receiver: &StructRoot,
+        method: &AsyncStructMethod<A, R>,
+        inputs: A::Arguments<'_>,
+    ) -> Result<Task<R>, ExecutionError> {
+        self.submit_async_method_with_cancel(
+            receiver,
+            method,
+            inputs,
+            &CancellationToken::default(),
+        )
+    }
+
+    /// Check cancellation through admission. Use the returned task to cancel later.
+    pub fn submit_async_method_with_cancel<A: CallParameters, R: CallResult>(
         &mut self,
         receiver: &StructRoot,
         method: &AsyncStructMethod<A, R>,

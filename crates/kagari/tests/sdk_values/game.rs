@@ -144,23 +144,19 @@ fn cancelled_purchases_reconcile_original_quotes_after_slot_reuse() -> kagari::R
             m.shared_type::<Skill>()?;
             m.host_type::<Player>()?;
             m.value_type::<Order>()?;
-            m.method(
-                "Player",
-                "reserve",
-                move |player: &mut Player, price: i32| {
-                    if player.pending.is_some() || price <= 0 || player.gold < price {
-                        return None;
-                    }
-                    let id = ids.fetch_add(1, Ordering::Relaxed);
-                    player.gold -= price;
-                    player.pending = Some(id);
-                    Some(Order {
-                        id,
-                        session: player.session,
-                        price,
-                    })
-                },
-            )?;
+            m.method("reserve", move |player: &mut Player, price: i32| {
+                if player.pending.is_some() || price <= 0 || player.gold < price {
+                    return None;
+                }
+                let id = ids.fetch_add(1, Ordering::Relaxed);
+                player.gold -= price;
+                player.pending = Some(id);
+                Some(Order {
+                    id,
+                    session: player.session,
+                    price,
+                })
+            })?;
             m.pending_func(
                 "charge",
                 move |done: Completion<bool>, token: CancellationToken, order: Order| {
@@ -292,7 +288,7 @@ fn changing_a_host_parameter_requires_a_new_caller_and_installation() -> kagari:
     let original = Engine::builder()
         .module("game", |m| {
             m.host_type::<Player>()?;
-            m.method("Player", "add_gold", |player: &mut Player, amount: i32| {
+            m.method("add_gold", |player: &mut Player, amount: i32| {
                 add_gold(player, amount.into())
             })
         })?
@@ -308,7 +304,7 @@ fn changing_a_host_parameter_requires_a_new_caller_and_installation() -> kagari:
     let updated = Engine::builder()
         .module("game", |m| {
             m.host_type::<Player>()?;
-            m.method("Player", "add_gold", add_gold)
+            m.method("add_gold", add_gold)
         })?
         .build()?;
     assert_ne!(

@@ -25,7 +25,7 @@ fn run_core_fixture(artifact_env: &str) -> Option<bool> {
     load(artifact_env)
         .0
         .actor()
-        .run_entry(&CancellationToken::default())
+        .run_entry()
         .unwrap()
         .scalar::<bool>()
 }
@@ -47,7 +47,10 @@ fn dynamic_and_typed_calls_use_the_same_stripped_public_entry() -> kagari::Resul
     let application = package.to_application_bytes(&cancel)?;
     let deployed = Engine::builder().build()?.load_bytes(&application)?;
     assert_eq!(
-        deployed.actor().run_entry(&cancel)?.scalar::<i32>(),
+        deployed
+            .actor()
+            .run_entry_with_cancel(&cancel)?
+            .scalar::<i32>(),
         Some(42)
     );
     let mut step = package
@@ -70,7 +73,10 @@ fn dynamic_and_typed_calls_use_the_same_stripped_public_entry() -> kagari::Resul
         .unwrap();
     program.publish(program.prepare_patch(&bytes, &HashSet::from([owner]), &cancel)?)?;
     assert_eq!(actor.call(typed, (39, 3))?, 42);
-    assert_eq!(actor.run_entry(&cancel)?.scalar::<i32>(), Some(42));
+    assert_eq!(
+        actor.run_entry_with_cancel(&cancel)?.scalar::<i32>(),
+        Some(42)
+    );
     let mixed = program.function("other_scalars")?;
     assert!(matches!(
         actor.call_dynamic(

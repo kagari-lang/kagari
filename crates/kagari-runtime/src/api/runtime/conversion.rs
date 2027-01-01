@@ -12,10 +12,11 @@ use kagari_types::ty::{Ty, TyKind};
 
 use crate::{
     api::value::{
-        ArrayRoot, FutureRoot, HostRoot, NativeRoot, Parameter, StringRoot, TaskScopeRoot,
-        ValueRoot, ValueType, sealed,
+        ArrayRoot, Declared, FutureRoot, HostRoot, NativeRoot, Parameter, StringRoot,
+        TaskScopeRoot, ValueRoot, ValueType, sealed,
     },
     code::Revision,
+    host::HostType,
     native::{
         binding::host::HostDeclaration,
         managed::NativeIdentity,
@@ -204,8 +205,48 @@ direct_input!(TaskScopeRoot);
 direct!(
     (), bool, char, i8, i16, i32, i64, u8, u16, u32, u64, f32, f64, StringRoot,
     ArrayRoot<T> [T: ValueType], ValueRoot<T> [T: ValueReference],
-    HostRoot<T> [T: HostDeclaration],
+    HostRoot<T, Declared> [T: HostDeclaration],
 );
+
+impl<T: HostType> CallArgument for HostRoot<T> {
+    type Given<'a> = &'a Self;
+}
+
+impl<T: HostType> Input for HostRoot<T> {
+    type Arg<'a> = &'a Self;
+
+    fn accepts_input(ty: &Ty, image: &Revision) -> bool {
+        image
+            .host_bindings()
+            .and_then(|bindings| bindings.sdk_schema::<T>())
+            .is_some_and(|schema| schema.ty() == ty)
+    }
+
+    fn prepare<'a>(
+        input: Self::Arg<'a>,
+        _: &mut Vm,
+        _: &CancellationToken,
+        _: usize,
+    ) -> Result<Prepared<'a>, Fault> {
+        Ok(Prepared::Direct(Argument::Ref(&input.root)))
+    }
+}
+
+impl<T: HostType> CallResult for HostRoot<T> {}
+
+impl<T: HostType> Output for HostRoot<T> {
+    fn accepts_result(ty: &Ty, image: &Revision) -> bool {
+        Self::accepts_input(ty, image)
+    }
+
+    fn finish(value: Value, vm: &mut Vm, _: &CancellationToken) -> Result<Self, Fault> {
+        let Value::Ref(root) = value else {
+            return Err(Fault::InvalidEntry);
+        };
+        vm.validate_sdk_host_result::<T>(&root)?;
+        Ok(Self::new(root))
+    }
+}
 
 // Only the output type needs the image's codec. The Future itself crosses
 // the factory boundary as a direct root, without polling or decoding it.

@@ -197,7 +197,7 @@ fn static_source_prepares_and_roundtrips_unused_initializer_descriptors() {
         assert_eq!(
             linked
                 .runtime(Default::default())
-                .run_entry(&cancel)
+                .run_entry_with_cancel(&cancel)
                 .unwrap()
                 .scalar::<i32>(),
             Some(1)

@@ -27,8 +27,17 @@ fn entry_types(#[case] contract: &str, #[case] path: &str) {
         let linked = standard(&cancel).link(product, &cancel).unwrap();
         let mut actor = linked.runtime(Default::default());
         match contract {
-            "bytes" => assert_eq!(actor.run_entry(&cancel).unwrap().scalar::<i32>(), Some(1)),
-            "chars" => assert_eq!(actor.run_entry(&cancel).unwrap().scalar::<()>(), Some(())),
+            "bytes" => assert_eq!(
+                actor
+                    .run_entry_with_cancel(&cancel)
+                    .unwrap()
+                    .scalar::<i32>(),
+                Some(1)
+            ),
+            "chars" => assert_eq!(
+                actor.run_entry_with_cancel(&cancel).unwrap().scalar::<()>(),
+                Some(())
+            ),
             "async" => {
                 let blocks = linked.bind_async::<(), i32>("blocks").unwrap();
                 let task = actor.submit(blocks, ()).unwrap();
@@ -182,7 +191,7 @@ fn formatter_fault_precedes_later_operands() {
             ..Default::default()
         });
         for _ in 0..64 {
-            let Err(error) = actor.run_entry(&cancel) else {
+            let Err(error) = actor.run_entry_with_cancel(&cancel) else {
                 panic!("expected formatter fault")
             };
             assert_eq!(error.kind(), RuntimeErrorKind::ScriptTrap);

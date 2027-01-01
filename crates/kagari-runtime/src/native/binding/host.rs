@@ -17,7 +17,7 @@ use kagari_types::{
 };
 
 use crate::{
-    api::value::RegisteredHost,
+    api::value::{Declared, RegisteredHost},
     host::{HostBindings, HostBorrow, HostHandle},
     scalar::Scalar,
     vm::{
@@ -53,7 +53,7 @@ pub struct HostOutput<T>(HostHandle, PhantomData<T>);
 impl<T: HostDeclaration> HostOutput<T> {
     /// Return an issued durable capability. The active actor validates identity,
     /// generation and retention before publishing a script proxy.
-    pub fn registered(value: &RegisteredHost<T>) -> Self {
+    pub fn registered(value: &RegisteredHost<T, Declared>) -> Self {
         Self::from_handle(value.handle())
     }
 

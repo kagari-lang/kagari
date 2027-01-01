@@ -69,7 +69,10 @@ fn sharing(engine: &Engine, bytes: &[u8], count: usize, shared: bool, cancel: &C
     }
     let bytes = live_bytes() - before;
     for actor in &mut actors {
-        assert_eq!(actor.run_entry(cancel).unwrap().scalar::<i32>(), Some(42));
+        assert_eq!(
+            actor.run_entry_with_cancel(cancel).unwrap().scalar::<i32>(),
+            Some(42)
+        );
     }
     println!("retained_rust_heap_bytes={bytes} actors={count} shared_program={shared}");
     black_box((&program, &actors));
@@ -192,7 +195,11 @@ fn main() {
         let mut checksum = 0;
         sample(
             || {
-                let value = actor.run_entry(&cancel).unwrap().scalar::<i32>().unwrap();
+                let value = actor
+                    .run_entry_with_cancel(&cancel)
+                    .unwrap()
+                    .scalar::<i32>()
+                    .unwrap();
                 assert_eq!(value, 42);
                 checksum += value;
                 black_box(value);

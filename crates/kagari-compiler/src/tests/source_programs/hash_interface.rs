@@ -101,7 +101,7 @@ fn concrete_composed_tuple_hash_executes_through_verified_boxes() {
         .link(verified, &cancel)
         .unwrap()
         .runtime(Default::default())
-        .run_entry(&cancel)
+        .run_entry_with_cancel(&cancel)
         .unwrap();
     assert_eq!(result.scalar::<i32>(), Some(42));
 }
@@ -123,7 +123,7 @@ fn boxed_tuple_hash_uses_the_selected_core_enum_variant() {
         .link(stripped(&mir, &cancel), &cancel)
         .unwrap()
         .runtime(Default::default())
-        .run_entry(&cancel)
+        .run_entry_with_cancel(&cancel)
         .unwrap();
     assert_eq!(result.scalar::<i32>(), Some(42));
 }

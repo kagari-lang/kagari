@@ -39,14 +39,20 @@ fn required_entry_calls_a_native_provider_and_returns_a_root_without_source() {
     let mut actor = program.runtime(Default::default());
     let entries = actor.jit_entries();
 
-    assert_eq!(actor.run_entry(&cancel).unwrap().scalar::<i32>(), Some(42));
+    assert_eq!(
+        actor
+            .run_entry_with_cancel(&cancel)
+            .unwrap()
+            .scalar::<i32>(),
+        Some(42)
+    );
     assert_eq!(
         actor.jit_entries(),
         entries + 2,
         "main and its array-returning callee must both enter JIT"
     );
     let before_scheduled = actor.jit_entries();
-    let task = actor.start_entry(&cancel).unwrap();
+    let task = actor.start_entry_with_cancel(&cancel).unwrap();
     assert!(task.outcome().is_none());
     assert_eq!(
         actor.jit_entries(),

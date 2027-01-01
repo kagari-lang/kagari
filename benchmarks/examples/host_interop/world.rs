@@ -102,24 +102,19 @@ pub(super) fn run() -> Result<()> {
         .module("game", |m| {
             m.host_type::<World>()?;
             m.value_type::<Position>()?;
-            m.method("World", "position", |world: &World, slot: i32| {
+            m.method("position", |world: &World, slot: i32| {
                 world.reads.set(world.reads.get() + 1);
                 world.positions[slot as usize]
             })?;
-            m.method(
-                "World",
-                "set_position",
-                |world: &mut World, command: Position| {
-                    world.writes += 1;
-                    world.apply(command)
-                },
-            )?;
-            m.method("World", "query_nearby", |world: &World, count: i32| {
+            m.method("set_position", |world: &mut World, command: Position| {
+                world.writes += 1;
+                world.apply(command)
+            })?;
+            m.method("query_nearby", |world: &World, count: i32| {
                 world.reads.set(world.reads.get() + 1);
                 world.positions[..count as usize].to_vec()
             })?;
             m.method(
-                "World",
                 "apply_commands",
                 |world: &mut World, commands: Vec<Position>| {
                     world.writes += 1;

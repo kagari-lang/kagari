@@ -1,5 +1,6 @@
 #[cfg(all(feature = "debugger", not(target_family = "wasm")))]
 mod debugger;
+mod sdk;
 
 use std::{slice, sync::Arc};
 

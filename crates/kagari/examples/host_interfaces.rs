@@ -26,8 +26,8 @@ use kagari_exec::declarations::{
 };
 use kagari_runtime::{
     compact::{
-        Host, HostCtx, HostDeclaration, HostFn, HostOutput, HostRoot, LinkError, NativeFault,
-        NativeRef, SharedHost,
+        Declared, Host, HostCtx, HostDeclaration, HostFn, HostOutput, HostRoot, LinkError,
+        NativeFault, NativeRef, SharedHost,
     },
     error::RuntimeErrorKind,
 };
@@ -284,9 +284,11 @@ fn main() {
     let program = engine
         .link(decode(&bytes, &cancel).into_parts().0, &cancel)
         .unwrap();
-    let run = program.bind::<(HostRoot<Counter>,), i32>("run").unwrap();
+    let run = program
+        .bind::<(HostRoot<Counter, Declared>,), i32>("run")
+        .unwrap();
     let durable_read = program
-        .bind::<(HostRoot<Counter>,), i32>("read_boxed")
+        .bind::<(HostRoot<Counter, Declared>,), i32>("read_boxed")
         .unwrap();
     let projected = program
         .bind_scoped::<i32, (), i32>("projected", &schema)
@@ -296,7 +298,9 @@ fn main() {
         .unwrap();
 
     let mut actor = program.runtime(Default::default());
-    let registration = actor.register_host::<Counter, _>(&schema, 0_i32).unwrap();
+    let registration = actor
+        .register_host_as::<Counter, _>(&schema, 0_i32)
+        .unwrap();
     let durable = actor.root_host(&registration).unwrap();
     let value = actor.call_with_cancel(run, (&durable,), &cancel).unwrap();
     assert_eq!(value, 42);

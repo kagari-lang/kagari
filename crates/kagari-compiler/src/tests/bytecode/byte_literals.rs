@@ -51,7 +51,7 @@ fn byte_literals_keep_fresh_allocations_and_exact_bytes_after_decode() {
     let linked = standard::engine(&cancel).link(verified, &cancel).unwrap();
     let result = linked
         .runtime(Default::default())
-        .run_entry(&cancel)
+        .run_entry_with_cancel(&cancel)
         .unwrap();
     assert_eq!(result.scalar::<u8>(), Some(b'A'));
 }

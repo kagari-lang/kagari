@@ -43,10 +43,10 @@ fn verified_entry_is_not_a_named_export_and_returns_the_declared_scalar() {
         .unwrap()
         .runtime(RuntimeLimits::default());
     assert!(
-        matches!(library.run_entry(&cancel), Err(error) if matches!(error.fault, Fault::InvalidEntry) && error.location.is_none())
+        matches!(library.run_entry_with_cancel(&cancel), Err(error) if matches!(error.fault, Fault::InvalidEntry) && error.location.is_none())
     );
     assert!(
-        matches!(library.start_entry(&cancel), Err(error) if matches!(error.fault, Fault::InvalidEntry))
+        matches!(library.start_entry_with_cancel(&cancel), Err(error) if matches!(error.fault, Fault::InvalidEntry))
     );
     assert_eq!(library.drive_ready().unwrap(), DriveStatus::Idle);
 
@@ -56,13 +56,77 @@ fn verified_entry_is_not_a_named_export_and_returns_the_declared_scalar() {
         Err(BindError::Missing)
     ));
     let mut runtime = program.runtime(RuntimeLimits::default());
-    let sync = runtime.run_entry(&cancel).unwrap();
+    let sync = runtime.run_entry().unwrap();
     assert_eq!(sync.scalar::<i32>(), Some(12));
     assert_eq!(sync.scalar::<u32>(), None);
-    let task = runtime.start_entry(&cancel).unwrap();
+    let task = runtime.start_entry().unwrap();
     assert!(task.outcome().is_none());
     let done = finish(&mut runtime, &task);
     assert_eq!(done.result().unwrap().scalar::<i32>(), Some(12));
+}
+
+fn scalar_runtime() -> Runtime {
+    let cancel = CancellationToken::default();
+    Engine::default()
+        .link(
+            stripped(compile(SCALAR_URI, SCALAR, &cancel), &cancel),
+            &cancel,
+        )
+        .unwrap()
+        .runtime(RuntimeLimits::default())
+}
+
+#[test]
+fn entry_watchdog_applies_once_to_execution_not_admission() {
+    let cancel = CancellationToken::default();
+    let mut runtime = scalar_runtime();
+
+    runtime.arm_watchdog().expire();
+    assert!(matches!(runtime.run_entry(), Err(error) if matches!(error.fault, Fault::Cancelled)));
+    assert_eq!(runtime.run_entry().unwrap().scalar::<i32>(), Some(12));
+
+    runtime.arm_watchdog().expire();
+    assert!(
+        matches!(runtime.run_entry_with_cancel(&cancel), Err(error) if matches!(error.fault, Fault::Cancelled))
+    );
+    assert!(cancel.check().is_ok());
+
+    runtime.arm_watchdog().expire();
+    let queued = runtime.start_entry_with_cancel(&cancel).unwrap();
+    assert!(matches!(runtime.drive_ready(), Err(error) if matches!(error.fault, Fault::Cancelled)));
+    assert!(queued.outcome().is_none());
+    assert_eq!(
+        finish(&mut runtime, &queued)
+            .result()
+            .unwrap()
+            .scalar::<i32>(),
+        Some(12)
+    );
+}
+
+#[test]
+fn pending_entry_drop_and_external_cancellation_retire_without_running_script() {
+    let cancel = CancellationToken::default();
+    let mut runtime = scalar_runtime();
+    let abandoned = runtime.start_entry().unwrap();
+    let subscribed = runtime.start_entry_with_cancel(&cancel).unwrap();
+    drop(abandoned);
+    assert!(subscribed.outcome().is_none());
+    cancel.cancel();
+    assert!(subscribed.outcome().is_none());
+    assert_eq!(
+        runtime
+            .drive_observed(&mut |_| panic!("cancelled entry ran script"))
+            .unwrap(),
+        DriveStatus::Idle
+    );
+    let outcome = subscribed.outcome().expect("cancelled entry retired");
+    assert!(matches!(outcome.result(), Err(error) if matches!(error.fault, Fault::Cancelled)));
+    assert!(matches!(
+        runtime.start_entry_with_cancel(&cancel),
+        Err(error) if matches!(error.fault, Fault::Cancelled) && error.location.is_none()
+    ));
+    assert_eq!(runtime.run_entry().unwrap().scalar::<i32>(), Some(12));
 }
 
 #[test]
@@ -76,7 +140,7 @@ fn queued_entry_keeps_its_body_across_reload_and_reports_the_actual_failing_body
         .unwrap()
         .into_shared();
     let mut runtime = program.runtime(RuntimeLimits::default());
-    let queued = runtime.start_entry(&cancel).unwrap();
+    let queued = runtime.start_entry_with_cancel(&cancel).unwrap();
     let changed = SCALAR
         .replace("n: i32", "amount: i32")
         .replace("n + 3", "amount + 2147483647")
@@ -93,7 +157,13 @@ fn queued_entry_keeps_its_body_across_reload_and_reports_the_actual_failing_body
         program.function_metadata("add_three").unwrap().parameters,
         [Some("amount".into())]
     );
-    assert_eq!(runtime.run_entry(&cancel).unwrap().scalar::<i32>(), Some(4));
+    assert_eq!(
+        runtime
+            .run_entry_with_cancel(&cancel)
+            .unwrap()
+            .scalar::<i32>(),
+        Some(4)
+    );
 
     // The old root still invokes add_three, but that call selects the current
     // body. The error must name the callee and its new source, not the entry.
@@ -121,7 +191,13 @@ fn queued_entry_keeps_its_body_across_reload_and_reports_the_actual_failing_body
         source.fingerprint,
         sync_location.source.unwrap().fingerprint
     );
-    assert_eq!(runtime.run_entry(&cancel).unwrap().scalar::<i32>(), Some(4));
+    assert_eq!(
+        runtime
+            .run_entry_with_cancel(&cancel)
+            .unwrap()
+            .scalar::<i32>(),
+        Some(4)
+    );
 }
 
 #[cfg(feature = "cancellation")]
@@ -132,7 +208,7 @@ fn running_entry_observes_local_or_forwarded_cancellation_and_owner_drop() {
         .link(stripped(compile(LOOP_URI, LOOP, &cancel), &cancel), &cancel)
         .unwrap();
     let mut runtime = program.runtime(RuntimeLimits::default());
-    let local = runtime.start_entry(&cancel).unwrap();
+    let local = runtime.start_entry_with_cancel(&cancel).unwrap();
     let mut local_edge = None;
     assert_eq!(
         runtime
@@ -155,7 +231,7 @@ fn running_entry_observes_local_or_forwarded_cancellation_and_owner_drop() {
     assert_eq!(error.location.as_ref().unwrap().pc, local_edge.unwrap().pc);
     assert!(cancel.check().is_ok());
 
-    let running = runtime.start_entry(&cancel).unwrap();
+    let running = runtime.start_entry_with_cancel(&cancel).unwrap();
     let mut forwarded_edge = None;
     assert_eq!(
         runtime
@@ -183,10 +259,10 @@ fn running_entry_observes_local_or_forwarded_cancellation_and_owner_drop() {
     );
     assert_eq!(runtime.drive_ready().unwrap(), DriveStatus::Idle);
     assert!(
-        matches!(runtime.run_entry(&cancel), Err(error) if matches!(error.fault, Fault::Cancelled) && error.location.is_none())
+        matches!(runtime.run_entry_with_cancel(&cancel), Err(error) if matches!(error.fault, Fault::Cancelled) && error.location.is_none())
     );
 
-    let mut abandoned = Some(runtime.start_entry(&CancellationToken::default()).unwrap());
+    let mut abandoned = Some(runtime.start_entry().unwrap());
     let mut dropped_at_back_edge = false;
     assert_eq!(
         runtime
@@ -226,10 +302,10 @@ fn propagated_err_payload_outlives_the_entry_result() {
     let engine = CompactProviders::core(&cancel).unwrap().into_engine();
     let program = engine.link(prepare(RESULT), &cancel).unwrap();
     let mut runtime = program.runtime(RuntimeLimits::default());
-    let task = runtime.start_entry(&cancel).unwrap();
+    let task = runtime.start_entry_with_cancel(&cancel).unwrap();
     let outcome = finish(&mut runtime, &task);
     let values = [
-        runtime.run_entry(&cancel).unwrap(),
+        runtime.run_entry_with_cancel(&cancel).unwrap(),
         outcome.result().unwrap(),
     ];
     drop((task, outcome));
@@ -265,7 +341,7 @@ fn propagated_err_payload_outlives_the_entry_result() {
         )
         .unwrap();
     let mut runtime = success.runtime(RuntimeLimits::default());
-    let value = runtime.run_entry(&cancel).unwrap();
+    let value = runtime.run_entry_with_cancel(&cancel).unwrap();
     assert!(runtime.entry_failure(&value).unwrap().is_none());
 }
 

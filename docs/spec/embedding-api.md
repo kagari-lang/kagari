@@ -56,7 +56,13 @@ position of a type error, before the script runs. The checked result never
 implicitly coerces a number. `bind_method` takes the type path and member
 name. Pass the rooted receiver separately to `call_method`. Use
 `bind_associated` for an associated function and the `_with_types` forms for
-linked generic applications. See the [SDK tests](../../crates/kagari/tests/sdk.rs)
+linked generic applications. `bind_async_method` and `bind_async_associated`
+accept the same paths and type arguments (via `_with_types`) and check the
+Future output. Use `call_async` for the associated function. For an instance,
+`call_async_method` drives the invocation; `submit_async_method` only admits
+it. The latter's `_with_cancel` checks through admission, whereas
+`call_async_method_with_cancel` also forwards cancellation while parked.
+See the [SDK tests](../../crates/kagari/tests/sdk.rs)
 and [examples](../../crates/kagari/examples).
 
 ## Build features and installation
@@ -160,8 +166,7 @@ struct Room { score: i32 }
 fn example() -> kagari::Result<()> {
     let engine = Engine::builder()
         .module("game", |m| {
-            m.func_with_ctx("add_score", |cx: &mut NativeCtx<'_, '_>, n: i32| {
-                let room = cx.actor_data_mut::<Room>()?;
+            m.func("add_score", |ActorData(room): ActorData<&mut Room>, n: i32| {
                 room.score = room.score.saturating_add(n);
                 Ok::<_, NativeFault>(room.score)
             })
@@ -198,8 +203,14 @@ Runtime. In callbacks the corresponding `NativeFault::Failed` messages are
 with `?` produces `RuntimeErrorKind::HostCallFailure`. Existing terminal
 reentry failures take precedence. Unrelated calls can still run.
 
-Use `func_with_ctx` or `host_func` for synchronous access. Any trusted
-provider with a context can request the exact type. Prefer a private
+Synchronous `func` accepts an optional leading `&CancellationToken`, then
+optional `ActorData<&T>` or `ActorData<&mut T>`, then up to sixteen script
+arguments. Neither prefix changes the script signature or loan positions.
+Owned conversions, cancellation, array alias checks and Host reservations
+precede data lookup. All loans end before result conversion. `cancel.check()?`
+in a `Result<_, NativeFault>` callback preserves `RuntimeErrorKind::Cancelled`.
+`method` does not inject actor data. `func_with_ctx` and `host_func` also
+support synchronous access. Any trusted provider can request the exact type. Prefer a private
 application type. A downcast provides no isolation between providers.
 Scripts see only exposed operations. Host reservations, payload checks
 and reentry permissions still apply.
@@ -407,7 +418,11 @@ owned Native or Host receiver can take `&T` or `&mut T` for one callback.
 A Shared receiver permits only `&T`. The declaration, Rust payload and
 access must match. For example, after
 `m.host_type::<Player>()?`, a method can take a borrowed message and return
-a registered score with `m.method("Player", "send", |p: &mut Player, text: &str| p.send(text))?`.
+a registered score with `m.method("send", |p: &mut Player, text: &str| p.send(text))?`.
+The receiver's declared name selects the local method namespace at registration;
+installation still checks the exact identity. Native methods accept scalars,
+borrowed text, owned strings, records and vectors, not numeric array loans or
+additional Host borrows.
 The [Host call contract](host-interop.md#function-registration) stages owned
 arguments before taking the loan and releases it before encoding the result.
 Use `host_func` with a `HostFn` for explicit handle arguments and reentry.
@@ -527,7 +542,7 @@ the installed getter without embedding a Rust field offset. Reading a
 string materializes only that member, checking the actor's conversion
 limit before copying bytes.
 
-Use `module.method("Skill", "damage_at", |s: &Skill, level: i32| ...)`
+Use `module.method("damage_at", |s: &Skill, level: i32| ...)`
 for a read. The adapter checks the payload tag and retains a snapshot
 before decoding other arguments. It cannot lend `&mut Skill`. Actor calls,
 callbacks and record fields carry `Shared<Skill>` by value. Encoding creates
@@ -779,9 +794,15 @@ foreign actor-local root rejects at its corresponding binding or invocation
 boundary.
 
 `function_metadata` and `public_type` expose the declared public surface.
-`bind_struct_field` and `bind_method` check their exact type, member and
-application. Direct Runtime consumers can also use `bind_struct` and the
-interface and Native member binding APIs.
+`bind_struct::<A>(function)` resolves the verified signature and public
+struct or value-struct layout in one publication. A public closed alias
+exposes only its exact application. Use `bind_struct_as` to assert the
+expected type path and arguments. `call_struct` and `call_struct_with_cancel`
+select the current target before converting SDK arguments, then return an
+actor-local `StructRoot`. No untyped root is a generic typed argument.
+`bind_struct_field::<T>(ty, field)` and `bind_struct_field_with_types` bind
+generation-specific fields. `Error::Struct` and `Error::StructField` preserve
+binding errors. Direct Runtime consumers can also bind interface and Native members.
 Reflection and record APIs only inspect or convert values supported by the checked
 contract. Readonly capabilities do not gain write access. The APIs do not expose
 raw pointers or add arbitrary types/member metadata to the installation.
@@ -942,6 +963,21 @@ payload has its own actor-local root and survives dropping the enclosing result.
 Use `scalar::<T>()` for an exact scalar match or `string_root()` for a `String`;
 other references can remain opaque. Presentation is a host decision.
 
+### Durable external Host entry
+
+After `m.host_type::<Player>()?`, `actor.register_host(player)?` moves the
+payload into the actor and returns a `RegisteredHost<Player>`. Use
+`actor.read_host(&reg, |p| p.hp)?` or `actor.edit_host(&reg, |p| p.hp += 1)?`
+for one Rust loan. All operations take mutable actor access. Dropping a
+registration token is not removal; `actor.remove_host(&reg)?` revokes it.
+
+`actor.root_host(&reg)?` returns a `HostRoot<Player>`. Bind that carrier
+and pass `(&root,)` for synchronous calls, cold Futures, `call_async` or
+`submit`. A returned proxy is not a registration. Read submitted results
+via `actor.read_outcome(&outcome)?`, not detached `outcome.result()`:
+the [transfer checks](host-interop.md#external-host-access-and-scope) must
+run again, even when a result was already read successfully.
+
 ### Scoped external Host entry
 
 Use `bind_scoped::<T, A, R>(path)` for a leading Host parameter of Rust type
@@ -1030,7 +1066,8 @@ the player again.
 SDK source preparation reports [compiler codes, slugs and source revisions](error-reporting.md#source-tool-diagnostics).
 With the `source` feature, call `diagnostics()` on an `Error`, `EmbeddingError`
 or `SourceUpdateError` to borrow a failed candidate's report. Read the ordered
-records with `report.records()`. Use `report.is_truncated()` to detect
+records with `report.records()` or print the [plain text report](error-reporting.md#source-tool-diagnostics)
+with `eprintln!("{report}")`. Use `report.is_truncated()` to detect
 [collection limits](error-reporting.md#diagnostic-recovery-and-collection).
 For a record's `FileSpan`, `report.source(span)`
 returns the captured source and `report.excerpt(span)` borrows the selected
@@ -1428,7 +1465,10 @@ typed task or an execution error without running the task body.
 
 A task handle lets the host observe the outcome or request cancellation.
 Dropping it alone does not cancel the task. Dropping the `EntryTask` from
-`start_entry(cancel)` requests cancellation.
+`start_entry()` or `start_entry_with_cancel(&cancel)` requests cancellation.
+The latter also keeps the external subscription until the handle is dropped.
+Both reject required AOT. Use `run_entry()` or `run_entry_with_cancel(&cancel)`
+for synchronous execution; any armed watchdog still applies.
 
 `scope.close(&mut actor)?` checks the owning actor, closes admission and
 synchronously retires active members without running their bodies or waiting

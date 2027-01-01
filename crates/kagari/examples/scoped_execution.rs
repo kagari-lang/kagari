@@ -28,16 +28,16 @@ fn main() {
 
     let mut left = program.runtime(Default::default());
     let mut right = program.runtime(Default::default());
-    assert_eq!(left.run_entry(&cancel).unwrap().scalar::<i32>(), Some(42));
-    assert_eq!(right.run_entry(&cancel).unwrap().scalar::<i32>(), Some(42));
+    assert_eq!(left.run_entry().unwrap().scalar::<i32>(), Some(42));
+    assert_eq!(right.run_entry().unwrap().scalar::<i32>(), Some(42));
 
     // The host can keep a clone of this token to request cancellation.
     let cancelled = CancellationToken::default();
     cancelled.cancel();
-    let Err(error) = left.run_entry(&cancelled) else {
+    let Err(error) = left.run_entry_with_cancel(&cancelled) else {
         panic!("the actor accepted a cancelled execution");
     };
     assert_eq!(error.code(), "KG_RUNTIME_CANCELLED");
-    assert_eq!(left.run_entry(&cancel).unwrap().scalar::<i32>(), Some(42));
+    assert_eq!(left.run_entry().unwrap().scalar::<i32>(), Some(42));
     println!("Both actors ran the stripped artifact. The cancelled actor ran again.");
 }

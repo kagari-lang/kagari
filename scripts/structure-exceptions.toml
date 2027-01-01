@@ -56,7 +56,7 @@ evidence = "docs/architecture/runtime.md"
 [[exceptions]]
 path = "crates/kagari-runtime/src/compact.rs"
 rule = "reexport-whitelist"
-declaration = "pub use crate::{ api::value::{HostRoot, NativeRoot, RegisteredHost}, native::binding::host::{Host, HostDeclaration, HostFn, HostOutput, SharedHost, UniqueHost}, vm::native::host::HostCtx, };"
+declaration = "pub use crate::{ api::value::{Declared, HostRoot, NativeRoot, RegisteredHost}, native::binding::host::{Host, HostDeclaration, HostFn, HostOutput, SharedHost, UniqueHost}, vm::native::host::HostCtx, };"
 reason = "Embedders access actor-local Host and Native roots through checked Rust loans without accessing the store, heap, or proxy identities."
 evidence = "docs/architecture/runtime.md"
 
@@ -203,7 +203,7 @@ evidence = "docs/spec/embedding-api.md"
 [[exceptions]]
 path = "crates/kagari/src/lib.rs"
 rule = "reexport-whitelist"
-declaration = "pub use kagari_runtime::{ compact::{ ArrayElement, ArrayRoot, AsyncFunc, Completion, DriveStatus, ExecutionError, Func, HostPackage, NativeCtx, NativeFault, NativeRef, Root, Runtime, RuntimeLimits, ScopedFunc, Task, TypedFunc, ValType, Value, }, error::RuntimeErrorKind, native::shared::{ Shared, collections::{SharedList, SharedMap, SharedSet}, }, };"
+declaration = "pub use kagari_runtime::{ compact::{ ArrayElement, ArrayRoot, AsyncFunc, Completion, DriveStatus, ExecutionError, Func, HostPackage, HostRoot, NativeCtx, NativeFault, NativeRef, RegisteredHost, Root, Runtime, RuntimeLimits, ScopedFunc, Task, TypedFunc, ValType, Value, }, error::RuntimeErrorKind, native::{ provider::ActorData, shared::{ Shared, collections::{SharedList, SharedMap, SharedSet}, }, }, };"
 reason = "Hosts import the SDK installation, result and handle types or derive macros from their one kagari dependency."
 evidence = "docs/spec/embedding-api.md"
 
@@ -245,7 +245,7 @@ evidence = "docs/spec/embedding-api.md"
 [[exceptions]]
 path = "crates/kagari/src/prelude.rs"
 rule = "reexport-whitelist"
-declaration = "pub use crate::{ ArrayRoot, ArtifactInput, AsyncFunc, Completion, DriveStatus, Engine, EngineBuilder, Func, ModuleBuilder, NativeBundle, NativeCtx, NativeFault, NativeModule, NativeRef, Program, Root, Runtime, RuntimeLimits, ScopedFunc, Shared, SharedList, SharedMap, SharedSet, Task, TypedFunc, ValType, Value, };"
+declaration = "pub use crate::{ ActorData, ArrayRoot, ArtifactInput, AsyncFunc, Completion, DriveStatus, Engine, EngineBuilder, Func, HostRoot, ModuleBuilder, NativeBundle, NativeCtx, NativeFault, NativeModule, NativeRef, Program, RegisteredHost, Root, Runtime, RuntimeLimits, ScopedFunc, Shared, SharedList, SharedMap, SharedSet, Task, TypedFunc, ValType, Value, };"
 reason = "Embedding examples opt into short call, binding, registration and derive names while retaining the standard two-parameter Result."
 evidence = "docs/spec/embedding-api.md"
 
@@ -308,7 +308,7 @@ evidence = "docs/spec/embedding-api.md"
 [[exceptions]]
 path = "crates/kagari/src/advanced.rs"
 rule = "reexport-whitelist"
-declaration = "pub use kagari_runtime::compact::{ BindError, BorrowRoot, CallParameters, CallResult, CompactProviders, ConversionLimits, ConversionStage, FunctionMetadata, FutureRoot, Host, HostCtx, HostDeclaration, HostError, HostFn, HostOutput, HostSchema, InherentBindError, InstallError, LinkError, Managed, ManagedOutput, NativeRoot, Outcome, ReflectionAccessError, SharedHost, SnapshotRoot, StringRoot, StructField, StructMethod, StructRoot, TaskScopeRoot, TypeMetadata, UniqueHost, Watchdog, };"
+declaration = "pub use kagari_runtime::compact::{ AsyncStructMethod, BindError, BorrowRoot, CallParameters, CallResult, CompactProviders, ConversionLimits, ConversionStage, Declared, FunctionMetadata, FutureRoot, Host, HostCtx, HostDeclaration, HostError, HostFn, HostOutput, HostSchema, InherentBindError, InstallError, LinkError, Managed, ManagedOutput, NativeRoot, Outcome, ReflectionAccessError, SharedHost, SnapshotRoot, StringRoot, StructBindError, StructField, StructFieldBindError, StructFunc, StructMethod, StructRoot, TaskScopeRoot, TypeMetadata, TypeMetadataError, UniqueHost, Watchdog, };"
 reason = "Tooling and hosts with explicit execution policies need the precise originating types for SDK signatures and staged publication."
 evidence = "docs/spec/embedding-api.md"
 

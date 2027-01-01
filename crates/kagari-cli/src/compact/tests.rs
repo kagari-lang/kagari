@@ -1,5 +1,5 @@
 #[cfg(feature = "jit")]
-use super::{JitMode, link, runtime_engine};
+use super::{JitMode, entry::run_actor, link, runtime_engine};
 use super::{LinkError, artifact_groups, install, installation_options};
 use crate::{Cli, CliError, args::DisassemblyMode, delivery::Delivery, disassembly, run_cli};
 use kagari_base::{
@@ -485,7 +485,16 @@ fn default_project_run_and_build_share_the_same_compact_delivery() {
             let program = link(runtime_engine(&cancel).unwrap(), product, mode, &cancel).unwrap();
             assert_eq!(program.tiered_stats().is_some(), mode == JitMode::Tiered);
             let mut actor = program.runtime(Default::default());
-            assert_eq!(actor.run_entry(&cancel).unwrap().scalar::<i32>(), Some(42));
+            let stopped = CancellationToken::default();
+            stopped.cancel();
+            assert!(matches!(
+                run_actor(&mut actor, &stopped),
+                Err(CliError::Message { code: 1, message }) if message.starts_with("KG_RUNTIME_CANCELLED:")
+            ));
+            assert_eq!(
+                run_actor(&mut actor, &cancel).unwrap().scalar::<i32>(),
+                Some(42)
+            );
             assert_eq!(actor.jit_entries(), u64::from(mode == JitMode::Eager));
         }
     }

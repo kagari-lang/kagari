@@ -33,9 +33,9 @@ use kagari_exec::declarations::{
 };
 use kagari_runtime::{
     compact::{
-        CompactProviders, Completion, DriveStatus, Engine, FutureRoot, HostCtx, HostDeclaration,
-        HostFn, HostPackage, HostRoot, HostSchema, NativeFault, NativeRef, RuntimeLimits,
-        SharedHost, Task, TypedFunc, UniqueHost,
+        CompactProviders, Completion, Declared, DriveStatus, Engine, FutureRoot, HostCtx,
+        HostDeclaration, HostFn, HostPackage, HostRoot, HostSchema, NativeFault, NativeRef,
+        RuntimeLimits, SharedHost, Task, TypedFunc, UniqueHost,
     },
     error::RuntimeErrorKind,
 };
@@ -542,11 +542,11 @@ fn host_mod_id() -> DefinitionId {
     DefinitionId::root(ModuleIdentity::root("hostbox")).unwrap()
 }
 
-type RetainedBox = Arc<Mutex<Option<Arc<HostRoot<HostBox>>>>>;
+type RetainedBox = Arc<Mutex<Option<Arc<HostRoot<HostBox, Declared>>>>>;
 
 struct HostBoxState {
-    reenter_fn: TypedFunc<(HostRoot<HostBox>, i32, i32), i32>,
-    mutate_fn: TypedFunc<(HostRoot<HostBox>,), i32>,
+    reenter_fn: TypedFunc<(HostRoot<HostBox, Declared>, i32, i32), i32>,
+    mutate_fn: TypedFunc<(HostRoot<HostBox, Declared>,), i32>,
     retained: RetainedBox,
     writes: i32,
 }
@@ -840,13 +840,13 @@ fn run_reentry_part(seed: u64, gc_stress: bool, report: &mut AsyncReport) {
             .into_parts();
         let program = engine.link(product, &cancel).unwrap();
         let step_entry = program
-            .bind::<(HostRoot<HostBox>, i32, i32), i32>("step_entry")
+            .bind::<(HostRoot<HostBox, Declared>, i32, i32), i32>("step_entry")
             .unwrap();
         let reenter_fn = program
-            .bind::<(HostRoot<HostBox>, i32, i32), i32>("reenter_work")
+            .bind::<(HostRoot<HostBox, Declared>, i32, i32), i32>("reenter_work")
             .unwrap();
         let mutate_fn = program
-            .bind::<(HostRoot<HostBox>,), i32>("mutate_entry")
+            .bind::<(HostRoot<HostBox, Declared>,), i32>("mutate_entry")
             .unwrap();
 
         let mut actor = program.runtime(RuntimeLimits {
@@ -859,7 +859,7 @@ fn run_reentry_part(seed: u64, gc_stress: bool, report: &mut AsyncReport) {
 
         let retained = RetainedBox::default();
         let reg = actor
-            .register_host::<HostBox, _>(
+            .register_host_as::<HostBox, _>(
                 &schema,
                 HostBoxState {
                     reenter_fn,

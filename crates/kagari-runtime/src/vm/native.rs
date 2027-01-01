@@ -36,7 +36,10 @@ use crate::{
     heap::{
         GcError, GcHeap, GcSlot, InterfaceReceiver,
         roots::Root,
-        storage::{NativeBuilder, NativeString, native::NativePayload},
+        storage::{
+            NativeBuilder, NativeString,
+            native::{MethodStrings, NativePayload},
+        },
     },
     host::HostError,
     native::{
@@ -283,11 +286,6 @@ impl<'call, 'vm> NativeCtx<'call, 'vm> {
         self.string_inputs().string_at(index)
     }
 
-    pub(crate) fn plain_inputs(&mut self) -> InputWindow<'_> {
-        // SAFETY: linked decoders index only the active outgoing window.
-        unsafe { InputWindow::plain(self.execution.heap, &self.execution.scratch.refs) }
-    }
-
     pub(crate) fn string_inputs(&self) -> InputWindow<'_> {
         InputWindow {
             heap: self.execution.heap,
@@ -436,6 +434,29 @@ impl<'call, 'vm> NativeCtx<'call, 'vm> {
         // SAFETY: the staged argument stays live, and the exclusive context
         // loan excludes collection, reentry and access through any alias.
         Ok(unsafe { self.execution.heap.borrow_native_slot_mut(slot, tag) }?)
+    }
+
+    /// Enter only after staging all arguments. `payload_argument` checks
+    /// cancellation and resolves the current receiver, not a pre-conversion slot.
+    pub(crate) fn with_native_inputs<T: NativeData, R>(
+        &mut self,
+        owner: &NativeRef<'call, Managed<T>>,
+        run: impl for<'a> FnOnce(&'a mut T, MethodStrings<'a>) -> Result<R, NativeFault>,
+    ) -> Result<R, NativeFault> {
+        let (slot, tag) = self.payload_argument(owner)?;
+        if owner.parameter() != 0 {
+            return Err(Fault::InvalidEntry.into());
+        }
+        let refs = self.execution.scratch.refs[owner.index()..]
+            .get(1..self.linked.argument_counts[0])
+            .ok_or(Fault::InvalidEntry)?;
+        // SAFETY: the first parameter starts the linked reference bank. Only
+        // its rooted arguments follow, and the context cannot reenter during run.
+        unsafe {
+            self.execution
+                .heap
+                .with_native_inputs(slot, tag, owner.index() + 1, refs, run)
+        }?
     }
 
     fn payload_argument<T: NativePayload>(

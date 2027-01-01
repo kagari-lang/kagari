@@ -1,6 +1,7 @@
 use std::{
     any::{Any, TypeId},
     collections::{HashMap, HashSet, hash_map::Entry},
+    iter,
     marker::PhantomData,
     num::NonZeroU64,
     sync::{
@@ -28,14 +29,27 @@ use crate::{
 
 use super::{
     BoundHostField, Commit, ErasedPrepare, FieldValue, HostBindings, HostFault, HostFieldBinding,
-    HostHandle, HostRefKind, HostRefValue, HostSchema, Payload,
+    HostHandle, HostRefKind, HostRefValue, HostSchema, HostType, Payload,
 };
+
+pub(crate) fn matches_sdk_declaration<T: HostType>(id: &DefinitionId) -> bool {
+    let module = id.module();
+    let path = iter::once(module.package().as_str())
+        .chain(module.segments())
+        .chain([T::NAME]);
+    id.depth() == 1
+        && id.kind() == Some(DefinitionKind::HostType)
+        && id.name() == Some(T::NAME)
+        && id.occurrence() == Some(0)
+        && T::PATH.is_none_or(|target| target.split("::").eq(path))
+}
 
 impl Default for HostBindings {
     fn default() -> Self {
         Self {
             registry: new_authority(),
             schemas: HashMap::new(),
+            sdk_schemas: HashMap::new(),
             fields: HashMap::new(),
         }
     }
@@ -79,6 +93,22 @@ impl HostBindings {
                 rust_type: TypeId::of::<T>(),
             })))),
         }
+    }
+
+    /// Only SDK declarations have a unique reverse mapping. Low-level adapters
+    /// may use the same Rust payload under any number of declarations.
+    pub(crate) fn index_sdk_schema(&mut self, schema: &Arc<HostSchema>) -> Result<(), HostFault> {
+        match self.sdk_schemas.entry(schema.rust_type) {
+            Entry::Occupied(_) => Err(HostFault::DuplicateSchema),
+            Entry::Vacant(entry) => {
+                entry.insert(Arc::clone(schema));
+                Ok(())
+            }
+        }
+    }
+
+    pub(crate) fn sdk_schema<T: HostType>(&self) -> Option<&Arc<HostSchema>> {
+        self.sdk_schemas.get(&TypeId::of::<T>())
     }
 
     /// Enumerate only installed, readable public adapters in declaration order.

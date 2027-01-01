@@ -151,11 +151,9 @@ fn source_free_facade_reflects_a_declared_field_and_replaces_tuple_by_value() {
         program.function_metadata("fresh").unwrap().signature.result,
         fields.ty
     );
-    let fresh = program
-        .bind_struct::<()>("fresh", "Collections", &[])
-        .unwrap();
+    let fresh = program.bind_struct::<()>("fresh").unwrap();
     let mut actor = program.runtime(RuntimeLimits::default());
-    let root = actor.call_struct(&fresh, (), &cancel).unwrap();
+    let root = actor.call_struct(&fresh, ()).unwrap();
     assert_eq!(actor.reflect_type_of(&root).unwrap(), &fields.ty);
     assert!(matches!(
         actor.reflect_indexed_field(&root, "hidden", &cancel),

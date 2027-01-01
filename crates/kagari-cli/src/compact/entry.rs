@@ -34,7 +34,9 @@ pub(crate) fn run_actor(
     runtime: &mut Runtime,
     cancel: &CancellationToken,
 ) -> Result<EntryValue, CliError> {
-    let value = runtime.run_entry(cancel).map_err(execution_error)?;
+    let value = runtime
+        .run_entry_with_cancel(cancel)
+        .map_err(execution_error)?;
     if let Some(failure) = runtime.entry_failure(&value).map_err(execution_error)? {
         let payload = render_value(runtime, &failure.payload)?;
         return Err(CliError::message(1, format!("Result::Err: {payload}")));

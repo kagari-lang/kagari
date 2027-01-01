@@ -10,6 +10,7 @@ use anstyle_query::term_supports_ansi_color;
 use anstyle_query::term_supports_color;
 use anstyle_query::{is_ci, no_color};
 use clap::ValueEnum;
+use kagari_source::presentation::render::DEFAULT_WIDTH;
 #[cfg(windows)]
 use std::os::windows::io::AsRawHandle;
 use std::{
@@ -71,7 +72,7 @@ fn resolve(options: OutputOptions, screen: Option<Screen>, environment: Environm
     let measured = screen.and_then(|screen| screen.width);
     let width = measured
         .filter(|width| *width != 0)
-        .map_or(100, usize::from);
+        .map_or(DEFAULT_WIDTH, usize::from);
     let cursor = screen.is_some_and(|screen| screen.ansi);
     let color = options.message_format != MessageFormat::Json
         && match options.color {

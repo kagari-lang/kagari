@@ -170,7 +170,7 @@ fn compact_queued_entry_cancels_and_reset_discards_queued_work() {
         .runtime
         .as_mut()
         .unwrap()
-        .start_entry(&CancellationToken::default())
+        .start_entry()
         .unwrap();
     let reset = response(browser.reset());
     assert_eq!(reset["status"], "idle");

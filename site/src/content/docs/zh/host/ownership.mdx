@@ -74,7 +74,7 @@ let catalog = Catalog {
 
 用 `program.actor_with_data(Room { score: 0 })` 和
 `program.actor_with_data(Room { score: 100 })` 创建两个房间。
-只需注册一次 `func_with_ctx` 回调，在回调中通过
+只需注册一次 `m.func("score", |ActorData(r): ActorData<&Room>| r.score)?`。修改数据时用 `ActorData<&mut Room>`。取消令牌可以放在包装类型前，只有其后的参数会出现在脚本签名中。也可在 `func_with_ctx` 回调中通过
 `cx.actor_data_mut::<Room>()?` 借用当前房间。`host_func` 回调也能使用同一接口。
 Rust 可以在两次调用之间通过 `actor.actor_data::<Room>()` 查看房间。
 热更新会保留分数，销毁 Actor 时房间随之释放。
@@ -84,6 +84,8 @@ Rust 可以在两次调用之间通过 `actor.actor_data::<Room>()` 查看房间
 
 ## 托管原生对象与借用检查
 
+在接收者所在模块中使用 `m.method("rename", |p: &mut Player, name: &str| p.rename(name))?`，声明名由接收者推导。Native 方法也可接收拥有所有权的字符串、记录和向量。Shared 接收者只读。
+
 用 `let player = actor.root_native(value)?;` 创建托管载荷。`NativeRoot<T>` 在所属 Actor 上保活该对象，不实现 `Clone`。多次调用时传入 `(&player,)`，或将 `&player` 借给 `read_native` 和 `edit_native`，访问的都是同一个对象。
 
 方法回调（`NativeLoanFn`）在调用期间通过 `SharedReceiver<T>` 或 `MutableReceiver<T>` 借用载荷：
@@ -91,6 +93,14 @@ Rust 可以在两次调用之间通过 `actor.actor_data::<Room>()` 查看房间
 - 持有借用期间禁止分配脚本对象或重入脚本代码。
 
 本地运行示例：`cargo run -p kagari --example scoped_host --features stdlib`（<a href={source('crates/kagari/examples/scoped_host.rs')}>源码</a>）。
+
+## 持久 Host 访问
+
+注册 `HostType` 后，调用 `let reg = actor.register_host(player)?;` 和 `let root = actor.root_host(&reg)?;`。
+绑定 `HostRoot<Player>`，向 `call`、`call_async` 或 `submit` 传入 `(&root,)`。在两次调用之间可用
+`actor.read_host(&reg, |p| p.hp)?` 和 `actor.edit_host(&reg, |p| p.hp += 1)?` 读写数据。
+只有注册凭证允许这些借用。`actor.remove_host(&reg)?` 撤销所有代理，包括挂起的调用所持有的代理。
+在所属 Actor 上用 `actor.read_outcome(&outcome)?` 读取已提交任务的 Host 结果。
 
 ## 作用域外部宿主访问
 
@@ -108,7 +118,7 @@ Rust 可以在两次调用之间通过 `actor.actor_data::<Room>()` 查看房间
 
 ## 协作式取消
 
-向 `call_with_cancel` 或 `run_entry` 传入 `kagari::advanced::CancellationToken` 的引用。SDK 的 `cancellation` feature **默认关闭**。宿主入口和提供者的显式检查仍然有效，已排队或等待中的任务仍可取消，作用域也能清理，但不能保证打断正在执行的循环。
+向 `call_with_cancel` 或 `run_entry_with_cancel` 传入 `kagari::advanced::CancellationToken` 的引用。SDK 的 `cancellation` feature **默认关闭**。宿主入口和提供者的显式检查仍然有效，已排队或等待中的任务仍可取消，作用域也能清理，但不能保证打断正在执行的循环。
 
 启用 `cancellation` 后，脚本会在调用和实际发生的向后跳转处协作检查取消请求。执行中观察到取消时报告 `KG_RUNTIME_CANCELLED`。耗时的原生循环应定期调用 `cx.check_cancel()?` 并传播错误；可能阻塞的 I/O 需自行设置超时。取消不能强行中断阻塞中的回调，也不会回滚已完成的副作用。下一次独立调用请使用新令牌。
 

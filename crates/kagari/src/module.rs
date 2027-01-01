@@ -127,7 +127,32 @@ pub struct ModuleBuilder {
 }
 
 impl ModuleBuilder {
-    /// Register a synchronous closure with up to sixteen arguments.
+    /// Register a synchronous closure with up to sixteen script arguments.
+    /// An optional `&CancellationToken` followed by optional `ActorData<&T>`
+    /// or `ActorData<&mut T>` precedes those arguments. Loans cannot escape.
+    ///
+    /// ```compile_fail,E0521
+    /// use kagari::{ActorData, ModuleBuilder};
+    /// fn retain(m: &mut ModuleBuilder) {
+    ///     let _ = m.func("retain", |ActorData(s): ActorData<&mut i32>| {
+    ///         std::thread::spawn(move || *s += 1);
+    ///     });
+    /// }
+    /// ```
+    ///
+    /// ```compile_fail,E0277
+    /// use kagari::{ActorData, ModuleBuilder, advanced::CancellationToken};
+    /// fn register(m: &mut ModuleBuilder) {
+    ///     let _ = m.func("wrong", |_: ActorData<&i32>, _: &CancellationToken| ());
+    /// }
+    /// ```
+    ///
+    /// ```compile_fail,E0277
+    /// use kagari::{ActorData, ModuleBuilder};
+    /// fn register(m: &mut ModuleBuilder) {
+    ///     let _ = m.func("wrong", |_: i32, _: ActorData<&mut i32>| ());
+    /// }
+    /// ```
     ///
     /// Owned arguments are converted before lending strings and dense numeric
     /// arrays (`&[T]` or `&mut [T]`). Two views of one array conflict if either
@@ -207,13 +232,22 @@ impl ModuleBuilder {
 
     /// Borrow an installed Native or Host payload for a synchronous method. Accept a
     /// shared or exclusive receiver, an optional leading cancellation token and
-    /// up to sixteen user arguments.
-    pub fn method<A>(
-        &mut self,
-        receiver: &str,
-        name: &str,
-        callback: impl IntoCallback<Method, A>,
-    ) -> Result<()> {
+    /// up to sixteen user arguments. The receiver supplies its declaration name.
+    /// A Shared snapshot never grants an exclusive receiver.
+    ///
+    /// ```compile_fail,E0277
+    /// use kagari::ModuleBuilder;
+    /// use kagari_derive::SharedType;
+    /// #[derive(SharedType)]
+    /// struct Skill { damage: i32 }
+    /// fn install(module: &mut ModuleBuilder) {
+    ///     let _ = module.method("reset", |s: &mut Skill| s.damage = 0);
+    /// }
+    /// ```
+    pub fn method<A>(&mut self, name: &str, callback: impl IntoCallback<Method, A>) -> Result<()> {
+        let receiver = callback.receiver_name().ok_or_else(|| {
+            Error::Configuration(format!("missing receiver declaration for {name}"))
+        })?;
         self.callback(CallbackMode::Direct, Some(receiver), name, callback)
     }
 
@@ -307,7 +341,7 @@ impl ModuleBuilder {
             index: ProviderIndex::insert_host::<T>,
         });
         self.bindings.push(Box::new(move |package| {
-            package.bind_host_fields(&id, fields).map(|_| ())
+            package.bind_sdk_host_fields(&id, fields).map(|_| ())
         }));
         Ok(())
     }

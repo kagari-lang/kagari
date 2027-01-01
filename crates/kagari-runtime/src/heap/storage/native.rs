@@ -152,6 +152,26 @@ impl GcPtr {
     }
 }
 
+/// Only the rooted argument range is addressable, in original bank coordinates.
+/// No heap reference or payload projection is available through this view.
+#[derive(Clone, Copy)]
+pub(crate) struct MethodStrings<'a> {
+    base: usize,
+    refs: &'a [GcSlot],
+}
+
+impl<'a> MethodStrings<'a> {
+    pub(crate) fn get(self, index: usize) -> Result<&'a str, GcError> {
+        let offset = index.checked_sub(self.base).ok_or(GcError::InvalidSlot)?;
+        let slot = self.refs.get(offset).ok_or(GcError::InvalidSlot)?;
+        let ptr = slot.ptr().ok_or(GcError::InvalidSlot)?;
+        // SAFETY: the window keeps every header live. Even a receiver alias
+        // fails the String kind check on its disjoint header before any tail
+        // is borrowed. String bytes are immutable for the entire heap loan.
+        unsafe { ptr.string() }
+    }
+}
+
 impl GcHeap {
     /// Exact live-byte charge for an upcoming inline Native allocation.
     pub(crate) fn upcoming_native_bytes<T: NativePayload>(&self) -> usize {
@@ -255,6 +275,26 @@ impl GcHeap {
         // SAFETY: the caller provides liveness. The exclusive heap loan
         // protects the checked, edge-free payload for the whole borrow.
         unsafe { Ok(self.checked_native_slot::<T>(slot, tag, false)?.1.as_mut()) }
+    }
+
+    /// Lend one edge-free payload and only immutable strings alongside it.
+    ///
+    /// # Safety
+    /// The receiver and all object slots in `refs` must be live in this heap
+    /// or leased literals for the call. `base` is the bank index of `refs[0]`.
+    pub(crate) unsafe fn with_native_inputs<T: NativePayload, R>(
+        &mut self,
+        slot: GcSlot,
+        tag: u16,
+        base: usize,
+        refs: &[GcSlot],
+        run: impl for<'a> FnOnce(&'a mut T, MethodStrings<'a>) -> R,
+    ) -> Result<R, GcError> {
+        // SAFETY: the caller supplies live slots. The exclusive heap loan
+        // checks the tag, exact type and absence of edges once and excludes
+        // collection or another projection until both views expire.
+        let payload = unsafe { self.borrow_native_slot_mut(slot, tag) }?;
+        Ok(run(payload, MethodStrings { base, refs }))
     }
 
     fn checked_traced_native<T: NativePayload>(
@@ -627,6 +667,82 @@ mod tests {
             .with_scope(|scope| scope.root_traced::<AlignedEdge>(&owner, 13, 0))
             .unwrap();
         assert_eq!(heap.root_slot(&field), Ok(value));
+    }
+
+    #[test]
+    fn native_input_window_lends_disjoint_strings_and_one_mutable_payload() {
+        let mut heap = GcHeap::new();
+        let counter = heap.alloc_native(13, 5_u64).unwrap();
+        let text = heap
+            .build_string::<GcError>(
+                6,
+                |_, _| Ok(()),
+                |_, mut out| {
+                    out.push("火灯");
+                    Ok(())
+                },
+            )
+            .unwrap();
+        let literal = StringLiteralPool::default().intern("leased").unwrap();
+        let refs = [text, counter, literal.slot(), text];
+        heap.lease_literals(&Arc::from([literal])).unwrap();
+        // SAFETY: the bank roots both fresh allocations across collection;
+        // the literal lease outlives the window. No other objects are needed.
+        unsafe { heap.collect(&refs) }.unwrap();
+        // SAFETY: all slots survived the collection above. The receiver alias
+        // must be rejected as text without touching the borrowed payload.
+        unsafe {
+            heap.with_native_inputs(counter, 13, 7, &refs, |value: &mut u64, strings| {
+                let first = strings.get(7).unwrap();
+                *value += first.len() as u64;
+                for index in [6, 8, 11] {
+                    assert_eq!(strings.get(index), Err(GcError::InvalidSlot));
+                }
+                let second = strings.get(9).unwrap();
+                assert!(ptr::eq(first, strings.get(10).unwrap()));
+                *value += second.len() as u64;
+                assert_eq!((first, second), ("火灯", "leased"));
+            })
+        }
+        .unwrap();
+        // SAFETY: only the receiver is needed across this collection. Its
+        // registered root also permits another borrow after the window ends.
+        let root = unsafe { heap.root(counter) }.unwrap();
+        unsafe { heap.collect(&[]) }.unwrap();
+        assert_eq!(*heap.borrow_native::<u64>(&root, 13).unwrap(), 17);
+    }
+
+    #[test]
+    fn native_input_window_rejects_wrong_tag_type_kind_and_traced_receivers() {
+        let mut heap = GcHeap::new();
+        let counter = heap.alloc_native(13, 5_u64).unwrap();
+        let traced = heap
+            .alloc_native(13, AlignedEdge(NativeEdge::EMPTY))
+            .unwrap();
+        let leaf = heap.alloc_leaf(13, &[]).unwrap();
+        // SAFETY: all allocations are fresh and no collection intervenes.
+        unsafe {
+            for (slot, tag) in [(counter, 14), (traced, 13), (leaf, 13), (GcSlot::NULL, 13)] {
+                assert_eq!(
+                    heap.with_native_inputs::<u64, ()>(slot, tag, 0, &[], |_, _| unreachable!()),
+                    Err(GcError::InvalidSlot)
+                );
+            }
+            assert_eq!(
+                heap.with_native_inputs::<i64, ()>(counter, 13, 0, &[], |_, _| unreachable!()),
+                Err(GcError::InvalidSlot)
+            );
+            assert_eq!(
+                heap.with_native_inputs::<AlignedEdge, ()>(
+                    traced,
+                    13,
+                    0,
+                    &[],
+                    |_, _| unreachable!()
+                ),
+                Err(GcError::InvalidSlot)
+            );
+        }
     }
 
     #[test]

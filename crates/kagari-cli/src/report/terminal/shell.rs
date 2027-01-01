@@ -1,10 +1,8 @@
 //! Serialize one request's progress line and diagnostic batches on stderr.
 
 use super::{Terminal, detect};
-use crate::{
-    args::OutputOptions,
-    report::{MessageFormat, human},
-};
+use crate::{args::OutputOptions, report::MessageFormat};
+use kagari_source::presentation::render::escape;
 use std::{
     fmt::Display,
     io::{self, IsTerminal, Write},
@@ -55,7 +53,7 @@ impl TerminalShell {
             } else {
                 write!(out, "{verb:>12} ")?;
             }
-            writeln!(out, "{}", human::escape(&detail.to_string()))
+            writeln!(out, "{}", escape(&detail.to_string()))
         })
     }
 
@@ -180,7 +178,7 @@ impl Line {
 
 fn status_text(text: &str, width: usize) -> String {
     // Leave the last column unused to avoid automatic wrapping.
-    let mut text = human::escape(text);
+    let mut text = escape(text);
     let mut cells = 0;
     let mut end = 0;
     for (offset, cluster) in text.grapheme_indices(true) {

@@ -142,7 +142,7 @@ pub(super) fn check(initial: i16, wrapping: bool, steps: &[Branch], cancel: &Can
             eprintln!("KAGARI-CHECK scalar jit={jit} moved={moved} expected={wanted:?}");
             let program = engine.link(load(bytes, cancel), cancel).unwrap();
             let mut actor = program.runtime(Default::default());
-            let result = actor.run_entry(cancel);
+            let result = actor.run_entry_with_cancel(cancel);
             let native = actor.jit_entries() > 0;
             eprintln!(
                 "native={native} result={:?}",

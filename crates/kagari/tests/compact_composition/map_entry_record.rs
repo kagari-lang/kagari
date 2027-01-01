@@ -129,9 +129,9 @@ fn single_map_entry_roundtrips_as_a_checked_record_without_source() {
     // A direct carrier may share the payload pointer. Reflection must still
     // require the declared enum and keep the payload rooted through the field.
     let make = program
-        .bind_struct::<()>("empty_slot", "Slot", &[])
+        .bind_struct_as::<()>("empty_slot", "Slot", &[])
         .unwrap();
-    let slot = actor.call_struct(&make, (), &cancel).unwrap();
+    let slot = actor.call_struct_with_cancel(&make, (), &cancel).unwrap();
     let entry = actor.call_with_cancel(read, (KEY,), &cancel).unwrap();
     actor
         .reflect_set_field::<OptionalEntry>(&slot, "current", &entry, &cancel)

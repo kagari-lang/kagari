@@ -35,7 +35,7 @@ use super::{
         conversion::{CallParameters, CallResult},
         reflection::{StructField, StructFieldBindError},
     },
-    value::{FutureRoot, Parameters, ValueType},
+    value::{FutureRoot, ValueType},
 };
 
 /// Detached linked code. Dedicated runtimes keep its exact image and have no
@@ -203,14 +203,22 @@ impl Program {
         bind_struct_field(&self.linked, type_path, arguments, field)
     }
 
-    /// Bind a named function with the exact result of a verified public struct path.
-    pub fn bind_struct<A: Parameters>(
+    /// Infer the exported struct application from the verified return type.
+    pub fn bind_struct<A: CallParameters>(
+        &self,
+        function: &str,
+    ) -> Result<StructFunc<A>, StructBindError> {
+        bind_struct(&self.linked, function, None)
+    }
+
+    /// Require the exact result of a verified public struct path.
+    pub fn bind_struct_as<A: CallParameters>(
         &self,
         function: &str,
         type_path: &str,
         arguments: &[Ty],
     ) -> Result<StructFunc<A>, StructBindError> {
-        bind_struct(&self.linked, function, type_path, arguments)
+        bind_struct(&self.linked, function, Some((type_path, arguments)))
     }
 
     /// Bind a closed callable via its exact public path relative to the root.
@@ -248,10 +256,7 @@ impl Program {
     }
 
     fn binding(&self, path: &str) -> Result<ExportBinding, BindError> {
-        Ok(ExportBinding {
-            entry: self.linked.bind_export(path).ok_or(BindError::Missing)?,
-            image: self.linked.revision.clone(),
-        })
+        ExportBinding::new(&self.linked, path)
     }
 }
 
@@ -324,8 +329,16 @@ impl SharedProgram {
         bind_struct_field(&self.publication.committed(), type_path, arguments, field)
     }
 
-    /// Resolve both paths against the same committed publication.
-    pub fn bind_struct<A: Parameters>(
+    /// Infer the exported struct application in the same publication as the function.
+    pub fn bind_struct<A: CallParameters>(
+        &self,
+        function: &str,
+    ) -> Result<StructFunc<A>, StructBindError> {
+        bind_struct(&self.publication.committed(), function, None)
+    }
+
+    /// Resolve both paths against the same committed publication and require an exact match.
+    pub fn bind_struct_as<A: CallParameters>(
         &self,
         function: &str,
         type_path: &str,
@@ -334,8 +347,7 @@ impl SharedProgram {
         bind_struct(
             &self.publication.committed(),
             function,
-            type_path,
-            arguments,
+            Some((type_path, arguments)),
         )
     }
 
@@ -420,18 +432,29 @@ fn bind_struct_field<T: ValueType>(
     StructField::bind(Arc::new(layout), program.revision.epoch(), field)
 }
 
-fn bind_struct<A: Parameters>(
+fn bind_struct<A: CallParameters>(
     program: &Published,
     function: &str,
-    type_path: &str,
-    arguments: &[Ty],
+    target: Option<(&str, &[Ty])>,
 ) -> Result<StructFunc<A>, StructBindError> {
-    let layout = program.reflected_struct(type_path, arguments)?;
-    let binding = ExportBinding {
-        entry: program.bind_export(function).ok_or(BindError::Missing)?,
-        image: program.revision.clone(),
+    let expected = target
+        .map(|(path, arguments)| program.reflected_struct(path, arguments))
+        .transpose()?;
+    let binding = ExportBinding::new(program, function)?;
+    let signature = binding.signature()?;
+    if !A::accepts(&signature.params, &binding.image) {
+        return Err(BindError::Signature.into());
+    }
+    let layout = match expected {
+        Some(layout) if layout.ty() == &signature.result => layout,
+        Some(_) => return Err(BindError::Signature.into()),
+        None => {
+            let build = program
+                .exported_layout(&signature.result)
+                .ok_or(BindError::Signature)?;
+            build()
+        }
     };
-    binding.check_signature(layout.ty().clone(), A::matches)?;
     Ok(StructFunc {
         entry: binding.entry,
         layout: Arc::new(layout),
@@ -440,10 +463,7 @@ fn bind_struct<A: Parameters>(
 }
 
 fn dynamic_function(program: &Published, path: &str) -> Result<Func, BindError> {
-    let binding = ExportBinding {
-        entry: program.bind_export(path).ok_or(BindError::Missing)?,
-        image: program.revision.clone(),
-    };
+    let binding = ExportBinding::new(program, path)?;
     Func::bind(program, binding.entry, binding.signature()?)
 }
 
@@ -453,6 +473,13 @@ struct ExportBinding {
 }
 
 impl ExportBinding {
+    fn new(program: &Published, path: &str) -> Result<Self, BindError> {
+        Ok(Self {
+            entry: program.bind_export(path).ok_or(BindError::Missing)?,
+            image: program.revision.clone(),
+        })
+    }
+
     fn typed<A: CallParameters, R: CallResult>(
         self,
         leading: Option<&Ty>,

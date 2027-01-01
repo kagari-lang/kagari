@@ -49,7 +49,10 @@ fn repeated_dispatch_cost(source: String, expected: i32) -> (usize, usize) {
         ..RuntimeLimits::default()
     });
     let mut run = || {
-        let actual = actor.run_entry(&cancel).unwrap().scalar::<i32>();
+        let actual = actor
+            .run_entry_with_cancel(&cancel)
+            .unwrap()
+            .scalar::<i32>();
         assert_eq!(black_box(actual), Some(expected));
     };
     for _ in 0..5 {

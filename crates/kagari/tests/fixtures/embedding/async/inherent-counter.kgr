@@ -1,0 +1,25 @@
+use core::future::Future;
+
+pub struct Counter {
+    var total: i32,
+}
+
+impl Counter {
+    pub fn current(self) -> i32 {
+        self.total
+    }
+
+    pub async fn add(self, input: Future<i32>) -> i32 {
+        val delta = input.await;
+        self.total += delta;
+        self.total
+    }
+
+    pub async fn twice(n: i32) -> i32 {
+        n * 2
+    }
+}
+
+pub fn counter() -> Counter {
+    Counter { total: 40 }
+}

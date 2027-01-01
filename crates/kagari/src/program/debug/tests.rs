@@ -154,11 +154,7 @@ impl Client {
 }
 
 fn run(mut actor: Runtime) -> i32 {
-    actor
-        .run_entry(&CancellationToken::default())
-        .unwrap()
-        .scalar::<i32>()
-        .unwrap()
+    actor.run_entry().unwrap().scalar::<i32>().unwrap()
 }
 
 #[test]
@@ -225,7 +221,7 @@ fn loopback_uses_captured_source_and_releases_only_the_selected_actor() -> Resul
 fn watch(program: &Program, expected: Option<i32>, result: i32) -> Result<()> {
     let mut actor = program.actor();
     let cancel = CancellationToken::default();
-    let task = actor.start_entry(&cancel)?;
+    let task = actor.start_entry_with_cancel(&cancel)?;
     let mut seen = None;
     actor.drive_observed(&mut |point| {
         if let Some(score) = point.watch(0, "score").unwrap().scalar::<i32>() {
@@ -255,7 +251,7 @@ fn sites_match_dispatch_including_closure_entries_and_utf16_columns() -> Result<
     let column = 1 + "    /* 🐈 */ ".encode_utf16().count() as u32;
     let call = catalog.resolve(uri, 4, Some(column)).unwrap();
     assert_eq!(catalog.location(call, None).unwrap().column, column);
-    let task = actor.start_entry(&cancel)?;
+    let task = actor.start_entry_with_cancel(&cancel)?;
     let mut visited = BTreeSet::new();
     actor.drive_observed(&mut |point| {
         let site = point.site(0).unwrap();
@@ -301,12 +297,7 @@ fn closed_endpoint_does_not_observe_the_next_adoption() -> Result<()> {
     let endpoint = actor.listen_debugger_with_sources(Default::default(), ClosedCatalog);
     endpoint.close();
     program.reload_source(&SOURCE.replace("40", "41"))?;
-    assert_eq!(
-        actor
-            .run_entry(&CancellationToken::default())?
-            .scalar::<i32>(),
-        Some(43)
-    );
+    assert_eq!(actor.run_entry()?.scalar::<i32>(), Some(43));
     Ok(())
 }
 
@@ -369,7 +360,7 @@ fn publication_during_a_stop_preserves_the_frame_and_breakpoint() -> Result<()> 
     let reference = client.breakpoint(&path, true);
     client.request("configurationDone", json!({}));
     let worker = thread::spawn(move || {
-        let value = actor.run_entry(&CancellationToken::default()).unwrap();
+        let value = actor.run_entry().unwrap();
         (actor, value.scalar::<i32>())
     });
     assert_eq!(client.read()["body"]["reason"], "breakpoint");
@@ -418,8 +409,11 @@ fn reload_stops_in_retained_and_adopted_bodies_with_exact_sources() -> Result<()
     client.request("configurationDone", json!({}));
     let worker = thread::spawn(move || {
         let cancel = CancellationToken::default();
-        let queued = actor.start_entry(&cancel).unwrap();
-        let first = actor.run_entry(&cancel).unwrap().scalar::<i32>();
+        let queued = actor.start_entry_with_cancel(&cancel).unwrap();
+        let first = actor
+            .run_entry_with_cancel(&cancel)
+            .unwrap()
+            .scalar::<i32>();
         actor.drive_ready().unwrap();
         let retained = queued.outcome().unwrap().result().unwrap().scalar::<i32>();
         (first, retained, run(actor))
@@ -565,12 +559,7 @@ fn targets_share_text_not_replay_or_adoption() -> Result<()> {
     let new = sibling.resolve(URI, 4, None).unwrap();
     assert_ne!(old.image_id, new.image_id);
     assert!(!catalog.executable(new));
-    assert_eq!(
-        actor
-            .run_entry(&CancellationToken::default())?
-            .scalar::<i32>(),
-        Some(43)
-    );
+    assert_eq!(actor.run_entry()?.scalar::<i32>(), Some(43));
     catalog.adopt(catalog.collect(&actor)?);
     assert_eq!(catalog.resolve(URI, 4, None), Some(new));
     assert_eq!(catalog.location(old, None).unwrap().line, 3);
@@ -671,7 +660,7 @@ fn first_lookup_after_runtime_commit_waits_for_the_new_text() -> Result<()> {
             // the SDK commit returning, without polling or sleeping.
             let (entered, ready) = mpsc::sync_channel(0);
             scope.spawn(move || {
-                let task = actor.start_entry(&CancellationToken::default()).unwrap();
+                let task = actor.start_entry().unwrap();
                 assert!(matches!(
                     catalog.history.try_lock(),
                     Err(TryLockError::WouldBlock)

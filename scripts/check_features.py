@@ -592,10 +592,21 @@ pub fn install() -> kg::Result<Engine> {
     Engine::builder().module("game::damage", |module| {
         module.host_type::<Player>()?;
         module.native_type::<Config>()?;
-        module.method("Config", "multiplier", |config: &Config| config.multiplier)?;
+        module.method("multiplier", |config: &Config| config.multiplier)?;
+        module.func("score", |ActorData(score): ActorData<&i32>| *score)?;
         module.value_type::<shadowed::Pick>()?;
         module.func("pick", |number: i32| shadowed::Pick::Left(number))
     })?.build()
+}
+
+#[cfg(feature = "derive")]
+pub fn durable(actor: &mut Runtime, program: &Program, player: Player) -> kg::Result<()> {
+    let reg: RegisteredHost<Player> = actor.register_host(player)?;
+    let root: HostRoot<Player> = actor.root_host(&reg)?;
+    let update = program.bind::<(HostRoot<Player>,), HostRoot<Player>>("update")?;
+    actor.call(update, (&root,))?;
+    actor.remove_host(&reg)?;
+    Ok(())
 }
 
 #[cfg(feature = "derive")]
@@ -625,7 +636,8 @@ pub struct Score {
             cwd=output, text=True)
         packages = {line.split()[0] for line in graph.splitlines() if line.strip()}
         assert ("kagari-derive" in packages) == bool(features), features
-        forbidden = {"kagari-source", "kagari-compiler", "kagari-sema", "kagari-codegen"}
+        forbidden = {"kagari-source", "kagari-compiler", "kagari-sema", "kagari-codegen",
+                     "unicode-width", "unicode-segmentation"}
         assert not packages & forbidden, (features, packages & forbidden)
         subprocess.run(["cargo", "check", "--locked", "--target-dir", str(ROOT / "target"),
                         *flags], cwd=output, check=True)

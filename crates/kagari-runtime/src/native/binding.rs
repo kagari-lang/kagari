@@ -8,7 +8,7 @@ mod snapshot;
 pub(crate) mod storage;
 
 use kagari_base::{
-    cancellation::CancellationToken,
+    cancellation::{CancellationToken, Cancelled},
     identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId},
 };
 use kagari_bytecode::{
@@ -49,8 +49,7 @@ use crate::code::{interfaces::InterfaceTarget, units::Unit};
 use crate::{
     code::aggregate::{NativeOptionLayout, NativeOrderingLayout},
     heap::{GcError, roots::Root, storage::NativeString},
-    host::HostError,
-    host::HostHandle,
+    host::{HostError, HostHandle},
     native::managed::ManagedType,
     scalar::Scalar,
     vm::{
@@ -95,6 +94,12 @@ pub enum NativeFault {
 
     #[error(transparent)]
     Execution(Arc<ExecutionError>),
+}
+
+impl From<Cancelled> for NativeFault {
+    fn from(_: Cancelled) -> Self {
+        Fault::Cancelled.into()
+    }
 }
 
 impl From<Fault> for NativeFault {

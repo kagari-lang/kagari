@@ -1,0 +1,6 @@
+use game::archive::Player;
+
+pub fn restore(player: Player) -> Player {
+    player.hp = player.hp + 1;
+    player
+}

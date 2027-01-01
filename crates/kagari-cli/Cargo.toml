@@ -28,7 +28,7 @@ toml_edit = "0.25"
 blake3 = "1"
 kagari-package.workspace = true
 kagari-types.workspace = true
-kagari-source = { workspace = true, features = ["diagnostic-help"] }
+kagari-source = { workspace = true, features = ["diagnostic-help", "presentation"] }
 thiserror.workspace = true
 kagari-base.workspace = true
 kagari = { workspace = true, features = ["source", "stdlib"] }
