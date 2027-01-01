@@ -40,9 +40,9 @@ impl<T: Codec + 'static> ConversionType for T {}
 
 /// A structural record that occupies the reference bank and can own an actor root.
 #[allow(private_bounds, reason = "only reference-bank records may be rooted")]
-pub trait ValueReference: ConversionType + Reference {}
+pub trait ValueReference: ConversionType + Reference + Resolve {}
 
-impl<T: ConversionType + Reference> ValueReference for T {}
+impl<T: ConversionType + Reference + Resolve> ValueReference for T {}
 
 /// An owned Rust value that can enter the actor through its exact type.
 #[allow(private_bounds, reason = "conversion is implemented by checked codecs")]

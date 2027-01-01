@@ -27,7 +27,7 @@ use crate::{
             Engine,
             registration::{HostPackage, InstallError},
         },
-        value::NativeRoot,
+        value::{ArrayRoot, CallbackRoot, NativeRoot, ValueRoot},
     },
     code::{Bindings, LinkError, Published, tests::miri_fixture},
     heap::storage::native::{NativeEdge, NativeEdges, NativePayload},
@@ -39,7 +39,7 @@ use crate::{
             typed,
         },
         managed::{ManagedType, NativeTarget},
-        provider::{Callback, IntoCallback, Method, Plain, ProviderIndex, RecordContract},
+        provider::{Callback, Context, IntoCallback, Method, Plain, ProviderIndex, RecordContract},
     },
     vm::{Argument, Fault, RuntimeLimits, TypedRoot, Value, Vm, native::NativeCtx},
 };
@@ -469,6 +469,10 @@ fn prepare_plain<A>(callback: impl IntoCallback<Plain, A>) -> Callback {
     callback.prepare(&ProviderIndex::default()).unwrap()
 }
 
+fn prepare_context<A>(callback: impl IntoCallback<Context, A>) -> Callback {
+    callback.prepare(&ProviderIndex::default()).unwrap()
+}
+
 #[derive(KagariValue)]
 struct CounterGroup {
     members: Vec<NativeRoot<OtherCounter>>,
@@ -502,8 +506,28 @@ fn owned_record_requires_exact_native_storage_even_when_bound_before_storage() {
 
 #[test]
 fn owned_carriers_require_exact_native_storage_at_installation() {
+    type Input<T> = CallbackRoot<(Vec<Option<NativeRoot<T>>>,), ()>;
+    type Output<T> = CallbackRoot<(), Result<NativeRoot<T>, String>>;
+    type Array<T> = CallbackRoot<(ArrayRoot<NativeRoot<T>>,), ()>;
+    type Record<T> = CallbackRoot<(), ValueRoot<Option<NativeRoot<T>>>>;
     let index = ProviderIndex::default();
     let cases = [
+        (
+            prepare_context(|_: &mut NativeCtx<'_, '_>, _: Input<RustCounter>| ()),
+            prepare_context(|_: &mut NativeCtx<'_, '_>, _: Input<OtherCounter>| ()),
+        ),
+        (
+            prepare_context(|_: &mut NativeCtx<'_, '_>, _: Output<RustCounter>| ()),
+            prepare_context(|_: &mut NativeCtx<'_, '_>, _: Output<OtherCounter>| ()),
+        ),
+        (
+            prepare_context(|_: &mut NativeCtx<'_, '_>, _: Array<RustCounter>| ()),
+            prepare_context(|_: &mut NativeCtx<'_, '_>, _: Array<OtherCounter>| ()),
+        ),
+        (
+            prepare_context(|_: &mut NativeCtx<'_, '_>, _: Record<RustCounter>| ()),
+            prepare_context(|_: &mut NativeCtx<'_, '_>, _: Record<OtherCounter>| ()),
+        ),
         (
             prepare_method(&index, |_: &mut RustCounter, _: NativeRoot<RustCounter>| ()),
             prepare_method(

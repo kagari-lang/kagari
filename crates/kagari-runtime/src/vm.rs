@@ -620,7 +620,7 @@ impl Vm {
                     .code
                     .direct_target(function)
                     .expect("linked entry slot");
-                ControlFlow::Continue((body.frame_extent(false), (index, body)))
+                ControlFlow::Continue((body.frame_extent(false), 0, (index, body)))
             },
             |execution, (index, body)| {
                 let ty = body.signature.result.clone();
@@ -698,7 +698,7 @@ impl Vm {
                 let Some((index, body)) = image.code.direct_target(function) else {
                     return ControlFlow::Break(Err(Fault::InvalidEntry.into()));
                 };
-                ControlFlow::Continue((body.frame_extent(false), (index, body)))
+                ControlFlow::Continue((body.frame_extent(false), 0, (index, body)))
             },
             |execution, (index, body)| execution.run_prepared(index, body, arguments),
         )
@@ -712,7 +712,7 @@ impl Vm {
     ) -> T {
         self.with_prepared(
             cancel,
-            |_| ControlFlow::Continue((banks, ())),
+            |_| ControlFlow::Continue((banks, 0, ())),
             |execution, ()| run(execution),
         )
     }
@@ -721,21 +721,23 @@ impl Vm {
     fn with_prepared<'image, I, T>(
         &'image mut self,
         cancel: &CancellationToken,
-        prepare: impl FnOnce(&'image Revision) -> ControlFlow<T, ([usize; 2], I)>,
+        prepare: impl FnOnce(&'image Revision) -> ControlFlow<T, ([usize; 2], usize, I)>,
         run: impl FnOnce(&mut Execution<'_>, I) -> T,
     ) -> T {
-        let (banks, input) = match prepare(&self.view.revision) {
+        let (banks, images, input) = match prepare(&self.view.revision) {
             ControlFlow::Continue(value) => value,
             ControlFlow::Break(result) => return result,
         };
         let mut loan;
         let scratch = if let Some(scratch) = &mut self.dedicated {
-            if !scratch.reusable() || !scratch.fits_entry(self.limits.max_stack_bytes, banks) {
+            if !scratch.reusable()
+                || !scratch.fits_chain(self.limits.max_stack_bytes, banks, 1, images)
+            {
                 **scratch = Scratch::default();
             }
             scratch
         } else {
-            loan = Loan::take(self.limits.max_stack_bytes, banks);
+            loan = Loan::take_chain(self.limits.max_stack_bytes, banks, 1, images);
             loan.scratch()
         };
         let mut execution = Execution {
@@ -968,11 +970,22 @@ impl<'a> Execution<'a> {
         body: &PreparedFunc,
         arguments: &[Argument<'_>],
     ) -> Result<Value, ExecutionError> {
+        self.run_outer(index, Some(body), None, None, arguments)
+    }
+
+    fn run_outer(
+        &mut self,
+        index: BodyIndex,
+        prepared: Option<&PreparedFunc>,
+        retained: Option<Selection>,
+        closure: Option<GcSlot>,
+        arguments: &[Argument<'_>],
+    ) -> Result<Value, ExecutionError> {
         debug_assert!(self.scratch.frames.is_empty());
         let mut fault_origin = FaultOrigin::Instruction;
         let result = self
-            .enter_body(index, Some(body), None, None, arguments)
-            .and_then(|()| self.run_sync(0, &mut fault_origin, Some(body)))
+            .enter_body(index, prepared, retained, closure, arguments)
+            .and_then(|()| self.run_sync(0, &mut fault_origin, prepared))
             .and_then(|returned| self.finish(returned));
         result.map_err(|fault| {
             #[cfg(feature = "debugger")]

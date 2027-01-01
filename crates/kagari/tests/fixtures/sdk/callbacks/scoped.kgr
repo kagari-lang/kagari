@@ -1,0 +1,12 @@
+use app::{Player, register};
+
+pub fn escape(player: Player) {
+    player.hp = player.hp - 1;
+    register(|| player.hp);
+    player.hp = player.hp - 10;
+}
+
+pub fn snapshot(player: Player) {
+    val hp = player.hp;
+    register(|| hp);
+}

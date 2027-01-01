@@ -13,6 +13,10 @@ use kagari_exec::declarations::{host::HostPassingStyle, reference::ReferenceAcce
 use kagari_types::{callable::Signature, scalar::BuiltinType, ty::Ty};
 
 use crate::{
+    api::{
+        runtime::conversion::{CallParameters, CallResult, callback_type},
+        value::CallbackRoot,
+    },
     heap::storage::native::MethodStrings,
     host::HostType,
     native::{
@@ -36,9 +40,9 @@ use crate::{
 };
 
 use super::{
-    Adapter, Arguments, BoundThunk, Managed, ManagedOutput, NativeFault, NativeInvoker,
-    NativeOutput, NativeRef, NativeValue, Operation, ResultEncoding, arguments::ArgumentCursor,
-    carrier::Output, storage::StorageUse,
+    Adapter, BoundThunk, Managed, ManagedOutput, NativeFault, NativeInvoker, NativeOutput,
+    NativeRef, NativeValue, Operation, ResultEncoding, arguments::ArgumentCursor, carrier::Output,
+    storage::StorageUse,
 };
 
 pub enum Value {}
@@ -50,6 +54,8 @@ pub enum Record {}
 pub enum Text {}
 
 pub enum Payload {}
+
+pub enum Retained {}
 
 pub enum Shared {}
 
@@ -292,7 +298,8 @@ trait ContextArg<K> {
     fn ty(resolve: &ProviderIndex, storage: &mut Vec<StorageUse>) -> Option<Ty>;
 
     fn decode<'call>(
-        args: &mut Arguments<'_, 'call, '_>,
+        cx: &mut NativeCtx<'call, '_>,
+        cursor: &mut ArgumentCursor,
     ) -> Result<Self::Decoded<'call>, NativeFault>;
 }
 
@@ -303,8 +310,8 @@ impl<T: Scalar> ContextArg<Value> for T {
         Some(Ty::builtin(T::TYPE))
     }
 
-    fn decode<'call>(args: &mut Arguments<'_, 'call, '_>) -> Result<T, NativeFault> {
-        args.scalar()
+    fn decode(cx: &mut NativeCtx<'_, '_>, cursor: &mut ArgumentCursor) -> Result<T, NativeFault> {
+        cursor.scalar(cx)
     }
 }
 
@@ -316,9 +323,10 @@ impl ContextArg<Text> for NativeRef<'static, str> {
     }
 
     fn decode<'call>(
-        args: &mut Arguments<'_, 'call, '_>,
+        cx: &mut NativeCtx<'call, '_>,
+        cursor: &mut ArgumentCursor,
     ) -> Result<Self::Decoded<'call>, NativeFault> {
-        Ok(args.reference())
+        Ok(cursor.reference(cx))
     }
 }
 
@@ -330,9 +338,26 @@ impl<T: NativeData + NativeIdentity> ContextArg<Payload> for NativeRef<'static, 
     }
 
     fn decode<'call>(
-        args: &mut Arguments<'_, 'call, '_>,
+        cx: &mut NativeCtx<'call, '_>,
+        cursor: &mut ArgumentCursor,
     ) -> Result<Self::Decoded<'call>, NativeFault> {
-        Ok(args.reference())
+        Ok(cursor.reference(cx))
+    }
+}
+
+impl<A: CallParameters + 'static, R: CallResult> ContextArg<Retained> for CallbackRoot<A, R> {
+    type Decoded<'call> = Self;
+
+    fn ty(index: &ProviderIndex, storage: &mut Vec<StorageUse>) -> Option<Ty> {
+        callback_type::<A, R>(index, storage)
+    }
+
+    fn decode(
+        cx: &mut NativeCtx<'_, '_>,
+        cursor: &mut ArgumentCursor,
+    ) -> Result<Self, NativeFault> {
+        let staged = cursor.reference::<Self>(cx);
+        cx.root_argument(&staged).map(Self::new)
     }
 }
 
@@ -363,9 +388,9 @@ macro_rules! infer {
                     result: R::result(resolve, &mut storage)?,
                 };
                 Some(callback(signature,None,storage,Arc::new(move |mut cx,bases| {
-                    let mut args = Arguments::new(&cx,bases);
-                    let _ = &mut args;
-                    $(let $arg = $param::decode(&mut args)?;)*
+                    let mut cursor = ArgumentCursor::new(bases);
+                    let _ = &mut cursor;
+                    $(let $arg = $param::decode(&mut cx, &mut cursor)?;)*
                     self(&mut cx,$($arg),*).finish(&mut cx)
                 })))
             }

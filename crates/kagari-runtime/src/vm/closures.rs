@@ -1,5 +1,6 @@
-use std::{ptr, slice};
+use std::{ops::ControlFlow, ptr, slice};
 
+use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::word::{Opcode, read::PreparedInstruction};
 use kagari_exec::ids::FunctionRef;
 use kagari_types::{callable::Signature, ty::TyKind};
@@ -13,13 +14,55 @@ use crate::{
 };
 
 use super::{
-    CallFrame, Execution, Fault, ReturnTo,
+    Argument, CallFrame, Execution, ExecutionError, Fault, ReturnTo, TypedRoot, Value, Vm,
     aggregate::value::Components,
     call::{CallHandoff, CallPrefix, Captures, ScriptCall},
     check_execution_cancel,
     frame::value::Value as Snapshot,
     scratch::Registers,
 };
+
+impl Vm {
+    pub(crate) fn run_callback(
+        &mut self,
+        callback: &TypedRoot,
+        arguments: &[Argument<'_>],
+        cancel: &CancellationToken,
+    ) -> Result<Value, ExecutionError> {
+        // Conversion may have relocated the callable. The lease stays live and
+        // no collection occurs between this lookup and copying the capture banks.
+        let receiver = self.heap.root_slot(callback.root()).map_err(Fault::from)?;
+        let TyKind::Function { params, result } = callback.ty().kind() else {
+            return Err(Fault::InvalidCallable.into());
+        };
+        // SAFETY: the actor's root slab just resolved this live function value.
+        let target = unsafe {
+            resolve_closure(
+                &self.view.revision,
+                &self.heap,
+                receiver,
+                None,
+                |signature| signature.params == *params && signature.result == **result,
+            )
+        }?;
+        let (index, body, retained) = match target {
+            ResolvedClosure::Active(index, body) => (index, body, None),
+            ResolvedClosure::Retained(lease) => (
+                lease.body.local(),
+                lease.body.function(),
+                Some(lease.clone()),
+            ),
+        };
+        let captures = body.closure_captures.is_some().then_some(receiver);
+        let banks = body.frame_extent(false);
+        let images = usize::from(retained.is_some());
+        self.with_prepared(
+            cancel,
+            |_| ControlFlow::Continue((banks, images, ())),
+            |execution, ()| execution.run_outer(index, None, retained, captures, arguments),
+        )
+    }
+}
 
 impl<'image> Execution<'image> {
     pub(super) fn make_closure(

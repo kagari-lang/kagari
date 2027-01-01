@@ -143,3 +143,41 @@ macro_rules! infer {
 
 infer!(0, prepare_0;);
 call_arities!(infer);
+
+#[cfg(test)]
+mod tests {
+    use std::{rc::Rc, sync::Mutex};
+
+    use kagari_types::ty::Ty;
+
+    use crate::{
+        api::{
+            runtime::conversion::callback_type,
+            value::{ArrayRoot, CallbackRoot, FutureRoot, StringRoot, TaskScopeRoot},
+        },
+        native::provider::ProviderIndex,
+        vm::conversion::element::Types,
+    };
+
+    use super::signature;
+
+    #[test]
+    fn callback_root_is_a_shareable_lease_not_a_detached_value() {
+        type NotClone = Mutex<Rc<()>>;
+
+        fn assert_lease<T: Send + Sync + Clone>() {}
+
+        assert_lease::<CallbackRoot<(NotClone,), NotClone>>();
+
+        let index = ProviderIndex::default();
+        let mut storage = Vec::new();
+        let callback =
+            callback_type::<(StringRoot, ()), ArrayRoot<i32>>(&index, &mut storage).unwrap();
+        for ty in [callback.clone(), Ty::array(Box::new(callback))] {
+            assert!(signature::<i32>(Types::Preparing(&index, &mut storage), vec![ty]).is_none());
+        }
+        assert!(callback_type::<(TaskScopeRoot,), ()>(&index, &mut storage).is_none());
+        assert!(callback_type::<(), FutureRoot<i32>>(&index, &mut storage).is_none());
+        assert!(callback_type::<(ArrayRoot<FutureRoot<i32>>,), ()>(&index, &mut storage).is_none());
+    }
+}

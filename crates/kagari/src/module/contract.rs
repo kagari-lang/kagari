@@ -135,10 +135,20 @@ impl Records for Buffer<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::Engine;
     #[cfg(feature = "derive")]
     use crate::SharedType;
-    #[cfg(feature = "derive")]
+    use crate::{
+        Completion, Engine,
+        engine::source::SourceSession,
+        module::{child, definition, owner},
+    };
+    use kagari_base::identity::DefinitionKind;
+    use kagari_exec::declarations::{TypeDeclaration, TypeDefKind};
+    use kagari_types::{
+        language::binding,
+        scalar::BuiltinType,
+        ty::{NominalTy, Ty, TyKind},
+    };
     use std::sync::Arc;
 
     const HEADER: usize = MAGIC.len() + COMPILER_FINGERPRINT.len();
@@ -147,6 +157,174 @@ mod tests {
         let mut hash = Hasher::new();
         hash.update(&bytes[HEADER + 32..]);
         bytes[HEADER..HEADER + 32].copy_from_slice(hash.finalize().as_bytes());
+    }
+
+    // Bypass the SDK writer's validation to exercise untrusted contract import.
+    fn import_modified(
+        original: &[u8],
+        contract: &HostContract,
+        cancel: &CancellationToken,
+    ) -> Result<HostContract> {
+        let mut bytes = original[..HEADER + 32].to_vec();
+        let mut output = Buffer::new(&mut bytes, HostContract::MAX_BYTES);
+        fingerprint::write_registered(&mut output, &contract.specs, &contract.demands, cancel)?;
+        seal(&mut bytes);
+        HostContract::from_bytes(&bytes, cancel)
+    }
+
+    fn callback(params: Vec<Ty>, result: Ty) -> Ty {
+        Ty::new(TyKind::Function {
+            params,
+            result: Box::new(result),
+        })
+    }
+
+    #[test]
+    fn nested_callbacks_preserve_package_scope_and_unit_in_source() -> Result<()> {
+        let cancel = CancellationToken::default();
+        let engine = Engine::builder()
+            .module("app", |m| m.func("subscribe", |_: i32| ()))?
+            .module("events::model", |_| Ok(()))?
+            .build()?;
+        let bytes = engine.host_contract().unwrap().to_bytes(&cancel)?;
+        let mut contract = HostContract::from_bytes(&bytes, &cancel)?;
+        let specs = Arc::get_mut(&mut contract.specs).unwrap();
+        let declaration = child(&owner("events::model")?, DefinitionKind::Struct, "Event")?;
+        specs[1].records.push(TypeDeclaration {
+            declaration: declaration.clone(),
+            definition: definition("Event", TypeDefKind::Struct),
+        });
+        let event = Ty::structure(NominalTy {
+            declaration,
+            arguments: vec![],
+            associated_types: Default::default(),
+        });
+        let notify = callback(vec![], Ty::builtin(BuiltinType::Unit));
+        let handler = callback(
+            vec![binding::option(Ty::array(Box::new(event.clone()))), notify],
+            binding::result(Ty::tuple(vec![event]), Ty::builtin(BuiltinType::String)),
+        );
+        specs[0].executable.native_declarations[0]
+            .function
+            .signature
+            .params[0]
+            .ty = handler;
+
+        let bytes = contract.to_bytes(&cancel)?;
+        let decoded = HostContract::from_bytes(&bytes, &cancel)?;
+        assert_eq!(decoded.to_bytes(&cancel)?, bytes);
+        let (source, _, _) = decoded.project(&cancel)?;
+        let app = owner("app")?;
+        assert_eq!(
+            source.module(app.module()).unwrap().text(),
+            concat!(
+                "pub native fn subscribe(arg0: fn(core::option::Option<[events::model::Event]>, ",
+                "fn() -> ()) -> core::result::Result<(events::model::Event,), alloc::string::String>);\n"
+            )
+        );
+        let scope = source.packages().scope(app.module().package()).unwrap();
+        assert_eq!(scope.dependency_aliases["events"].as_str(), "events");
+        SourceSession::core(Some("/"), &cancel)
+            .unwrap()
+            .bind_host_contract("app", decoded, &cancel)
+            .unwrap();
+        Ok(())
+    }
+
+    #[test]
+    fn callback_parameters_require_the_declared_record_category_on_import() -> Result<()> {
+        let cancel = CancellationToken::default();
+        let engine = Engine::builder()
+            .module("app", |m| m.func("listen", |_: i32| ()))?
+            .build()?;
+        let bytes = engine.host_contract().unwrap().to_bytes(&cancel)?;
+        let declaration = child(&owner("app")?, DefinitionKind::Struct, "Event")?;
+        for kind in [TypeDefKind::Struct, TypeDefKind::ValueStruct] {
+            for is_value in [false, true] {
+                let mut contract = HostContract::from_bytes(&bytes, &cancel)?;
+                let spec = &mut Arc::get_mut(&mut contract.specs).unwrap()[0];
+                spec.records.push(TypeDeclaration {
+                    declaration: declaration.clone(),
+                    definition: definition("Event", kind),
+                });
+                let event = Ty::script_struct(
+                    NominalTy {
+                        declaration: declaration.clone(),
+                        arguments: vec![],
+                        associated_types: Default::default(),
+                    },
+                    is_value,
+                );
+                let signature = &mut spec.executable.native_declarations[0].function.signature;
+                signature.params[0].ty =
+                    callback(vec![binding::option(event)], Ty::builtin(BuiltinType::Unit));
+                let imported = import_modified(&bytes, &contract, &cancel);
+                if is_value == (kind == TypeDefKind::ValueStruct) {
+                    imported?;
+                } else {
+                    assert!(
+                        matches!(imported, Err(Error::Configuration(message))
+                        if message.contains("missing or unsupported provider type")),
+                        "{kind:?}, is_value={is_value}"
+                    );
+                }
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn callback_contracts_check_nested_references_and_both_detached_directions() -> Result<()> {
+        let cancel = CancellationToken::default();
+        let engine = Engine::builder()
+            .module("app", |m| {
+                m.func("listen", |_: i32| ())?;
+                m.pending_func(
+                    "query",
+                    |_: Completion<i32>, _: CancellationToken, _: i32| Ok(()),
+                )
+            })?
+            .build()?;
+        let bytes = engine.host_contract().unwrap().to_bytes(&cancel)?;
+        let missing = Ty::structure(NominalTy {
+            declaration: child(&owner("events")?, DefinitionKind::Struct, "Event")?,
+            arguments: vec![],
+            associated_types: Default::default(),
+        });
+        let unit = Ty::builtin(BuiltinType::Unit);
+        let notify = callback(vec![], unit.clone());
+        let detached_result = Ty::native_object(NominalTy {
+            declaration: binding::future_declaration(),
+            arguments: vec![binding::option(notify.clone())],
+            associated_types: Default::default(),
+        });
+        for (index, input, output) in [
+            (
+                0,
+                callback(vec![binding::option(missing.clone())], unit),
+                None,
+            ),
+            (0, callback(vec![], callback(vec![], missing)), None),
+            (1, Ty::array(Box::new(notify)), None),
+            (1, Ty::builtin(BuiltinType::I32), Some(detached_result)),
+        ] {
+            let mut contract = HostContract::from_bytes(&bytes, &cancel)?;
+            let specs = Arc::get_mut(&mut contract.specs).unwrap();
+            let signature = &mut specs[0].executable.native_declarations[index]
+                .function
+                .signature;
+            signature.params[0].ty = input;
+            if let Some(output) = output {
+                signature.return_type = output;
+            }
+            let error = import_modified(&bytes, &contract, &cancel).unwrap_err();
+            assert!(
+                matches!(&error, Error::Configuration(message)
+                if message.contains("missing or unsupported provider type")),
+                "{error}"
+            );
+        }
+        Ok(())
     }
 
     #[test]
@@ -198,21 +376,29 @@ mod tests {
         let engine = Engine::builder()
             .module("game", |m| m.shared_type::<Rules>())?
             .build()?;
-        let mut bytes = engine.host_contract().unwrap().to_bytes(&cancel)?;
+        let bytes = engine.host_contract().unwrap().to_bytes(&cancel)?;
         let mut contract = HostContract::from_bytes(&bytes, &cancel)?;
         assert!(!contract.specs[0].index_impls.is_empty());
+        let getter = contract.specs[0].snapshots["Rules"]["values"];
+        let specs = Arc::get_mut(&mut contract.specs).unwrap();
+        specs[0].executable.native_declarations[getter]
+            .function
+            .signature
+            .return_type = callback(vec![], Ty::builtin(BuiltinType::Unit));
+        assert!(
+            matches!(import_modified(&bytes, &contract, &cancel), Err(Error::Configuration(message))
+            if message.contains("missing or unsupported provider type"))
+        );
+
+        let mut contract = HostContract::from_bytes(&bytes, &cancel)?;
         let specs = Arc::get_mut(&mut contract.specs).unwrap();
         specs[0]
             .snapshots
             .get_mut("Rules")
             .unwrap()
             .insert("values".into(), usize::MAX);
-        bytes.truncate(HEADER + 32);
-        let mut output = Buffer::new(&mut bytes, HostContract::MAX_BYTES);
-        fingerprint::write_registered(&mut output, specs, &contract.demands, &cancel)?;
-        seal(&mut bytes);
         assert!(
-            matches!(HostContract::from_bytes(&bytes, &cancel), Err(Error::Configuration(message))
+            matches!(import_modified(&bytes, &contract, &cancel), Err(Error::Configuration(message))
             if message.contains("missing snapshot getter"))
         );
         Ok(())

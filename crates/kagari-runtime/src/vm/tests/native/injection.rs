@@ -1,26 +1,31 @@
-use std::{any::TypeId, cell::Cell, sync::Arc};
+use std::{any::TypeId, cell::Cell, slice, sync::Arc};
 
 use kagari_base::{
     cancellation::CancellationToken,
     identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId},
 };
 use kagari_derive::HostType;
-use kagari_exec::declarations::host::HostPassingStyle;
-use kagari_types::{scalar::BuiltinType, ty::Ty};
+use kagari_exec::declarations::{host::HostPassingStyle, verify::validate_native_declarations};
+use kagari_types::{
+    scalar::BuiltinType,
+    ty::{Ty, TyKind},
+};
 
 use crate::{
+    api::value::{CallbackRoot, HostRoot},
     code::{Bindings, Published},
     native::{
         binding::NativeFault,
-        provider::{ActorData, Callback, IntoCallback, Plain, ProviderIndex},
+        provider::{ActorData, Callback, Context, IntoCallback, Plain, ProviderIndex},
     },
     vm::{
         self, Argument, Fault, RuntimeLimits, Value, Vm,
+        native::NativeCtx,
         tests::{assert_idle, core_native, function, interpolation::root_string},
     },
 };
 
-use super::{SOURCE, compile, fixture_declarations, verify};
+use super::{SOURCE, compile, declaration, fixture_declarations, native_import, param, verify};
 
 fn prepare<A>(index: &ProviderIndex, f: impl IntoCallback<Plain, A>) -> Callback {
     f.prepare(index).unwrap()
@@ -29,6 +34,41 @@ fn prepare<A>(index: &ProviderIndex, f: impl IntoCallback<Plain, A>) -> Callback
 #[derive(HostType)]
 struct Counter {
     value: i32,
+}
+
+#[test]
+fn callback_root_projection_does_not_authorize_policy_free_host_calls() {
+    type Hook = CallbackRoot<(HostRoot<Counter>,), HostRoot<Counter>>;
+
+    fn project<A>(index: &ProviderIndex, f: impl IntoCallback<Context, A>) -> Option<Callback> {
+        f.prepare(index)
+    }
+
+    let mut index = ProviderIndex::default();
+    let owner = ModuleIdentity::root("hooks");
+    let id = DefinitionId::root(owner.clone())
+        .unwrap()
+        .child(DefinitionKind::HostType, "Counter", 0)
+        .unwrap();
+    let register = |_: &mut NativeCtx<'_, '_>, _: Hook| ();
+    assert!(project(&index, register).is_none());
+    index.insert_host::<Counter>(&id).unwrap();
+    let callback = project(&index, register).unwrap();
+    let signature = callback.signature();
+    let host = Ty::host(id);
+    let hook = Ty::new(TyKind::Function {
+        params: vec![host.clone()],
+        result: Box::new(host),
+    });
+    assert_eq!(signature.params.as_slice(), slice::from_ref(&hook));
+    let import = native_import(
+        &owner,
+        "register",
+        signature.params.clone(),
+        signature.result.clone(),
+    );
+    let free = declaration(import, vec![param("hook", hook)]);
+    assert!(validate_native_declarations(&[free], &owner, &CancellationToken::default()).is_err());
 }
 
 #[test]

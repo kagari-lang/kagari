@@ -18,8 +18,9 @@ use crate::{
     code::Revision,
     host::HostType,
     native::{
-        binding::host::HostDeclaration,
+        binding::{host::HostDeclaration, storage::StorageUse},
         managed::NativeIdentity,
+        provider::ProviderIndex,
         shared::{Shared, SharedType},
     },
     scalar::ArrayElement,
@@ -72,6 +73,11 @@ pub trait CallResult: Output + Sized + 'static {}
 pub(in crate::api) trait Input {
     type Arg<'a>;
 
+    // Entry-only carriers do not automatically become provider contracts.
+    fn provider_type(_: &ProviderIndex, _: &mut Vec<StorageUse>) -> Option<Ty> {
+        None
+    }
+
     fn accepts_input(ty: &Ty, image: &Revision) -> bool;
 
     fn prepare<'a>(
@@ -82,7 +88,8 @@ pub(in crate::api) trait Input {
     ) -> Result<Prepared<'a>, Fault>;
 }
 
-pub(in crate::api) trait Output: Sized {
+// Results use the same provider type and storage obligations as inputs.
+pub(in crate::api) trait Output: Input + Sized {
     fn accepts_result(ty: &Ty, image: &Revision) -> bool;
 
     fn finish(value: Value, vm: &mut Vm, cancel: &CancellationToken) -> Result<Self, Fault>;
@@ -90,6 +97,8 @@ pub(in crate::api) trait Output: Sized {
 
 pub(in crate::api) trait Invoke {
     type Args<'a>;
+
+    fn provider_params(index: &ProviderIndex, storage: &mut Vec<StorageUse>) -> Option<Vec<Ty>>;
 
     fn accepts(types: &[Ty], image: &Revision) -> bool;
 
@@ -102,12 +111,27 @@ pub(in crate::api) trait Invoke {
     ) -> Result<Value, ExecutionError>;
 }
 
+pub(crate) fn callback_type<A: CallParameters, R: CallResult>(
+    index: &ProviderIndex,
+    storage: &mut Vec<StorageUse>,
+) -> Option<Ty> {
+    let ty = Ty::new(TyKind::Function {
+        params: A::provider_params(index, storage)?,
+        result: Box::new(R::provider_type(index, storage)?),
+    });
+    ty.within_wire_limits().then_some(ty)
+}
+
 impl CallParameters for () {
     type Arguments<'a> = ();
 }
 
 impl Invoke for () {
     type Args<'a> = ();
+
+    fn provider_params(_: &ProviderIndex, _: &mut Vec<StorageUse>) -> Option<Vec<Ty>> {
+        Some(Vec::new())
+    }
 
     fn accepts(types: &[Ty], _: &Revision) -> bool {
         types.is_empty()
@@ -136,6 +160,10 @@ macro_rules! tuple {
         impl<$($ty: CallArgument),+> Invoke for ($($ty,)+) {
             type Args<'a> = <Self as CallParameters>::Arguments<'a>;
 
+            fn provider_params(index: &ProviderIndex, storage: &mut Vec<StorageUse>) -> Option<Vec<Ty>> {
+                Some(vec![$($ty::provider_type(index, storage)?),+])
+            }
+
             fn accepts(types: &[Ty], image: &Revision) -> bool {
                 matches!(types, [$($arg,)+] if $($ty::accepts_input($arg, image))&&+)
             }
@@ -160,13 +188,17 @@ macro_rules! tuple {
 call_arities!(tuple);
 
 macro_rules! direct_input {
-    ($ty:ty $(, $param:ident: $bound:ident)?) => {
+    ($ty:ty $(, $param:ident: $bound:ident)?; $index:ident, $storage:ident => $project:expr) => {
         impl $(<$param: $bound>)? CallArgument for $ty {
             type Given<'a> = <Self as Parameter>::Input<'a>;
         }
 
         impl $(<$param: $bound>)? Input for $ty {
             type Arg<'a> = <Self as Parameter>::Input<'a>;
+
+            fn provider_type($index: &ProviderIndex, $storage: &mut Vec<StorageUse>) -> Option<Ty> {
+                $project
+            }
 
             fn accepts_input(ty: &Ty, _: &Revision) -> bool {
                 *ty == <Self as Parameter>::ty()
@@ -183,8 +215,8 @@ macro_rules! direct_input {
 }
 
 macro_rules! direct {
-    ($($ty:ty $([$param:ident: $bound:ident])?),+ $(,)?) => {$(
-        direct_input!($ty $(, $param: $bound)?);
+    ($index:ident, $storage:ident => $project:expr; $($ty:ty $([$param:ident: $bound:ident])?),+ $(,)?) => {$(
+        direct_input!($ty $(, $param: $bound)?; $index, $storage => $project);
 
         impl $(<$param: $bound>)? CallResult for $ty {}
 
@@ -201,12 +233,19 @@ macro_rules! direct {
     )+};
 }
 
-direct_input!(TaskScopeRoot);
-direct!(
+direct_input!(TaskScopeRoot; _index, _storage => None);
+direct!(_index, _storage => None; HostRoot<T, Declared> [T: HostDeclaration]);
+direct!(_index, _storage => Some(<Self as Parameter>::ty());
     (), bool, char, i8, i16, i32, i64, u8, u16, u32, u64, f32, f64, StringRoot,
-    ArrayRoot<T> [T: ValueType], ValueRoot<T> [T: ValueReference],
-    HostRoot<T, Declared> [T: HostDeclaration],
 );
+direct!(index, storage => {
+    let element = T::provider_type(index, storage)?;
+    (element == T::ty()).then(|| Ty::array(Box::new(element)))
+}; ArrayRoot<T> [T: ValueType]);
+direct!(index, storage => {
+    let ty = T::resolve(Types::Preparing(index, storage))?;
+    (ty == <Self as Parameter>::ty()).then_some(ty)
+}; ValueRoot<T> [T: ValueReference]);
 
 impl<T: HostType> CallArgument for HostRoot<T> {
     type Given<'a> = &'a Self;
@@ -214,6 +253,11 @@ impl<T: HostType> CallArgument for HostRoot<T> {
 
 impl<T: HostType> Input for HostRoot<T> {
     type Arg<'a> = &'a Self;
+
+    fn provider_type(index: &ProviderIndex, _: &mut Vec<StorageUse>) -> Option<Ty> {
+        // Resolving the SDK identity grants no Host passing or borrowing policy.
+        index.host::<T>()
+    }
 
     fn accepts_input(ty: &Ty, image: &Revision) -> bool {
         image
@@ -298,6 +342,10 @@ impl<T: NativeIdentity> CallArgument for NativeRoot<T> {
 impl<T: NativeIdentity> Input for NativeRoot<T> {
     type Arg<'a> = &'a Self;
 
+    fn provider_type(index: &ProviderIndex, storage: &mut Vec<StorageUse>) -> Option<Ty> {
+        index.native::<T>(storage)
+    }
+
     fn accepts_input(ty: &Ty, image: &Revision) -> bool {
         let TyKind::NativeObject(target) = ty.kind() else {
             return false;
@@ -376,6 +424,10 @@ impl<T: Owned> CallArgument for T {
 impl<T: Owned> Input for T {
     type Arg<'a> = T;
 
+    fn provider_type(index: &ProviderIndex, storage: &mut Vec<StorageUse>) -> Option<Ty> {
+        T::element_type(Types::Preparing(index, storage))
+    }
+
     fn accepts_input(ty: &Ty, image: &Revision) -> bool {
         T::element_type(Types::image(image)).as_ref() == Some(ty)
     }
@@ -452,6 +504,10 @@ impl<T: Owned> CallArgument for Root<T> {
 
 impl<T: Owned> Input for Root<T> {
     type Arg<'a> = &'a Self;
+
+    fn provider_type(index: &ProviderIndex, storage: &mut Vec<StorageUse>) -> Option<Ty> {
+        T::provider_type(index, storage)
+    }
 
     fn accepts_input(ty: &Ty, image: &Revision) -> bool {
         T::accepts_input(ty, image)

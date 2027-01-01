@@ -1,0 +1,37 @@
+use alloc::string::String;
+
+use app::{Score, register};
+
+use core::option::{Option, None, Some};
+
+use core::result::{Result, Err, Ok};
+
+static var CALLS: i32 = 0;
+
+pub fn calls() -> i32 {
+    CALLS
+}
+
+fn score(base: Score, values: [i32], bonus: Option<i32>, limit: Result<i32, String>) -> Result<
+    Option<[Score]>,
+    String
+> {
+    CALLS += 1;
+    val ceiling = limit?;
+    val extra = match bonus {
+        Some(points) => points,
+        None => 0,
+    };
+    val total = base.points + values[0] + values[1] + extra;
+    if total > ceiling {
+        return Err("over limit");
+    }
+    if total == 0 {
+        return Ok(None);
+    }
+    Ok(Some([Score { points: total }, base]))
+}
+
+pub fn install() {
+    register(score);
+}

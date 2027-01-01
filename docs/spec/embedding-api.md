@@ -441,6 +441,32 @@ heap and defaults to `usize::MAX`. Actual frame and bank storage, retained
 images and machine stack space determine which calls fit. The number of
 calls that fit can differ across targets and optimization modes.
 
+### Retained script callbacks
+
+A synchronous `func_with_ctx` can receive a script function by value as
+`CallbackRoot<A, R>`. For example, `CallbackRoot<(i32,), i32>` accepts
+`fn(i32) -> i32`. Store it in actor data or another host-owned registry.
+Clones share one root lease without requiring `A` or `R` to be cloneable.
+The lease is `Send + Sync` and may outlive the actor, but calling it on
+another actor, even a sibling, fails with `StaleHandle`. Retention checks
+the entire captured graph, not just the signature: capturing a scoped Host
+loan cannot turn it into a durable capability.
+
+`Runtime::call_callback(&hook, args)` and `call_callback_with_cancel` use
+normal synchronous entry, including publication adoption, the one-shot
+watchdog and conversion limits. The signature uses the same sealed carriers
+as typed calls: scalars, unit, owned strings, collections, records, options,
+results and supported typed roots with their exact storage obligations.
+Detached producers (`async_func` and `pending_func`) cannot receive a
+callback. A callback signature cannot carry Futures or task scopes.
+
+[Call selection](module-activation.md#live-installations-and-call-selection)
+depends on the retained value. If a closure computes `10 + helper()` and
+an update changes `10` to `20` and `helper()` from `1` to `2`, the old
+closure returns `12` rather than `11`; registering the new closure gives
+`22`. A retained named `helper` returns `2`. The host chooses whether to
+keep or replace its registrations.
+
 ### Registered module identity
 
 The [resolved module declarations](../../crates/kagari/src/module.rs)
