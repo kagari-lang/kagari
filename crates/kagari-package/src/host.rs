@@ -13,14 +13,14 @@ use kagari_base::cancellation::CancellationToken;
 /// source, not native registrations or executable code. Its content fingerprint
 /// includes the manifest and all supplied files, even unused ones.
 #[derive(Debug, Clone)]
-pub struct HostPackage {
+pub struct HostSourcePackage {
     pub(crate) selection: PackageSelection,
     pub(crate) manifest: PackageManifest,
     pub(crate) sources: VirtualSources,
     pub(crate) fingerprint: String,
 }
 
-impl HostPackage {
+impl HostSourcePackage {
     /// Captures one exact revision, validating metadata against its host source family.
     ///
     /// Host package dependencies must use other explicit host keys. Hosts that need
@@ -29,7 +29,7 @@ impl HostPackage {
         family: PackageFamily,
         revision: &str,
         manifest_text: &str,
-        sources: VirtualSources,
+        mut sources: VirtualSources,
         cancel: &CancellationToken,
     ) -> Result<Self, PackageError> {
         if family.host_source().is_none() {
@@ -44,6 +44,7 @@ impl HostPackage {
                 "host revision must be a nonempty bounded identifier",
             ));
         }
+        sources.host_labels(&family);
         let raw = Manifest::parse(family.name(), manifest_text, cancel)?;
         if raw.workspace.is_some()
             || raw

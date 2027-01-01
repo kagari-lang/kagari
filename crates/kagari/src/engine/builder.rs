@@ -1,20 +1,19 @@
 //! Per-engine provider selection and actor defaults.
 #[cfg(feature = "source")]
 use super::{source::cache::Policy, source_providers::SourceProviders};
-#[cfg(any(feature = "source", feature = "std-io"))]
+#[cfg(feature = "std-io")]
 use crate::Error;
+#[cfg(feature = "source")]
+use crate::module::HostContract;
 use crate::{
     ModuleBuilder, NativeBundle, NativeModule, Result, RuntimeLimits,
     error::EmbeddingError,
     module::{self, DtoAuthorization},
     program::Limits,
 };
-#[cfg(feature = "source")]
-use crate::{
-    declaration_export::{self, ModuleDecl},
-    module::HostContract,
-};
 use kagari_base::cancellation::CancellationToken;
+#[cfg(feature = "source")]
+use kagari_package::identity::PackageFamily;
 #[cfg(all(feature = "jit", not(target_family = "wasm")))]
 use kagari_runtime::compact::LinkError;
 use kagari_runtime::{
@@ -73,6 +72,8 @@ enum Execution {
 #[must_use]
 pub struct EngineBuilder {
     modules: Vec<NativeModule>,
+    #[cfg(feature = "source")]
+    provider_imports: Vec<(PackageFamily, String, String)>,
     dtos: Vec<DtoAuthorization>,
     async_spawner: Option<AsyncSpawner>,
     limits: Limits,
@@ -110,46 +111,6 @@ impl Engine {
         self.0.registered_modules.as_ref()
     }
 
-    /// Publish custom Host declarations and a sibling `std-profile.toml` for the editor.
-    /// The profile records installed groups. Built-in source is supplied by the analyzer.
-    /// Use a dedicated directory. A custom name prefixes the profile filename.
-    /// Returns an error for invalid documents, a conflicting profile or an I/O failure.
-    #[cfg(feature = "source")]
-    pub fn export_declarations(&self, dir: impl AsRef<Path>) -> Result<()> {
-        let evidence = self
-            .0
-            .providers
-            .host_declarations(&CancellationToken::default())?;
-        let declarations = self
-            .0
-            .providers
-            .declarations()
-            .map(|file| {
-                let owner = file.module_identity();
-                let mut text = evidence
-                    .get(owner)
-                    .map(|record| record.header())
-                    .unwrap_or_default();
-                text.push_str(file.text());
-                ModuleDecl::from_source(owner.clone(), text)
-                    .map_err(|error| Error::Configuration(error.to_string()))
-            })
-            .collect::<Result<Vec<_>>>()?;
-        #[cfg(feature = "std-modules")]
-        let groups: Vec<_> = self
-            .0
-            .providers
-            .library_defaults()
-            .selection
-            .iter()
-            .map(StdModule::name)
-            .collect();
-        #[cfg(not(feature = "std-modules"))]
-        let groups = [];
-        declaration_export::publish(&declarations, dir.as_ref(), Some(&groups))
-            .map_err(|error| Error::Declaration(Box::new(error)))
-    }
-
     /// Begin a fresh installation with no optional providers selected.
     pub fn builder() -> EngineBuilder {
         EngineBuilder::default()
@@ -157,6 +118,20 @@ impl Engine {
 }
 
 impl EngineBuilder {
+    /// Bind an installed provider in one source family's package scope.
+    /// The engine validates provider names and duplicate aliases at build time.
+    #[cfg(feature = "source")]
+    pub fn with_provider_import(
+        mut self,
+        importer: PackageFamily,
+        alias: &str,
+        provider: &str,
+    ) -> Self {
+        self.provider_imports
+            .push((importer, alias.into(), provider.into()));
+        self
+    }
+
     /// Configure one module locally. Resolve cross-module references at build.
     pub fn module(
         self,
@@ -380,6 +355,8 @@ impl EngineBuilder {
         } else {
             (source_providers, None)
         };
+        #[cfg(feature = "source")]
+        let providers = providers.with_imports(self.provider_imports, cancel)?;
         #[cfg(all(feature = "jit", not(target_family = "wasm")))]
         let engine = match self.execution {
             Execution::Interpreter => engine,

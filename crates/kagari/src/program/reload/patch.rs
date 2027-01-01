@@ -3,7 +3,10 @@
 use super::Program;
 #[cfg(all(feature = "jit", not(target_family = "wasm")))]
 use crate::RuntimeLimits;
-use crate::{ArtifactInput, Engine, Error, Result, Runtime};
+use crate::{
+    ArtifactInput, Engine, Error, PackageInput, Result, Runtime,
+    advanced::package::{ProjectInputs, VirtualSources},
+};
 use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::{
     patch::{Function, Part, Patch},
@@ -263,4 +266,71 @@ fn unchanged_native_caller_roots_its_alias_when_a_leaf_starts_collecting() -> Re
     check(12)?;
     program.reload_source(after)?;
     check(4107)
+}
+
+#[test]
+fn captured_revisions_preserve_actor_state_and_reject_competing_drafts() -> Result<()> {
+    let engine = Engine::builder().build()?;
+    let cancel = CancellationToken::default();
+    let source = include_str!("../../../tests/fixtures/sdk/host/counter.kgr");
+    let capture = |id: &str, body: &str| {
+        let tree = VirtualSources::new(
+            [
+                (
+                    "Kagari.toml".into(),
+                    "[package]\nname='app'\nversion='1.0.0'".into(),
+                ),
+                ("src/lib.kgr".into(), body.into()),
+            ],
+            &cancel,
+        )
+        .unwrap()
+        .with_source_id(id)
+        .unwrap();
+        ProjectInputs::load(&tree, "", &Default::default(), &cancel).unwrap()
+    };
+    let first = capture("app", source);
+    let next = capture("app", &source.replace("+= 1", "+= 2"));
+    let input = PackageInput::captured(&first.programs()[""]);
+    let app = engine.export_app(input.clone())?;
+    engine.load_bytes(&app)?;
+    let program = engine.compile_package(input)?;
+    let step = program.bind::<(), i32>("step")?;
+    let mut actor = program.actor();
+    assert_eq!(actor.call(step, ())?, 1);
+    let stale = program.source_base(&cancel)?;
+    program.reload_inputs(&next.programs()[""])?;
+    assert_eq!(actor.call(step, ())?, 3);
+    let baseline = program.patch_predecessor();
+    let losing = capture("app", &source.replace("+= 1", "+= 7"));
+    assert!(matches!(
+        program.revise(stale, &cancel, |base| base
+            .inputs(&losing.programs()[""], &cancel)),
+        Err(Error::UpdateConflict)
+    ));
+    let stopped = CancellationToken::default();
+    stopped.cancel();
+    assert!(matches!(
+        program.reload_inputs_with_cancel(&first.programs()[""], &stopped),
+        Err(Error::Cancelled)
+    ));
+    let incompatible = capture(
+        "app",
+        &source
+            .replace("step() ->", "step(n: i32) ->")
+            .replace("    step()", "    step(0)"),
+    );
+    assert!(matches!(
+        program.reload_inputs(&incompatible.programs()[""]),
+        Err(Error::Preparation(_))
+    ));
+    assert!(matches!(
+        program.reload_inputs(&capture("other", source).programs()[""]),
+        Err(Error::Configuration(_))
+    ));
+    assert_eq!(program.patch_predecessor(), baseline);
+    assert_eq!(actor.call(step, ())?, 5);
+    program.reload_inputs(&first.programs()[""])?;
+    assert_eq!(actor.call(step, ())?, 6);
+    Ok(())
 }

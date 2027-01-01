@@ -58,8 +58,44 @@ pub(super) struct Declarations {
     pub(super) directory: PathBuf,
     pub(super) required: bool,
     imports: BTreeMap<PackageId, BTreeMap<String, PackageId>>,
-    pub(super) profile: Profile,
+    pub(super) profile: ExportProfile,
     pub(super) host: HostChecks,
+}
+
+#[derive(Default, PartialEq, Eq)]
+pub(super) struct ExportProfile {
+    pub(super) standard: Profile,
+    packages: Option<profile::PackageProjection>,
+}
+
+impl ExportProfile {
+    pub(super) fn target(&self, key: &str) -> Option<PackageId> {
+        match &self.packages {
+            Some(projection) => projection.hosts.get(key).cloned(),
+            None => Some(PackageId::new(key)),
+        }
+    }
+
+    fn add_imports(
+        &self,
+        owner: &PackageId,
+        aliases: &mut BTreeMap<String, PackageId>,
+        exports: &ExportInputs,
+    ) -> Result<(), String> {
+        if let Some(imports) = self.packages.as_ref().and_then(|p| p.imports.get(owner)) {
+            for (name, target) in imports {
+                if (exports.contains(target)
+                    || (target.as_str() == STD_PACKAGE_ID && !self.standard.is_empty()))
+                    && aliases
+                        .insert(name.clone(), target.clone())
+                        .is_some_and(|old| old != *target)
+                {
+                    return Err(format!("conflicting projected import {name} for {owner}"));
+                }
+            }
+        }
+        Ok(())
+    }
 }
 
 pub(super) type Overlays = BTreeMap<String, Arc<SourceFile>>;
@@ -281,7 +317,7 @@ pub(super) fn capture_project(
             directory: export_directory,
             required: manifest.declarations_dir.is_some(),
             imports,
-            profile: Profile::default(),
+            profile: ExportProfile::default(),
             host: HostChecks::default(),
         },
     }))
@@ -293,7 +329,7 @@ impl Declarations {
         graph: &PackageGraph<K>,
         required: bool,
         cancel: &CancellationToken,
-    ) -> Result<(Vec<CapturedSource>, Published, Profile), String> {
+    ) -> Result<(Vec<CapturedSource>, Published, ExportProfile), String> {
         check_cancel(cancel)?;
         let publication = profile::capture(&self.directory, required).map_err(display_error)?;
         let generated = publication.documents;
@@ -331,7 +367,33 @@ impl Declarations {
                 evidence.insert(source.module.clone(), marker);
             }
         }
-        Ok((generated, evidence, selection))
+        if let Some(packages) = &publication.packages {
+            let available = generated
+                .iter()
+                .map(|source| source.module.package())
+                .collect::<BTreeSet<_>>();
+            for target in packages.hosts.values().chain(
+                packages
+                    .imports
+                    .values()
+                    .flat_map(|aliases| aliases.values()),
+            ) {
+                check_cancel(cancel)?;
+                if !(available.contains(target)
+                    || (target.as_str() == STD_PACKAGE_ID && !selection.is_empty()))
+                {
+                    return Err(format!("missing exported package {target}"));
+                }
+            }
+        }
+        Ok((
+            generated,
+            evidence,
+            ExportProfile {
+                standard: selection,
+                packages: publication.packages,
+            },
+        ))
     }
 }
 
@@ -370,7 +432,10 @@ impl Projection<'_> {
         cancel: &CancellationToken,
     ) -> Result<SourceSnapshot, ProjectionError> {
         let bindings = self.graph.bindings(&selections)?;
-        let profile = self.declarations.map(|d| d.profile).unwrap_or_default();
+        let profile = self
+            .declarations
+            .map(|d| d.profile.standard)
+            .unwrap_or_default();
         let packages = self.packages(&selections, profile, cancel)?;
         let source = physical
             .project_modules(
@@ -450,12 +515,16 @@ impl Projection<'_> {
         }
         for importer in self.exports {
             check_cancel(cancel)?;
-            let dependency_aliases = self
+            let mut dependency_aliases = self
                 .declarations
                 .and_then(|decl| decl.imports.get(importer))
                 .map_or_else(BTreeMap::new, |imports| {
                     available_exports(imports, !profile.is_empty())
                 });
+            if let Some(decl) = self.declarations {
+                decl.profile
+                    .add_imports(importer, &mut dependency_aliases, self.exports)?;
+            }
             scopes.insert(
                 importer.clone(),
                 PackageScope {
@@ -469,15 +538,29 @@ impl Projection<'_> {
         for selection in selections {
             check_cancel(cancel)?;
             let node = &self.graph.nodes[selection];
-            let mut dependency_aliases = available_exports(&node.exported, false);
+            let mut dependency_aliases = node
+                .host_keys
+                .iter()
+                .filter_map(|(alias, key)| {
+                    let target = self.declarations?.profile.target(key)?;
+                    self.exports
+                        .contains(&target)
+                        .then(|| (alias.clone(), target))
+                })
+                .collect::<BTreeMap<_, _>>();
             // Selection, not the presence of a root file, determines local edges.
             dependency_aliases.extend(
                 node.local
                     .iter()
                     .map(|(alias, target)| (alias.clone(), target.family.package_id())),
             );
+            let owner = selection.family.package_id();
+            if let Some(decl) = self.declarations {
+                decl.profile
+                    .add_imports(&owner, &mut dependency_aliases, self.exports)?;
+            }
             scopes.insert(
-                selection.family.package_id(),
+                owner,
                 PackageScope {
                     dependency_aliases: dependency_aliases.into(),
                     prelude: None,

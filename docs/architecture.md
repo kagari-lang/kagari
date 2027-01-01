@@ -196,6 +196,18 @@ Inline modules share a physical parse and line index, not their HIR arenas.
 A failed refresh cannot supply a new compilation baseline. Execution never
 acquires packages. See [package inputs](spec/packages.md#build-inputs-and-updates).
 
+Disk replay retains the acquisition options and initial family location.
+Captured replay reads the closure from checked provenance. Both route file
+edits from physical module paths to the current snapshot's module bindings.
+For example, after a multi-file edit allocates fresh file IDs, the next
+replacement still resolves against the current snapshot. Display origins
+remain available for diagnostics and origin-sensitive reuse.
+
+The SDK builds editor bindings from the same prepared package environment.
+The declaration profile commits the host-key projection, importer scopes,
+Std selection and declaration bytes together. The analyzer resolves manifest
+host keys at projection time so a profile-only refresh also updates imports.
+
 ### Source namespaces and import ownership
 
 HIR's `NamespaceCatalog` maps exact source units to logical modules and owns

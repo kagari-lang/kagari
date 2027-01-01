@@ -13,7 +13,7 @@ use crate::{
     error::EmbeddingError,
 };
 use kagari_base::{
-    cancellation::{CancellationToken, Cancelled},
+    cancellation::CancellationToken,
     identity::{ModuleIdentity, PackageId},
 };
 use kagari_compiler::source::COMPILER_FINGERPRINT;
@@ -57,7 +57,6 @@ pub(crate) struct CheckedInputs {
 #[derive(Debug, Clone)]
 pub(crate) enum SourceEdit {
     /// Resolved physical document from this capsule, not public update authority.
-    #[cfg(test)]
     Document {
         file: FileId,
         text: String,
@@ -145,19 +144,6 @@ impl CheckedInputs {
         is_foundation_document(file, &self.source_providers, self.libraries.as_ref())
     }
 
-    /// Bound an untrusted iterator before copying each replacement. Search
-    /// newest IDs first because installed provider files often precede the
-    /// project. Target resolution still checks every name and its owner.
-    pub(super) fn replacement_slots<'a>(
-        &'a self,
-        cancel: &'a CancellationToken,
-    ) -> impl Iterator<Item = Result<(), Cancelled>> + 'a {
-        self.sources.files().rev().filter_map(move |file| {
-            let ready = cancel.check();
-            (ready.is_err() || !self.is_foundation_document(file)).then_some(ready)
-        })
-    }
-
     /// Forms one complete candidate without changing this capture or acquiring packages.
     /// Replacements preserve physical module mappings; additions must name an already
     /// captured package. Duplicate normalized document targets reject atomically.
@@ -173,7 +159,6 @@ impl CheckedInputs {
         let mut documents = Vec::new();
         for edit in edits {
             cancel.check().map_err(|_| EmbeddingError::Cancelled)?;
-            #[cfg(test)]
             if let SourceEdit::Document { file, text } = edit {
                 let source = self
                     .sources
@@ -186,7 +171,6 @@ impl CheckedInputs {
                 SourceEdit::Replace { name, .. } => name,
                 #[cfg(test)]
                 SourceEdit::Add { name, .. } => name,
-                #[cfg(test)]
                 SourceEdit::Document { .. } => unreachable!(),
             };
             let Entry::Vacant(target) = targets.entry(database.source_name(name)?) else {
@@ -212,7 +196,6 @@ impl CheckedInputs {
         for (name, (edit, existing)) in targets {
             cancel.check().map_err(|_| EmbeddingError::Cancelled)?;
             match (edit, existing) {
-                #[cfg(test)]
                 (SourceEdit::Document { .. }, _) => unreachable!("resolved by file identity"),
                 (SourceEdit::Replace { text, .. }, Some(source)) => {
                     self.replace_document(source, text, &mut modified, &mut documents, cancel)?;

@@ -13,7 +13,8 @@ use kagari::{
     Error, RuntimeErrorKind,
     advanced::{
         ArtifactOptions, BindError, CancellationToken, ConversionLimits, ConversionStage,
-        FutureRoot, InstallError, NativeRoot, PackageBuildSet, ProjectInputs, SourceSession,
+        FutureRoot, InstallError, NativeRoot, PackageBuildSet, SourceSession,
+        package::ProjectInputs,
     },
     engine::source::export,
     prelude::*,

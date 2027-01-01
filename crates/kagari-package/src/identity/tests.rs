@@ -1,5 +1,5 @@
 use super::PackageFamily;
-use crate::{host::HostPackage, modules::VirtualSources};
+use crate::{host::HostSourcePackage, modules::VirtualSources};
 use kagari_base::cancellation::CancellationToken;
 use std::{collections::BTreeSet, sync::Arc};
 
@@ -31,13 +31,14 @@ fn host_package_requires_host_family_but_not_a_virtual_source_id() {
     let manifest = "[package]\nname = 'demo'\nversion = '1.0.0'";
     let sources = VirtualSources::new([("src/lib.kgr".into(), Arc::from(""))], &cancel).unwrap();
     let family = PackageFamily::virtual_manifest("demo", "Kagari.toml", "demo").unwrap();
-    let error = HostPackage::new(family, "rev1", manifest, sources.clone(), &cancel).unwrap_err();
+    let error =
+        HostSourcePackage::new(family, "rev1", manifest, sources.clone(), &cancel).unwrap_err();
     assert!(
         error.to_string().contains("require a host source family"),
         "{error}"
     );
 
     let family = PackageFamily::host("demo", "demo").unwrap();
-    let host = HostPackage::new(family.clone(), "rev1", manifest, sources, &cancel).unwrap();
+    let host = HostSourcePackage::new(family.clone(), "rev1", manifest, sources, &cancel).unwrap();
     assert_eq!(host.selection().family, family);
 }

@@ -5,7 +5,7 @@ mod filesystem;
 use crate::{
     error::PackageError,
     graph::{PackageSource, ResolvedGraph, ResolvedPackage, validate_edges},
-    host::HostPackage,
+    host::HostSourcePackage,
     identity::{SourceRevision, validate_source_id},
     manifest::{DependencySource, LOCK_NAME},
     path,
@@ -56,7 +56,7 @@ impl LockedSelection {
         }
     }
 
-    pub(crate) fn from_host(package: &HostPackage) -> Self {
+    pub(crate) fn from_host(package: &HostSourcePackage) -> Self {
         let selection = package.selection();
         let SourceRevision::Host(revision) = &selection.revision else {
             unreachable!("host package must have a host revision");
@@ -78,7 +78,7 @@ impl LockedSelection {
         Ok(())
     }
 
-    pub(crate) fn matches_host_family(&self, host: &HostPackage) -> bool {
+    pub(crate) fn matches_host_family(&self, host: &HostSourcePackage) -> bool {
         let family = &host.selection().family;
         matches!(&self.source, LockedSource::Host { source_id, .. }
             if family.host_source() == Some(source_id.as_str()) && family.name() == self.name)

@@ -376,6 +376,21 @@ fn virtual_family_uses_the_source_id_and_manifest_key() {
     let rebuilt = support::sources_with_id("test/first-project", &files);
     let second = support::sources_with_id("test/second-project", &files);
     let id = load(&first, "app").members["app"].family.package_id();
+    let labelled = first.clone().with_display_prefix("net://app/").unwrap();
+    let cancel = CancellationToken::default();
+    let manifest = labelled
+        .read("app/Kagari.toml", 1024, &cancel)
+        .unwrap()
+        .unwrap();
+    assert_eq!(manifest.key, "app/Kagari.toml");
+    assert_eq!(manifest.origin, "net://app/app/Kagari.toml");
+    assert_eq!(
+        id,
+        load(&labelled, "app").members["app"].family.package_id()
+    );
+    for invalid in ["", "  ", "bad\0prefix", "line\n"] {
+        assert!(first.clone().with_display_prefix(invalid).is_err());
+    }
     assert_eq!(id, load(&rebuilt, "app").members["app"].family.package_id());
     assert_ne!(id, load(&second, "app").members["app"].family.package_id());
     assert_ne!(id, load(&first, "copy").members["copy"].family.package_id());

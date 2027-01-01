@@ -32,7 +32,18 @@ pub use kagari_stdlib::portable::JsonLimits;
 #[cfg(all(feature = "aot-load", not(target_family = "wasm")))]
 pub use crate::aot::{AotBundle, AotError, AotPolicy};
 
-#[cfg(feature = "source")]
-pub use kagari_package::project::{ProjectInputs, ProjectOptions};
 pub use kagari_runtime::compact::jit::BackendCounts;
 pub use kagari_types::ty::Ty;
+
+/// Source acquisition for disk and in-memory projects.
+#[cfg(feature = "source")]
+pub mod package {
+    pub use kagari_package::{
+        error::PackageError,
+        host::HostSourcePackage,
+        identity::PackageFamily,
+        modules::VirtualSources,
+        project::{ProjectInputs, ProjectOptions},
+        snapshot::ProgramInputs,
+    };
+}

@@ -768,11 +768,38 @@ not writes or transfer to another actor. Even the empty `RangeFull` fails
    comparison initializes the shared state for that token. Polling alone
    requires no allocation. Submission cancellation ends at admission.
 
+### Package inputs
+
+With `source`, the four Engine methods `compile_package`, `export_package`,
+`export_app` and `compile_tests` and their `_with_cancel` variants accept
+`Into<PackageInput<'a>>`. Pass `&str`, `&Path`, `&PathBuf` or an owned `PathBuf`
+for disk defaults. Use `PackageInput::disk(path).with_options(&options)` for a
+host catalog, selection and acquisition limits. Disk programs retain these
+options across cache hits, polls, full reloads and staging.
+
+`kagari::advanced::package` exposes `PackageError`, `HostSourcePackage`,
+`PackageFamily`, `VirtualSources`, `ProjectInputs`, `ProjectOptions` and
+`ProgramInputs`. For a virtual project assign a stable source ID and call
+`ProjectInputs::load`. Pass `PackageInput::captured(&project.programs()[member])`
+to use that complete root. Captures skip disk caches and reject acquisition
+options and disk reloads. Ordinary compilation and exports reject test roots.
+
+`EngineBuilder::with_provider_import(family, "api", "kui_native")` binds
+the installed provider as `api` for exactly that package family when selected.
+An invalid or repeated alias or an unknown provider fails installation.
+Conflicts with selected package dependencies fail source preparation.
+See [package scopes](packages.md#authored-native-provider-captures).
+
+Use `engine.export_package_declarations(&project, member, output, cancel)`
+to publish [editor inputs](packages.md#editor-declaration-exports) from one
+selected normal root. The dedicated output directory and its sibling profile
+form one digest-checked generation. Give the writer exclusive access. Readers
+reject incomplete or mixed generations and can retry after publication.
+
 ### Script test suites
 
-With the `source` feature, `Engine::compile_tests(path)` and
-`compile_tests_with_cancel(path, token)` select one manifest or package
-directory under the same authority as `compile_package`. Only the root
+`Engine::compile_tests(input)` and `compile_tests_with_cancel(input, token)`
+force test selection on disk and require a test root for captures. Only the root
 includes [test declarations](syntax.md#test-selection). Check the entire
 variant, then compile, verify, link and bind all entries before returning
 `engine::source::testing::TestSuite`. A missing provider can fail preparation.
@@ -818,7 +845,7 @@ paths use the working directory at engine construction. The last setting
 wins. Use a directory private to trusted local writers. Loose files,
 explicit exports and artifact loads do not consult this store.
 
-Every compile captures current source and resolves dependencies. Exact
+Every disk compile captures current source and resolves dependencies. Exact
 reuse verifies the complete package and links the current Host callbacks.
 After an edit the compiler can reuse checked bodies from the last two
 generations. These private records can contain source text.
@@ -1099,10 +1126,17 @@ fn example() -> Result<()> {
 | Operation | Successful change |
 | --- | --- |
 | `reload_source(text)` | Replace the sole loose document and preserve its identity. |
-| `reload_files(edits)` | Replace physical documents in the last committed capture. Package paths are relative to the active manifest directory. Unknown, ambiguous, duplicate and provider targets fail the batch. |
+| `reload_files(edits)` | Replace physical documents in the last committed capture. Package paths are relative to the acquisition root. Immutable host trees are excluded. Unknown, ambiguous, duplicate and provider targets fail the batch. |
+| `reload_inputs(&inputs)` | Replace a captured normal root with a compatible capture of the same family. Disk and loose programs reject this operation. |
 | `reload_package()` | Reacquire the manifest and dependency closure from disk, replacing in-memory edits. |
 | `reload_changed()` | Poll a source package. Return `false` without publishing if the selected disk inputs and physical origins are unchanged. Otherwise publish the new disk version, replacing in-memory edits, and return `true`. |
 | `reload_package_from(path)` | Use a staged directory for the same logical manifest tree. Change the directory for subsequent reloads. |
+
+`reload_inputs_with_cancel` checks and publishes against the installed
+predecessor under the [incremental publication contract](module-activation.md#incremental-publication-contract).
+Compatible updates preserve actor state. Rejection, cancellation and stale
+drafts leave the winning code and capture intact. No replacement program is
+created. A complete capture supersedes earlier in-memory file edits.
 
 Polling works with or without a disk cache. The comparison point is the
 last successful disk capture. `reload_files` leaves it and the disk cache

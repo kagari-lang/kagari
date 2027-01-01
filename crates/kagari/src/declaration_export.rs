@@ -111,15 +111,22 @@ pub fn export_declarations(
     modules: &[ModuleDecl],
     output_dir: impl AsRef<Path>,
 ) -> Result<(), DeclarationExportError> {
-    publish(modules, output_dir.as_ref(), None)
+    publish(
+        modules,
+        output_dir.as_ref(),
+        None,
+        None,
+        &CancellationToken::default(),
+    )
 }
 
 pub(crate) fn publish(
     modules: &[ModuleDecl],
     output_dir: &Path,
     selection: Option<&[&str]>,
+    packages: Option<&profile::PackageProjection>,
+    cancel: &CancellationToken,
 ) -> Result<(), DeclarationExportError> {
-    let cancel = CancellationToken::default();
     for module in modules {
         let file = SourceFile::new_in_module(
             module.identity.to_string(),
@@ -127,7 +134,8 @@ pub(crate) fn publish(
             module.identity.clone(),
         )
         .expect("validated declaration owner");
-        let parsed = parse(&file, Default::default(), &cancel).expect("private uncancelled token");
+        let parsed =
+            parse(&file, Default::default(), cancel).map_err(|_| PackageError::Cancelled)?;
         if let Some(diagnostic) = parsed.diagnostics().first() {
             return Err(DeclarationExportError::Syntax {
                 module: module.identity.clone(),
@@ -139,8 +147,9 @@ pub(crate) fn publish(
         .iter()
         .map(|module| (module.identity.clone(), module.text.clone()))
         .collect();
+    cancel.check().map_err(|_| PackageError::Cancelled)?;
     match selection {
-        Some(groups) => profile::publish(output_dir, documents, groups)?,
+        Some(groups) => profile::publish(output_dir, documents, groups, packages)?,
         None => declaration_tree::publish(output_dir, documents)?,
     }
     Ok(())

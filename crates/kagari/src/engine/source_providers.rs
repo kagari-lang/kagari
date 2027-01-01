@@ -28,6 +28,7 @@ use kagari_exec::{
     declarations::{collection::CollectionDemand, executable::ExecutableModule},
 };
 use kagari_hir::host_declarations::Evidence;
+use kagari_package::identity::PackageFamily;
 use kagari_sema::{
     analysis::error::AnalysisError, compile_input::program::SourceInputError, db::ProjectView,
     program::CheckedProgram,
@@ -56,6 +57,7 @@ pub(super) struct InstalledBundle {
     // Rendered Host declarations are semantic inputs without authored source sites.
     generated: BTreeSet<ModuleIdentity>,
     pub(super) aliases: BTreeMap<String, PackageId>,
+    pub(super) scoped: BTreeMap<PackageId, BTreeMap<String, PackageId>>,
     // Explicit aliases only apply to the selected root. Both binding paths
     // retain policy even when the declaration has no visible fields.
     pub(super) explicit: BTreeMap<String, PackageId>,
@@ -79,7 +81,7 @@ struct ProviderCapture {
 
 /// Pins the selected provider closure and shares only callback-free contracts with
 /// detached compiler inputs. The installation owns the dispatch registry.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub(super) struct SourceProviders {
     packages: PackageEnvironment,
     roots: BTreeSet<PackageId>,
@@ -93,6 +95,46 @@ pub(super) struct SourceProviders {
 }
 
 impl SourceProviders {
+    pub(super) fn with_imports(
+        mut self: Arc<Self>,
+        imports: Vec<(PackageFamily, String, String)>,
+        cancel: &CancellationToken,
+    ) -> CompileResult<Arc<Self>> {
+        if imports.is_empty() {
+            return Ok(self);
+        }
+        cancel.check().map_err(|_| EmbeddingError::Cancelled)?;
+        let providers = Arc::make_mut(&mut self);
+        let bundle = &mut providers.bundled;
+        for (family, alias, provider) in imports {
+            cancel.check().map_err(|_| EmbeddingError::Cancelled)?;
+            let target = bundle
+                .aliases
+                .get(&provider)
+                .ok_or_else(|| EmbeddingError::Source {
+                    message: format!("unknown installed provider {provider:?}"),
+                })?;
+            if !is_package_alias(&alias)
+                || FOUNDATION.aliases().contains_key(&alias)
+                || bundle
+                    .scoped
+                    .entry(family.package_id())
+                    .or_default()
+                    .insert(alias.clone(), target.clone())
+                    .is_some()
+            {
+                return Err(EmbeddingError::Source {
+                    message: format!(
+                        "invalid or conflicting provider alias {alias:?} for {}",
+                        family.name()
+                    ),
+                });
+            }
+        }
+        providers.fingerprint = fingerprint(providers, cancel)?;
+        Ok(self)
+    }
+
     pub(super) fn extend(
         &self,
         source: SourceSnapshot,
@@ -564,6 +606,7 @@ fn fingerprint(providers: &SourceProviders, cancel: &CancellationToken) -> Compi
                 &providers.bundled.owners,
                 &providers.bundled.aliases,
                 &providers.bundled.explicit,
+                &providers.bundled.scoped,
                 &providers.bundled.contracts,
                 &providers.bundled.prelude,
             )),

@@ -83,7 +83,7 @@ pub fn publish(
 fn publish_batch(
     output_dir: &Path,
     documents: Vec<(ModuleIdentity, String)>,
-    modules: Option<&[&str]>,
+    modules: Option<profile::Settings<'_>>,
 ) -> Result<(), DeclarationTreeError> {
     let mut batch = BTreeMap::new();
     for (module, text) in documents {

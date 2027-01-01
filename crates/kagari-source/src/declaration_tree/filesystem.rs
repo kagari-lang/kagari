@@ -50,7 +50,7 @@ pub(super) fn root_path(output_dir: &Path) -> Result<PathBuf, DeclarationTreeErr
 pub(super) fn rebuild(
     root: &Path,
     batch: BTreeMap<PathBuf, String>,
-    modules: Option<&[&str]>,
+    modules: Option<profile::Settings<'_>>,
 ) -> Result<(), DeclarationTreeError> {
     let exists = directory_exists(root)?;
     project::check_destination(root)?;

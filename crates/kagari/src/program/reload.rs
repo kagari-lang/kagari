@@ -7,6 +7,8 @@ use super::Program;
 use crate::engine::source::replay::{Edit, Replay, SourceState};
 use crate::{Error, Result, RuntimeErrorKind};
 use kagari_base::{cancellation::CancellationToken, identity::ModuleIdentity};
+#[cfg(feature = "source")]
+use kagari_package::snapshot::ProgramInputs;
 use kagari_runtime::compact::Update;
 #[cfg(feature = "source")]
 use kagari_runtime::compact::patch::PatchBase;
@@ -168,7 +170,7 @@ impl Program {
         self.reload_files_with_cancel(edits, &CancellationToken::default())
     }
 
-    /// Resolve package edits relative to the currently selected manifest directory.
+    /// Resolve package edits relative to the captured project input root.
     pub fn reload_files_with_cancel<P: AsRef<Path>, S: AsRef<str>>(
         &self,
         edits: impl IntoIterator<Item = (P, S)>,
@@ -177,6 +179,26 @@ impl Program {
         self.revise(self.source_base(cancel)?, cancel, |base| {
             base.files(edits, cancel)
         })
+    }
+
+    /// Publish a compatible replacement of a captured package closure.
+    /// Disk programs retain their disk acquisition policy and reject this operation.
+    pub fn reload_inputs(&self, inputs: &ProgramInputs) -> Result<()> {
+        self.reload_inputs_with_cancel(inputs, &CancellationToken::default())
+    }
+
+    /// Keep the installed code and replay baseline on rejection or cancellation.
+    pub fn reload_inputs_with_cancel(
+        &self,
+        inputs: &ProgramInputs,
+        cancel: &CancellationToken,
+    ) -> Result<()> {
+        let base = self.source_base(cancel)?;
+        let SourceState::Checked(replay) = &base.0 else {
+            return Err(Error::Configuration("expected a captured package".into()));
+        };
+        let edit = replay.inputs(inputs, cancel)?;
+        self.revise(base, cancel, |_| Ok(edit))
     }
 
     fn reload_disk(

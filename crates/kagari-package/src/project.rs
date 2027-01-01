@@ -3,7 +3,7 @@
 use crate::{
     error::PackageError,
     graph::{GraphLimits, ResolvedGraph},
-    host::HostPackage,
+    host::HostSourcePackage,
     input::InputTree,
     lock::{Lockfile, ResolutionOptions},
     modules::ModuleLimits,
@@ -22,7 +22,7 @@ pub struct ProjectOptions {
     /// retain their ordinary selection, even if also selected as roots.
     pub test: bool,
     /// Explicit immutable providers; dependency keys never initiate remote lookup.
-    pub hosts: BTreeMap<String, Arc<HostPackage>>,
+    pub hosts: BTreeMap<String, Arc<HostSourcePackage>>,
     pub resolution: ResolutionOptions,
     pub graph_limits: GraphLimits,
     /// Source acquisition limits apply to each physical document.

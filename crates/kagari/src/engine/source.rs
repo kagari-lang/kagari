@@ -4,6 +4,7 @@ pub mod analysis;
 pub(super) mod cache;
 pub(crate) mod compilation;
 mod contracts;
+mod declarations;
 mod discovery;
 pub mod driver;
 mod exports;
@@ -395,6 +396,14 @@ impl SourceSession {
             }
         }
         let mut assembly = source.assembly();
+        if root.is_some() {
+            for (owner, aliases) in &captured.bundle.scoped {
+                cancel.check().map_err(|_| EmbeddingError::Cancelled)?;
+                if assembly.input_packages().scope(owner).is_some() {
+                    assembly.add_aliases([owner], aliases);
+                }
+            }
+        }
         if !captured.bundle.explicit.is_empty() && (!importers.is_empty() || root.is_some()) {
             let owner = root
                 .or_else(|| {

@@ -1,12 +1,16 @@
 //! A staged directory supplies new bytes for the same logical manifest tree.
-use super::{ArtifactOptions, Edit, Origin, SourceSession, SourceState};
+use super::{ArtifactOptions, Edit, Origin, Replay, SourceSession, SourceState};
 use crate::{
-    Error, Result,
-    engine::source::{
-        cache::{Policy, Request},
-        discovery::{self, Sources, display_name},
-        driver::Driver,
-        inputs::CheckedInputs,
+    Error, PackageInput, Result,
+    engine::{
+        packages::PackageSource,
+        source::{
+            cache::{Policy, Request},
+            discovery::{self, Sources, display_name},
+            driver::Driver,
+            inputs::CheckedInputs,
+        },
+        source_providers::SourceProviders,
     },
     error::EmbeddingError,
 };
@@ -26,9 +30,11 @@ use kagari_package::{
 use kagari_syntax::parser::Parse;
 use kagari_types::arithmetic::OverflowPolicy;
 use std::{
+    borrow::Cow,
     collections::BTreeMap,
     path::{self, Path, PathBuf},
     result::Result as RustResult,
+    sync::Arc,
 };
 
 pub(super) fn utf8(path: &Path) -> Result<&str> {
@@ -41,11 +47,43 @@ pub(super) fn utf8(path: &Path) -> Result<&str> {
 pub(super) struct Location {
     pub(super) directory: PathBuf,
     original: PathBuf,
+    options: Arc<ProjectOptions>,
     pub(super) cache: Policy,
 }
 
+impl<'a> PackageInput<'a> {
+    pub(super) fn acquire(
+        self,
+        tests: bool,
+        cancel: &CancellationToken,
+    ) -> Result<(Cow<'a, ProgramInputs>, Origin)> {
+        cancel.check()?;
+        match self.source {
+            PackageSource::Disk(path) => {
+                let mut location = Location::project(&path)?;
+                if let Some(options) = self.options {
+                    location.options = Arc::new(options.clone());
+                }
+                if tests {
+                    Arc::make_mut(&mut location.options).test = true;
+                }
+                let inputs = location.capture(None, cancel)?;
+                Ok((Cow::Owned(inputs), Origin::Package(location)))
+            }
+            PackageSource::Captured(inputs) => {
+                if self.options.is_some() {
+                    return Err(Error::Configuration(
+                        "project options require a disk input".into(),
+                    ));
+                }
+                Ok((Cow::Borrowed(inputs), Origin::Inputs))
+            }
+        }
+    }
+}
+
 impl Location {
-    pub(super) fn project(path: &Path) -> Result<Self> {
+    fn project(path: &Path) -> Result<Self> {
         if path.is_dir() {
             Self::new(&path.join(MANIFEST_NAME), None)
         } else {
@@ -53,7 +91,7 @@ impl Location {
         }
     }
 
-    pub(super) fn new(manifest: &Path, base: Option<&Self>) -> Result<Self> {
+    fn new(manifest: &Path, base: Option<&Self>) -> Result<Self> {
         if manifest
             .file_name()
             .is_none_or(|name| name != MANIFEST_NAME)
@@ -69,32 +107,14 @@ impl Location {
         Ok(Self {
             directory,
             original,
+            options: base.map(|base| base.options.clone()).unwrap_or_default(),
             cache: base.map(|base| base.cache.clone()).unwrap_or_default(),
         })
     }
 
-    pub(super) fn acquire(
-        self,
-        session: &SourceSession,
-        cancel: &CancellationToken,
-    ) -> Result<Edit> {
-        let inputs = self.capture(None, cancel)?;
-        let analysis = Driver::default().analyze_package(session, &inputs, cancel)?;
-        Ok(Edit::new(analysis, Origin::Package(self)))
-    }
-
-    pub(super) fn capture(
+    fn capture(
         &self,
         prior: Option<&CheckedInputs>,
-        cancel: &CancellationToken,
-    ) -> Result<ProgramInputs> {
-        self.discover(prior, false, cancel)
-    }
-
-    pub(super) fn discover(
-        &self,
-        prior: Option<&CheckedInputs>,
-        test: bool,
         cancel: &CancellationToken,
     ) -> Result<ProgramInputs> {
         let mut parses = BTreeMap::new();
@@ -109,12 +129,8 @@ impl Location {
             files: FilesystemSources::new(&self.directory).map_err(EmbeddingError::from)?,
             original: &self.original,
         };
-        let options = ProjectOptions {
-            test,
-            ..Default::default()
-        };
-        let project =
-            ProjectDiscovery::load(&tree, "", &options, cancel).map_err(EmbeddingError::from)?;
+        let project = ProjectDiscovery::load(&tree, "", &self.options, cancel)
+            .map_err(EmbeddingError::from)?;
         let mut roots = project.roots.into_values();
         let (Some(root), None) = (roots.next(), roots.next()) else {
             return Err(Error::Configuration(
@@ -124,6 +140,48 @@ impl Location {
         };
         complete(root, cancel)
     }
+}
+
+impl Replay {
+    pub(crate) fn inputs(
+        &self,
+        inputs: &ProgramInputs,
+        cancel: &CancellationToken,
+    ) -> Result<Edit> {
+        if !matches!(self.origin, Origin::Inputs) {
+            return Err(Error::Configuration("expected a captured package".into()));
+        }
+        let prior = self.checked.inputs();
+        let previous = prior
+            .provenance()
+            .ok_or(Error::MissingCompilationContext)?
+            .sources();
+        if inputs.root().family != previous.root().family {
+            return Err(Error::Configuration(
+                "captured package changed the selected root".into(),
+            ));
+        }
+        inputs
+            .validate_host_revisions(previous, cancel)
+            .map_err(EmbeddingError::from)?;
+        let session = replay_session(&prior.source_providers, Some(prior))?;
+        let analysis = Driver::replay(prior).analyze_package(&session, inputs, cancel)?;
+        Ok(Edit::new(analysis, Origin::Inputs))
+    }
+}
+
+fn replay_session(
+    providers: &Arc<SourceProviders>,
+    prior: Option<&CheckedInputs>,
+) -> Result<SourceSession> {
+    let mut session = SourceSession::new(Some("/"), providers.clone())?;
+    if let Some(prior) = prior {
+        session
+            .analysis
+            .get_mut()
+            .set_semantic_reuse(&prior.semantic_reuse);
+    }
+    Ok(session)
 }
 
 impl SourceState {
@@ -142,7 +200,7 @@ impl SourceState {
             }
             Self::Checked(replay) => {
                 let Origin::Package(location) = &replay.origin else {
-                    return Err(Error::Configuration("expected a package".into()));
+                    return Err(Error::Configuration("expected a disk package".into()));
                 };
                 let inputs = replay.checked.inputs();
                 (
@@ -176,13 +234,7 @@ impl SourceState {
                 return Ok(None);
             }
         }
-        let mut session = SourceSession::new(Some("/"), providers.clone())?;
-        if let Some(prior) = prior {
-            session
-                .analysis
-                .get_mut()
-                .set_semantic_reuse(&prior.semantic_reuse);
-        }
+        let session = replay_session(providers, prior)?;
         let analysis = prior
             .map_or_else(Driver::default, Driver::replay)
             .analyze_package(&session, &inputs, cancel)?;

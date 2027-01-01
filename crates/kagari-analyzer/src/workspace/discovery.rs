@@ -520,10 +520,10 @@ impl CommittedProjectGraph {
                 .filter(move |(alias, _)| alias.eq_ignore_ascii_case(name))
                 .map(|(_, target)| target.family.package_id());
             let exported = node
-                .exported
+                .host_keys
                 .iter()
                 .filter(move |(alias, _)| alias.eq_ignore_ascii_case(name))
-                .map(|(_, target)| target.clone());
+                .filter_map(|(_, key)| self.declarations.as_ref()?.profile.target(key));
             local.chain(exported)
         })
     }
@@ -532,7 +532,7 @@ impl CommittedProjectGraph {
     pub fn std_profile(&self) -> Profile {
         self.declarations
             .as_ref()
-            .map(|d| d.profile)
+            .map(|d| d.profile.standard)
             .unwrap_or_default()
     }
 

@@ -1,6 +1,6 @@
 use crate::{
     graph::{GraphLimits, ResolvedGraph},
-    host::HostPackage,
+    host::HostSourcePackage,
     identity::PackageFamily,
     lock::ResolutionOptions,
     modules::ModuleLimits,
@@ -13,7 +13,10 @@ use kagari_sema::{db::SemanticDb, program::ProgramCheckError};
 use kagari_source::{diagnostic::DiagnosticKind, source_database::SourceDatabase};
 use std::{collections::BTreeMap, sync::Arc};
 
-fn capture(files: &[(&str, &str)], hosts: BTreeMap<String, Arc<HostPackage>>) -> ProgramInputs {
+fn capture(
+    files: &[(&str, &str)],
+    hosts: BTreeMap<String, Arc<HostSourcePackage>>,
+) -> ProgramInputs {
     let input = support::sources(files);
     let cancel = CancellationToken::default();
     let workspace = WorkspaceInputs::load(
@@ -44,9 +47,9 @@ fn capture(files: &[(&str, &str)], hosts: BTreeMap<String, Arc<HostPackage>>) ->
         .unwrap()
 }
 
-fn rules(source_id: &str, body: &str) -> Arc<HostPackage> {
+fn rules(source_id: &str, body: &str) -> Arc<HostSourcePackage> {
     Arc::new(
-        HostPackage::new(
+        HostSourcePackage::new(
             PackageFamily::host(source_id, "rules").unwrap(),
             "rev1",
             "[package]\nname = 'rules'\nversion = '1.0.0'",

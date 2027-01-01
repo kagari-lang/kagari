@@ -50,15 +50,29 @@ check the supplied package's name/version; they do not initiate a registry searc
 Registry strings, Git sources, features, build scripts, macros, target selection
 and package-metadata inheritance are outside the supported manifest surface.
 
-A `host` key names an immutable `HostPackage` in the caller's explicit catalog.
+A `host` key names an immutable `HostSourcePackage` in the caller's explicit catalog.
 It supplies source, a logical family and an exact revision. Its dependencies must
 also use host keys; a virtual path/workspace layout instead uses `VirtualSources`.
 The content digest covers the manifest and every supplied file. Reusing an exact
 selection with different content is rejected, including against retained locks.
+`VirtualSources::with_display_prefix("net://app/")` labels `src/lib.kgr`
+as `net://app/src/lib.kgr` in diagnostics and retained source. The prefix
+must contain non-whitespace text and no control characters. A trailing slash
+is supplied if absent. Host source packages default to
+`host://packages/<package-id>/` unless given an explicit prefix. Labels affect
+origin-sensitive reuse but leave canonical keys, family IDs and portable
+content digests unchanged.
+
 Host source packages do not register native Rust code. Native declarations and
 runtime implementations remain separate, explicitly installed contracts.
 
 ## Authored Native provider captures
+
+Host source packages receive no ambient Native or Std convenience aliases.
+Explicit [provider imports](embedding-api.md#package-inputs) select an exact
+family and enter its package environment and the provider fingerprint. For
+example, two host packages named `kui` with different source IDs can have
+different imports. Visibility alone grants no callback authority.
 
 For a manifest-based application, acquire [ProgramInputs](../../crates/kagari-package/src/snapshot.rs)
 and use `SourceSession::compile_package`. The selected graph supplies the
@@ -102,13 +116,23 @@ version = "1.0.0"
 game = { package = "acme-game", host = "acme-game" }
 ```
 
-For editor analysis, a `host` dependency binds its declared alias (`game`) only
+For an SDK package projection, `Engine::export_package_declarations` selects one
+ordinary root by its workspace-relative member key. It publishes the selected
+host trees under their `source-package:<hex>` IDs alongside Native declarations.
+The generated profile maps host keys to those IDs and records importer-specific
+package aliases, including explicit provider edges. Local source dependencies
+still come from current manifests. A missing projected key cannot bind a
+same-named Native export. For example, `kui = { host = "ui" }` binds `kui` to
+the selected family of `ui`. That package can resolve `api::points()` through
+a provider import for `kui_native` without giving `api` to a sibling.
+
+Without a package projection, a `host` dependency binds its declared alias (`game`) only
 when the decoded export tree contains the exact `PackageId` from `host`
 (`acme-game`). Neither the alias nor the `package` name is a lookup key for the
 export. For example, `game::api::number()` can resolve to the declaration in
 `acme-game/api.kgr` under the export directory, even if the Host package has no
 exported root file. The tree carries no package versions or acquisition metadata;
-it does not satisfy ordinary `HostPackage` resolution, provide Rust bindings or
+it does not satisfy ordinary `HostSourcePackage` resolution, provide Rust bindings or
 alter the package lock.
 
 The analyzer embeds Core, Alloc and Std. New projects, loose files and
@@ -138,7 +162,7 @@ and leaves Log opt-in. A profile only changes tooling visibility. It cannot
 install services, authorize calls or change executable package resolution.
 
 The SDK marks generated profiles and records a digest over the selected
-names, canonical paths and exact document bytes. Re-export them as a unit.
+names, package projection when present, canonical paths and exact document bytes. Re-export them as a unit.
 An invalid profile, unknown group or mismatched generation fails discovery
 for that root. This consistency check precedes analysis of editor overlays
 and is independent of the semantic evidence described below.
@@ -514,6 +538,15 @@ pipeline. Unchanged sources
 can retain file IDs/revisions and query products under their ordinary validity
 contracts. Retained checked results and snapshots keep their original inputs;
 separate sessions can retain independent query state for different roots.
+
+Package edits resolve normalized input-relative paths through the captured
+module tree and the current physical module identity. Display names are
+diagnostic labels. If the application and two immutable host dependencies
+each supply `src/lib.kgr`, replacing that path updates only the application.
+A staged disk root keeps its initial logical families and acquisition policy.
+A [captured update](embedding-api.md#source-updates) also rejects different
+catalog contents for an unchanged immutable host selection, including changes
+outside the discovered module tree.
 
 Source capture validates each physical document against the selected per-file
 read limit and the parser's coordinate representation. Module depth and path

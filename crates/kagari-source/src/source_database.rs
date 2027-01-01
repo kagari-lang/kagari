@@ -385,7 +385,7 @@ impl SourceDatabase {
         if is_absolute_path(&name) || virtual_source {
             Ok(name)
         } else {
-            normalize_source_name(&format!("{}/{name}", self.root))
+            normalize_source_name(&format!("{}/{name}", self.root.trim_end_matches('/')))
         }
     }
 
@@ -1006,6 +1006,12 @@ mod tests {
             Err(SourceDatabaseError::SourceModuleAlreadyBound)
         ));
         assert!(db.file_id("another.kgr").is_none());
+    }
+
+    #[test]
+    fn relative_sources_under_slash_do_not_form_unc_paths() {
+        let db = SourceDatabase::new("/").unwrap();
+        assert_eq!(db.source_name("src/lib.kgr").unwrap(), "/src/lib.kgr");
     }
 
     #[test]

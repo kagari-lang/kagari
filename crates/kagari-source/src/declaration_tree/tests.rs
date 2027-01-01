@@ -335,13 +335,15 @@ fn sdk_profile_tracks_its_own_generation_and_preserves_user_files() {
     let api = owner("game", &["api"]);
     let batch = vec![(api, "pub native fn score() -> i32;".into())];
     fs::write(&file, "modules = []").unwrap();
-    assert!(matches!(profile::publish(&dir, batch.clone(), &["json"]),
-        Err(DeclarationTreeError::InvalidPath { path, .. }) if path.ends_with("std-profile.toml")));
+    assert!(
+        matches!(profile::publish(&dir, batch.clone(), &["json"], None),
+        Err(DeclarationTreeError::InvalidPath { path, .. }) if path.ends_with("std-profile.toml"))
+    );
     assert!(!dir.exists());
     assert_eq!(fs::read_to_string(&file).unwrap(), "modules = []");
     fs::remove_file(&file).unwrap();
 
-    profile::publish(&dir, batch.clone(), &["json"]).unwrap();
+    profile::publish(&dir, batch.clone(), &["json"], None).unwrap();
     let capture = profile::capture(&dir, true).unwrap();
     assert_eq!(capture.modules.unwrap(), ["json"]);
     assert_eq!(capture.documents[0].module, batch[0].0);
@@ -349,7 +351,7 @@ fn sdk_profile_tracks_its_own_generation_and_preserves_user_files() {
     assert!(matches!(profile::capture(&dir, false),
         Err(DeclarationTreeError::InvalidPath { reason, .. }) if reason.contains("do not match")));
     fs::remove_dir(dir.join("game")).unwrap();
-    profile::publish(&dir, batch, &[]).unwrap();
+    profile::publish(&dir, batch, &[], None).unwrap();
     let capture = profile::capture(&dir, true).unwrap();
     assert_eq!(capture.modules, Some(Vec::new()));
     assert_eq!(capture.documents.len(), 1);

@@ -2,12 +2,70 @@
 
 use crate::{CompileResult, engine::source::SourceSession, error::EmbeddingError};
 use kagari_base::cancellation::CancellationToken;
-use kagari_package::{identity::PackageFamily, project::ProjectInputs, snapshot::ProgramInputs};
+use kagari_package::{
+    identity::PackageFamily,
+    project::{ProjectInputs, ProjectOptions},
+    snapshot::ProgramInputs,
+};
 use kagari_sema::analysis::inputs::AnalysisInputs;
 use std::{
+    borrow::Cow,
     collections::{BTreeMap, BTreeSet},
+    path::{Path, PathBuf},
     sync::Arc,
 };
+
+/// One disk acquisition request or a complete, immutable package capture.
+#[derive(Clone, Debug)]
+pub struct PackageInput<'a> {
+    pub(super) source: PackageSource<'a>,
+    pub(super) options: Option<&'a ProjectOptions>,
+}
+
+#[derive(Clone, Debug)]
+pub(super) enum PackageSource<'a> {
+    Disk(Cow<'a, Path>),
+    Captured(&'a ProgramInputs),
+}
+
+impl<'a> PackageInput<'a> {
+    /// Select a directory or Kagari.toml with default acquisition options.
+    pub fn disk(path: impl AsRef<Path>) -> Self {
+        path.as_ref().to_owned().into()
+    }
+
+    /// Configure disk acquisition. Captured inputs reject acquisition options.
+    pub fn with_options(mut self, options: &'a ProjectOptions) -> Self {
+        self.options = Some(options);
+        self
+    }
+
+    /// Use an existing root without filesystem discovery or disk caching.
+    pub fn captured(inputs: &'a ProgramInputs) -> Self {
+        Self {
+            source: PackageSource::Captured(inputs),
+            options: None,
+        }
+    }
+}
+
+impl<'a, P: AsRef<Path> + ?Sized> From<&'a P> for PackageInput<'a> {
+    fn from(path: &'a P) -> Self {
+        Self {
+            source: PackageSource::Disk(Cow::Borrowed(path.as_ref())),
+            options: None,
+        }
+    }
+}
+
+impl From<PathBuf> for PackageInput<'_> {
+    fn from(path: PathBuf) -> Self {
+        Self {
+            source: PackageSource::Disk(Cow::Owned(path)),
+            options: None,
+        }
+    }
+}
 
 /// Captured sources and the compilation environment expected for one Program.
 /// This is input identity, not successful source checking or executable evidence.

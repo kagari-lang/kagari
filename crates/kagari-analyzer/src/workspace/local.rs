@@ -5,10 +5,7 @@ use super::{
     physical::{routes::Candidates, saved::SavedInputs},
     project::{display_error, path_text},
 };
-use kagari_base::{
-    cancellation::CancellationToken,
-    identity::{ModuleIdentity, PackageId},
-};
+use kagari_base::{cancellation::CancellationToken, identity::ModuleIdentity};
 use kagari_package::{
     error::PackageError,
     filesystem::FilesystemSources,
@@ -45,7 +42,7 @@ pub(super) struct Node<K> {
     pub(super) member: bool,
     pub(super) files: BTreeMap<K, ModuleIdentity>,
     pub(super) local: BTreeMap<String, PackageSelection>,
-    pub(super) exported: BTreeMap<String, PackageId>,
+    pub(super) host_keys: BTreeMap<String, String>,
 }
 
 /// The lookup route and selected source key differ only for proven aliases.
@@ -292,14 +289,12 @@ impl PackageGraph<String> {
                     ModuleIdentity::new(family.clone(), path).map_err(display_error)?,
                 );
             }
-            let exported = package
+            let host_keys = package
                 .manifest()
                 .dependencies
                 .iter()
                 .filter_map(|(alias, req)| match &req.source {
-                    DependencySource::Host(key) => {
-                        Some((alias.clone(), PackageId::new(key.as_str())))
-                    }
+                    DependencySource::Host(key) => Some((alias.clone(), key.clone())),
                     DependencySource::Path(_) => None,
                 })
                 .collect();
@@ -311,7 +306,7 @@ impl PackageGraph<String> {
                     member,
                     files,
                     local: package.dependencies().clone(),
-                    exported,
+                    host_keys,
                 },
             );
         }
@@ -355,7 +350,7 @@ impl PackageGraph<String> {
                                 .map(|(path, module)| (ids[&path], module))
                                 .collect(),
                             local: node.local,
-                            exported: node.exported,
+                            host_keys: node.host_keys,
                         },
                     )
                 })

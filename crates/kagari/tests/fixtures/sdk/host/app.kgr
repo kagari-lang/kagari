@@ -1,0 +1,12 @@
+pub fn score() -> i32 {
+    kui::points() + rules::bonus() + 1
+}
+
+fn main() -> i32 {
+    score()
+}
+
+#[test]
+fn smoke() {
+    score();
+}

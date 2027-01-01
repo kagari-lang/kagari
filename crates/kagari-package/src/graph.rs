@@ -4,7 +4,7 @@ mod resolve;
 
 use crate::{
     error::PackageError,
-    host::HostPackage,
+    host::HostSourcePackage,
     identity::{PackageFamily, PackageSelection},
     input::InputTree,
     lock::{Lockfile, ResolutionOptions},
@@ -38,7 +38,7 @@ impl Default for GraphLimits {
 #[derive(Debug, Clone)]
 pub(crate) enum PackageSource {
     Local { directory: String },
-    Host(Arc<HostPackage>),
+    Host(Arc<HostSourcePackage>),
 }
 
 /// A resolved package whose alias edges name exact selections.
@@ -90,7 +90,7 @@ impl ResolvedGraph {
     pub fn resolve(
         input: &impl InputTree,
         workspace: &WorkspaceInputs,
-        hosts: &BTreeMap<String, Arc<HostPackage>>,
+        hosts: &BTreeMap<String, Arc<HostSourcePackage>>,
         previous: Option<&Lockfile>,
         options: ResolutionOptions,
         limits: GraphLimits,

@@ -1,7 +1,7 @@
 use crate::{
     error::PackageError,
     graph::{GraphLimits, PackageSource, ResolvedGraph, ResolvedPackage},
-    host::HostPackage,
+    host::HostSourcePackage,
     identity::{PackageSelection, SourceRevision},
     input::InputTree,
     lock::{LockedSelection, Lockfile, ResolutionOptions},
@@ -19,7 +19,7 @@ use std::{
 pub(super) fn resolve(
     input: &impl InputTree,
     workspace: &WorkspaceInputs,
-    hosts: &BTreeMap<String, Arc<HostPackage>>,
+    hosts: &BTreeMap<String, Arc<HostSourcePackage>>,
     previous: Option<&Lockfile>,
     options: ResolutionOptions,
     limits: GraphLimits,
@@ -170,8 +170,8 @@ fn resolve_graph(
 }
 
 struct HostInputs<'a> {
-    preferred: &'a BTreeMap<String, Arc<HostPackage>>,
-    selections: BTreeMap<LockedSelection, Arc<HostPackage>>,
+    preferred: &'a BTreeMap<String, Arc<HostSourcePackage>>,
+    selections: BTreeMap<LockedSelection, Arc<HostSourcePackage>>,
     previous: Option<&'a Lockfile>,
 }
 

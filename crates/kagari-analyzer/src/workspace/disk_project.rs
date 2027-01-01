@@ -135,7 +135,7 @@ impl EditorWorkspace {
                 .declarations
                 .load_exports(&project.graph.packages, required, cancel)?;
         let previous = self.sources.snapshot().revision();
-        let had = project.declarations.profile;
+        let profile_changed = project.declarations.profile != profile;
         let installed = self
             .sources
             .replace_generated(generated, cancel)
@@ -149,7 +149,7 @@ impl EditorWorkspace {
         project.declarations.profile = profile;
         let current = project.export_inputs(&self.sources);
         project.validate_exports(&self.sources, &current, cancel)?;
-        Ok(changed || previous != installed.revision() || had != profile)
+        Ok(changed || previous != installed.revision() || profile_changed)
     }
 }
 

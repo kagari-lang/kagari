@@ -322,7 +322,7 @@ evidence = "docs/spec/embedding-api.md"
 [[exceptions]]
 path = "crates/kagari/src/advanced.rs"
 rule = "reexport-whitelist"
-declaration = "pub use kagari_package::project::{ProjectInputs, ProjectOptions};"
+declaration = "pub use kagari_package::{ error::PackageError, host::HostSourcePackage, identity::PackageFamily, modules::VirtualSources, project::{ProjectInputs, ProjectOptions}, snapshot::ProgramInputs, };"
 reason = "Tooling and hosts with explicit execution policies need the precise originating types for SDK signatures and staged publication."
 evidence = "docs/spec/embedding-api.md"
 
@@ -338,4 +338,11 @@ path = "crates/kagari/src/advanced.rs"
 rule = "reexport-whitelist"
 declaration = "pub use kagari_types::ty::Ty;"
 reason = "Tooling and hosts with explicit execution policies need the precise originating types for SDK signatures and staged publication."
+evidence = "docs/spec/embedding-api.md"
+
+[[exceptions]]
+path = "crates/kagari/src/lib.rs"
+rule = "reexport-whitelist"
+declaration = "pub use engine::packages::PackageInput;"
+reason = "The source SDK accepts disk and captured inputs through one top-level type."
 evidence = "docs/spec/embedding-api.md"

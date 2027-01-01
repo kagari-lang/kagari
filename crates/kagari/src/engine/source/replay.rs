@@ -1,4 +1,6 @@
 //! Short-lived checking sessions and immutable inputs for the next publication.
+#[cfg(test)]
+mod host_tests;
 mod package;
 mod patch;
 use super::{
@@ -11,14 +13,15 @@ use super::{
     testing::{self, TestSuite},
 };
 use crate::{
-    Engine, Error, Program, Result,
+    Engine, Error, PackageInput, Program, Result,
     engine::{input::read_bounded, packages::PackageBuildInput, source_providers::SourceProviders},
     module,
 };
-use kagari_base::cancellation::CancellationToken;
+use kagari_base::{cancellation::CancellationToken, identity::ModuleIdentity};
 use kagari_bytecode::artifact::{AdmissionMode, CompactArtifact, PackageBytes};
 use kagari_compiler::source::admission::Baseline;
 use kagari_mir::passes::OptLevel;
+use kagari_package::path::join;
 use kagari_sema::db::ProjectView;
 use kagari_source::source::{MAX_SOURCE_DOCUMENT_BYTES, SourceFile};
 #[cfg(all(feature = "debug-server", not(target_family = "wasm")))]
@@ -26,6 +29,7 @@ use kagari_source::source_database::SourceSnapshot;
 use kagari_types::arithmetic::OverflowPolicy;
 use package::Location;
 use std::{
+    collections::BTreeMap,
     num::NonZeroUsize,
     path::{self, Path},
     sync::Arc,
@@ -35,6 +39,7 @@ use std::{
 enum Origin {
     Loose(String),
     Package(Location),
+    Inputs,
 }
 
 /// Source authority follows one installed revision. Only a hit from the
@@ -197,39 +202,44 @@ impl Engine {
             .install(self, None, cancel)
     }
 
-    /// Compile one selected package and its dependencies from a directory
-    /// or its `Kagari.toml`. Explicitly configured disk reuse preserves source updates.
-    pub fn compile_package(&self, path: impl AsRef<Path>) -> Result<Program> {
-        self.compile_package_with_cancel(path, &CancellationToken::default())
+    /// Compile one selected package and its dependencies from disk or a capture.
+    /// Only disk requests use a configured compile cache.
+    pub fn compile_package<'a>(&self, input: impl Into<PackageInput<'a>>) -> Result<Program> {
+        self.compile_package_with_cancel(input, &CancellationToken::default())
     }
 
-    /// Check and link one package's tests in memory, from its directory or manifest.
+    /// Check and link one package's tests in memory, from disk or a test capture.
     /// Dependencies remain ordinary. Ignores disk caches and retains no replay state.
     /// Returns acquisition, checking, compilation or binding errors before any run.
-    pub fn compile_tests(&self, path: impl AsRef<Path>) -> Result<TestSuite> {
-        self.compile_tests_with_cancel(path, &CancellationToken::default())
+    pub fn compile_tests<'a>(&self, input: impl Into<PackageInput<'a>>) -> Result<TestSuite> {
+        self.compile_tests_with_cancel(input, &CancellationToken::default())
     }
 
     /// Prepare a suite with cooperative cancellation through discovery and linking.
     /// The token does not affect subsequent invocations.
-    pub fn compile_tests_with_cancel(
+    pub fn compile_tests_with_cancel<'a>(
         &self,
-        path: impl AsRef<Path>,
+        input: impl Into<PackageInput<'a>>,
         cancel: &CancellationToken,
     ) -> Result<TestSuite> {
-        cancel.check()?;
-        let inputs = Location::project(path.as_ref())?.discover(None, true, cancel)?;
+        let (inputs, _) = input.into().acquire(true, cancel)?;
         testing::check(self, &inputs, NonZeroUsize::MIN, Vec::new(), cancel)?.prepare(cancel)
     }
 
-    /// Acquire exactly one root under the manifest directory and link it.
-    pub fn compile_package_with_cancel(
+    /// Check and link one package with cooperative cancellation.
+    pub fn compile_package_with_cancel<'a>(
         &self,
-        path: impl AsRef<Path>,
+        input: impl Into<PackageInput<'a>>,
         cancel: &CancellationToken,
     ) -> Result<Program> {
-        cancel.check()?;
-        let mut location = Location::project(path.as_ref())?;
+        let (sources, origin) = input.into().acquire(false, cancel)?;
+        let session = self.source_session(Some("/"))?;
+        let Origin::Package(mut location) = origin else {
+            let analysis = Driver::default().analyze_package(&session, &sources, cancel)?;
+            return Edit::new(analysis, origin)
+                .check(cancel)?
+                .install(self, None, cancel);
+        };
         location.cache = self.0.cache.clone();
         // Serialized deliveries cannot carry compiler-authorized local edits.
         // Keep the policy on the location so disk reloads also skip this store.
@@ -237,9 +247,8 @@ impl Engine {
         if self.0.debug_server.is_some() {
             location.cache = Default::default();
         }
-        let session = self.source_session(Some("/"))?;
-        let inputs =
-            PackageBuildInput::capture(&session, &location.capture(None, cancel)?, cancel)?;
+        let inputs = PackageBuildInput::capture(&session, &sources, cancel)?;
+        drop(sources);
         let mut cache = Request::open(
             &location.cache,
             &self.artifact_options(cancel),
@@ -278,12 +287,11 @@ impl Engine {
         candidate.install(self, cache, cancel)
     }
 
-    fn project(&self, manifest: &Path, cancel: &CancellationToken) -> Result<Candidate> {
-        cancel.check()?;
-        let location = Location::new(manifest, None)?;
-        location
-            .acquire(&self.source_session(Some("/"))?, cancel)?
-            .check(cancel)
+    fn project(&self, input: PackageInput<'_>, cancel: &CancellationToken) -> Result<Candidate> {
+        let (inputs, origin) = input.acquire(false, cancel)?;
+        let analysis =
+            Driver::default().analyze_package(&self.source_session(Some("/"))?, &inputs, cancel)?;
+        Edit::new(analysis, origin).check(cancel)
     }
 
     /// Export a stripped package for one loose document. An entry is optional.
@@ -323,35 +331,38 @@ impl Engine {
 
     /// Export each package selected by one manifest root, with the root first.
     /// Supply the remaining package bytes explicitly when loading that root.
-    pub fn export_package(&self, manifest: impl AsRef<Path>) -> Result<Vec<PackageBytes>> {
-        self.export_package_with_cancel(manifest, &CancellationToken::default())
+    pub fn export_package<'a>(
+        &self,
+        input: impl Into<PackageInput<'a>>,
+    ) -> Result<Vec<PackageBytes>> {
+        self.export_package_with_cancel(input, &CancellationToken::default())
     }
 
     /// Acquire and emit the selected package graph under one cancellation token.
-    pub fn export_package_with_cancel(
+    pub fn export_package_with_cancel<'a>(
         &self,
-        manifest: impl AsRef<Path>,
+        input: impl Into<PackageInput<'a>>,
         cancel: &CancellationToken,
     ) -> Result<Vec<PackageBytes>> {
         Ok(self
-            .project(manifest.as_ref(), cancel)?
+            .project(input.into(), cancel)?
             .artifact(self.artifact_options(cancel))?
             .to_packages(cancel)?)
     }
 
     /// Pack one runnable manifest root and its script dependencies into an application.
-    pub fn export_app(&self, manifest: impl AsRef<Path>) -> Result<Vec<u8>> {
-        self.export_app_with_cancel(manifest, &CancellationToken::default())
+    pub fn export_app<'a>(&self, input: impl Into<PackageInput<'a>>) -> Result<Vec<u8>> {
+        self.export_app_with_cancel(input, &CancellationToken::default())
     }
 
     /// Acquire, check and pack an application with cooperative cancellation.
-    pub fn export_app_with_cancel(
+    pub fn export_app_with_cancel<'a>(
         &self,
-        manifest: impl AsRef<Path>,
+        input: impl Into<PackageInput<'a>>,
         cancel: &CancellationToken,
     ) -> Result<Vec<u8>> {
         Ok(self
-            .project(manifest.as_ref(), cancel)?
+            .project(input.into(), cancel)?
             .artifact(self.artifact_options(cancel))?
             .to_application_bytes(cancel)?)
     }
@@ -402,23 +413,92 @@ impl Replay {
         cancel: &CancellationToken,
     ) -> Result<Edit> {
         let mut batch = Vec::new();
-        let mut slots = self.checked.inputs.replacement_slots(cancel);
+        let mut paths = BTreeMap::new();
+        let project = match self.origin {
+            Origin::Loose(_) => None,
+            Origin::Package(_) | Origin::Inputs => Some(
+                self.checked
+                    .inputs()
+                    .provenance()
+                    .ok_or(Error::MissingCompilationContext)?
+                    .sources(),
+            ),
+        };
+        // Count and resolve against the same input-relative trees. Each host
+        // dependency has a private, immutable tree outside the editable set.
+        let editable = project
+            .into_iter()
+            .flat_map(|inputs| inputs.packages())
+            .filter_map(|(selection, package)| {
+                if cancel.check().is_err() {
+                    return Some(Err(Error::Cancelled));
+                }
+                selection
+                    .family
+                    .host_source()
+                    .is_none()
+                    .then(|| Ok((&selection.family, package.tree())))
+            });
+        // Consume capacity one tree at a time, before copying untrusted edits.
+        // A loose compilation owns exactly one document.
+        let mut capacity = editable.clone();
+        let mut remaining = usize::from(project.is_none());
         for (path, text) in edits {
             cancel.check()?;
-            if slots.next().transpose()?.is_none() {
-                return Err(
-                    source_error("more replacements than editable physical documents").into(),
-                );
+            while remaining == 0 {
+                let Some((_, tree)) = capacity.next().transpose()? else {
+                    return Err(
+                        source_error("more replacements than editable physical documents").into(),
+                    );
+                };
+                remaining = tree.modules.len();
             }
-            let text = text.as_ref();
-            let name = match &self.origin {
-                Origin::Loose(_) => path.as_ref().to_owned(),
-                Origin::Package(location) => location.directory.join(path),
-            };
-            batch.push(SourceEdit::Replace {
-                name: package::utf8(&name)?.to_owned(),
-                text: copy_source_text(text, cancel)?,
-            });
+            remaining -= 1;
+            let name = package::utf8(path.as_ref())?;
+            let text = copy_source_text(text.as_ref(), cancel)?;
+            if project.is_none() {
+                batch.push(SourceEdit::Replace {
+                    name: name.into(),
+                    text,
+                });
+            } else {
+                #[cfg(windows)]
+                let name = &name.replace('\\', "/");
+                let key = join("", name, name).map_err(|error| source_error(error.to_string()))?;
+                paths.entry(key).or_insert_with(Vec::new).push(text);
+            }
+        }
+        if !paths.is_empty() {
+            for entry in editable {
+                let (family, tree) = entry?;
+                for (module, location) in &tree.modules {
+                    cancel.check()?;
+                    let Some(replacements) = paths.get_mut(&location.file) else {
+                        continue;
+                    };
+                    if replacements.is_empty() {
+                        return Err(source_error(format!(
+                            "ambiguous captured document: {}",
+                            location.file
+                        ))
+                        .into());
+                    }
+                    let owner = ModuleIdentity::new(family.package_id(), module)
+                        .map_err(|error| source_error(error.to_string()))?;
+                    let file = self
+                        .snapshot
+                        .physical_sources()
+                        .module(&owner)
+                        .ok_or_else(|| source_error(format!("missing captured module: {owner}")))?
+                        .id();
+                    for text in replacements.drain(..) {
+                        batch.push(SourceEdit::Document { file, text });
+                    }
+                }
+            }
+            if let Some((path, _)) = paths.iter().find(|(_, edits)| !edits.is_empty()) {
+                return Err(source_error(format!("unknown captured document: {path}")).into());
+            }
         }
         self.edited(batch, cancel)
     }
@@ -535,7 +615,11 @@ mod tests {
             .analysis
             .get_mut()
             .set_semantic_reuse(&acquired.checked.inputs.semantic_reuse);
-        let fresh = Location::new(&manifest, None)?.acquire(&session, &cancel)?;
+        let (inputs, origin) = PackageInput::from(&manifest).acquire(false, &cancel)?;
+        let fresh = Edit::new(
+            Driver::default().analyze_package(&session, &inputs, &cancel)?,
+            origin,
+        );
         let (_, independent) =
             acquired.prepare_change(fresh, runtime.patch_base(), policy, &cancel)?;
         let first = first.checked.program();

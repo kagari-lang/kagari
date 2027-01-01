@@ -35,6 +35,7 @@ impl SourceProviders {
             selection: Selection::default(),
             generated: Default::default(),
             explicit: Default::default(),
+            scoped: Default::default(),
             contracts: Default::default(),
             platform: None,
             aliases: Default::default(),

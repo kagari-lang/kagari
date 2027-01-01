@@ -1,6 +1,10 @@
 //! Declared module-tree discovery shared by virtual and filesystem sources.
 
-use crate::{error::PackageError, identity::validate_source_id, path};
+use crate::{
+    error::PackageError,
+    identity::{PackageFamily, validate_source_id},
+    path,
+};
 use kagari_base::{
     cancellation::CancellationToken,
     identity::{MAX_IDENTITY_PATH_BYTES, MAX_IDENTITY_PATH_SEGMENTS, ModuleIdentityError},
@@ -102,6 +106,7 @@ impl DiscoveryParses {
 pub struct VirtualSources {
     pub(crate) files: BTreeMap<String, Arc<str>>,
     source_id: Option<String>,
+    display_prefix: Option<String>,
     parses: DiscoveryParses,
 }
 
@@ -126,6 +131,7 @@ impl VirtualSources {
         Ok(Self {
             files: result,
             source_id: None,
+            display_prefix: None,
             parses: DiscoveryParses::default(),
         })
     }
@@ -149,6 +155,28 @@ impl VirtualSources {
         validate_source_id(source_id)?;
         self.source_id = Some(source_id.into());
         Ok(self)
+    }
+
+    /// Label reads for diagnostics and retained source. Keys stay tree-relative.
+    /// A missing trailing slash is supplied. Empty or control-bearing labels fail.
+    pub fn with_display_prefix(mut self, prefix: &str) -> Result<Self, PackageError> {
+        if prefix.trim().is_empty() || prefix.chars().any(char::is_control) {
+            return Err(PackageError::input(
+                "virtual project",
+                "invalid display prefix",
+            ));
+        }
+        let mut label = prefix.to_owned();
+        if !label.ends_with('/') {
+            label.push('/');
+        }
+        self.display_prefix = Some(label);
+        Ok(self)
+    }
+
+    pub(crate) fn host_labels(&mut self, family: &PackageFamily) {
+        self.display_prefix
+            .get_or_insert_with(|| format!("host://packages/{}/", family.package_id()));
     }
 
     pub(crate) fn project_source_id(&self) -> Result<&str, PackageError> {
@@ -181,7 +209,10 @@ impl SourceInput for VirtualSources {
             return Err(PackageError::input(path, "source exceeds byte limit"));
         }
         Ok(Some(SourceText {
-            origin: key.clone(),
+            origin: self
+                .display_prefix
+                .as_ref()
+                .map_or_else(|| key.clone(), |prefix| format!("{prefix}{key}")),
             key,
             text: text.clone(),
         }))

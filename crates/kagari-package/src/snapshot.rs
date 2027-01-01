@@ -30,6 +30,7 @@ pub struct CapturedPackage {
     tree: Arc<ModuleTree>,
     test: bool,
     source_bytes: usize,
+    host_fingerprint: Option<String>,
     fingerprint: String,
     dependencies: BTreeMap<String, PackageSelection>,
 }
@@ -170,6 +171,28 @@ impl ProgramInputs {
 
     pub fn fingerprint(&self) -> &str {
         &self.fingerprint
+    }
+
+    /// Reject reuse of an immutable selection with different catalog bytes,
+    /// including files outside the reachable module tree.
+    pub fn validate_host_revisions(
+        &self,
+        prior: &Self,
+        cancel: &CancellationToken,
+    ) -> Result<(), PackageError> {
+        for (selection, package) in &self.packages {
+            cancel.check()?;
+            if let Some(fingerprint) = &package.host_fingerprint
+                && let Some(old) = prior.packages.get(selection)
+                && old.host_fingerprint.as_ref() != Some(fingerprint)
+            {
+                return Err(PackageError::input(
+                    selection.family.name(),
+                    "conflicting immutable host revision",
+                ));
+            }
+        }
+        Ok(())
     }
 
     /// Bind each physical module to its diagnostic origin, in snapshot order.
@@ -330,6 +353,10 @@ impl Discovery {
                 tree: Arc::clone(tree),
                 test,
                 source_bytes,
+                host_fingerprint: match &package.source {
+                    PackageSource::Host(host) => Some(host.fingerprint().to_owned()),
+                    PackageSource::Local { .. } => None,
+                },
                 fingerprint: content.finalize().to_hex().to_string(),
                 dependencies: package.dependencies.clone(),
             }))

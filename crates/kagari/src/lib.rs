@@ -27,6 +27,8 @@ pub mod advanced;
 mod failure;
 pub mod prelude;
 
+#[cfg(feature = "source")]
+pub use engine::packages::PackageInput;
 pub use engine::{
     builder::{Engine, EngineBuilder},
     input::ArtifactInput,

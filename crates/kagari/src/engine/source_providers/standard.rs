@@ -15,6 +15,7 @@ impl InstalledBundle {
             selection,
             generated: Default::default(),
             explicit: Default::default(),
+            scoped: Default::default(),
             contracts: Default::default(),
             platform: None,
             aliases: documents::library().aliases(),

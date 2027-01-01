@@ -4,7 +4,7 @@ use crate::{
     error::PackageError,
     filesystem::FilesystemSources,
     graph::{GraphLimits, ResolvedGraph, resolve_local_sources},
-    host::HostPackage,
+    host::HostSourcePackage,
     identity::PackageFamily,
     input::InputTree,
     lock::{Lockfile, ResolutionOptions},
@@ -52,7 +52,7 @@ fn local_sources(shared_body: &str) -> VirtualSources {
 
 fn resolve(
     input: &VirtualSources,
-    hosts: &BTreeMap<String, Arc<HostPackage>>,
+    hosts: &BTreeMap<String, Arc<HostSourcePackage>>,
     previous: Option<&Lockfile>,
     options: ResolutionOptions,
 ) -> ResolvedGraph {
@@ -118,9 +118,9 @@ fn local_resolution_preserves_host_requirements_without_granting_a_selection() {
     );
 }
 
-fn host(source_id: &str, version: &str, revision: &str, body: &str) -> Arc<HostPackage> {
+fn host(source_id: &str, version: &str, revision: &str, body: &str) -> Arc<HostSourcePackage> {
     Arc::new(
-        HostPackage::new(
+        HostSourcePackage::new(
             PackageFamily::host(source_id, "rules").unwrap(),
             revision,
             &format!("[package]\nname = 'rules'\nversion = '{version}'"),
