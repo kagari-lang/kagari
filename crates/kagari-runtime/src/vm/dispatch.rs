@@ -186,6 +186,7 @@ impl<'image> Execution<'image> {
                 None => image.code.resolved(frame.body).function(),
             });
             let mut suffix = body.suffix(frame.pc);
+            let mut literals_attached = false;
 
             macro_rules! current {
                 () => {
@@ -209,6 +210,7 @@ impl<'image> Execution<'image> {
                     macro_rules! resume {
                         ($at:expr, $body:expr) => {{
                             body = $body;
+                            literals_attached = false;
                             suffix = body.suffix($at);
                             continue 'dispatch;
                         }};
@@ -344,7 +346,11 @@ impl<'image> Execution<'image> {
                                 .expect("verified scalar constant");
                         }
                         keys::LOAD_STRING | keys::LOAD_STRING_WIDE => {
-                            match body.load_literal(self.heap, instruction.index()) {
+                            match body.load_literal_cached(
+                                self.heap,
+                                instruction.index(),
+                                &mut literals_attached,
+                            ) {
                                 Ok((slot, _)) => registers.refs[instruction.a() as usize] = slot,
                                 Err(error) => {
                                     self.publish_pc(pc!());
@@ -504,6 +510,7 @@ impl<'image> Execution<'image> {
                                     false,
                                 )
                             {
+                                literals_attached = false;
                                 suffix = body.suffix(entry);
                                 continue 'dispatch;
                             }

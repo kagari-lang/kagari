@@ -12,6 +12,8 @@ use kagari_bytecode::{
     word::read::PreparedInstruction,
 };
 use kagari_exec::jit::text::LiteralSource;
+#[cfg(test)]
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::{
     collections::HashMap,
     ptr,
@@ -23,6 +25,8 @@ pub(super) struct Constants {
     module: Option<u32>,
     entries: Box<[LinkedConstant]>,
     leases: Option<Arc<[Literal]>>,
+    #[cfg(test)]
+    lease_checks: AtomicUsize,
 }
 
 #[derive(Debug, Clone)]
@@ -173,6 +177,8 @@ impl Selection {
             module,
             entries: self.entries.into(),
             leases: (!self.leases.is_empty()).then(|| self.leases.into()),
+            #[cfg(test)]
+            lease_checks: AtomicUsize::new(0),
         })
     }
 }
@@ -184,8 +190,15 @@ impl PreparedFunc {
             .map_or_else(|| Arc::as_ptr(&self.constants).addr() as u64, u64::from)
     }
 
+    #[cfg(test)]
+    pub(crate) fn literal_lease_checks(&self) -> usize {
+        self.constants.lease_checks.load(Ordering::Relaxed)
+    }
+
     pub(crate) fn lease_literals(&self, heap: &mut GcHeap) -> Result<(), GcError> {
         if let Some(literals) = &self.constants.leases {
+            #[cfg(test)]
+            self.constants.lease_checks.fetch_add(1, Ordering::Relaxed);
             heap.lease_literals(literals)?;
         }
         Ok(())
@@ -231,10 +244,25 @@ impl PreparedFunc {
         heap: &mut GcHeap,
         index: u32,
     ) -> Result<(GcSlot, *const u8), GcError> {
+        self.load_literal_cached(heap, index, &mut false)
+    }
+
+    /// Reuse attachment only within the same executing frame and selection.
+    /// The live definition keeps the attached table registered across GC.
+    #[inline]
+    pub(crate) fn load_literal_cached(
+        &self,
+        heap: &mut GcHeap,
+        index: u32,
+        attached: &mut bool,
+    ) -> Result<(GcSlot, *const u8), GcError> {
         match &self.constants.entries[index as usize] {
             LinkedConstant::Short(literal) => Ok((literal.slot(), ptr::null())),
             LinkedConstant::String(literal) => {
-                self.lease_literals(heap)?;
+                if !*attached {
+                    self.lease_literals(heap)?;
+                    *attached = true;
+                }
                 Ok((literal.0, self.constants_ptr()))
             }
             LinkedConstant::Scalar(_) => unreachable!("verified string literal"),
