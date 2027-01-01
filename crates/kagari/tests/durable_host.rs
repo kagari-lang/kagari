@@ -67,10 +67,13 @@ fn sdk_identity_uses_the_installation_not_the_name_or_static_declaration() -> ka
         .build()?;
     let bytes = engine.export_bytes(include_str!("fixtures/sdk/durable-host-archive.kgr"))?;
     let archive = engine.load_bytes(&bytes)?;
-    let other = Engine::builder()
-        .module("game::archive", |m| m.host_type::<Player>())?
-        .build()?
-        .load_bytes(&bytes)?;
+    let install_player = || -> kagari::Result<Program> {
+        Engine::builder()
+            .module("game::archive", |m| m.host_type::<Player>())?
+            .build()?
+            .load_bytes(&bytes)
+    };
+    let other = install_player()?;
 
     // The same artifact admits different Rust payloads in independent installations.
     let restore = other.bind::<(HostRoot<Player>,), HostRoot<Player>>("restore")?;
@@ -80,7 +83,13 @@ fn sdk_identity_uses_the_installation_not_the_name_or_static_declaration() -> ka
     owner.call(restore, (&root,))?;
     assert_eq!(owner.read_host(&player, |p| p.hp)?, 10);
 
+    reject_registration(
+        &mut install_player()?.actor(),
+        &player,
+        "Host capability belongs to a different installation",
+    );
     let mut actor = archive.actor();
+    reject_access(&mut actor, &player, "Host schema is not installed");
     host_failure(
         actor.register_host(Player { hp: 0 }),
         "Host schema is not installed",
@@ -134,10 +143,14 @@ fn exercise(builder: EngineBuilder, jit: bool) -> kagari::Result<()> {
     cold_future_across_reload(&program)
 }
 
-fn reject_registration(actor: &mut Runtime, reg: &RegisteredHost<Player>, message: &str) {
+fn reject_access(actor: &mut Runtime, reg: &RegisteredHost<Player>, message: &str) {
     host_failure(actor.root_host(reg), message);
     host_failure(actor.read_host(reg, |_| panic!("invalid read")), message);
     host_failure(actor.edit_host(reg, |_| panic!("invalid edit")), message);
+}
+
+fn reject_registration(actor: &mut Runtime, reg: &RegisteredHost<Player>, message: &str) {
+    reject_access(actor, reg, message);
     host_failure(actor.remove_host(reg), message);
 }
 

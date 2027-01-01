@@ -9,6 +9,7 @@ use kagari_types::ty::Ty;
 use crate::{
     heap::GcSlot,
     host::{HostBorrow, HostFault, HostType, store::batch::Loan},
+    native::binding::{arguments::ArgumentCursor, storage::StorageUse},
     scalar::ArrayElement,
     vm::{
         Fault,
@@ -16,7 +17,7 @@ use crate::{
     },
 };
 
-use super::{Cursor, HostResult, Input, NativeFault, ProviderIndex};
+use super::{HostResult, Input, NativeFault, ProviderIndex};
 
 pub(super) trait AllowsReturn<RK> {}
 
@@ -52,9 +53,12 @@ pub(super) trait PlainArg<K> {
     type Staged;
     type View<'a>;
 
-    fn parameter(resolve: &ProviderIndex) -> Option<Ty>;
+    fn parameter(resolve: &ProviderIndex, storage: &mut Vec<StorageUse>) -> Option<Ty>;
 
-    fn stage(cx: &mut NativeCtx<'_, '_>, cursor: &mut Cursor) -> Result<Self::Staged, NativeFault>;
+    fn stage(
+        cx: &mut NativeCtx<'_, '_>,
+        cursor: &mut ArgumentCursor,
+    ) -> Result<Self::Staged, NativeFault>;
 
     fn loan(_: InputWindow<'_>, _: &Self::Staged) -> Option<(GcSlot, bool)> {
         None
@@ -75,11 +79,14 @@ impl<T: Input<K>, K> PlainArg<(K,)> for T {
     type Staged = T::Staged;
     type View<'a> = T::View<'a>;
 
-    fn parameter(resolve: &ProviderIndex) -> Option<Ty> {
-        T::ty(resolve)
+    fn parameter(resolve: &ProviderIndex, storage: &mut Vec<StorageUse>) -> Option<Ty> {
+        T::ty(resolve, storage)
     }
 
-    fn stage(cx: &mut NativeCtx<'_, '_>, cursor: &mut Cursor) -> Result<Self::Staged, NativeFault> {
+    fn stage(
+        cx: &mut NativeCtx<'_, '_>,
+        cursor: &mut ArgumentCursor,
+    ) -> Result<Self::Staged, NativeFault> {
         T::decode(cx, cursor)
     }
 
@@ -102,14 +109,12 @@ macro_rules! array {
             type Staged = usize;
             type View<'a> = &'a $($mut)? [T];
 
-            fn parameter(_: &ProviderIndex) -> Option<Ty> {
+            fn parameter(_: &ProviderIndex, _: &mut Vec<StorageUse>) -> Option<Ty> {
                 Some(Ty::array(Box::new(Ty::builtin(T::TYPE))))
             }
 
-            fn stage(_: &mut NativeCtx<'_, '_>, cursor: &mut Cursor) -> Result<usize, NativeFault> {
-                let index = cursor.next[0];
-                cursor.next[0] += 1;
-                Ok(index)
+            fn stage(_: &mut NativeCtx<'_, '_>, cursor: &mut ArgumentCursor) -> Result<usize, NativeFault> {
+                Ok(cursor.next_reference())
             }
 
             fn loan(window: InputWindow<'_>, index: &usize) -> Option<(GcSlot, bool)> {
@@ -136,14 +141,12 @@ macro_rules! host {
             type Staged = usize;
             type View<'a> = &'a $($mut)? T;
 
-            fn parameter(resolve: &ProviderIndex) -> Option<Ty> {
+            fn parameter(resolve: &ProviderIndex, _: &mut Vec<StorageUse>) -> Option<Ty> {
                 resolve.host::<T>()
             }
 
-            fn stage(_: &mut NativeCtx<'_, '_>, cursor: &mut Cursor) -> Result<usize, NativeFault> {
-                let index = cursor.next[0];
-                cursor.next[0] += 1;
-                Ok(index)
+            fn stage(_: &mut NativeCtx<'_, '_>, cursor: &mut ArgumentCursor) -> Result<usize, NativeFault> {
+                Ok(cursor.next_reference())
             }
 
             fn request(index: &usize) -> Option<(usize, HostBorrow)> {

@@ -6,12 +6,12 @@ use crate::{
     api::compact_fixture::{compile_fixture_with_foundation, foundation, stripped_product},
     code::{
         Published,
-        tests::{empty_product, verify},
+        tests::{empty_product, miri_fixture, verify},
     },
     heap::{GcError, storage::StringBuilder},
     vm::{
         Argument, Fault, RuntimeLimits, TypedRoot, Value, Vm,
-        tests::{function, link_core_fixture, miri_fixture},
+        tests::{function, link_core_fixture},
     },
 };
 use kagari_base::{

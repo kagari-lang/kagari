@@ -38,6 +38,7 @@ use crate::{
         tests::stripped,
         value::{Declared, HostRoot},
     },
+    code::tests::miri_fixture,
     error::RuntimeErrorKind,
     host::{HostFault, HostFieldBinding, HostHandle, HostSchema},
     native::binding::{
@@ -329,7 +330,12 @@ fn installed_native_host_loans_admit_before_callback_and_release_without_rollbac
     let file = SourceFile::new(URI, SOURCE);
     let (provider, field) = provider(file.module_identity());
     let (engine, player) = install(&provider, &field, &cancel);
-    let draft = compile_fixture(file, Some(&provider), &[], &cancel);
+    let draft = miri_fixture(
+        "host-loans.kbc",
+        option_env!("KAGARI_MIRI_HOST_LOANS"),
+        || compile_fixture(file, Some(&provider), &[], &cancel),
+        &cancel,
+    );
     let linked = engine
         .link_verified(stripped(draft, &cancel), &cancel)
         .unwrap();

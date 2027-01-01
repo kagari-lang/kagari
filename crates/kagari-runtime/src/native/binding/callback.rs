@@ -6,14 +6,14 @@ mod plain;
 mod projection;
 mod slices;
 
-use std::sync::Arc;
+use std::{any::TypeId, sync::Arc};
 
 use kagari_base::cancellation::CancellationToken;
 use kagari_exec::declarations::{host::HostPassingStyle, reference::ReferenceAccess};
 use kagari_types::{callable::Signature, scalar::BuiltinType, ty::Ty};
 
 use crate::{
-    heap::storage::native::{MethodStrings, NativePayload},
+    heap::storage::native::MethodStrings,
     host::HostType,
     native::{
         managed::NativeIdentity,
@@ -37,10 +37,8 @@ use crate::{
 
 use super::{
     Adapter, Arguments, BoundThunk, Managed, ManagedOutput, NativeFault, NativeInvoker,
-    NativeOutput, NativeRef, NativeValue, Operation, ResultEncoding,
-    carrier::Output,
-    host::HostAdapter,
-    storage::{StorageType, StorageUse},
+    NativeOutput, NativeRef, NativeValue, Operation, ResultEncoding, arguments::ArgumentCursor,
+    carrier::Output, storage::StorageUse,
 };
 
 pub enum Value {}
@@ -81,31 +79,27 @@ fn encoded_callback(
     encoding: ResultEncoding,
     thunk: Arc<BoundThunk>,
 ) -> Callback {
-    let operation = Operation(Adapter::Exact {
-        callbacks: Box::default(),
-        signature: signature.clone(),
-        receiver_access: receiver,
-        invoker: NativeInvoker::Bound(thunk),
-        encoding,
-        storage: storage.into_boxed_slice(),
-    });
     Callback {
         signature,
         receiver,
         host: None,
-        operation,
+        invoker: NativeInvoker::Bound(thunk),
+        encoding,
+        storage: storage.into_boxed_slice(),
     }
 }
 
-// Register the type and its storage obligation together. A carrier can
-// describe an exact declaration without having authorized its Rust storage.
-fn payload_type<T: StorageType>(
-    resolve: &ProviderIndex,
-    storage: &mut Vec<StorageUse>,
-) -> Option<Ty> {
-    let ty = resolve.native::<T>()?;
-    storage.push(StorageUse::resolved::<T>(&ty)?);
-    Some(ty)
+impl Callback {
+    pub(crate) fn into_operation(self) -> Operation {
+        Operation(Adapter::Exact {
+            callbacks: Box::default(),
+            signature: self.signature,
+            receiver_access: self.receiver,
+            invoker: self.invoker,
+            encoding: self.encoding,
+            storage: self.storage,
+        })
+    }
 }
 
 trait Return<K> {
@@ -125,8 +119,8 @@ impl<T: Scalar> Return<Value> for T {
 }
 
 impl<T: Reference + Encode + 'static> Return<Owned> for T {
-    fn result(index: &ProviderIndex, _: &mut Vec<StorageUse>) -> Option<Ty> {
-        T::resolve(Types::Preparing(index))
+    fn result(index: &ProviderIndex, storage: &mut Vec<StorageUse>) -> Option<Ty> {
+        T::resolve(Types::Preparing(index, storage))
     }
 
     fn finish(self, cx: &mut NativeCtx<'_, '_>) -> Result<NativeOutput, NativeFault> {
@@ -151,7 +145,7 @@ where
 
 impl<T: NativeData + NativeIdentity> Return<Payload> for ManagedOutput<T> {
     fn result(resolve: &ProviderIndex, storage: &mut Vec<StorageUse>) -> Option<Ty> {
-        payload_type::<T>(resolve, storage)
+        resolve.native::<T>(storage)
     }
 
     fn finish(self, _: &mut NativeCtx<'_, '_>) -> Result<NativeOutput, NativeFault> {
@@ -166,36 +160,6 @@ impl<K, T: Return<K>> Return<(K,)> for Result<T, NativeFault> {
 
     fn finish(self, cx: &mut NativeCtx<'_, '_>) -> Result<NativeOutput, NativeFault> {
         self?.finish(cx)
-    }
-}
-
-/// Preserve the original base when a subsequent reference needs its
-/// parameter ordinal in a mixed scalar and reference signature.
-struct Cursor {
-    bases: [usize; 2],
-    next: [usize; 2],
-}
-
-impl Cursor {
-    fn reference<'call, T>(&mut self, cx: &NativeCtx<'call, '_>) -> NativeRef<'call, Managed<T>> {
-        let mut args = Arguments {
-            cx,
-            bases: self.bases,
-            next: self.next,
-        };
-        let value = args.reference();
-        self.next = args.next;
-        value
-    }
-
-    fn retain<T: NativePayload + Clone>(
-        &mut self,
-        cx: &mut NativeCtx<'_, '_>,
-    ) -> Result<T, NativeFault> {
-        let receiver = self.reference::<T>(cx);
-        // End the tagged heap loan before argument conversion can collect
-        // or reenter. The cloned handle retains the Rust snapshot independently.
-        Ok(cx.borrow(&receiver)?.clone())
     }
 }
 
@@ -221,10 +185,12 @@ trait Input<K> {
     type Staged;
     type View<'a>;
 
-    fn ty(resolve: &ProviderIndex) -> Option<Ty>;
+    fn ty(resolve: &ProviderIndex, storage: &mut Vec<StorageUse>) -> Option<Ty>;
 
-    fn decode(cx: &mut NativeCtx<'_, '_>, cursor: &mut Cursor)
-    -> Result<Self::Staged, NativeFault>;
+    fn decode(
+        cx: &mut NativeCtx<'_, '_>,
+        cursor: &mut ArgumentCursor,
+    ) -> Result<Self::Staged, NativeFault>;
 
     fn view<'a>(
         strings: impl StringInputs<'a>,
@@ -236,14 +202,12 @@ impl<T: Scalar> Input<Value> for T {
     type Staged = T;
     type View<'a> = T;
 
-    fn ty(_: &ProviderIndex) -> Option<Ty> {
+    fn ty(_: &ProviderIndex, _: &mut Vec<StorageUse>) -> Option<Ty> {
         Some(Ty::builtin(T::TYPE))
     }
 
-    fn decode(cx: &mut NativeCtx<'_, '_>, cursor: &mut Cursor) -> Result<T, NativeFault> {
-        let index = cursor.next[1];
-        cursor.next[1] += 1;
-        T::decode(cx.scalar_at(index)).ok_or(NativeFault::InvalidScalar)
+    fn decode(cx: &mut NativeCtx<'_, '_>, cursor: &mut ArgumentCursor) -> Result<T, NativeFault> {
+        cursor.scalar(cx)
     }
 
     fn view<'a>(_: impl StringInputs<'a>, value: T) -> Result<T, NativeFault> {
@@ -257,14 +221,15 @@ impl Input<Text> for &'static str {
     type Staged = usize;
     type View<'a> = &'a str;
 
-    fn ty(_: &ProviderIndex) -> Option<Ty> {
+    fn ty(_: &ProviderIndex, _: &mut Vec<StorageUse>) -> Option<Ty> {
         Some(Ty::builtin(BuiltinType::String))
     }
 
-    fn decode(_: &mut NativeCtx<'_, '_>, cursor: &mut Cursor) -> Result<usize, NativeFault> {
-        let index = cursor.next[0];
-        cursor.next[0] += 1;
-        Ok(index)
+    fn decode(
+        _: &mut NativeCtx<'_, '_>,
+        cursor: &mut ArgumentCursor,
+    ) -> Result<usize, NativeFault> {
+        Ok(cursor.next_reference())
     }
 
     fn view<'a>(strings: impl StringInputs<'a>, index: usize) -> Result<&'a str, NativeFault> {
@@ -276,12 +241,12 @@ impl<T: Reference + Decode + 'static> Input<Owned> for T {
     type Staged = T;
     type View<'a> = T;
 
-    fn ty(index: &ProviderIndex) -> Option<Ty> {
-        T::resolve(Types::Preparing(index))
+    fn ty(index: &ProviderIndex, storage: &mut Vec<StorageUse>) -> Option<Ty> {
+        T::resolve(Types::Preparing(index, storage))
     }
 
-    fn decode(cx: &mut NativeCtx<'_, '_>, cursor: &mut Cursor) -> Result<T, NativeFault> {
-        let argument = cursor.reference::<T>(cx);
+    fn decode(cx: &mut NativeCtx<'_, '_>, cursor: &mut ArgumentCursor) -> Result<T, NativeFault> {
+        let argument = cursor.reference::<Managed<T>>(cx);
         let root = cx.root_argument(&argument)?;
         Ok(T::decode(
             ConversionValue::from_root(root),
@@ -302,12 +267,12 @@ where
     type Staged = T;
     type View<'a> = T;
 
-    fn ty(resolve: &ProviderIndex) -> Option<Ty> {
+    fn ty(resolve: &ProviderIndex, _: &mut Vec<StorageUse>) -> Option<Ty> {
         resolve.resolve::<T>()
     }
 
-    fn decode(cx: &mut NativeCtx<'_, '_>, cursor: &mut Cursor) -> Result<T, NativeFault> {
-        let argument = cursor.reference::<T>(cx);
+    fn decode(cx: &mut NativeCtx<'_, '_>, cursor: &mut ArgumentCursor) -> Result<T, NativeFault> {
+        let argument = cursor.reference::<Managed<T>>(cx);
         let root = cx.root_argument(&argument)?;
         Ok(decode_registered(
             ConversionValue::from_root(root),
@@ -361,7 +326,7 @@ impl<T: NativeData + NativeIdentity> ContextArg<Payload> for NativeRef<'static, 
     type Decoded<'call> = NativeRef<'call, Managed<T>>;
 
     fn ty(resolve: &ProviderIndex, storage: &mut Vec<StorageUse>) -> Option<Ty> {
-        payload_type::<T>(resolve, storage)
+        resolve.native::<T>(storage)
     }
 
     fn decode<'call>(
@@ -425,12 +390,12 @@ macro_rules! method {
             fn prepare(self, resolve: &ProviderIndex) -> Option<Callback> {
                 let mut storage = Vec::new();
                 let signature = Signature {
-                    params: vec![payload_type::<T>(resolve, &mut storage)?, $($param::ty(resolve)?),*],
+                    params: vec![resolve.native::<T>(&mut storage)?, $($param::ty(resolve, &mut storage)?),*],
                     result: R::result(resolve, &mut storage)?,
                 };
                 let thunk: Arc<BoundThunk> = Arc::new(move |mut cx, bases| {
-                    let mut cursor = Cursor { bases, next: bases };
-                    let receiver = cursor.reference::<T>(&cx);
+                    let mut cursor = ArgumentCursor::new(bases);
+                    let receiver = cursor.reference::<Managed<T>>(&cx);
                     $(let $arg = $param::decode(&mut cx, &mut cursor)?;)*
                     $(let $cancel = cx.cancel();)?
                     let output = cx.with_native_inputs(&receiver, |owner, strings| {
@@ -463,11 +428,11 @@ macro_rules! snapshot_method {
             fn prepare(self, resolve: &ProviderIndex) -> Option<Callback> {
                 let mut storage = Vec::new();
                 let signature = Signature {
-                    params: vec![payload_type::<shared::Shared<T>>(resolve, &mut storage)?, $($param::ty(resolve)?),*],
+                    params: vec![resolve.native::<shared::Shared<T>>(&mut storage)?, $($param::ty(resolve, &mut storage)?),*],
                     result: R::result(resolve, &mut storage)?,
                 };
                 let thunk: Arc<BoundThunk> = Arc::new(move |mut cx, bases| {
-                    let mut cursor = Cursor { bases, next: bases };
+                    let mut cursor = ArgumentCursor::new(bases);
                     let receiver = cursor.retain::<shared::Shared<T>>(&mut cx)?;
                     $(let $arg = $param::decode(&mut cx, &mut cursor)?;)*
                     $(let $cancel = cx.cancel();)?
@@ -510,18 +475,16 @@ macro_rules! host_method {
             fn prepare(self, resolve: &ProviderIndex) -> Option<Callback> {
                 let mut storage = Vec::new();
                 let signature = Signature {
-                    params: vec![resolve.host::<T>()?, $($param::ty(resolve)?),*],
+                    params: vec![resolve.host::<T>()?, $($param::ty(resolve, &mut storage)?),*],
                     result: R::result(resolve, &mut storage)?,
                 };
                 let passing = vec![HostPassingStyle::$passing, $($param::PASSING),*];
                 let thunk: Arc<BoundThunk> = Arc::new(move |mut cx, bases| {
-                    // The receiver occupies the first reference slot. Keep the
-                    // original bases for exact mixed-bank parameter ordinals.
-                    let mut cursor = Cursor { bases, next: [bases[0] + 1, bases[1]] };
-                    let _ = &mut cursor;
+                    let mut cursor = ArgumentCursor::new(bases);
+                    let receiver_index = cursor.next_reference();
                     $(let $arg = $param::decode(&mut cx, &mut cursor)?;)*
                     $(let $cancel = cx.cancel();)?
-                    let (receiver, strings) = cx.host_receiver(bases[0])?;
+                    let (receiver, strings) = cx.host_receiver(receiver_index)?;
                     let _ = strings;
                     $(let $arg = $param::view(strings, $arg)?;)*
                     let output = receiver.$borrow::<T, _>(|owner| {
@@ -529,15 +492,7 @@ macro_rules! host_method {
                     }).map_err(Fault::from)?;
                     output.finish(&mut cx)
                 });
-                let operation = Operation(Adapter::Exact {
-                    callbacks: Box::default(),
-                    signature: signature.clone(),
-                    receiver_access: None,
-                    invoker: NativeInvoker::HostHandles(HostAdapter::Method(thunk)),
-                    encoding: ResultEncoding::Direct,
-                    storage: storage.into_boxed_slice(),
-                });
-                Some(Callback::host_method::<T>(signature, passing, operation))
+                Some(Callback::host(signature, passing, true, vec![(0, TypeId::of::<T>())], storage, thunk))
             }
         }
     };

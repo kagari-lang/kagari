@@ -18,6 +18,7 @@ use kagari_types::{
 use crate::{
     api::{engine::registration::InstallError, value::NativeRoot},
     native::{
+        binding::storage::StorageUse,
         managed::NativeIdentity,
         payload::NativeData,
         provider::ProviderIndex,
@@ -146,6 +147,7 @@ pub struct RecordRegistration<'a> {
     providers: &'a ProviderIndex,
     drafts: BTreeMap<DefinitionId, Draft>,
     active: Vec<TypeId>,
+    storage: Vec<StorageUse>,
 }
 
 struct Draft {
@@ -155,6 +157,7 @@ struct Draft {
 }
 
 pub(crate) struct DerivedSchemas {
+    pub(crate) storage: Vec<StorageUse>,
     pub(crate) records: Vec<(DefinitionId, TypeId, TypeDef)>,
     pub(crate) demands: Vec<CollectionDemand>,
     pub(crate) detached: BTreeSet<DefinitionId>,
@@ -164,7 +167,7 @@ pub(crate) struct DerivedSchemas {
 /// backwards from invalid leaves keeps independent recursive components valid
 /// and avoids approving a cycle before all its outgoing edges have been seen.
 fn detached_records(
-    providers: &ProviderIndex,
+    types: &Types<'_>,
     records: &[(DefinitionId, TypeId, TypeDef)],
     demands: &[CollectionDemand],
 ) -> BTreeSet<DefinitionId> {
@@ -188,7 +191,7 @@ fn detached_records(
             .iter()
             .flat_map(|variant| &variant.payload);
         if !fields.chain(payloads).all(|ty| {
-            detached_shape(Types::Preparing(providers), ty, |child| {
+            detached_shape(types, ty, |child| {
                 if !detached.contains(child) {
                     return false;
                 }
@@ -222,6 +225,7 @@ impl<'a> RecordRegistration<'a> {
             providers,
             drafts: BTreeMap::new(),
             active: Vec::new(),
+            storage: Vec::new(),
         };
         if registration.target::<T>()? != *target {
             return Err(InstallError::RecordSchema(target.clone()));
@@ -236,8 +240,10 @@ impl<'a> RecordRegistration<'a> {
             records.push((id, draft.data_type, definition));
             demands.extend(draft.demands);
         }
-        let detached = detached_records(providers, &records, &demands);
+        let types = Types::Preparing(providers, &mut registration.storage);
+        let detached = detached_records(&types, &records, &demands);
         Ok(DerivedSchemas {
+            storage: registration.storage,
             records,
             demands,
             detached,
@@ -289,9 +295,9 @@ impl<'a> RecordRegistration<'a> {
         T::record_field_type(self)
     }
 
-    fn payload<T: NativeIdentity>(&self) -> Result<Ty, InstallError> {
+    fn payload<T: NativeIdentity>(&mut self) -> Result<Ty, InstallError> {
         self.providers
-            .native::<T>()
+            .native::<T>(&mut self.storage)
             .ok_or_else(|| InstallError::RecordSchema(self.owner.clone()))
     }
 
@@ -487,10 +493,7 @@ mod tests {
             provider::{ProviderIndex, RecordContract},
             shared::Shared,
         },
-        vm::conversion::{
-            element::{Element, Types},
-            schema::RecordSchemas,
-        },
+        vm::conversion::{element::Types, schema::RecordSchemas},
     };
 
     #[derive(Clone, Copy, Debug, NativeType)]
@@ -555,18 +558,22 @@ mod tests {
         let mut bindings = NativeBindings::default();
         bindings.bind_storage::<Payload>(&native).unwrap();
         bindings.bind_storage::<Shared<Leaf>>(&snapshot).unwrap();
-        for types in [
-            Types::Preparing(&providers),
+        for mut types in [
+            Types::Preparing(&providers, &mut Vec::new()),
             Types::Linked(&schemas, bindings.storage()),
         ] {
-            let snapshot = Option::<Shared<Leaf>>::element_type(types).unwrap();
+            let snapshot = types.element::<Option<Shared<Leaf>>>().unwrap();
             assert!(types.detached(&snapshot));
-            assert!(!types.detached(&NativeRoot::<Payload>::element_type(types).unwrap()));
-            let owned = Result::<Option<Vec<Tree>>, String>::element_type(types).unwrap();
+            let payload = types.element::<NativeRoot<Payload>>().unwrap();
+            assert!(!types.detached(&payload));
+            let owned = types
+                .element::<Result<Option<Vec<Tree>>, String>>()
+                .unwrap();
             assert!(types.detached(&owned));
-            assert!(!Types::Preparing(&ProviderIndex::default()).detached(&owned));
-            assert!(!types.detached(&Branch::element_type(types).unwrap()));
-            let local = Result::<Tree, Cycle>::element_type(types).unwrap();
+            assert!(!Types::Preparing(&ProviderIndex::default(), &mut Vec::new()).detached(&owned));
+            let branch = types.element::<Branch>().unwrap();
+            assert!(!types.detached(&branch));
+            let local = types.element::<Result<Tree, Cycle>>().unwrap();
             assert!(!types.detached(&local));
         }
     }

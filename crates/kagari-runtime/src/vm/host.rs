@@ -44,14 +44,14 @@ impl Vm {
             .ok_or_else(|| HostFault::MissingSchema.into())
     }
 
-    pub(crate) fn with_sdk_host<T: HostType, R>(
+    pub(crate) fn registered_receiver(
         &mut self,
         handle: HostHandle,
-        run: impl FnOnce(MethodReceiver<'_, '_>) -> Result<R, HostFault>,
-    ) -> Result<R, Fault> {
-        let schema = self.sdk_host_schema::<T>()?.clone();
-        let mut access = self.host.as_mut().ok_or(HostFault::MissingSchema)?.access();
-        Ok(run(access.method_receiver(handle, schema.ty())?)?)
+    ) -> Result<MethodReceiver<'_, '_>, HostFault> {
+        self.host
+            .as_mut()
+            .ok_or(HostFault::MissingSchema)?
+            .registered_receiver(handle)
     }
 
     /// A completed Future keeps its proxy alive, not its registration. Check
@@ -86,6 +86,16 @@ impl Vm {
             .insert_host(schema, value)?)
     }
 
+    pub(crate) fn registered_host_root(&mut self, handle: HostHandle) -> Result<TypedRoot, Fault> {
+        let receiver = self
+            .host
+            .as_mut()
+            .ok_or(HostFault::MissingSchema)?
+            .registered_receiver(handle)?;
+        root_proxy(&mut self.heap, handle, receiver.ty())
+    }
+
+    #[cfg(test)]
     pub(crate) fn host_root(
         &mut self,
         handle: HostHandle,

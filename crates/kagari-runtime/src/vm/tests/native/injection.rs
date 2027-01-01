@@ -127,8 +127,8 @@ fn injected_loans_follow_conversion_and_end_on_failure_without_a_host_store() {
         },
     );
     let mut native = core_native(&cancel);
-    native.bind_operation(mix, update.operation).unwrap();
-    native.bind_operation(label, read.operation).unwrap();
+    native.bind_operation(mix, update.into_operation()).unwrap();
+    native.bind_operation(label, read.into_operation()).unwrap();
     let verified = verify(&draft, &cancel);
     let ids = ["run", "text"].map(|name| function(&verified, name).1);
     let linked = Published::link_with_bindings(

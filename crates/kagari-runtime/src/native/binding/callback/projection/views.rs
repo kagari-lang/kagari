@@ -15,7 +15,8 @@ use crate::{
     native::{
         binding::{
             NativeFault, NativeOutput, NativeValue, ResultEncoding,
-            callback::{Cursor, Input, Owned, Value, encoded_callback},
+            arguments::ArgumentCursor,
+            callback::{Input, Owned, Value, encoded_callback},
             storage::StorageUse,
         },
         provider::{Callback, ProviderIndex},
@@ -101,7 +102,7 @@ impl Key for String {
     type Route = Owned;
 }
 
-fn key<K: Key>(cx: &mut NativeCtx<'_, '_>, cursor: &mut Cursor) -> Result<K, NativeFault> {
+fn key<K: Key>(cx: &mut NativeCtx<'_, '_>, cursor: &mut ArgumentCursor) -> Result<K, NativeFault> {
     K::decode(cx, cursor)
         .map_err(|error| conversion_error(ConversionStage::Input { index: 1 }, error))
 }
@@ -135,7 +136,11 @@ impl<'a, V: ViewPayload> Methods<'a, V> {
         result: Ty,
         encoding: ResultEncoding,
         mut storage: Vec<StorageUse>,
-        read: impl Fn(&V, &mut NativeCtx<'_, '_>, &mut Cursor) -> Result<NativeOutput, NativeFault>
+        read: impl Fn(
+            &V,
+            &mut NativeCtx<'_, '_>,
+            &mut ArgumentCursor,
+        ) -> Result<NativeOutput, NativeFault>
         + Send
         + Sync
         + 'static,
@@ -149,7 +154,7 @@ impl<'a, V: ViewPayload> Methods<'a, V> {
             storage,
             encoding,
             Arc::new(move |mut cx, bases| {
-                let mut cursor = Cursor { bases, next: bases };
+                let mut cursor = ArgumentCursor::new(bases);
                 let view = cursor.retain::<V>(&mut cx)?;
                 read(&view, &mut cx, &mut cursor)
             }),
@@ -172,11 +177,12 @@ impl<'a, V: ViewPayload> Methods<'a, V> {
     }
 
     fn contains<K: Key>(&self, name: &'static str, test: fn(&V, &K) -> bool) -> Option<ViewMethod> {
+        let mut storage = Vec::new();
         let callback = self.method(
-            Some(K::ty(self.index)?),
+            Some(K::ty(self.index, &mut storage)?),
             Ty::builtin(BuiltinType::Bool),
             ResultEncoding::Direct,
-            Vec::new(),
+            storage,
             move |view, cx, cursor| {
                 let found = test(view, &key::<K>(cx, cursor)?);
                 Ok(NativeOutput::Value(NativeValue::Scalar(found.encode())))
@@ -197,7 +203,7 @@ impl<'a, V: ViewPayload> Methods<'a, V> {
             Lookup::Index => (target.clone(), ResultEncoding::Direct),
         };
         let callback = self.method(
-            Some(K::ty(self.index)?),
+            Some(K::ty(self.index, &mut storage)?),
             result,
             encoding,
             storage,

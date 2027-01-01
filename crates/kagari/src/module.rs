@@ -452,16 +452,23 @@ impl ModuleBuilder {
     /// Finish local validation; all modules are indexed together at installation.
     pub fn build(self) -> Result<NativeModule> {
         let root = owner(&self.path)?;
+        // Keep diagnostics in name order without reordering receiver installation.
+        let mut missing = BTreeSet::new();
         for (receiver, _) in &self.methods {
-            if !self
-                .receivers
-                .iter()
-                .any(|entry| entry.id.name() == Some(receiver.as_str()))
-            {
-                return Err(Error::Configuration(format!(
-                    "unknown Native or Host receiver {receiver}"
-                )));
+            missing.insert(receiver.as_str());
+        }
+        for entry in &self.receivers {
+            if missing.is_empty() {
+                break;
             }
+            if let Some(name) = entry.id.name() {
+                missing.remove(name);
+            }
+        }
+        if let Some(receiver) = missing.first() {
+            return Err(Error::Configuration(format!(
+                "unknown Native or Host receiver {receiver}"
+            )));
         }
         Ok(NativeModule {
             root,

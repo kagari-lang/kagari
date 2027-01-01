@@ -21,14 +21,14 @@ use crate::{
     },
     host::HostError,
     native::{
-        binding::{NativeFault, NativeOutput, NativeValue},
+        binding::{NativeFault, NativeOutput, NativeValue, arguments::ArgumentCursor},
         provider::{Async, Callback, IntoCallback, Pending, ProviderIndex},
     },
     task::{ProducerOwner, discard_panic},
     vm::{Fault, conversion::element::Types, native::NativeCtx},
 };
 
-use super::{Cursor, Input, callback};
+use super::{Input, callback};
 
 /// Queue callbacks and spawned futures share the same snapshot and endpoint.
 /// The start guard handles panics while creating or handing off the future.
@@ -55,8 +55,7 @@ async fn worker<R: PendingValue>(work: impl Future<Output = R>, done: Completion
     }
 }
 
-fn signature<R: PendingValue>(index: &ProviderIndex, params: Vec<Ty>) -> Option<Signature> {
-    let types = Types::Preparing(index);
+fn signature<R: PendingValue>(types: Types<'_>, params: Vec<Ty>) -> Option<Signature> {
     if !params.iter().all(|ty| types.detached(ty)) {
         return None;
     }
@@ -68,9 +67,9 @@ fn signature<R: PendingValue>(index: &ProviderIndex, params: Vec<Ty>) -> Option<
 
 fn snapshot<T: Input<K, Staged = T>, K>(
     cx: &mut NativeCtx<'_, '_>,
-    cursor: &mut Cursor,
+    cursor: &mut ArgumentCursor,
 ) -> Result<T, NativeFault> {
-    let index = cursor.next[0] - cursor.bases[0] + (cursor.next[1] - cursor.bases[1]);
+    let index = cursor.ordinal();
     T::decode(cx, cursor).map_err(|error| match error.into_fault() {
         Fault::Cancelled => NativeFault::from(Fault::Cancelled),
         cause => NativeFault::from(ConversionStage::Input { index }.failure(cause)),
@@ -112,10 +111,12 @@ macro_rules! infer {
             R: PendingValue,
             $($param: Input<$kind, Staged = $param> + Send + 'static,)*
         {
-            let signature = signature::<R>(index, vec![$($param::ty(index)?),*])?;
+            let mut storage = Vec::new();
+            let params = vec![$($param::ty(index, &mut storage)?),*];
+            let signature = signature::<R>(Types::Preparing(index, &mut storage), params)?;
             let start = Arc::new(start);
-            Some(callback(signature, None, Vec::new(), Arc::new(move |mut cx, bases| {
-                let mut cursor = Cursor { bases, next: bases };
+            Some(callback(signature, None, storage, Arc::new(move |mut cx, bases| {
+                let mut cursor = ArgumentCursor::new(bases);
                 let _ = &mut cursor;
                 $(let $arg = snapshot::<$param, $kind>(&mut cx, &mut cursor)?;)*
                 let start = start.clone();

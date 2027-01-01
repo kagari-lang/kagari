@@ -11,7 +11,9 @@ use kagari_exec::{
 use kagari_types::variant::VariantShape;
 
 use crate::{
-    api::engine::registration::InstallError, code::LinkError, native::provider::ProviderIndex,
+    api::engine::registration::InstallError,
+    code::LinkError,
+    native::{binding::storage::StorageUse, provider::ProviderIndex},
 };
 
 use super::derive::{DerivedSchemas, RecordDefinition, RecordRegistration};
@@ -91,7 +93,7 @@ impl RecordSchemas {
     pub(crate) fn bind_derived<S: 'static, T: RecordDefinition>(
         &mut self,
         root: &DefinitionId,
-    ) -> Result<(), InstallError> {
+    ) -> Result<Vec<StorageUse>, InstallError> {
         let derived = RecordRegistration::prepare::<T>(root, &ProviderIndex::default())?;
         self.bind_graph(root, TypeId::of::<S>(), derived)
     }
@@ -101,7 +103,7 @@ impl RecordSchemas {
         root: &DefinitionId,
         carrier: TypeId,
         derived: DerivedSchemas,
-    ) -> Result<(), InstallError> {
+    ) -> Result<Vec<StorageUse>, InstallError> {
         let mut staged = Self::default();
         let mut by_owner = BTreeMap::<_, BTreeMap<_, _>>::new();
         for demand in derived.demands {
@@ -150,7 +152,7 @@ impl RecordSchemas {
         }
         self.declarations.extend(staged.declarations);
         self.targets.extend(staged.targets);
-        Ok(())
+        Ok(derived.storage)
     }
 
     #[cfg(feature = "serde")]

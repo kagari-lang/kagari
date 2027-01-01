@@ -10,7 +10,7 @@ use kagari_types::{
 use super::runtime::conversion::{CallArgument, CallParameters, CallResult};
 
 use crate::{
-    host::HostHandle,
+    host::{HostHandle, HostType},
     native::binding::{ReferenceType, host::HostDeclaration},
     native::managed::ManagedType,
     scalar::Scalar,
@@ -93,7 +93,19 @@ pub enum Sdk {}
 pub enum Declared {}
 
 pub(crate) trait HostMode<T> {
-    fn root(vm: &mut Vm, handle: HostHandle) -> Result<TypedRoot, Fault>;
+    fn check_installation(vm: &Vm) -> Result<(), Fault>;
+}
+
+impl<T: HostType> HostMode<T> for Sdk {
+    fn check_installation(vm: &Vm) -> Result<(), Fault> {
+        vm.sdk_host_schema::<T>().map(|_| ())
+    }
+}
+
+impl<D: HostDeclaration> HostMode<D> for Declared {
+    fn check_installation(_: &Vm) -> Result<(), Fault> {
+        Ok(())
+    }
 }
 
 /// Actor-local capability for a registered Rust payload. The actor retains the

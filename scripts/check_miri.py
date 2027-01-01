@@ -11,6 +11,11 @@ CARGO = ("cargo", "+nightly-2026-10-22")
 RUNTIME_TEST = ("--locked", "-p", "kagari-runtime", "--lib")
 FIXTURES = (
     (
+        "host-loans.kbc",
+        "KAGARI_MIRI_HOST_LOANS",
+        "api::engine::tests::installed_native_host_loans_admit_before_callback_and_release_without_rollback",
+    ),
+    (
         "record.kbc",
         "KAGARI_MIRI_RECORD",
         "vm::conversion::tests::recursive_record_rejects_back_edges_without_rejecting_shared_children",
@@ -33,6 +38,7 @@ FILTERS = (
     "vm::native::guard::tests",
     "vm::conversion",
     "host::tests",
+    "installed_native_host_loans",
     "vm::scratch",
     "task::tests",
     "vm::tests::jit_roots",

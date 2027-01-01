@@ -22,11 +22,14 @@ use kagari_types::{
 #[cfg(feature = "gc-stress")]
 use crate::compact::gc_stress::{Schedule, Stress};
 use crate::{
-    api::engine::{
-        Engine,
-        registration::{HostPackage, InstallError},
+    api::{
+        engine::{
+            Engine,
+            registration::{HostPackage, InstallError},
+        },
+        value::NativeRoot,
     },
-    code::{Bindings, LinkError, Published},
+    code::{Bindings, LinkError, Published, tests::miri_fixture},
     heap::storage::native::{NativeEdge, NativeEdges, NativePayload},
     native::{
         binding::{
@@ -36,12 +39,9 @@ use crate::{
             typed,
         },
         managed::{ManagedType, NativeTarget},
-        provider::{Callback, IntoCallback, Method, ProviderIndex, RecordContract},
+        provider::{Callback, IntoCallback, Method, Plain, ProviderIndex, RecordContract},
     },
-    vm::{
-        Argument, Fault, RuntimeLimits, TypedRoot, Value, Vm, native::NativeCtx,
-        tests::miri_fixture,
-    },
+    vm::{Argument, Fault, RuntimeLimits, TypedRoot, Value, Vm, native::NativeCtx},
 };
 
 use super::{
@@ -465,6 +465,101 @@ fn prepare_method<A>(index: &ProviderIndex, callback: impl IntoCallback<Method, 
     callback.prepare(index).unwrap()
 }
 
+fn prepare_plain<A>(callback: impl IntoCallback<Plain, A>) -> Callback {
+    callback.prepare(&ProviderIndex::default()).unwrap()
+}
+
+#[derive(KagariValue)]
+struct CounterGroup {
+    members: Vec<NativeRoot<OtherCounter>>,
+}
+
+#[test]
+fn owned_record_requires_exact_native_storage_even_when_bound_before_storage() {
+    let module = ExecutableModule {
+        identity: owner(),
+        native_storage: vec![opaque("Counter")],
+        native_declarations: vec![],
+        host_schemas: vec![],
+        host_fields: vec![],
+    };
+    let group = RecordContract::prepare::<CounterGroup>(
+        &DefinitionId::root(owner()).unwrap(),
+        &ProviderIndex::default(),
+    )
+    .unwrap();
+    let id = group.root.clone();
+    let result = HostPackage::install(
+        slice::from_ref(&module),
+        &CancellationToken::default(),
+        |package| {
+            package.bind_record_contract(group)?;
+            package.bind_native_storage::<RustCounter>(&module.native_storage[0].declaration)
+        },
+    );
+    assert!(matches!(result, Err(InstallError::RecordSchema(root)) if root == id));
+}
+
+#[test]
+fn owned_carriers_require_exact_native_storage_at_installation() {
+    let index = ProviderIndex::default();
+    let cases = [
+        (
+            prepare_method(&index, |_: &mut RustCounter, _: NativeRoot<RustCounter>| ()),
+            prepare_method(
+                &index,
+                |_: &mut RustCounter, _: NativeRoot<OtherCounter>| (),
+            ),
+        ),
+        (
+            prepare_plain(|_: Vec<Option<NativeRoot<RustCounter>>>| ()),
+            prepare_plain(|_: Vec<Option<NativeRoot<OtherCounter>>>| ()),
+        ),
+        (
+            prepare_plain(|| None::<(i32, NativeRoot<RustCounter>)>),
+            prepare_plain(|| None::<(i32, NativeRoot<OtherCounter>)>),
+        ),
+    ];
+    for (valid, wrong) in cases {
+        // Either Rust carrier describes the same script signature. Only the first
+        // is authorized by the separately selected storage installation.
+        assert_eq!(valid.signature(), wrong.signature());
+        let signature = valid.signature();
+        let result = signature.result.clone();
+        let operation = if let Some(access) = valid.receiver() {
+            method(
+                "accept",
+                access,
+                vec![param("other", nominal("Counter"))],
+                result,
+            )
+        } else {
+            let params = signature
+                .params
+                .iter()
+                .map(|ty| param("input", ty.clone()))
+                .collect();
+            declaration(native_import(&owner(), "accept", vec![], result), params)
+        };
+        let module = ExecutableModule {
+            identity: owner(),
+            native_storage: vec![opaque("Counter")],
+            native_declarations: vec![operation],
+            host_schemas: vec![],
+            host_fields: vec![],
+        };
+        let id = &module.native_declarations[0].declaration;
+        HostPackage::install(slice::from_ref(&module), &CancellationToken::default(), |package| {
+            package.bind_native_storage::<RustCounter>(&module.native_storage[0].declaration)?;
+            assert!(matches!(
+                package.bind_callback(id, wrong),
+                Err(InstallError::Native { declaration, source: NativeLinkFault::Mismatch }) if &declaration == id
+            ));
+            package.bind_callback(id, valid)
+        }).unwrap();
+    }
+}
+
 #[test]
 fn native_method_stages_mixed_inputs_before_the_loan_and_commits_before_output() {
     let cancel = CancellationToken::default();
@@ -538,8 +633,12 @@ fn native_method_stages_mixed_inputs_before_the_loan_and_commits_before_output()
         },
     );
     let current = prepare_method(&index, |counter: &RustCounter| counter.0);
-    native.bind_operation(apply, update.operation).unwrap();
-    native.bind_operation(read, current.operation).unwrap();
+    native
+        .bind_operation(apply, update.into_operation())
+        .unwrap();
+    native
+        .bind_operation(read, current.into_operation())
+        .unwrap();
     let ids = ["changes", "extra", "update", "current"].map(|name| function(&verified, name).1);
     let linked = Published::link_with_bindings(
         verified,

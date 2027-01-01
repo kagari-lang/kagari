@@ -459,7 +459,7 @@ host_width!(usize, u64);
 
 fn payload_type<T: NativeIdentity>(types: Types<'_>) -> Option<Ty> {
     match types {
-        Types::Preparing(index) => index.native::<T>(),
+        Types::Preparing(index, storage) => index.native::<T>(storage),
         Types::Linked(_, storage) => storage.payload_type::<T>(),
     }
 }
@@ -757,10 +757,10 @@ impl<T: Codec, E: Codec> Codec for Result<T, E> {
 }
 
 impl<T: Element, E: Element> Resolve for Result<T, E> {
-    fn resolve(types: Types<'_>) -> Option<Ty> {
+    fn resolve(mut types: Types<'_>) -> Option<Ty> {
         Some(binding::result(
-            T::element_type(types)?,
-            E::element_type(types)?,
+            types.element::<T>()?,
+            types.element::<E>()?,
         ))
     }
 }
@@ -836,8 +836,8 @@ macro_rules! tuple {
         }
 
         impl<$($ty: Element),+> Resolve for ($($ty,)+) {
-            fn resolve(types: Types<'_>) -> Option<Ty> {
-                Some(Ty::tuple(vec![$($ty::element_type(types)?),+]))
+            fn resolve(mut types: Types<'_>) -> Option<Ty> {
+                Some(Ty::tuple(vec![$(types.element::<$ty>()?),+]))
             }
         }
 

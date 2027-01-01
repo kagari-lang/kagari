@@ -7,17 +7,14 @@ use kagari_types::callable::Signature;
 
 use crate::{
     native::{
-        binding::{
-            Adapter, BoundThunk, NativeFault, NativeInvoker, Operation, ResultEncoding,
-            host::HostAdapter,
-        },
+        binding::{BoundThunk, NativeFault, arguments::ArgumentCursor},
         provider::{ActorData, Callback, IntoCallback, Plain, ProviderIndex},
     },
     vm,
 };
 
 use super::{
-    Cursor, Return, callback,
+    Return, callback,
     slices::{AllowsReturn, PlainArg, check_aliases, needs_check},
 };
 
@@ -87,12 +84,12 @@ macro_rules! infer {
         {
             let mut storage = Vec::new();
             let signature = Signature {
-                params: vec![$($param::parameter(resolve)?),*],
+                params: vec![$($param::parameter(resolve, &mut storage)?),*],
                 result: R::result(resolve, &mut storage)?,
             };
             let hosts: &[Option<TypeId>] = &[$($param::HOST),*];
             let thunk: Arc<BoundThunk> = Arc::new(move |mut cx, bases| {
-                let mut cursor = Cursor { bases, next: bases };
+                let mut cursor = ArgumentCursor::new(bases);
                 let _ = &mut cursor;
                 $(let $arg = $param::stage(&mut cx, &mut cursor)?;)*
                 cx.check_cancel()?;
@@ -121,15 +118,7 @@ macro_rules! infer {
             let payloads = hosts.iter().enumerate()
                 .filter_map(|(i, ty)| Some((i, (*ty)?)))
                 .collect();
-            let operation = Operation(Adapter::Exact {
-                callbacks: Box::default(),
-                signature: signature.clone(),
-                receiver_access: None,
-                invoker: NativeInvoker::HostHandles(HostAdapter::Inferred(thunk)),
-                encoding: ResultEncoding::Direct,
-                storage: storage.into_boxed_slice(),
-            });
-            Some(Callback::host_function(signature, vec![$($param::PASSING),*], payloads, operation))
+            Some(Callback::host(signature, vec![$($param::PASSING),*], false, payloads, storage, thunk))
         }
 
         prefix!($prepare, [] (), |_, _| []; $($param $kind $arg),*);

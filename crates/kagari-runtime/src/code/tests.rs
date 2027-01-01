@@ -38,7 +38,7 @@ use kagari_exec::{
 use kagari_sema::db::SemanticDb;
 use kagari_source::{source::SourceFile, source_database::SourceSnapshot};
 use kagari_types::{callable::Signature, scalar::BuiltinType, ty::Ty, visibility::Visibility};
-use std::{ptr, sync::Arc};
+use std::{env, fs, path::Path, ptr, sync::Arc};
 
 pub(crate) fn empty_product(name: &str) -> CompactProgram {
     CompactProgram {
@@ -197,6 +197,39 @@ pub(crate) fn source_free_product(
             .into_parts();
     assert!(attachment.is_none());
     verified
+}
+
+/// Run source preparation natively when the isolated checker stages inputs.
+/// Miri receives the exact bytes through compilation and performs its own
+/// decode. Direct test invocations can still compile the fixture normally.
+pub(crate) fn miri_fixture(
+    filename: &str,
+    staged: Option<&str>,
+    prepare: impl FnOnce() -> CompactProgram,
+    cancel: &CancellationToken,
+) -> CompactProgram {
+    if cfg!(miri) {
+        if let Some(encoded) = staged {
+            let (pairs, remainder) = encoded.as_bytes().as_chunks::<2>();
+            assert!(remainder.is_empty(), "invalid staged fixture encoding");
+            let bytes: Vec<_> = pairs
+                .iter()
+                .map(|digits| u8::from_str_radix(str::from_utf8(digits).unwrap(), 16).unwrap())
+                .collect();
+            return wire::decode(&bytes, cancel).expect("decode staged Miri fixture");
+        }
+        assert!(
+            option_env!("KAGARI_MIRI_STAGED").is_none(),
+            "missing staged Miri fixture {filename}"
+        );
+        return prepare();
+    }
+    let draft = prepare();
+    if let Some(directory) = env::var_os("KAGARI_MIRI_FIXTURES") {
+        let bytes = wire::encode(&draft, cancel).expect("encode staged Miri fixture");
+        fs::write(Path::new(&directory).join(filename), bytes).expect("write staged Miri fixture");
+    }
+    draft
 }
 
 pub(crate) fn wire_draft(program: CompactProgram) -> CompactProgram {

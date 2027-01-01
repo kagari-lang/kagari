@@ -106,10 +106,16 @@ fn inferred_names_reserve_local_methods_and_shared_getters() -> Result<()> {
     assert!(matches!(module.method("total", |s: &Item| s.amount),
         Err(Error::Configuration(message)) if message.contains("duplicate method Item::total")));
     let mut other = NativeModule::builder("game");
+    other.method("level", |p: &Player| p.level)?;
     other.method("get_amount", |s: &Item| s.amount)?;
     assert!(matches!(
         other.shared_type::<Item>(),
-        Err(Error::Configuration(_))
+        Err(Error::Configuration(message)) if message == "duplicate snapshot projection Item::amount"
+    ));
+    other.func("Item", || 0_i32)?;
+    assert!(matches!(
+        other.build(),
+        Err(Error::Configuration(message)) if message == "unknown Native or Host receiver Item"
     ));
     Ok(())
 }

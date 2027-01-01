@@ -84,7 +84,7 @@ use crate::{
     host::{HostBindings, HostFault},
     native::{binding::NativeBindings, bundled::CompactProviders},
 };
-use std::{env, fs, path::Path, sync::Arc};
+use std::sync::Arc;
 
 const SCALARS: &str = include_str!("../../tests/fixtures/compact-kernel.kgr");
 
@@ -133,39 +133,6 @@ fn compile_draft_with_level(
     let product = compact_emit::emit_with_level(&mir, level, cancel).unwrap();
     let bytes = wire::encode(&product, cancel).unwrap();
     wire::decode(&bytes, cancel).unwrap()
-}
-
-/// Run source preparation natively when the isolated checker stages inputs.
-/// Miri receives the exact bytes through compilation and performs its own
-/// decode. Direct test invocations can still compile the fixture normally.
-pub(super) fn miri_fixture(
-    filename: &str,
-    staged: Option<&str>,
-    prepare: impl FnOnce() -> CompactProgram,
-    cancel: &CancellationToken,
-) -> CompactProgram {
-    if cfg!(miri) {
-        if let Some(encoded) = staged {
-            let (pairs, remainder) = encoded.as_bytes().as_chunks::<2>();
-            assert!(remainder.is_empty(), "invalid staged fixture encoding");
-            let bytes: Vec<_> = pairs
-                .iter()
-                .map(|digits| u8::from_str_radix(str::from_utf8(digits).unwrap(), 16).unwrap())
-                .collect();
-            return wire::decode(&bytes, cancel).expect("decode staged Miri fixture");
-        }
-        assert!(
-            option_env!("KAGARI_MIRI_STAGED").is_none(),
-            "missing staged Miri fixture {filename}"
-        );
-        return prepare();
-    }
-    let draft = prepare();
-    if let Some(directory) = env::var_os("KAGARI_MIRI_FIXTURES") {
-        let bytes = wire::encode(&draft, cancel).expect("encode staged Miri fixture");
-        fs::write(Path::new(&directory).join(filename), bytes).expect("write staged Miri fixture");
-    }
-    draft
 }
 
 fn core_native(cancel: &CancellationToken) -> NativeBindings {

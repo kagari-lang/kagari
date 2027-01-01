@@ -92,8 +92,8 @@ pub trait PendingValue: Publish + Send + 'static {
 pub(crate) trait Publish: Element {
     const NEEDS_LEASE: bool;
 
-    fn pending_type(types: Types<'_>) -> Option<Ty> {
-        Self::element_type(types).filter(|ty| types.detached(ty))
+    fn pending_type(mut types: Types<'_>) -> Option<Ty> {
+        types.element::<Self>().filter(|ty| types.detached(ty))
     }
 
     fn publish(self, endpoint: &Endpoint) -> Result<bool, Fault>;

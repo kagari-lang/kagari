@@ -3,13 +3,11 @@ use std::{any::Any, sync::Arc};
 use crate::{
     api::{
         program::TypedFunc,
-        value::{
-            Declared, HostMode, HostRoot, Parameter, Parameters, RegisteredHost, Sdk, ValueType,
-        },
+        value::{Declared, HostMode, HostRoot, Parameter, Parameters, RegisteredHost, ValueType},
     },
     host::{HostFault, HostHandle, HostSchema, HostType},
     native::binding::{NativeFault, host::HostDeclaration},
-    vm::{ExecutionError, Fault, TypedRoot, Vm, native::host::HostCtx},
+    vm::{ExecutionError, Fault, Vm, native::host::HostCtx},
 };
 
 use super::Runtime;
@@ -26,19 +24,6 @@ impl HostCtx<'_, '_, '_> {
         let inputs = A::encode(inputs);
         let value = self.reenter_entry(&function.entry, inputs.as_ref())?;
         Ok(R::read(value))
-    }
-}
-
-impl<T: HostType> HostMode<T> for Sdk {
-    fn root(vm: &mut Vm, handle: HostHandle) -> Result<TypedRoot, Fault> {
-        let schema = vm.sdk_host_schema::<T>()?.clone();
-        vm.host_root(handle, schema.ty())
-    }
-}
-
-impl<D: HostDeclaration> HostMode<D> for Declared {
-    fn root(vm: &mut Vm, handle: HostHandle) -> Result<TypedRoot, Fault> {
-        vm.host_root(handle, &HostRoot::<D, Declared>::ty())
     }
 }
 
@@ -68,12 +53,27 @@ impl Runtime {
         Ok(RegisteredHost::new(self.vm.insert_host(schema, payload)?))
     }
 
+    fn with_registration<T, M: HostMode<T>, R>(
+        &mut self,
+        registration: &RegisteredHost<T, M>,
+        run: impl FnOnce(&mut Vm, HostHandle) -> Result<R, Fault>,
+    ) -> Result<R, ExecutionError> {
+        let result = run(&mut self.vm, registration.handle());
+        // Only a different installation can lack the SDK type that issued
+        // this token. MissingSchema takes precedence over RegistryMismatch.
+        if matches!(result, Err(Fault::Host(HostFault::RegistryMismatch))) {
+            M::check_installation(&self.vm)?;
+        }
+        Ok(result?)
+    }
+
     /// Create a rooted script proxy for a live registration of this actor.
     pub fn root_host<T, M: HostMode<T>>(
         &mut self,
         registration: &RegisteredHost<T, M>,
     ) -> Result<HostRoot<T, M>, ExecutionError> {
-        Ok(HostRoot::new(M::root(&mut self.vm, registration.handle())?))
+        self.with_registration(registration, Vm::registered_host_root)
+            .map(HostRoot::new)
     }
 
     /// Borrow a live SDK payload for the duration of `read`.
@@ -82,9 +82,9 @@ impl Runtime {
         registration: &RegisteredHost<T>,
         read: impl FnOnce(&T) -> R,
     ) -> Result<R, ExecutionError> {
-        Ok(self
-            .vm
-            .with_sdk_host::<T, _>(registration.handle(), |receiver| receiver.read(read))?)
+        self.with_registration(registration, |vm, handle| {
+            Ok(vm.registered_receiver(handle)?.read(read)?)
+        })
     }
 
     /// Exclusively borrow a live SDK payload for the duration of `edit`.
@@ -93,9 +93,9 @@ impl Runtime {
         registration: &RegisteredHost<T>,
         edit: impl FnOnce(&mut T) -> R,
     ) -> Result<R, ExecutionError> {
-        Ok(self
-            .vm
-            .with_sdk_host::<T, _>(registration.handle(), |receiver| receiver.write(edit))?)
+        self.with_registration(registration, |vm, handle| {
+            Ok(vm.registered_receiver(handle)?.write(edit)?)
+        })
     }
 
     /// Remove the Rust payload and revoke its existing script proxies. A stale

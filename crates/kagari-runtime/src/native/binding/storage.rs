@@ -62,7 +62,7 @@ impl StorageUse {
         Self::resolved::<T>(&T::ty())
     }
 
-    pub(super) fn resolved<T: 'static>(ty: &Ty) -> Option<Self> {
+    pub(in crate::native) fn resolved<T: 'static>(ty: &Ty) -> Option<Self> {
         if !matches!(ty.kind(), TyKind::NativeObject(_)) {
             return None;
         }
@@ -168,7 +168,7 @@ impl ManagedStorage {
         Ok((ty, tag))
     }
 
-    pub(super) fn admits(&self, usage: &StorageUse) -> bool {
+    pub(crate) fn admits(&self, usage: &StorageUse) -> bool {
         self.payload(&usage.ty)
             .is_some_and(|entry| entry.carrier.rust_type() == usage.rust_type)
     }

@@ -95,7 +95,7 @@ impl NativeModule {
                 "bundled callback {name} requires self-contained codecs"
             ))
         })?;
-        self.function(name, binding.operation);
+        self.function(name, binding.into_operation());
         Ok(())
     }
 

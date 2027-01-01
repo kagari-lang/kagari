@@ -206,6 +206,23 @@ impl HostStore {
             .entry_mut(handle)
     }
 
+    /// Registration fixes the schema for this generation. Unlike a script
+    /// argument, a registered handle can never refer to a scoped loan.
+    pub(crate) fn registered_receiver(
+        &mut self,
+        handle: HostHandle,
+    ) -> Result<MethodReceiver<'_, '_>, HostFault> {
+        let entry = self.entry_mut(handle)?;
+        if handle.kind == HostKind::Scoped {
+            return Err(HostFault::StaleHandle);
+        }
+        Ok(MethodReceiver {
+            handle,
+            entry,
+            scoped: None,
+        })
+    }
+
     fn revoke(&mut self, index: u32) {
         let slot = &mut self.slots[index as usize];
         let next = if let Some(generation) = slot.generation.checked_add(1) {
@@ -236,6 +253,10 @@ impl<'scope> HostAccess<'scope> {
         handle: HostHandle,
         expected: &Ty,
     ) -> Result<(), HostFault> {
+        self.checked_entry(handle, expected).map(|_| ())
+    }
+
+    fn checked_entry(&self, handle: HostHandle, expected: &Ty) -> Result<&Entry, HostFault> {
         let entry = self.store.entry(handle)?;
         if &entry.schema.ty != expected {
             return Err(HostFault::SchemaMismatch);
@@ -243,7 +264,7 @@ impl<'scope> HostAccess<'scope> {
         if handle.kind == HostKind::Scoped {
             checked_scope(self.scoped.as_ref(), handle)?;
         }
-        Ok(())
+        Ok(entry)
     }
 
     /// Check the same shared reservation as a getter, without invoking Rust code.
@@ -253,8 +274,7 @@ impl<'scope> HostAccess<'scope> {
         handle: HostHandle,
         expected: &Ty,
     ) -> Result<(), HostFault> {
-        self.validate_ingress(handle, expected)?;
-        let entry = self.store.entry(handle)?;
+        let entry = self.checked_entry(handle, expected)?;
         Reservation::acquire(&entry.borrow, handle, HostBorrow::Shared)?;
         Ok(())
     }
@@ -282,8 +302,14 @@ impl<'scope> HostAccess<'scope> {
         handle: HostHandle,
         expected: &Ty,
     ) -> Result<(), HostFault> {
-        self.validate_ingress(handle, expected)?;
-        self.check_retention(handle)
+        let entry = self.checked_entry(handle, expected)?;
+        if handle.kind == HostKind::Scoped {
+            return Err(HostFault::ScopedRetention);
+        }
+        if entry.is_borrowed() {
+            return Err(HostFault::BorrowConflict);
+        }
+        Ok(())
     }
 
     pub(crate) fn admit_scoped(
@@ -431,6 +457,10 @@ impl<'scope> HostAccess<'scope> {
 }
 
 impl MethodReceiver<'_, '_> {
+    pub(crate) fn ty(&self) -> &Ty {
+        self.entry.schema.ty()
+    }
+
     pub(crate) fn read<T: Any + Send, R>(
         self,
         run: impl for<'payload> FnOnce(&'payload T) -> R,

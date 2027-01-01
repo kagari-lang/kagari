@@ -18,10 +18,10 @@ use crate::{
     host::{HostFault, HostType, binding::matches_sdk_declaration},
     native::{
         binding::{
-            Operation,
+            BoundThunk, NativeInvoker, ResultEncoding,
             carrier::{Output, Parameters},
-            host::HostFn,
-            storage::{Carrier, NativeStorageFault, StorageType},
+            host::{HostAdapter, HostFn},
+            storage::{Carrier, NativeStorageFault, StorageType, StorageUse},
         },
         managed::{NativeIdentity, native_type},
         shared::collections::{ViewPayload, ViewStorage},
@@ -57,10 +57,12 @@ pub fn host_callback<N: HostFn>() -> (Signature, HostCallPolicy) {
 /// Checked closure and inferred declaration. Construction is confined to the
 /// Runtime so captures never have access to the VM's argument banks.
 pub struct Callback {
-    pub(crate) signature: Signature,
-    pub(crate) receiver: Option<ReferenceAccess>,
+    pub(super) signature: Signature,
+    pub(super) receiver: Option<ReferenceAccess>,
     pub(crate) host: Option<HostParameters>,
-    pub(crate) operation: Operation,
+    pub(super) invoker: NativeInvoker,
+    pub(super) encoding: ResultEncoding,
+    pub(crate) storage: Box<[StorageUse]>,
 }
 
 pub(crate) struct HostParameters {
@@ -70,35 +72,22 @@ pub(crate) struct HostParameters {
 }
 
 impl Callback {
-    pub(crate) fn host_method<T: HostType>(
+    pub(super) fn host(
         signature: Signature,
         passing: Vec<HostPassingStyle>,
-        operation: Operation,
-    ) -> Self {
-        Self {
-            signature,
-            receiver: None,
-            host: Some(HostParameters {
-                method: true,
-                payloads: vec![(0, TypeId::of::<T>())],
-                policy: host_value_policy(passing),
-            }),
-            operation,
-        }
-    }
-
-    pub(crate) fn host_function(
-        signature: Signature,
-        passing: Vec<HostPassingStyle>,
+        method: bool,
         payloads: Vec<(usize, TypeId)>,
-        operation: Operation,
+        storage: Vec<StorageUse>,
+        thunk: Arc<BoundThunk>,
     ) -> Self {
         Self {
             signature,
             receiver: None,
-            operation,
+            invoker: NativeInvoker::HostHandles(HostAdapter::Bound(thunk)),
+            encoding: ResultEncoding::Direct,
+            storage: storage.into_boxed_slice(),
             host: Some(HostParameters {
-                method: false,
+                method,
                 payloads,
                 policy: host_value_policy(passing),
             }),
@@ -336,7 +325,14 @@ impl ProviderIndex {
         self.hosts.get(&TypeId::of::<T>()).cloned()
     }
 
-    pub(crate) fn native<T: NativeIdentity>(&self) -> Option<Ty> {
+    /// A nominal target alone does not authorize the Rust storage used by a codec.
+    pub(crate) fn native<T: NativeIdentity>(&self, storage: &mut Vec<StorageUse>) -> Option<Ty> {
+        let ty = self.native_target::<T>()?;
+        storage.push(StorageUse::resolved::<T>(&ty)?);
+        Some(ty)
+    }
+
+    fn native_target<T: NativeIdentity>(&self) -> Option<Ty> {
         if let Some(ty) = self.natives.get(&TypeId::of::<T>()) {
             return Some(ty.clone());
         }

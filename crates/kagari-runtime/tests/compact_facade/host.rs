@@ -191,6 +191,54 @@ fn derived_host_fields_execute_through_the_compact_package() {
 }
 
 #[test]
+fn declared_async_result_retains_a_revoked_proxy_without_access_to_its_replacement() {
+    let cancel = CancellationToken::default();
+    let (program, schema) = derived_program(&cancel, |package, id| {
+        package.bind_derived::<RustPlayer>(id)
+    });
+    let wait = program
+        .bind_async::<(PlayerRoot, FutureRoot<i32>), PlayerRoot>("after_wait")
+        .unwrap();
+    let label = program.bind::<(PlayerRoot,), StringRoot>("label").unwrap();
+    let mut actor = program.runtime(RuntimeLimits::default());
+    let player = |label: &str| RustPlayer {
+        label: label.into(),
+        internal: vec![],
+        hp: 0,
+    };
+    let original = actor
+        .register_host_as::<Player, _>(&schema, player("original"))
+        .unwrap();
+    let root = actor.root_host(&original).unwrap();
+    let (input, complete) = actor.pending::<i32>().unwrap();
+    let task = actor.submit(wait, (&root, &input)).unwrap();
+    assert_eq!(actor.drive_ready().unwrap(), DriveStatus::Waiting);
+    actor.remove_host(&original).unwrap();
+    let replacement = actor
+        .register_host_as::<Player, _>(&schema, player("replacement"))
+        .unwrap();
+    assert!(complete.complete(1).unwrap());
+    assert_eq!(actor.drive_ready().unwrap(), DriveStatus::Idle);
+
+    // Declared returns an opaque proxy. Unlike SDK readback, it defers liveness checks to use.
+    let outcome = task.outcome().unwrap();
+    for revoked in [
+        outcome.result().unwrap(),
+        actor.read_outcome(&outcome).unwrap(),
+    ] {
+        let error = actor.call(label, (&revoked,)).err().expect("revoked proxy");
+        assert_eq!(error.kind(), RuntimeErrorKind::HostCallFailure);
+        assert!(
+            error.to_string().contains("stale Host capability"),
+            "{error}"
+        );
+    }
+    let current = actor.root_host(&replacement).unwrap();
+    let name = actor.call(label, (&current,)).unwrap();
+    assert_eq!(actor.borrow(&name).unwrap(), "replacement");
+}
+
+#[test]
 fn sdk_host_roots_recheck_authority_on_every_async_read() {
     type Root = HostRoot<RustPlayer>;
     let cancel = CancellationToken::default();

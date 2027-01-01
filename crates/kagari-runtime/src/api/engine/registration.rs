@@ -35,7 +35,7 @@ use crate::{
         binding::{
             IntoOperation, NativeBindings, NativeLinkFault, NativeLoanFn,
             host::HostFn,
-            storage::{NativeStorageFault, StorageType, valid_storage},
+            storage::{NativeStorageFault, StorageType, StorageUse, valid_storage},
         },
         bundled::CompactProviders,
         provider::{Callback, RecordContract},
@@ -54,6 +54,7 @@ pub struct HostPackage<'a> {
     fields: BTreeSet<&'a HostFieldRef>,
     declarations: BTreeMap<&'a DefinitionId, &'a NativeDeclaration>,
     storage: BTreeMap<&'a DefinitionId, &'a TypeDeclaration>,
+    record_storage: Vec<(DefinitionId, Vec<StorageUse>)>,
     host: Option<HostBindings>,
     native: NativeBindings,
 }
@@ -118,16 +119,15 @@ impl<'a> HostPackage<'a> {
     ) -> Result<(), InstallError> {
         let authorized = self.declarations.get(id).ok_or_else(|| undeclared(id))?;
         let function = &authorized.function;
-        if !self.native.admits_payloads(&callback.operation)
+        // NativeBindings::insert compares the parameters and concrete provider
+        // result. A callback must also match the public return type here.
+        if !callback
+            .storage
+            .iter()
+            .all(|usage| self.native.storage().admits(usage))
             || function.host_policy.as_ref() != callback.host_policy()
-            || function.method_policy.receiver_access != callback.receiver
-            || function.signature.return_type != callback.signature.result
-            || !function
-                .signature
-                .params
-                .iter()
-                .map(|param| &param.ty)
-                .eq(&callback.signature.params)
+            || function.method_policy.receiver_access != callback.receiver()
+            || function.signature.return_type != callback.signature().result
         {
             return Err(native_error(id, NativeLinkFault::Mismatch));
         }
@@ -142,7 +142,8 @@ impl<'a> HostPackage<'a> {
                 return Err(native_error(id, NativeLinkFault::Mismatch));
             }
             for &(index, payload) in &host.payloads {
-                let Some(TyKind::Host(owner)) = callback.signature.params.get(index).map(Ty::kind)
+                let Some(TyKind::Host(owner)) =
+                    callback.signature().params.get(index).map(Ty::kind)
                 else {
                     return Err(native_error(id, NativeLinkFault::Mismatch));
                 };
@@ -154,15 +155,18 @@ impl<'a> HostPackage<'a> {
             }
         }
         self.native
-            .bind_operation((*authorized).clone(), callback.operation)
+            .bind_operation((*authorized).clone(), callback.into_operation())
             .map_err(|source| native_error(id, source))
     }
 
     /// Consume the same prepared schema graph used to declare SDK provider types.
     pub fn bind_record_contract(&mut self, contract: RecordContract) -> Result<(), InstallError> {
-        self.native
-            .records
-            .bind_graph(&contract.root, contract.carrier, contract.derived)
+        let storage =
+            self.native
+                .records
+                .bind_graph(&contract.root, contract.carrier, contract.derived)?;
+        self.require_record_storage(contract.root, storage);
+        Ok(())
     }
 
     /// Stage Rust's complete derived schema graph as exact script
@@ -170,7 +174,17 @@ impl<'a> HostPackage<'a> {
     pub fn bind_derived_record<S: RecordSchema, T: RecordDefinition>(
         &mut self,
     ) -> Result<(), InstallError> {
-        self.native.records.bind_derived::<S, T>(&S::declaration())
+        let root = S::declaration();
+        let storage = self.native.records.bind_derived::<S, T>(&root)?;
+        self.require_record_storage(root, storage);
+        Ok(())
+    }
+
+    // Records may be staged before their Native declarations are installed.
+    fn require_record_storage(&mut self, root: DefinitionId, storage: Vec<StorageUse>) {
+        if !storage.is_empty() {
+            self.record_storage.push((root, storage));
+        }
     }
 
     /// Authorize an exact owned record schema independently of an artifact being linked.
@@ -275,6 +289,7 @@ impl<'a> HostPackage<'a> {
             fields,
             declarations,
             storage,
+            record_storage: Vec::new(),
         })
     }
 
@@ -308,6 +323,15 @@ impl<'a> HostPackage<'a> {
     ) -> Result<Arc<HostSchema>, InstallError> {
         if !matches_sdk_declaration::<T>(id) {
             return Err(host_error(id, HostFault::SchemaMismatch));
+        }
+        // A caller may catch the error and continue to seal the package.
+        if self
+            .host
+            .as_ref()
+            .and_then(HostBindings::sdk_schema::<T>)
+            .is_some()
+        {
+            return Err(host_error(id, HostFault::DuplicateSchema));
         }
         let schema = self.bind_fields(id, fields)?;
         self.host
@@ -467,6 +491,14 @@ impl<'a> HostPackage<'a> {
             poll(cancel)?;
             if !self.native.storage().contains(id) {
                 return Err(storage_error(id, NativeStorageFault::Missing));
+            }
+        }
+        for (root, storage) in self.record_storage {
+            for usage in storage {
+                poll(cancel)?;
+                if !self.native.storage().admits(&usage) {
+                    return Err(InstallError::RecordSchema(root));
+                }
             }
         }
         for id in self.declarations.into_keys() {

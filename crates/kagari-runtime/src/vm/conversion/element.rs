@@ -10,7 +10,10 @@ use kagari_types::{
 
 use crate::{
     code::Revision,
-    native::{binding::storage::ManagedStorage, provider::ProviderIndex},
+    native::{
+        binding::storage::{ManagedStorage, StorageUse},
+        provider::ProviderIndex,
+    },
     vm::Fault,
 };
 
@@ -22,9 +25,8 @@ use super::{
     types::{Conversion, Decode, Encode},
 };
 
-#[derive(Clone, Copy)]
 pub(crate) enum Types<'a> {
-    Preparing(&'a ProviderIndex),
+    Preparing(&'a ProviderIndex, &'a mut Vec<StorageUse>),
     Linked(&'a RecordSchemas, &'a ManagedStorage),
 }
 
@@ -36,25 +38,33 @@ impl<'a> Types<'a> {
         )
     }
 
+    /// Reborrow the same obligation sink for all siblings of a structural carrier.
+    pub(crate) fn element<T: Element>(&mut self) -> Option<Ty> {
+        T::element_type(match self {
+            Self::Preparing(index, storage) => Types::Preparing(index, storage),
+            Self::Linked(schemas, storage) => Types::Linked(schemas, storage),
+        })
+    }
+
     /// Only the installed immutable carrier may cross the actor boundary.
     /// A Native identity alone does not prove its payload contract.
-    pub(crate) fn is_snapshot(self, ty: &Ty) -> bool {
+    pub(crate) fn is_snapshot(&self, ty: &Ty) -> bool {
         let TyKind::NativeObject(item) = ty.kind() else {
             return false;
         };
         item.arguments.is_empty()
             && item.associated_types.is_empty()
             && match self {
-                Self::Preparing(index) => index.is_snapshot(&item.declaration),
+                Self::Preparing(index, _) => index.is_snapshot(&item.declaration),
                 Self::Linked(_, storage) => storage.is_snapshot(&item.declaration),
             }
     }
 
     /// Check the actor-independent shape in the same installation used for conversion.
     /// Rust transfer still requires an owned carrier implementing Send.
-    pub(crate) fn detached(self, ty: &Ty) -> bool {
+    pub(crate) fn detached(&self, ty: &Ty) -> bool {
         detached_shape(self, ty, |id| match self {
-            Self::Preparing(index) => index.detached(id),
+            Self::Preparing(index, _) => index.detached(id),
             Self::Linked(schemas, _) => schemas.detached(id),
         })
     }
@@ -70,12 +80,12 @@ impl<'a> Types<'a> {
 /// Visit structural wrappers only. Nominal records are edges in the registration
 /// graph, so even a recursive record never recurses through declarations here.
 pub(super) fn detached_shape<'a>(
-    types: Types<'_>,
+    types: &Types<'_>,
     ty: &'a Ty,
     mut record: impl FnMut(&'a DefinitionId) -> bool,
 ) -> bool {
     fn visit<'a>(
-        types: Types<'_>,
+        types: &Types<'_>,
         ty: &'a Ty,
         budget: &mut ShapeBudget,
         depth: usize,
@@ -158,7 +168,7 @@ pub(crate) trait Read: Element {
 impl<T: RecordDefinition> Resolve<T> for T {
     fn resolve(types: Types<'_>) -> Option<Ty> {
         match types {
-            Types::Preparing(index) => index.resolve::<T>(),
+            Types::Preparing(index, _) => index.resolve::<T>(),
             Types::Linked(schemas, _) => schemas.target::<T>().map(|id| T::KIND.ty(id.clone())),
         }
     }

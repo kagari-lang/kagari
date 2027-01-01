@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use kagari_base::{
     cancellation::CancellationToken,
     identity::{ModuleIdentity, definition::DefinitionId},
@@ -45,9 +47,8 @@ fn sdk_identity_is_independent_of_declared_and_low_level_payload_bindings() {
     let modules = [sdk, other, raw];
     let (engine, declared) = HostPackage::install(&modules, &cancel, |package| {
         package.bind_type::<Player>(raw_field.owner())?;
-        let declared = package.bind_derived::<Player>(other_field.owner())?;
         package.bind_sdk_host_fields(field.owner(), Player::host_fields())?;
-        Ok(declared)
+        package.bind_derived::<Player>(other_field.owner())
     })
     .unwrap();
     let draft = compile_fixture(file, Some(&modules[0]), &[], &cancel);
@@ -67,13 +68,33 @@ fn sdk_identity_is_independent_of_declared_and_low_level_payload_bindings() {
     let other = actor
         .register_host_as::<Player, _>(&declared, Player { hp: 27 })
         .unwrap();
-    let _: HostRoot<Player, Declared> = actor.root_host(&other).unwrap();
+    let other_root: HostRoot<Player, Declared> = actor.root_host(&other).unwrap();
+    assert_eq!(other_root.root.ty(), declared.ty());
     actor.remove_host(&other).unwrap();
-    assert_eq!(actor.read_host(&registration, |p| p.hp).unwrap(), 19);
+
+    let image = shared.patch_base().0.revision;
+    let sdk = image
+        .host_bindings()
+        .unwrap()
+        .sdk_schema::<Player>()
+        .unwrap();
+    assert_eq!(player.root.ty(), sdk.ty());
+    let owners = Arc::strong_count(sdk);
+    actor
+        .edit_host(&registration, |p| {
+            assert_eq!(Arc::strong_count(sdk), owners);
+            p.hp += 1;
+        })
+        .unwrap();
+    assert_eq!(
+        actor
+            .read_host(&registration, |p| (p.hp, Arc::strong_count(sdk)))
+            .unwrap(),
+        (20, owners)
+    );
 
     // Even a rooted proxy with the same Rust payload cannot substitute another
     // declaration, and a valid read-only alias cannot become a writable SDK root.
-    let image = shared.patch_base().0.revision;
     let mut vm = Vm::dedicated(image.clone(), RuntimeLimits::default());
     let handle = vm.insert_host(&declared, Player { hp: 2 }).unwrap();
     let wrong = vm.host_root(handle, declared.ty()).unwrap();
@@ -102,17 +123,22 @@ fn sdk_identity_is_independent_of_declared_and_low_level_payload_bindings() {
 }
 
 #[test]
-fn two_sdk_declarations_cannot_select_the_same_payload() {
+fn duplicate_sdk_payload_does_not_install_the_rejected_declaration() {
     let cancel = CancellationToken::default();
     let (first, a) = player_provider(&ModuleIdentity::root("first"));
     let (second, b) = player_provider(&ModuleIdentity::root("second"));
     let result = HostPackage::install(&[first, second], &cancel, |package| {
         package.bind_sdk_host_fields(a.owner(), Player::host_fields())?;
-        package.bind_sdk_host_fields(b.owner(), Player::host_fields())
+        assert!(matches!(
+            package.bind_sdk_host_fields(b.owner(), Player::host_fields()),
+            Err(InstallError::Host { declaration, source: HostFault::DuplicateSchema })
+                if &declaration == b.owner()
+        ));
+        Ok(())
     });
     assert!(matches!(
         result,
-        Err(InstallError::Host { declaration, source: HostFault::DuplicateSchema })
+        Err(InstallError::Host { declaration, source: HostFault::MissingSchema })
             if &declaration == b.owner()
     ));
 }

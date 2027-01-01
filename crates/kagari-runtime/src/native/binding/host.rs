@@ -235,10 +235,8 @@ pub(crate) enum HostAdapter {
         thunk: HostThunk,
         plan: Arc<HostPlan>,
     },
-    /// The closure converts owned arguments and results outside its one
-    /// receiver loan. It never exposes the reentrant Host context.
-    Method(Arc<BoundThunk>),
-    Inferred(Arc<BoundThunk>),
+    /// Inferred closures never expose the reentrant Host context.
+    Bound(Arc<BoundThunk>),
 }
 
 impl HostAdapter {
@@ -249,7 +247,7 @@ impl HostAdapter {
     ) -> Result<NativeOutput, NativeFault> {
         match self {
             Self::Handles { thunk, plan } => thunk(cx, next, plan),
-            Self::Method(thunk) | Self::Inferred(thunk) => thunk(cx, next),
+            Self::Bound(thunk) => thunk(cx, next),
         }
     }
 }

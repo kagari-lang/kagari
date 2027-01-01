@@ -1,13 +1,18 @@
 use std::{any::Any, iter};
 
 use kagari_base::cancellation::CancellationToken;
+use smallvec::SmallVec;
 
 use crate::{
     code::NamedEntry,
     heap::roots::Root,
     host::{
         HostAccess, HostBorrow, HostFault, HostHandle,
-        store::{MethodReceiver, batch::Loan, loans::HostLoans},
+        store::{
+            MethodReceiver,
+            batch::{ARITY, Loan, Request},
+            loans::HostLoans,
+        },
     },
     native::binding::{
         NativeFault, NativeOutput, NativeRef, NativeValue,
@@ -178,10 +183,11 @@ impl<'call, 'vm> NativeCtx<'call, 'vm> {
             &mut dyn Iterator<Item = Loan<'a>>,
         ) -> Result<R, NativeFault>,
     ) -> Result<R, NativeFault> {
-        let mut requests = Vec::new();
-        requests
-            .try_reserve_exact(args.len())
-            .map_err(|_| Fault::AllocationFailure)?;
+        // At most one request per parameter; never spill the inline buffer.
+        if args.len() > ARITY {
+            return Err(Fault::Host(HostFault::BorrowConflict).into());
+        }
+        let mut requests = SmallVec::<[Request<'_>; ARITY]>::new();
         for (index, arg) in args.iter().enumerate() {
             if let Some((slot, kind)) = *arg {
                 let handle = self.host_handle_at(slot)?;
@@ -198,7 +204,7 @@ impl<'call, 'vm> NativeCtx<'call, 'vm> {
         // the entire call. The host store is disjoint from the managed heap.
         let inputs =
             unsafe { InputWindow::plain(self.execution.heap, &self.execution.scratch.refs) };
-        if args.is_empty() {
+        if requests.is_empty() {
             return run(
                 self.execution.cancel,
                 self.execution.actor_data,
