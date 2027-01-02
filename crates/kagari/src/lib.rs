@@ -39,9 +39,9 @@ pub use kagari_bytecode::artifact::{ArtifactKind, PackageBytes};
 pub use kagari_runtime::compact::jit::JitMode;
 pub use kagari_runtime::{
     compact::{
-        ArrayElement, ArrayRoot, AsyncFunc, CallbackRoot, Completion, DriveStatus, ExecutionError,
-        Func, HostPackage, HostRoot, NativeCtx, NativeFault, NativeRef, RegisteredHost, Root,
-        Runtime, RuntimeLimits, ScopedFunc, Task, TypedFunc, ValType, Value,
+        ArrayElement, ArrayRoot, AsyncFunc, CallbackRoot, Completion, DriveStatus, EntryValue,
+        ExecutionError, Func, HostPackage, HostRoot, NativeCtx, NativeFault, NativeRef,
+        RegisteredHost, Root, Runtime, RuntimeLimits, ScopedFunc, Task, TypedFunc, ValType, Value,
     },
     error::RuntimeErrorKind,
     native::{

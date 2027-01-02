@@ -1,0 +1,21 @@
+[package]
+name = "kagari-capi"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+crate-type = ["cdylib", "staticlib", "rlib"]
+
+[features]
+default = []
+source = ["kagari/source"]
+jit = ["kagari/jit"]
+stdlib = ["kagari/stdlib"]
+cancellation = ["kagari/cancellation"]
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(kagari_capi_test)'] }
+
+[dependencies]
+kagari = { workspace = true, default-features = false }

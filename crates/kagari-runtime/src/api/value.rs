@@ -68,6 +68,7 @@ impl<A, R> Clone for CallbackRoot<A, R> {
 
 /// An immutable managed string. The lease keeps it live, but only the actor
 /// that issued the lease may resolve it or pass it to script.
+#[derive(Clone)]
 pub struct StringRoot(pub(super) TypedRoot);
 
 /// An actor-owned array of one exact element type.

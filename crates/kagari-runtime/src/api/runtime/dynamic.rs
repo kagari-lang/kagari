@@ -11,7 +11,7 @@ use kagari_types::{
 };
 
 use crate::{
-    api::program::BindError,
+    api::{program::BindError, value::StringRoot},
     code::{NamedEntry, Published, reflection::ReflectedStruct},
     scalar::Scalar,
     vm::{
@@ -66,6 +66,15 @@ impl Func {
         })
     }
 
+    /// Check this binding without looking up the path in a newer revision.
+    pub fn check_signature(&self, params: &[ValType], result: &ValType) -> Result<(), BindError> {
+        if self.params() == params && self.return_type() == result {
+            Ok(())
+        } else {
+            Err(BindError::Signature)
+        }
+    }
+
     /// The exact types required by this function, in declaration order.
     pub fn params(&self) -> &[ValType] {
         &self.params
@@ -88,17 +97,19 @@ macro_rules! dynamic_values {
             Struct(Ty),
         }
 
-        /// Owned dynamic data or an opaque lease on an actor's script struct.
+        /// Owned dynamic data or an opaque lease on an actor's string or struct.
         #[derive(Debug)]
         pub enum Value {
             Unit,
             $($tag($rust),)+
             String(String),
+            /// Actor-local string input or rooted result, without copying the text.
+            StringRoot(StringRoot),
             Struct(StructRoot),
         }
 
         impl ValType {
-            fn builtin(kind: BuiltinType) -> Result<Self, BindError> {
+            pub(super) fn builtin(kind: BuiltinType) -> Result<Self, BindError> {
                 match kind {
                     BuiltinType::Unit => Ok(Self::Unit),
                     $(BuiltinType::$tag => Ok(Self::$tag),)+
@@ -121,7 +132,7 @@ macro_rules! dynamic_values {
                 match self {
                     Self::Unit => ValType::Unit,
                     $(Self::$tag(_) => ValType::$tag,)+
-                    Self::String(_) => ValType::String,
+                    Self::String(_) | Self::StringRoot(_) => ValType::String,
                     Self::Struct(root) => ValType::Struct(root.ty().clone()),
                 }
             }
@@ -133,6 +144,7 @@ macro_rules! dynamic_values {
                     $(Self::$tag(value) => Argument::Scalar(value.encode()),)+
                     Self::String(text) => return vm.encode_string_argument(text, limits, cancel)
                         .map(Prepared::Owned).map_err(|e| ConversionStage::Input {index}.failure(e)),
+                    Self::StringRoot(root) => Argument::Ref(&root.0),
                     Self::Struct(root) => Argument::Ref(root.checked_root(vm)?),
                 };
                 Ok(Prepared::Direct(direct))
@@ -155,6 +167,69 @@ dynamic_values!(
     F32(f32),
     F64(f64),
 );
+
+#[derive(Clone, Copy)]
+pub(super) enum StringOutput {
+    Owned,
+    Rooted,
+}
+
+impl Value {
+    pub(super) fn from_entry(
+        vm: &mut Vm,
+        ty: &Ty,
+        layout: Option<&Arc<ReflectedStruct>>,
+        value: Returned,
+        strings: StringOutput,
+        cancel: &CancellationToken,
+    ) -> Result<Option<Self>, Fault> {
+        let ty = match ty.kind() {
+            TyKind::Builtin(kind) => ValType::builtin(*kind).ok(),
+            _ => layout.map(|_| ValType::Struct(ty.clone())),
+        };
+        let Some(ty) = ty else {
+            if let Returned::Ref(root) = value {
+                vm.heap.root_slot(root.root())?;
+            }
+            return Ok(None);
+        };
+        Self::decode(vm, &ty, layout, value, strings, cancel).map(Some)
+    }
+
+    pub(super) fn decode(
+        vm: &mut Vm,
+        ty: &ValType,
+        layout: Option<&Arc<ReflectedStruct>>,
+        value: Returned,
+        strings: StringOutput,
+        cancel: &CancellationToken,
+    ) -> Result<Self, Fault> {
+        match (ty, value) {
+            (ValType::Unit, Returned::Unit) => Ok(Self::Unit),
+            (_, Returned::Scalar(bits)) => ty.decode_scalar(bits),
+            (ValType::String, Returned::Ref(root)) if matches!(strings, StringOutput::Rooted) => {
+                // A detached entry may have been produced by a different actor.
+                vm.heap.root_slot(root.root())?;
+                Ok(Self::StringRoot(StringRoot(root)))
+            }
+            (ValType::String, Returned::Ref(root)) => vm
+                .decode_value(root, vm.conversion_limits, cancel)
+                .map(Self::String)
+                .map_err(|e| ConversionStage::Output.failure(e)),
+            (ValType::Struct(_), Returned::Ref(root)) => {
+                let layout = layout.ok_or(Fault::InvalidEntry)?;
+                StructRoot::new(vm, layout, root).map(Self::Struct)
+            }
+            _ => Err(Fault::InvalidEntry),
+        }
+    }
+}
+
+impl fmt::Debug for StringRoot {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("StringRoot").finish_non_exhaustive()
+    }
+}
 
 impl fmt::Debug for StructRoot {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -179,6 +254,26 @@ impl Runtime {
         &mut self,
         function: &Func,
         args: &[Value],
+        cancel: &CancellationToken,
+    ) -> Result<Value, ExecutionError> {
+        self.invoke_dynamic(function, args, StringOutput::Owned, cancel)
+    }
+
+    /// Call a dynamic export, keeping string results on the actor as `Value::StringRoot`.
+    pub fn call_dynamic_rooted_with_cancel(
+        &mut self,
+        function: &Func,
+        args: &[Value],
+        cancel: &CancellationToken,
+    ) -> Result<Value, ExecutionError> {
+        self.invoke_dynamic(function, args, StringOutput::Rooted, cancel)
+    }
+
+    fn invoke_dynamic(
+        &mut self,
+        function: &Func,
+        args: &[Value],
+        strings: StringOutput,
         cancel: &CancellationToken,
     ) -> Result<Value, ExecutionError> {
         let limits = self.vm.conversion_limits;
@@ -217,17 +312,15 @@ impl Runtime {
                 .map_err(|_| Fault::AllocationFailure)?;
             arguments.extend(prepared.iter().map(Prepared::argument));
             let value = vm.run_current(slot, &arguments, cancel)?;
-            match value {
-                Returned::Unit => Ok(Value::Unit),
-                Returned::Scalar(bits) => Ok(function.result.decode_scalar(bits)?),
-                Returned::Ref(root) => match &function.layout {
-                    Some(layout) => Ok(Value::Struct(StructRoot::new(vm, layout, root)?)),
-                    None => Ok(Value::String(
-                        vm.decode_value(root, limits, cancel)
-                            .map_err(|e| ConversionStage::Output.failure(e))?,
-                    )),
-                },
-            }
+            Value::decode(
+                vm,
+                &function.result,
+                function.layout.as_ref(),
+                value,
+                strings,
+                cancel,
+            )
+            .map_err(Into::into)
         })
     }
 }

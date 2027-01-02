@@ -1,0 +1,13 @@
+pub fn version() -> i32 {
+    2
+}
+
+fn capture() -> fn() -> i32 {
+    || 20 + version()
+}
+
+static val SAVED: fn() -> i32 = capture();
+
+pub fn saved() -> i32 {
+    SAVED()
+}

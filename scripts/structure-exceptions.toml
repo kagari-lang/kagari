@@ -203,7 +203,7 @@ evidence = "docs/spec/embedding-api.md"
 [[exceptions]]
 path = "crates/kagari/src/lib.rs"
 rule = "reexport-whitelist"
-declaration = "pub use kagari_runtime::{ compact::{ ArrayElement, ArrayRoot, AsyncFunc, CallbackRoot, Completion, DriveStatus, ExecutionError, Func, HostPackage, HostRoot, NativeCtx, NativeFault, NativeRef, RegisteredHost, Root, Runtime, RuntimeLimits, ScopedFunc, Task, TypedFunc, ValType, Value, }, error::RuntimeErrorKind, native::{ provider::ActorData, shared::{ Shared, collections::{SharedList, SharedMap, SharedSet}, }, }, };"
+declaration = "pub use kagari_runtime::{ compact::{ ArrayElement, ArrayRoot, AsyncFunc, CallbackRoot, Completion, DriveStatus, EntryValue, ExecutionError, Func, HostPackage, HostRoot, NativeCtx, NativeFault, NativeRef, RegisteredHost, Root, Runtime, RuntimeLimits, ScopedFunc, Task, TypedFunc, ValType, Value, }, error::RuntimeErrorKind, native::{ provider::ActorData, shared::{ Shared, collections::{SharedList, SharedMap, SharedSet}, }, }, };"
 reason = "Hosts import the SDK installation, result and handle types or derive macros from their one kagari dependency."
 evidence = "docs/spec/embedding-api.md"
 
@@ -280,7 +280,7 @@ evidence = "docs/spec/embedding-api.md"
 [[exceptions]]
 path = "crates/kagari/src/advanced.rs"
 rule = "reexport-whitelist"
-declaration = "pub use kagari_base::{ cancellation::CancellationToken, identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId}, };"
+declaration = "pub use kagari_base::{ cancellation::CancellationToken, identity::{ DefinitionKind, MAX_IDENTITY_PATH_BYTES, MAX_IDENTITY_PATH_SEGMENTS, ModuleIdentity, definition::DefinitionId, }, };"
 reason = "Tooling and hosts with explicit execution policies need the precise originating types for SDK signatures and staged publication."
 evidence = "docs/spec/embedding-api.md"
 

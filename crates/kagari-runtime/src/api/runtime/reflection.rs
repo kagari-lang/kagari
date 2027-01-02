@@ -25,10 +25,13 @@ use crate::{
 use super::{
     Runtime, Task,
     conversion::{CallParameters, CallResult},
+    dynamic::{StringOutput, ValType, Value as DynamicValue},
 };
 
 /// A live actor lease with the exact public struct layout checked at binding.
+/// Cloning shares the lease, including its allocation generation, not a copy of the object.
 /// Neither a raw heap slot nor a type name can construct this capability.
+#[derive(Clone)]
 pub struct StructRoot {
     root: TypedRoot,
     layout: Arc<ReflectedStruct>,
@@ -395,6 +398,43 @@ impl Runtime {
         self.vm
             .reflect_set_index(&receiver.0, index, (&T::ty(), T::argument(value)), cancel)
             .map(IndexedRoot)
+    }
+
+    /// Read a declared public field without invoking script. Strings and exported
+    /// structs receive independent leases. Private fields count as missing.
+    pub fn get_struct_field_dynamic_rooted(
+        &mut self,
+        receiver: &StructRoot,
+        name: &str,
+        cancel: &CancellationToken,
+    ) -> Result<DynamicValue, ReflectionAccessError> {
+        let root = receiver.checked_root(&self.vm)?;
+        let (value, (ty, layout)) = self.vm.read_public_field(
+            &receiver.layout,
+            root,
+            FieldSelection::Name(name),
+            |image, ty| {
+                if let TyKind::Builtin(kind) = ty.kind() {
+                    let scalar =
+                        ValType::builtin(*kind).map_err(|_| ReflectionAccessError::Unsupported)?;
+                    return Ok((scalar, None));
+                }
+                let layout = receiver
+                    .layout
+                    .nested_layout(image, ty)
+                    .ok_or(ReflectionAccessError::Unsupported)?;
+                Ok((ValType::Struct(ty.clone()), Some(layout)))
+            },
+            cancel,
+        )?;
+        Ok(DynamicValue::decode(
+            &mut self.vm,
+            &ty,
+            layout.as_ref(),
+            value,
+            StringOutput::Rooted,
+            cancel,
+        )?)
     }
 
     /// Read a declared public field of exactly `T`. Managed results get their

@@ -72,6 +72,7 @@ use super::{
     api::runtime::{diagnostics::ConversionStage, dynamic::ValType},
     code::{
         BodyIndex, ExecPc, NamedEntry, PreparedFunc, Resolved, Revision, Selection,
+        reflection::EntryType,
         symbols::{ErrorSource, MethodSymbols},
     },
     compact::jit::{BackendCounts, tier::NativeView},
@@ -618,20 +619,24 @@ impl Vm {
     }
 
     /// Select the verified artifact entry, not a name in the export namespace.
-    fn select_entry(&mut self, cancel: &CancellationToken) -> Result<FunctionRef, ExecutionError> {
+    fn select_entry(
+        &mut self,
+        cancel: &CancellationToken,
+    ) -> Result<(FunctionRef, EntryType), ExecutionError> {
         cancel.check().map_err(|_| Fault::Cancelled)?;
         self.adopt()?;
         self.view
             .revision
-            .entry()
+            .entry_binding
+            .clone()
             .ok_or_else(|| Fault::InvalidEntry.into())
     }
 
     pub(super) fn run_entry(
         &mut self,
         cancel: &CancellationToken,
-    ) -> Result<(Ty, Value), ExecutionError> {
-        let function = self.select_entry(cancel)?;
+    ) -> Result<(EntryType, Value), ExecutionError> {
+        let (function, ty) = self.select_entry(cancel)?;
         self.with_prepared(
             cancel,
             |image, _| {
@@ -642,7 +647,6 @@ impl Vm {
                 ControlFlow::Continue((body.frame_extent(false), 0, (index, body)))
             },
             |execution, (index, body)| {
-                let ty = body.signature.result.clone();
                 execution
                     .run_prepared(index, body, &[])
                     .map(|value| (ty, value))

@@ -61,6 +61,7 @@ live receiver and an authorized loan on the calling actor.
 | `kagari`, `kagari-derive` | SDK composition (provider selection, source sessions, preparation, linking, actor defaults, coordinated updates) and procedural macros for typed Host/record bindings. |
 | `kagari-analyzer`, `kagari-format`, `kagari-lint`, `kagari-reflect` | Source tooling: LSP analysis and editing, syntax-only formatting, semantic linting and compile-time source reflection. |
 | `kagari-cli`, `kagari-web` | Adapt these owners to command-line (`kg`) and browser/WASM inputs, execution and output. |
+| `kagari-capi` | Adapt only the public SDK to the [C11 ABI](spec/embedding-api.md#synchronous-c11-embedding). Own foreign handle lifetimes, runtime admission, panic containment and actor-local root tables. |
 
 A semantic and an executable function declaration share `FnSignatureCore`.
 Only the latter carries implementation and receiver policy. A structural

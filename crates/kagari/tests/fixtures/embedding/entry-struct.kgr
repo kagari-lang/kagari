@@ -1,0 +1,20 @@
+use core::result::{Result, Ok, Err};
+
+pub struct Counter {
+    pub var count: i32,
+}
+
+pub value struct Rejection {
+    pub val code: i32,
+}
+
+static var FIRST: bool = true;
+
+fn main() -> Result<Counter, Rejection> {
+    if FIRST {
+        FIRST = false;
+        Ok(Counter { count: 41 })
+    } else {
+        Err(Rejection { code: 9 })
+    }
+}

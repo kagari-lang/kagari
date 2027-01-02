@@ -101,6 +101,12 @@ jobs:
       - name: Lint
         run: cargo clippy --workspace --all-targets -- -D warnings
 
+      - name: Verify C11 ABI, header freshness and exported symbols
+        run: |
+          cargo install cbindgen --version 0.29.4 --locked
+          cargo test --locked -p kagari-capi --features source,jit,stdlib,cancellation --lib
+          uv run --locked python scripts/check_capi.py
+
       - name: Verify independent Compact production and instrumentation
         run: |
           uv run --locked python -m unittest discover -s scripts/tests -p 'test_check_compact.py'

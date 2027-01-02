@@ -316,6 +316,40 @@ def check_sdk_execution_boundaries(
     print("Interpreted, AOT-loader-only and source-free JIT normal/build graphs pass", flush=True)
 
 
+def check_capi_profiles(output: Path, source: set[str], compiling: set[str], *, jobs: int) -> None:
+    profiles = {
+        "minimal": (), "prod": ("jit", "stdlib"), "interp": ("stdlib",),
+        "full": ("source", "jit", "stdlib"), "cancel": ("cancellation",),
+    }
+
+    def check_case(case):
+        label, profile = case
+        flags = ("--no-default-features",)
+        if profile:
+            flags += ("--features", ",".join(profile))
+        graph = read_feature_graph(output, f"capi-{label}", "kagari-capi", flags)
+        assert set(profile) == graph["kagari-capi"], (label, graph["kagari-capi"])
+        for feature in ("source", "jit", "stdlib", "cancellation", "native", "default"):
+            assert (feature in profile) == (feature in graph["kagari"]), (label, feature)
+        packages = set(graph)
+        forbidden = {"kagari-codegen-llvm", "llvm-sys", "tokio", "kagari-dap", "libloading"}
+        required = {"kagari-runtime", "kagari-bytecode"}
+        if "source" not in profile:
+            forbidden |= source | {"kagari-compiler", "kagari-mir"}
+        else:
+            required |= {"kagari-compiler", "kagari-syntax", "kagari-sema"}
+        if "jit" in profile:
+            required |= {"kagari-codegen-cranelift", "cranelift-jit"}
+        else:
+            forbidden |= compiling | {name for name in packages if name.startswith("cranelift-")}
+        (required if "stdlib" in profile else forbidden).add("kagari-stdlib")
+        assert required <= packages and not packages & forbidden, (
+            label, required - packages, packages & forbidden)
+
+    run_parallel([lambda c=c: check_case(c) for c in profiles.items()], jobs=jobs)
+    print(f"{len(profiles)} isolated C ABI feature graphs pass", flush=True)
+
+
 def check_web_cancellation_boundaries(output: Path, *, jobs: int = 1) -> None:
     frontend = {
         "kagari", "kagari-core-source", "kagari-std-source", "kagari-source",
@@ -390,6 +424,10 @@ def check_crate_boundaries(output: Path = OUTPUT, *, jobs: int = 1) -> None:
     backends = {"kagari-codegen-cranelift", "kagari-codegen-llvm"}
     compiling = backends | {"kagari-mir", "kagari-compiler", "kagari-codegen"}
     check_sdk_execution_boundaries(output, source, compiling, jobs=jobs)
+    capi = workspace["kagari-capi"]
+    assert capi["features"]["default"] == []
+    assert [(dep["name"], dep["uses_default_features"]) for dep in capi["dependencies"]] == [("kagari", False)]
+    check_capi_profiles(output, source, compiling, jobs=jobs)
     execution = {"kagari-runtime", "kagari", "kagari-bytecode", "kagari-core-image", "kagari-image-data"}
     constraints = {
         "mir": source | execution | backends | {"kagari-compiler", "kagari-codegen"},

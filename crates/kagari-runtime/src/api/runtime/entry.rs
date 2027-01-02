@@ -6,21 +6,24 @@ use kagari_base::cancellation::{CancellationSubscription, CancellationToken};
 use kagari_exec::abi::representation::SlotBank;
 
 use kagari_types::{
-    language::binding::result_declaration,
     scalar::BuiltinType,
     ty::{Ty, TyKind},
 };
 
 use crate::{
     api::value::{Parameter, StringRoot, sealed::ValueType},
+    code::reflection::{EntryType, core_result},
     scalar::Scalar,
     vm::{
-        ExecutionError, Fault, TypedRoot, Value, Vm,
+        ExecutionError, Fault, TypedRoot, Value as Returned, Vm,
         driver::{TaskHandle, TaskOutcome},
     },
 };
 
-use super::Runtime;
+use super::{
+    Runtime,
+    dynamic::{StringOutput, Value},
+};
 
 impl Runtime {
     /// Run the verified zero-argument entry synchronously. A required AOT
@@ -74,94 +77,151 @@ impl Runtime {
         &mut self,
         result: &EntryValue,
     ) -> Result<Option<EntryFailure>, ExecutionError> {
-        self.read_entry_failure(result).map_err(Into::into)
+        Ok(result
+            .result_payload(&mut self.vm, false)?
+            .map(|(ty, value, _)| EntryFailure {
+                payload: EntryValue {
+                    ty: EntryType {
+                        declared: ty.clone(),
+                        layout: result.ty.error_layout.clone(),
+                        error_layout: None,
+                    },
+                    value,
+                },
+            }))
     }
 
-    fn read_entry_failure(&mut self, result: &EntryValue) -> Result<Option<EntryFailure>, Fault> {
-        let TyKind::Enum(nominal) = result.ty().kind() else {
-            return Ok(None);
-        };
-        if nominal.declaration != result_declaration() {
-            return Ok(None);
-        }
-        if !nominal.associated_types.is_empty() {
-            return Err(Fault::InvalidAggregateLayout);
-        }
-        let [_, ty] = nominal.arguments.as_slice() else {
-            return Err(Fault::InvalidAggregateLayout);
-        };
-        let Value::Ref(root) = &result.value else {
-            return Err(Fault::InvalidAggregateLayout);
-        };
-        let heap = &mut self.vm.heap;
-        let slot = heap.root_slot(root.root())?;
-        let mut inline = 0;
-        // SAFETY: this result is live in this heap through its checked root.
-        // The verified Core layout fixes Ok to ordinal 0 and Err to ordinal 1.
-        let (refs, scalars) = unsafe {
-            match heap.layout_tag(slot)? {
-                0 => return Ok(None),
-                1 => (heap.refs(slot)?, heap.value_scalars(slot, &mut inline)?),
-                _ => return Err(Fault::InvalidAggregateLayout),
-            }
-        };
-        let value = match (SlotBank::for_value(ty), refs, scalars) {
-            (SlotBank::Scalar, [], [bits]) => match (ty.kind(), *bits) {
-                (TyKind::Builtin(BuiltinType::Unit), 0) => Value::Unit,
-                (TyKind::Builtin(BuiltinType::Unit), _) => {
-                    return Err(Fault::InvalidAggregateLayout);
-                }
-                (_, bits) => Value::Scalar(bits),
-            },
-            (SlotBank::Ref, [field], []) => {
-                let field = *field;
-                // SAFETY: the enclosing root still owns this exact Result field
-                // and there is no collection before the separate lease is made.
-                let root = unsafe { heap.root(field) }?;
-                Value::Ref(TypedRoot {
-                    ty: ty.clone(),
-                    root,
-                })
-            }
-            _ => return Err(Fault::InvalidAggregateLayout),
-        };
-        Ok(Some(EntryFailure {
-            payload: EntryValue {
-                ty: ty.clone(),
-                value,
-            },
-        }))
+    /// Inspect a completed entry without running it again. Unwrap only an outer
+    /// Core `Result`; the flag is true for `Err` and false for `Ok` or a plain
+    /// value. Unsupported dynamic types return `None`.
+    pub fn entry_dynamic(
+        &mut self,
+        result: &EntryValue,
+        cancel: &CancellationToken,
+    ) -> Result<Option<(Value, bool)>, ExecutionError> {
+        self.inspect_entry(result, StringOutput::Owned, cancel)
+    }
+
+    /// Like `entry_dynamic`, but keep strings as actor-local leases without copying.
+    pub fn entry_dynamic_rooted(
+        &mut self,
+        result: &EntryValue,
+        cancel: &CancellationToken,
+    ) -> Result<Option<(Value, bool)>, ExecutionError> {
+        self.inspect_entry(result, StringOutput::Rooted, cancel)
+    }
+
+    fn inspect_entry(
+        &mut self,
+        result: &EntryValue,
+        strings: StringOutput,
+        cancel: &CancellationToken,
+    ) -> Result<Option<(Value, bool)>, ExecutionError> {
+        self.with_execution_cancel(cancel, |vm, cancel| {
+            cancel.check().map_err(|_| Fault::Cancelled)?;
+            let (ty, value, script_err) = result
+                .result_payload(vm, true)?
+                .unwrap_or_else(|| (result.ty(), result.value.clone(), false));
+            let layout = if script_err {
+                &result.ty.error_layout
+            } else {
+                &result.ty.layout
+            };
+            Ok(
+                Value::from_entry(vm, ty, layout.as_ref(), value, strings, cancel)?
+                    .map(|value| (value, script_err)),
+            )
+        })
     }
 }
 
 /// The verifier's exact result type plus its value; raw scalar bits and GC
 /// slots do not cross this boundary. Non-string references can remain opaque.
 pub struct EntryValue {
-    ty: Ty,
-    value: Value,
+    ty: EntryType,
+    value: Returned,
 }
 
 impl EntryValue {
+    fn result_payload(
+        &self,
+        vm: &mut Vm,
+        include_ok: bool,
+    ) -> Result<Option<(&Ty, Returned, bool)>, Fault> {
+        let Some(nominal) = core_result(self.ty()) else {
+            return Ok(None);
+        };
+        if !nominal.associated_types.is_empty() {
+            return Err(Fault::InvalidAggregateLayout);
+        }
+        let [ok, err] = nominal.arguments.as_slice() else {
+            return Err(Fault::InvalidAggregateLayout);
+        };
+        let Returned::Ref(root) = &self.value else {
+            return Err(Fault::InvalidAggregateLayout);
+        };
+        let heap = &mut vm.heap;
+        let slot = heap.root_slot(root.root())?;
+        let mut inline = 0;
+        // SAFETY: this result is live in this heap through its checked root.
+        // The verified Core layout fixes Ok to ordinal 0 and Err to ordinal 1.
+        let (ty, script_err, refs, scalars) = unsafe {
+            let (ty, script_err) = match heap.layout_tag(slot)? {
+                0 if !include_ok => return Ok(None),
+                0 => (ok, false),
+                1 => (err, true),
+                _ => return Err(Fault::InvalidAggregateLayout),
+            };
+            (
+                ty,
+                script_err,
+                heap.refs(slot)?,
+                heap.value_scalars(slot, &mut inline)?,
+            )
+        };
+        let value = match (SlotBank::for_value(ty), refs, scalars) {
+            (SlotBank::Scalar, [], [bits]) => match (ty.kind(), *bits) {
+                (TyKind::Builtin(BuiltinType::Unit), 0) => Returned::Unit,
+                (TyKind::Builtin(BuiltinType::Unit), _) => {
+                    return Err(Fault::InvalidAggregateLayout);
+                }
+                (_, bits) => Returned::Scalar(bits),
+            },
+            (SlotBank::Ref, [field], []) => {
+                let field = *field;
+                // SAFETY: the enclosing root still owns this exact Result field
+                // and there is no collection before the separate lease is made.
+                let root = unsafe { heap.root(field) }?;
+                Returned::Ref(TypedRoot {
+                    ty: ty.clone(),
+                    root,
+                })
+            }
+            _ => return Err(Fault::InvalidAggregateLayout),
+        };
+        Ok(Some((ty, value, script_err)))
+    }
+
     /// The exact result type from the verified executable.
     pub fn ty(&self) -> &Ty {
-        &self.ty
+        &self.ty.declared
     }
 
     /// Decode only an exact scalar type; this does not coerce between types.
     pub fn scalar<T: Scalar>(&self) -> Option<T> {
-        if self.ty != T::ty() {
+        if self.ty() != &T::ty() {
             return None;
         }
         match self.value {
-            Value::Unit if T::TYPE == BuiltinType::Unit => T::decode(0),
-            Value::Scalar(bits) if T::TYPE != BuiltinType::Unit => T::decode(bits),
+            Returned::Unit if T::TYPE == BuiltinType::Unit => T::decode(0),
+            Returned::Scalar(bits) if T::TYPE != BuiltinType::Unit => T::decode(bits),
             _ => None,
         }
     }
 
     /// Keep a returned `String` live independently of this entry value.
     pub fn string_root(&self) -> Option<StringRoot> {
-        (self.ty == StringRoot::ty()).then(|| StringRoot::read(self.value.clone()))
+        (self.ty() == &StringRoot::ty()).then(|| StringRoot::read(self.value.clone()))
     }
 }
 
@@ -176,7 +236,7 @@ pub struct EntryFailure {
 #[must_use]
 pub struct EntryTask {
     handle: TaskHandle,
-    ty: Ty,
+    ty: EntryType,
     _cancel: Option<CancellationSubscription>,
 }
 
@@ -208,7 +268,7 @@ impl Drop for EntryTask {
 /// Detached terminal state. Only the originating actor may resolve its roots.
 pub struct EntryOutcome {
     outcome: Arc<TaskOutcome>,
-    ty: Ty,
+    ty: EntryType,
 }
 
 impl EntryOutcome {

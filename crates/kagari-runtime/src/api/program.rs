@@ -301,6 +301,17 @@ impl SharedProgram {
         Runtime::new(Vm::dedicated(self.publication.snapshot(), limits))
     }
 
+    /// Pin one committed revision and supply actor-local Rust data.
+    pub fn fixed_runtime_with_data<T: Any + Send>(
+        &self,
+        limits: RuntimeLimits,
+        data: T,
+    ) -> Runtime {
+        let mut vm = Vm::dedicated(self.publication.snapshot(), limits);
+        vm.actor_data = ActorData::new(data);
+        Runtime::new(vm)
+    }
+
     /// Resolve the entry and its signature in one committed publication.
     pub fn function(&self, path: &str) -> Result<Func, BindError> {
         dynamic_function(&self.publication.committed(), path)

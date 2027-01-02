@@ -197,6 +197,13 @@ fn rooted_results_survive_collection_and_cannot_enter_a_sibling_heap() {
     );
     assert_eq!(error.kind(), RuntimeErrorKind::ResourceLimitExceeded);
     let short = [Value::String("a".into()), Value::String("b".into())];
+    let Value::StringRoot(text) = bounded
+        .call_dynamic_rooted_with_cancel(&dynamic, &short, &cancel)
+        .unwrap()
+    else {
+        panic!("expected string lease")
+    };
+    assert_eq!(bounded.borrow(&text).unwrap(), "«a|b|a»");
     let error = bounded.call_dynamic(&dynamic, &short).unwrap_err();
     assert_eq!(error.conversion_stage(), Some(ConversionStage::Output));
     assert!(

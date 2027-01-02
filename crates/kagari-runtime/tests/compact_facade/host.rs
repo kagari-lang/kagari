@@ -226,7 +226,7 @@ fn declared_async_result_retains_a_revoked_proxy_without_access_to_its_replaceme
         outcome.result().unwrap(),
         actor.read_outcome(&outcome).unwrap(),
     ] {
-        let error = actor.call(label, (&revoked,)).err().expect("revoked proxy");
+        let error = actor.call(label, (&revoked,)).expect_err("revoked proxy");
         assert_eq!(error.kind(), RuntimeErrorKind::HostCallFailure);
         assert!(
             error.to_string().contains("stale Host capability"),

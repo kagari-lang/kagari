@@ -169,6 +169,22 @@ impl Program {
             .with_conversion_limits(self.limits.conversion)
     }
 
+    /// Pin the current revision with actor-local Rust data and engine defaults.
+    pub fn fixed_actor_with_data<T: Any + Send>(&self, data: T) -> Runtime {
+        self.fixed_actor_with_limits_and_data(self.limits.runtime, data)
+    }
+
+    /// Pin the current revision with custom execution limits and actor-local Rust data.
+    pub fn fixed_actor_with_limits_and_data<T: Any + Send>(
+        &self,
+        limits: RuntimeLimits,
+        data: T,
+    ) -> Runtime {
+        self.inner
+            .fixed_runtime_with_data(limits, data)
+            .with_conversion_limits(self.limits.conversion)
+    }
+
     /// Bind a synchronous function to its exact script signature.
     pub fn bind<A: CallParameters, R: CallResult>(&self, path: &str) -> Result<TypedFunc<A, R>> {
         Ok(self.inner.bind(path)?)

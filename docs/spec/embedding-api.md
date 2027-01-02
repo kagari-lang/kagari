@@ -46,8 +46,17 @@ fn add(program: &Program, actor: &mut Runtime) -> kagari::Result<()> {
 }
 ```
 
-Dynamic calls support unit, exact scalar types, owned strings and actor-local
-struct roots. An exported value struct uses the same opaque root API.
+Dynamic calls support unit, exact scalar types, strings and actor-local struct
+roots. `Value::StringRoot` passes an existing actor string as input without
+copying its text. `call_dynamic` and `call_dynamic_with_cancel` return owned
+`Value::String` results subject to conversion limits. `call_dynamic_rooted_with_cancel`
+and `entry_dynamic_rooted` instead return the original string as an actor-local
+`Value::StringRoot`. No text copy or second script allocation is needed.
+`Func::check_signature` compares the bound parameter and result
+`ValType`s exactly without another lookup. Cloning a `StructRoot` shares its
+lease, not the object: two arguments can name the same live object, and both
+retain the original actor and generation checks. An exported value struct uses
+the same opaque root API.
 Its exact type and public fields are retained. The root owns a shallow
 snapshot and grants no field write or object identity. A method can
 return a replacement. Unsupported signatures fail at lookup. Argument count and
@@ -64,6 +73,64 @@ it. The latter's `_with_cancel` checks through admission, whereas
 `call_async_method_with_cancel` also forwards cancellation while parked.
 See the [SDK tests](../../crates/kagari/tests/sdk.rs)
 and [examples](../../crates/kagari/examples).
+
+## Synchronous C11 embedding
+
+The [generated header](../../crates/kagari-capi/include/kagari.h) defines ABI
+version 1. `kagari-capi` depends only on the public SDK. Its defaults are empty;
+`source`, `jit`, `stdlib` and `cancellation` are independent opt-ins. Query
+`kagari_capabilities()` before enabling optional services. All builds expose the
+same symbols. Without `source`, compilation, source reload and declaration export
+return `KAGARI_ERR_UNSUPPORTED`. Cancellation handles are always available;
+cooperative interruption during execution requires `cancellation`.
+
+- Build consumes the builder, including on failure. Invalid setter arguments do
+  not consume it or change the selection. `kagari_engine_builder_enable_std`
+  replaces the whole group mask; zero clears it. Engines, programs, bound functions, immutable errors and
+  cancellation tokens may be shared while live. Builders and drafts have one
+  owner. Never free a handle during use. Borrowed slices use explicit byte
+  lengths, not terminators. Null with length zero means empty. Release each
+  owned error or buffer with its matching destructor, not the host allocator.
+- A runtime has one owner at a time and may move between threads. Actor data
+  transfers on successful creation or replacement. Its destructor must be valid
+  on the owning thread and must not unwind. Replacement drops the old data
+  synchronously. Nested access through the same runtime ID returns
+  `KAGARI_ERR_INVALID_STATE` before borrowing the actor. A caught actor panic
+  returns `KAGARI_ERR_PANIC` and permanently poisons that actor. Free it when idle.
+- Status calls clear writable outputs first. Only `out_err` is optional; when
+  supplied it receives an owned diagnostic on failure. Runtime errors can include
+  a code, execution location and conversion stage. An entry returning an outer
+  Core `Err` succeeds with `out_is_script_err` set, unlike a script trap.
+- Async and scoped call kinds and Host object and callback value tags are reserved
+  and return `KAGARI_ERR_UNSUPPORTED`. Unknown kinds and tags return
+  `KAGARI_ERR_INVALID_ARGUMENT`. A synchronous signature mismatch returns
+  `KAGARI_ERR_BIND`.
+- A null signature requests dynamic binding. Optional lookup returns success
+  with a null function only for absence. Descriptors use exact scalar tags or
+  `KAGARI_TYPE_STRING` / `KAGARI_TYPE_STRUCT`. The struct code describes the
+  carrier, not authority to substitute a different nominal type. Calls still
+  check the bound SDK types, installation, actor and live leases.
+- `KagariVal` occupies 24 bytes: two 32-bit words and a 16-byte payload. Set
+  reserved bits to zero. Integers must fit their tagged width, booleans are 0 or
+  1, characters are Unicode scalars, and floats use their exact-width member.
+  Strings and structs use `KAGARI_VAL_ROOT`. Each 16-byte `KagariRoot` names an
+  actor, slot and non-wrapping generation. Copying bits does not create another
+  lease. Arguments borrow roots, even when repeated; clone or accept a result
+  to own a new table entry. Drop it on the issuing actor. Actor destruction
+  releases all entries. Stale and foreign root operations fail with invalid state.
+- `kagari_struct_get_field` reads a [public field](reflection.md#access-control)
+  by UTF-8 name. Missing or private fields return `KAGARI_ERR_BIND`; unsupported
+  carriers return `KAGARI_ERR_UNSUPPORTED`. A non-struct root or invalid UTF-8
+  returns `KAGARI_ERR_INVALID_ARGUMENT`. Managed results from calls, entries and
+  field reads receive independent table entries without copying string contents.
+- A complete artifact starts a new installation. Load package companions together.
+  For a [patch](#incremental-update-target), pass the opaque package ID separately
+  from its module segments; zero segments denote the package root. Never split
+  the package string. Publication consumes the draft even on conflict. Free an
+  abandoned draft instead. Fixed actors retain their original code selection.
+
+Run `uv run --locked python scripts/check_capi.py` with cbindgen 0.29.4 and a C11 compiler
+for header, export, static-link and dynamic host checks.
 
 ## Build features and installation
 
@@ -817,7 +884,7 @@ give the caller a checked handle and access to its own `Runtime`.
 
 Each constructor creates an independent heap, static cells and task scheduler.
 Use one actor for one game or several actors for independent rooms.
-The two constructors accepting [actor data](#actor-data) also give each
+Constructors accepting [actor data](#actor-data) also give each
 instance its own Rust value.
 
 | Constructor | Code selection | Execution limits |
@@ -828,6 +895,8 @@ instance its own Rust value.
 | `actor_with_limits_and_data(limits, data)` | Follow compatible publications | Supplied limits |
 | `fixed_actor()` | Pin the image committed at construction | Engine defaults |
 | `fixed_actor_with_limits(limits)` | Pin the image committed at construction | Supplied limits |
+| `fixed_actor_with_data(data)` | Pin the image committed at construction | Engine defaults |
+| `fixed_actor_with_limits_and_data(limits, data)` | Pin the image committed at construction | Supplied limits |
 
 A fixed actor starts with fresh state. It neither copies an existing game nor
 provides a separate publication history. Each bind and each actor construction
@@ -1029,6 +1098,12 @@ For `Err(e)`, the host receives `Ok(Some(failure))`. `failure.payload` is an
 payload has its own actor-local root and survives dropping the enclosing result.
 Use `scalar::<T>()` for an exact scalar match or `string_root()` for a `String`;
 other references can remain opaque. Presentation is a host decision.
+
+`Runtime::entry_dynamic(&value, &cancel)` returns `Some((Value, is_script_err))`
+for supported dynamic carriers, unwrapping only the outer Core `Result`.
+Plain values and `Ok` set the flag to false. Unsupported payloads return `None`;
+execution or conversion failures remain errors. Exported struct layouts are
+those of the entry's selected revision, not a later publication.
 
 ### Durable external Host entry
 

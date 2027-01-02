@@ -1,0 +1,124 @@
+use alloc::string::String;
+
+pub fn echo_unit(value: ()) -> () {
+    value
+}
+
+pub fn echo_bool(value: bool) -> bool {
+    value
+}
+
+pub fn echo_i8(value: i8) -> i8 {
+    value
+}
+
+pub fn echo_i16(value: i16) -> i16 {
+    value
+}
+
+pub fn echo_i32(value: i32) -> i32 {
+    value
+}
+
+pub fn echo_i64(value: i64) -> i64 {
+    value
+}
+
+pub fn echo_u8(value: u8) -> u8 {
+    value
+}
+
+pub fn echo_u16(value: u16) -> u16 {
+    value
+}
+
+pub fn echo_u32(value: u32) -> u32 {
+    value
+}
+
+pub fn echo_u64(value: u64) -> u64 {
+    value
+}
+
+pub fn echo_f32(value: f32) -> f32 {
+    value
+}
+
+pub fn echo_f64(value: f64) -> f64 {
+    value
+}
+
+pub fn echo_char(value: char) -> char {
+    value
+}
+
+pub fn echo_string(value: String) -> String {
+    value
+}
+
+static var SAVED: String = "";
+
+pub fn save(value: String) -> String {
+    SAVED = value;
+    SAVED
+}
+
+fn main() -> String {
+    SAVED
+}
+
+pub struct Player {
+    pub var score: i32,
+}
+
+pub fn player() -> Player {
+    Player { score: 40 }
+}
+
+pub struct Profile {
+    val private_id: i32,
+    pub val rank: i32,
+    pub val name: String,
+    pub val owner: Player,
+    pub val history: [i32],
+    pub val empty: (),
+}
+
+pub fn profile() -> Profile {
+    Profile {
+        private_id: 123,
+        rank: 7,
+        name: "Kagari",
+        owner: player(),
+        history: [1, 2],
+        empty: (),
+    }
+}
+
+pub struct Team {
+    pub var score: i32,
+}
+
+pub fn team() -> Team {
+    Team { score: 40 }
+}
+
+pub fn f(first: Player, second: Player) -> i32 {
+    first.score += 1;
+    second.score
+}
+
+static var STARTED: bool = false;
+
+pub fn started() -> bool {
+    STARTED
+}
+
+pub fn spin(limit: i32) -> i32 {
+    STARTED = true;
+    var i = 0;
+    while i < limit {
+        i += 1;
+    }
+    i
+}

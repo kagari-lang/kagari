@@ -14,7 +14,7 @@ use kagari_base::{
     identity::{ModuleIdentity, definition::DefinitionId, references::DefinitionReferenceError},
 };
 use kagari_bytecode::{
-    patch::Error as PatchError,
+    patch::{Error as PatchError, exports::Exports},
     program::{CompactFunction, CompactModule, CompactProgram, DebugLocal, contract::BodyRole},
     verify::{
         ClosureEntry, ParkLiveness, SelfTailCall, VerifiedCompactProgram, VerifyError,
@@ -57,6 +57,7 @@ use self::{
     },
     machine::{Addresses, BodyAddress},
     native::{AdmittedNatives, NativeDispatch, NativeProviders, NativeSlots, NativeTargets},
+    reflection::EntryType,
     reload::{Catalog, descriptions::Labels},
     slots::BindingPages,
     statics::StaticSlots,
@@ -311,7 +312,6 @@ pub(crate) struct ProgramImage {
     statics: VectorSync<StaticDescriptor<Selection>>,
     host: HostInstallation,
     natives: NativeDispatch,
-    entry: Option<FunctionRef>,
 }
 
 #[derive(Debug, Clone)]
@@ -342,11 +342,25 @@ type StaticBinding = StaticDescriptor<BodyIndex>;
 pub(super) struct Revision {
     pub(super) code: ProgramImage,
     pub(super) compiled: CompiledCode,
+    pub(super) entry_binding: Option<(FunctionRef, EntryType)>,
 }
 
 impl Revision {
-    fn shared(self) -> Arc<Self> {
-        let revision = Arc::new(self);
+    fn shared(
+        code: ProgramImage,
+        compiled: CompiledCode,
+        entry: Option<FunctionRef>,
+        exports: &Exports,
+    ) -> Arc<Self> {
+        let entry_binding = entry.map(|slot| {
+            let body = code.function(slot).expect("linked entry slot");
+            (slot, code.entry_type(exports, &body.signature.result))
+        });
+        let revision = Arc::new(Self {
+            code,
+            compiled,
+            entry_binding,
+        });
         if let Some(cache) = revision.compiled.backend() {
             cache.bind(Arc::downgrade(&revision));
         }
@@ -418,7 +432,7 @@ impl Revision {
     }
 
     pub(super) fn entry(&self) -> Option<FunctionRef> {
-        self.code.entry
+        self.entry_binding.as_ref().map(|(slot, _)| *slot)
     }
 }
 
@@ -654,7 +668,6 @@ impl Published {
             statics,
             host,
             natives: natives.dispatch,
-            entry,
         };
         let (compiled, _) = code.prepare(
             projected,
@@ -670,11 +683,7 @@ impl Published {
             cancel,
         )?;
         Ok(Self {
-            revision: Revision {
-                compiled,
-                code: image,
-            }
-            .shared(),
+            revision: Revision::shared(image, compiled, entry, slots.catalog.exports()),
             reload: Arc::new(LineageReloadState {
                 root,
                 catalog: slots.catalog,

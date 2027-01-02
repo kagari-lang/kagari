@@ -112,6 +112,18 @@ fn reflected_public_fields_alias_script_storage_and_root_managed_values() {
     );
     assert_eq!(runtime.borrow(&detached).unwrap(), detached_text);
     assert_eq!(runtime.borrow(&independent).unwrap(), text);
+    let before = runtime.vm.heap.live_bytes();
+    let Value::StringRoot(rooted) = runtime
+        .call_dynamic_rooted_with_cancel(&program.function("saved_label").unwrap(), &[], &cancel)
+        .unwrap()
+    else {
+        panic!("expected rooted string")
+    };
+    assert_eq!(runtime.vm.heap.live_bytes(), before);
+    assert_eq!(
+        runtime.borrow(&rooted).unwrap().as_ptr(),
+        runtime.borrow(&independent).unwrap().as_ptr()
+    );
     let script = runtime.call_with_cancel(label, (), &cancel).unwrap();
     assert_eq!(runtime.borrow(&script).unwrap(), text);
 }
@@ -134,6 +146,10 @@ fn reflection_rejects_invalid_types_fields_and_actors_without_committing() {
     let mut runtime = shared.runtime(RuntimeLimits::default());
     let receiver = runtime.call_struct(&saved, ()).unwrap();
     for field in ["secret_number", "missing"] {
+        assert!(matches!(
+            runtime.get_struct_field_dynamic_rooted(&receiver, field, &cancel),
+            Err(ReflectionAccessError::Missing)
+        ));
         assert!(matches!(
             runtime.reflect_get_field::<i32>(&receiver, field, &cancel),
             Err(ReflectionAccessError::Missing)
@@ -165,6 +181,22 @@ fn reflection_rejects_invalid_types_fields_and_actors_without_committing() {
         }))
     ));
 
+    assert!(matches!(
+        runtime.get_struct_field_dynamic_rooted(&receiver, "count", &stopped),
+        Err(ReflectionAccessError::Fault(ExecutionError {
+            fault: Fault::Cancelled,
+            ..
+        }))
+    ));
+    let mut stale = receiver.clone();
+    stale.generation ^= 1;
+    assert!(matches!(
+        runtime.get_struct_field_dynamic_rooted(&stale, "missing", &cancel),
+        Err(ReflectionAccessError::Fault(ExecutionError {
+            fault: Fault::StaleImage,
+            ..
+        }))
+    ));
     let mut sibling = shared.runtime(RuntimeLimits::default());
     assert!(matches!(
         sibling.reflect_get_field::<i32>(&receiver, "missing", &cancel),

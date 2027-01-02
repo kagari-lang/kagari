@@ -1,0 +1,5 @@
+use alloc::string::String;
+
+fn main() -> String {
+    "猫"
+}

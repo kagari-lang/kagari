@@ -18,7 +18,10 @@
 pub use crate::program::reload::PreparedUpdate;
 pub use kagari_base::{
     cancellation::CancellationToken,
-    identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId},
+    identity::{
+        DefinitionKind, MAX_IDENTITY_PATH_BYTES, MAX_IDENTITY_PATH_SEGMENTS, ModuleIdentity,
+        definition::DefinitionId,
+    },
 };
 pub use kagari_runtime::compact::{
     AsyncStructMethod, BindError, BorrowRoot, CallParameters, CallResult, CompactProviders,

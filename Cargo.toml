@@ -1,6 +1,7 @@
 [workspace]
 members = [
     "fuzz",
+    "crates/kagari-capi",
     "library/core",
     "library/std",
     "library/std-profile",
@@ -34,6 +35,7 @@ members = [
     "crates/kagari-web",
 ]
 default-members = [
+    "crates/kagari-capi",
     "library/core",
     "library/std",
     "library/std-profile",

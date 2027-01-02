@@ -46,7 +46,7 @@ use super::{InstructionObserver, scratch::Scratch};
 #[cfg(feature = "debugger")]
 use crate::debugger::{DebugController, DebugError, DebugRun, ThreadState};
 use crate::{
-    code::{PreparedFunc, Selection},
+    code::{PreparedFunc, Selection, reflection::EntryType},
     heap::{GcHeap, GcSlot, roots::Root},
     task::{
         FutureWait, Registration, lock,
@@ -522,12 +522,12 @@ impl Vm {
     pub(crate) fn start_entry(
         &mut self,
         cancel: &CancellationToken,
-    ) -> Result<(TaskHandle, Ty), ExecutionError> {
+    ) -> Result<(TaskHandle, EntryType), ExecutionError> {
         if self.view.revision.compiled.requires_aot_entry() {
             cancel.check().map_err(|_| Fault::Cancelled)?;
             return Err(Fault::RequiredAotSchedulerEntry.into());
         }
-        let function = self.select_entry(cancel)?;
+        let (function, ty) = self.select_entry(cancel)?;
         let resolved = self
             .view
             .revision
@@ -536,7 +536,6 @@ impl Vm {
             .expect("linked entry slot");
         let entry = resolved.capture();
         let body = entry.body.function();
-        let ty = body.signature.result.clone();
         let origin = TaskOrigin::from_body(body);
         let handle = self
             .tasks
