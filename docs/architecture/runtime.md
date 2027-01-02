@@ -794,9 +794,12 @@ with the same name. Sealed VM adapters for `Buffer<Host>` and fixed-array
 `Index`/`Fill` on `[Host]` move managed `GcSlot`s of the exact element type.
 A Host element read returns a managed reference, not the external Rust
 provider's `PreparedNativeResult::Host`. This does not authorize arbitrary
-providers to accept or return Host values. `BufferElements` independently
-checks the public `Guard` layout: exactly one private mutable `state: u64`
-field, addressed as scalar zero.
+providers to accept or return Host values. Initial links and patches reuse
+[verified closed applications](../spec/bytecode/records.md) for element
+layouts. The installed adapter still checks the sealed Buffer identity,
+arity and substituted signature. The first new Guard adapter requires a
+public `Guard` struct with exactly one private mutable `state: u64` field,
+addressed as scalar zero.
 
 Physical reference tails of at least 64 slots carry one zeroed byte
 per 64 slots after the final element. On 64-bit hosts 63 slots fit a

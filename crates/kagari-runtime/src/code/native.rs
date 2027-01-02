@@ -5,7 +5,6 @@ mod storage;
 #[cfg(test)]
 mod patch_tests;
 
-use self::storage::BufferElements;
 #[cfg(test)]
 use super::{Unit, machine::Addresses};
 use std::{collections::HashSet, sync::Arc};
@@ -206,7 +205,7 @@ impl AdmittedNatives {
             |base| base.revision.code.natives.task_storage,
         );
         let mut pending = Vec::new();
-        let mut elements = BufferElements::default();
+        let mut guard_checked = false;
         for (importer, import) in imports(program) {
             poll(cancel)?;
             pending
@@ -224,21 +223,21 @@ impl AdmittedNatives {
                     pending.push(PendingImport::Resolved(slot));
                     continue;
                 }
-                if providers.bindings.is_some_and(|b| b.storage().has_buffer()) {
-                    elements.check_import(
-                        program,
-                        import,
-                        providers.storage.has_buffer(),
-                        cancel,
-                    )?;
-                }
             }
             let call = targets.prepare(&providers, task_storage, import, cancel);
             poll(cancel)?;
-            pending.push(call.map_err(|source| LinkError::NativeImport {
+            let call = call.map_err(|source| LinkError::NativeImport {
                 declaration: import.instance.declaration.clone(),
                 source,
-            })?);
+            })?;
+            // All sealed Guard methods share one non-generic receiver.
+            if !guard_checked
+                && matches!(&call, PendingImport::Ordinary(call) if matches!(call.invoker, NativeInvoker::Guard(_)))
+            {
+                storage::check_guard(program, import, cancel)?;
+                guard_checked = true;
+            }
+            pending.push(call);
         }
         // M1 validated each target and its argument suffix. B2 also needs
         // the selected provider's interpretation of that same signature.

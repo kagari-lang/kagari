@@ -1,13 +1,11 @@
 //! Match each image's Native storage declarations to the immutable installation.
 
-use std::collections::{HashMap, HashSet};
-
 use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::program::{
     CompactProgram,
-    contract::{Layout, Native, ServiceRole, Shape},
+    contract::{Native, ServiceRole, Shape},
 };
-use kagari_exec::declarations::native::{BufferMethod, NativeStorageLayout, is_buffer_declaration};
+use kagari_exec::declarations::native::NativeStorageLayout;
 use kagari_types::{
     scalar::BuiltinType,
     ty::{Ty, TyKind},
@@ -16,11 +14,7 @@ use kagari_types::{
 
 use crate::{
     code::{LinkError, Revision, poll},
-    native::binding::{
-        NativeLinkFault,
-        storage::{ManagedStorage, NativeStorageFault},
-    },
-    vm::native::guard::GuardOperation,
+    native::binding::storage::ManagedStorage,
 };
 
 impl Revision {
@@ -54,134 +48,42 @@ pub(super) fn link(
             _ => {}
         }
     }
-    if installed.is_some_and(ManagedStorage::has_buffer) {
-        let mut elements = BufferElements::default();
-        for import in program.modules.iter().flat_map(|m| &m.native_imports) {
-            poll(cancel)?;
-            elements.check_import(program, import, linked.has_buffer(), cancel)?;
-        }
-    }
     Ok(linked)
 }
 
-/// Resolve stored layouts, not phantom arguments. Host proxies are leaves;
-/// their schema is checked independently at installation.
-#[derive(Default)]
-pub(super) struct BufferElements<'a> {
-    definitions: HashMap<Ty, &'a Layout>,
-    indexed: bool,
-    pending: Vec<&'a Ty>,
-    reached: HashSet<&'a Ty>,
-}
-
-impl<'a> BufferElements<'a> {
-    /// A patch can add a Buffer application but cannot register a new
-    /// storage type. Check only new imports against their resolved layouts.
-    pub(super) fn check_import(
-        &mut self,
-        program: &'a CompactProgram,
-        import: &'a Native,
-        buffer: bool,
-        cancel: &CancellationToken,
-    ) -> Result<(), LinkError> {
-        let guard = [
-            GuardOperation::Probe,
-            GuardOperation::Exclusive,
-            GuardOperation::Leave,
-        ]
-        .iter()
-        .any(|operation| operation.matches(import));
-        let application = buffer && BufferMethod::for_id(&import.instance.declaration).is_some();
-        if !guard && !application {
-            return Ok(());
+/// The installed Guard adapter addresses scalar zero directly. Only its
+/// canonical receiver needs a physical check beyond Compact layout closure.
+pub(super) fn check_guard(
+    program: &CompactProgram,
+    import: &Native,
+    cancel: &CancellationToken,
+) -> Result<(), LinkError> {
+    let TyKind::Struct(receiver) = import.signature.params[0].kind() else {
+        unreachable!("matched Guard operation")
+    };
+    for module in &program.modules {
+        poll(cancel)?;
+        if module.identity != *receiver.declaration.module() {
+            continue;
         }
-        if !self.indexed {
-            for layout in program.modules.iter().flat_map(|m| &m.layouts) {
-                poll(cancel)?;
-                if matches!(
-                    layout.shape,
-                    Shape::Structure(_) | Shape::Enumeration { .. }
-                ) {
-                    self.definitions
-                        .try_reserve(1)
-                        .map_err(|_| LinkError::Allocation("native storage layouts"))?;
-                    self.definitions.insert(layout.ty(), layout);
-                }
-            }
-            self.indexed = true;
-        }
-        if guard {
-            self.check_guard(import)?;
-        }
-        if application {
-            self.check_application(import, cancel)?;
-        }
-        Ok(())
-    }
-
-    /// The sealed adapter addresses scalar zero directly.
-    fn check_guard(&self, import: &Native) -> Result<(), LinkError> {
-        let receiver = &import.signature.params[0];
-        let TyKind::Struct(ty) = receiver.kind() else {
-            unreachable!("matched Guard operation")
-        };
-        if let Some(Layout {
-            access: Visibility::Public,
-            shape: Shape::Structure(layout),
-        }) = self.definitions.get(receiver).copied()
-            && matches!(layout.fields.as_slice(), [field] if field.name=="state" && field.mutable
-                && field.visibility==Visibility::Private && field.ty==Ty::builtin(BuiltinType::U64))
-        {
-            return Ok(());
-        }
-        Err(LinkError::NativeStorage(ty.declaration.clone()))
-    }
-
-    fn check_application(
-        &mut self,
-        import: &'a Native,
-        cancel: &CancellationToken,
-    ) -> Result<(), LinkError> {
-        let fault = |source| LinkError::NativeImport {
-            declaration: import.instance.declaration.clone(),
-            source: NativeLinkFault::Storage(source),
-        };
-        // Every verified Buffer method has exactly the impl's T. Walking the
-        // whole import would rediscover even a Buffer named only by a phantom.
-        let [item] = import.instance.arguments.as_slice() else {
-            return Err(fault(NativeStorageFault::Mismatch));
-        };
-        self.pending.push(item);
-        while let Some(ty) = self.pending.pop() {
+        for layout in &module.layouts {
             poll(cancel)?;
-            if !self.reached.insert(ty) {
+            let Shape::Structure(item) = &layout.shape else {
                 continue;
-            }
-            match ty.kind() {
-                TyKind::Tuple(items) => self.pending.extend(items),
-                TyKind::Array(item) => self.pending.push(item),
-                TyKind::NativeObject(nominal) if is_buffer_declaration(&nominal.declaration) => {
-                    let item = nominal
-                        .single_argument()
-                        .ok_or_else(|| fault(NativeStorageFault::Mismatch))?;
-                    self.pending.push(item);
-                }
-                TyKind::Struct(_) | TyKind::ValueStruct(_) | TyKind::Enum(_) => {
-                    match self.definitions.get(ty).map(|layout| &layout.shape) {
-                        Some(Shape::Structure(s)) => {
-                            self.pending.extend(s.fields.iter().map(|f| &f.ty))
-                        }
-                        Some(Shape::Enumeration { layout, .. }) => self
-                            .pending
-                            .extend(layout.variants.iter().flat_map(|v| &v.payload)),
-                        _ => return Err(fault(NativeStorageFault::Mismatch)),
-                    }
-                }
-                _ => {}
+            };
+            if item.declaration == receiver.declaration
+                && item.arguments == receiver.arguments
+                && !item.is_value
+                && layout.access == Visibility::Public
+                && matches!(item.fields.as_slice(), [field] if field.name == "state" && field.mutable
+                    && field.visibility == Visibility::Private && field.ty == Ty::builtin(BuiltinType::U64))
+            {
+                return Ok(());
             }
         }
-        Ok(())
+        break;
     }
+    Err(LinkError::NativeStorage(receiver.declaration.clone()))
 }
 
 #[cfg(test)]
@@ -189,7 +91,7 @@ mod tests {
     use kagari_base::identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId};
     use kagari_bytecode::{
         patch::{Error, Part, Patch},
-        program::contract::Key,
+        program::contract::{Key, Layout},
         verify::{Rule, VerifyError, layout::EnumStorage},
     };
     use kagari_exec::{
@@ -221,8 +123,9 @@ mod tests {
         },
         native::{
             binding::{
-                NativeBindings, NativeInvoker, Operation, PreparedNativeResult, PreparedRefResult,
-                ReferenceType, ResultEncoding, storage::valid_storage,
+                NativeBindings, NativeInvoker, NativeLinkFault, Operation, PreparedNativeResult,
+                PreparedRefResult, ReferenceType, ResultEncoding,
+                storage::{NativeStorageFault, valid_storage},
             },
             bundled::{CompactProviders, StorageBinding},
             managed::{ManagedType, NativeTarget},
@@ -230,7 +133,7 @@ mod tests {
     };
 
     use super::*;
-    use std::{ptr, sync::Arc};
+    use std::{collections::HashSet, ptr, sync::Arc};
 
     crate::native_data! {
         struct Closed {}
@@ -586,11 +489,8 @@ mod tests {
     #[test]
     fn guard_import_requires_public_contract_and_exact_concrete_layout() {
         let cancel = CancellationToken::default();
-        let mut bindings = NativeBindings::default();
+        let bindings = CompactProviders::core(&cancel).unwrap().into_native();
         let buffer = buffer();
-        StorageBinding::buffer()
-            .install(&mut bindings, &buffer)
-            .unwrap();
         let mut program = empty_product("guard");
         let module = &mut program.modules[0];
         module.identity = buffer.declaration.module().clone();
@@ -606,7 +506,7 @@ mod tests {
             vec![Ty::structure(nominal(&guard, vec![]))],
             Ty::builtin(BuiltinType::Unit),
         ));
-        let check = |program: &CompactProgram| link(program, Some(bindings.storage()), &cancel);
+        let check = |program: &CompactProgram| admit(program, &bindings);
         let invalid = || Some(LinkError::NativeStorage(guard.clone()));
         assert_eq!(check(&program).err(), invalid());
         program.modules[0].layouts.push(structure(
@@ -831,13 +731,10 @@ mod tests {
     }
 
     #[test]
-    fn buffer_applications_allow_host_edges_but_require_resolved_layouts() {
+    fn verified_buffers_allow_recursive_phantom_and_stored_host_edges() {
         let cancel = CancellationToken::default();
         let buffer = buffer();
-        let mut bindings = NativeBindings::default();
-        StorageBinding::buffer()
-            .install(&mut bindings, &buffer)
-            .unwrap();
+        let bindings = CompactProviders::core(&cancel).unwrap().into_native();
         let mut program = empty_product("buffer");
         let module = &mut program.modules[0];
         module.identity = buffer.declaration.module().clone();
@@ -895,41 +792,42 @@ mod tests {
         let product = root.child(DefinitionKind::Struct, "Entry", 0).unwrap();
         let entry = structure(&product, vec![], "stored", stored.ty(), true);
         let entry_ty = entry.ty();
-        module.native_imports.push(new_buffer(safe.ty()));
+        let safe_ty = safe.ty();
         module.layouts.extend([
-            service(&buffer.declaration, vec![safe.ty()], ServiceRole::Storage),
+            Layout {
+                access: Visibility::Public,
+                shape: Shape::Service {
+                    ty: host.clone(),
+                    role: ServiceRole::Host,
+                    binding: Key {
+                        owner: module.identity.clone(),
+                        symbol: "Ticket".into(),
+                        arguments: vec![],
+                    },
+                },
+            },
             phantom,
             safe,
             stored,
             wrapper,
             entry,
         ]);
-        let installed = Some(bindings.storage());
-        link(&program, installed, &cancel).unwrap();
         for item in [
+            safe_ty,
             host.clone(),
             Ty::tuple(vec![Ty::builtin(BuiltinType::I32), Ty::tuple(vec![host])]),
             Ty::structure(nominal(&row, vec![])),
             entry_ty,
         ] {
-            program.modules[0].native_imports.push(new_buffer(item));
-            link(&program, installed, &cancel).unwrap();
-            program.modules[0].native_imports.pop();
-        }
-        let missing = Ty::structure(nominal(&row, vec![Ty::builtin(BuiltinType::Bool)]));
-        for item in [
-            missing,
-            Ty::native_object(nominal(&buffer.declaration, vec![])),
-        ] {
-            program.modules[0].native_imports.push(new_buffer(item));
-            assert!(matches!(
-                link(&program, installed, &cancel),
-                Err(LinkError::NativeImport {
-                    declaration,
-                    source: NativeLinkFault::Storage(NativeStorageFault::Mismatch),
-                }) if declaration == id
+            module.layouts.push(service(
+                &buffer.declaration,
+                vec![item.clone()],
+                ServiceRole::Storage,
             ));
-            program.modules[0].native_imports.pop();
+            module.native_imports.push(new_buffer(item));
         }
+        let verified = verify(program);
+        let admitted = admit(verified.program(), &bindings).unwrap();
+        assert_eq!(admitted.imports[0].len(), 5);
     }
 }

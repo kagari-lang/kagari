@@ -9,7 +9,7 @@ use crate::{
     native::jit::project_image,
     program::{
         CompactProgram, ModuleRef,
-        contract::{BodyRole, Layout, Shape, nominal},
+        contract::{BodyRole, Key, Layout, Native, ServiceRole, Shape, nominal},
         sections::Reload,
     },
     verify::{Rule, VerifiedCompactProgram, VerifyError, groups::Action},
@@ -22,6 +22,7 @@ use kagari_base::{
 };
 use kagari_exec::{
     abi::representation::{SlotBank, SlotType},
+    exec_types::ConcreteFunctionIdentity,
     heap::ArrayKind,
     ids::FunctionRef,
     jit::{JitInstruction, JitSlot, ScalarTerminator},
@@ -30,6 +31,7 @@ use kagari_exec::{
     },
 };
 use kagari_types::{
+    callable::Signature,
     scalar::BuiltinType,
     ty::{Ty, TyKind},
     variant::VariantShape,
@@ -433,6 +435,65 @@ fn phantom_arguments_require_exact_definitions_even_without_instructions() {
     let object = Ty::structure(nominal(&view.declaration, &[]));
     program.reload.as_mut().unwrap().extra_layouts[0] = Ty::array(Box::new(object));
     assert!(load(&program).unwrap().program().reload.is_none());
+}
+
+#[test]
+fn buffer_imports_require_closed_element_applications() {
+    let mut program = fixture(&[], &[], BuiltinType::Unit);
+    program.functions.clear();
+    let module = &mut program.modules[0];
+    module.identity = ModuleIdentity::new("kagari-alloc", ["buffer"]).unwrap();
+    let root = DefinitionId::root(module.identity.clone()).unwrap();
+    let buffer = root.child(DefinitionKind::NativeType, "Buffer", 0).unwrap();
+    let new = root
+        .child(DefinitionKind::Impl, "", 0)
+        .unwrap()
+        .child(DefinitionKind::Method, "new", 0)
+        .unwrap();
+    let mut row = product(&root, "Row", &[]);
+    row.is_value = false;
+    let service = |arguments: Vec<Ty>| Layout {
+        access: Visibility::Public,
+        shape: Shape::Service {
+            ty: Ty::native_object(nominal(&buffer, &arguments)),
+            role: ServiceRole::Storage,
+            binding: Key {
+                owner: buffer.module().clone(),
+                symbol: "Buffer".into(),
+                arguments,
+            },
+        },
+    };
+    let import = |item: Ty| Native {
+        receiver_access: None,
+        result_adapter: None,
+        instance: ConcreteFunctionIdentity {
+            declaration: new.clone(),
+            arguments: vec![item.clone()],
+            generated: None,
+        },
+        access: Visibility::Public,
+        signature: Signature {
+            params: vec![Ty::builtin(BuiltinType::U64)],
+            result: service(vec![item]).ty(),
+        },
+        callbacks: vec![],
+    };
+    module.layouts = vec![public(row.clone()), service(vec![row.application()])];
+    module.native_imports.push(import(row.application()));
+    load(&program).unwrap();
+
+    // L1: the outer service is present; Row<> cannot stand in for Row<bool>.
+    let missing = Ty::structure(nominal(&row.declaration, &[Ty::builtin(BuiltinType::Bool)]));
+    let bare = service(vec![]);
+    for item in [missing, bare.ty()] {
+        program.modules[0].layouts[1] = service(vec![item.clone()]);
+        program.modules[0].native_imports[0] = import(item);
+        reject(&program, Rule::Type, "missing closed layout");
+    }
+    // Supplying a nominal layout cannot turn a zero-argument Buffer into storage.
+    program.modules[0].layouts.push(bare);
+    reject(&program, Rule::Link, "service binding or role");
 }
 
 #[test]
