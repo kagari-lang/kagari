@@ -1,10 +1,10 @@
 # C ABI and Cross-Language SDK Architecture (`FFI00`–`FFI08b`)
 
-**FFI00–FFI06 implemented (89 C11 exports in `crates/kagari-capi`).** The
+**FFI00–FFI07 implemented (89 C11 exports in `crates/kagari-capi`).** The
 [embedding API](../../spec/embedding-api.md),
 [generated C11 header](../../../crates/kagari-capi/include/kagari.h),
 [Host interop](../../spec/host-interop.md) and [packages](../../spec/packages.md)
-are authoritative over the design sketches below. `FFI07`–`FFI08b` remain
+are authoritative over the design sketches below. `FFI08a` and `FFI08b` remain
 proposals; no foreign binding package or platform distribution is implied. The
 [roadmap](../../implementation-roadmap.md#other-queued-designs) owns activation.
 
@@ -909,6 +909,9 @@ const reply: Uint8Array = await actor.callAsync(buyItem, [protoBytes], { signal 
 
 - **Transport:** Primary package uses **`cgo`** against `include/kagari.h` +
   `libkagari` (with optional `purego` evaluated separately later).
+- The C Host callbacks receive a receiver but no member userdata. Go uses
+  indexed trampolines for up to 256 fields and 256 methods per Host type;
+  registrations beyond that limit fail before installation.
 - **Handle, cancellation, and waker safety:**
   - `cgo.Handle` is an integer (`uintptr`), **never** cast directly to a Go
     `unsafe.Pointer` for long-term storage; store it in a C-allocated
@@ -1118,7 +1121,7 @@ suspend fun runExample(packageBytes: ByteArray, patchBytes: ByteArray, owners: L
 | **FFI04** *(Implemented; Unity IL2CPP and stripping pending CI)* | C# / .NET / Unity Binding (**T1**) | `csbindgen` + `bindings/dotnet/Kagari.Net` + Roslyn Source Generator (`Kagari.Generators`) + deferred root-drop queue + NuGet/UPM layout | .NET 8 test suite with generated static trampolines, `GCHandle` leak check, `Task<T>` async RPC, scoped `Span<float>`, NativeAOT + Unity IL2CPP verification |
 | **FFI05** *(Implemented)* | Python Binding (**T1**) | `bindings/python/` (`PyO3` + `maturin` wheels), width-annotated decorators, GIL release, buffer-lifetime-safe NumPy views, `asyncio` bridge | `pytest` suite: width checks, GIL-free concurrency, escaped NumPy view safety, `asyncio` timeout cancellation, reload & wheel install smoke test |
 | **FFI06** *(Implemented)* | TypeScript / Node.js / Bun Binding (**T1**) | `bindings/node/` (`napi-rs`), `.d.ts`, explicit descriptors, `bigint`, off-thread sync & `Promise`/`AbortSignal`, safe `TypedArray` transfer, `Symbol.dispose` | Node + Bun test suite: async `Promise` callbacks, `AbortSignal.timeout`, TSFN shutdown safety, reload & prebuilt package smoke test |
-| **FFI07** | Go Binding (**T2**) | `bindings/go/kagari` (`cgo`, C-boxed `cgo.Handle`, synchronized cancel watcher, non-lossy `wakeCh`) | `go test -race` suite: multi-actor goroutine fan-out, handle teardown, `context.WithTimeout` cancellation, goroutine async RPC + Proto bytes |
+| **FFI07** *(Implemented)* | Go Binding (**T2**) | `bindings/go/` (`cgo`, C-boxed `cgo.Handle`, synchronized cancel watcher, non-lossy `wakeCh`) | `go test -race` suite: multi-actor goroutine fan-out, handle teardown, `context.WithTimeout` cancellation, goroutine async RPC + Proto bytes |
 | **FFI08a** | Java Binding (**T2**) | `jextract` + `bindings/java/kagari-java` (JDK 22+ FFM, thread-safe `Arena`, provider-scoped upcall stubs, off-heap buffers, `CompletableFuture`) | JUnit 5 suite: executor thread safety (no `.join()` deadlock), upcall lifetime past `Engine.close()`, async RPC, hot reload across calls |
 | **FFI08b** | Kotlin Multiplatform Binding (**T2**) | `bindings/kotlin/` (`kagari-kotlin`): shared `commonMain` `AutoCloseable` DSL + `kotlinx.coroutines` serialized-dispatcher actor bridge; `jvmMain` over `FFI08a`; `nativeMain` via Kotlin/Native `cinterop` + `StableRef` (`libkagari_capi.a` / iOS XCFramework, interpreter-only); `androidMain` via thin JNI AAR (`jniLibs/{arm64-v8a,x86_64}`) | JVM 22+ coroutine + structured-cancellation (`withTimeout` -> `kagari_task_cancel`) + reload tests; Kotlin/Native `cinterop` host suite (including `StableRef` teardown and `cinterop` header freshness); Android instrumented/Robolectric or ABI smoke verification for the JNI bridge |
 
