@@ -101,7 +101,8 @@ impl Graph {
     }
 
     pub fn add_edge(self, from: u64, to: u64, cost: u64) {
-        if to >= self.outgoing.len() {
+        val count = self.outgoing.len();
+        if from >= count || to >= count {
             panic("graph vertex out of bounds");
         }
         self.outgoing[from].push(Edge { to, cost });
@@ -115,9 +116,6 @@ impl Graph {
     /// Supply one lower bound per vertex, zero at the goal. The bounds need
     /// not be consistent. Reading a fixed array invokes no caller callbacks.
     pub fn astar(self, start: u64, goal: u64, heuristic: [u64]) -> Option<Path> {
-        if heuristic.len() != self.outgoing.len() || heuristic[goal] != 0u64 {
-            panic("invalid graph heuristic");
-        }
         self.search(start, goal, Some(heuristic))
     }
 
@@ -125,6 +123,14 @@ impl Graph {
         val count = self.outgoing.len();
         if start >= count || goal >= count {
             panic("graph vertex out of bounds");
+        }
+        if val Some(bounds) = heuristic {
+            if bounds.len() != count || bounds[goal] != 0u64 {
+                panic("invalid graph heuristic");
+            }
+        }
+        if start == goal {
+            return Some(Path { vertices: [start], cost: 0u64 });
         }
         val best: [Option<u64>] = [None; count];
         val previous = [start; count];

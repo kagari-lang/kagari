@@ -189,5 +189,11 @@ fn fade(t: f64) -> f64 {
 }
 
 fn lerp(a: f64, b: f64, t: f64) -> f64 {
+    if t == 0.0 {
+        return a;
+    }
+    if t == 1.0 {
+        return b;
+    }
     a + (b - a) * t
 }

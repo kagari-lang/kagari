@@ -44,6 +44,9 @@ fn check_search() {
     val stay = g.dijkstra(4, 4).unwrap();
     assert_eq(stay.cost, 0u64);
     assert_eq(stay.vertices, [4u64]);
+    val guided_stay = g.astar(4, 4, estimates).unwrap();
+    assert_eq(guided_stay.cost, 0u64);
+    assert_eq(guided_stay.vertices, [4u64]);
     assert(g.topological_sort().is_none());
 }
 
@@ -61,6 +64,7 @@ fn check_costs() {
     g.add_edge(1, 0, 0);
     g.add_edge(1, 2, 1);
     assert(g.dijkstra(0, 3).is_none());
+    assert(g.astar(0, 3, [0u64; 4]).is_none());
     val free = g.astar(0, 2, [0u64; 4]).unwrap();
     assert_eq(free.cost, 0u64);
     assert_eq(free.vertices, [0u64, 1u64, 2u64]);
@@ -104,6 +108,49 @@ pub fn fail() {
     g.add_edge(0, 1, MAX_COST);
     g.add_edge(1, 2, 1);
     g.dijkstra(0, 2);
+}
+
+pub fn bad_source() {
+    Graph::new(1).add_edge(1, 0, 1);
+}
+
+pub fn bad_target() {
+    Graph::new(1).add_edge(0, 1, 1);
+}
+
+pub fn empty_search() {
+    Graph::new(0).dijkstra(0, 0);
+}
+
+pub fn bad_start() {
+    Graph::new(1).astar(1, 0, []);
+}
+
+pub fn bad_goal() {
+    Graph::new(1).astar(0, 1, [0u64]);
+}
+
+pub fn bad_length() {
+    Graph::new(1).astar(0, 0, []);
+}
+
+pub fn bad_estimate() {
+    Graph::new(1).astar(0, 0, [1u64]);
+}
+
+pub fn branch_overflow() {
+    val g = Graph::new(3);
+    g.add_edge(0, 2, 2);
+    g.add_edge(0, 1, 1);
+    // The edge overflows even though the goal already has a cheaper route.
+    g.add_edge(1, 2, MAX_COST);
+    g.dijkstra(0, 2);
+}
+
+pub fn priority_overflow() {
+    val g = Graph::new(3);
+    g.add_edge(0, 1, MAX_COST);
+    g.astar(0, 2, [0u64, 1u64, 0u64]);
 }
 
 static val ROUTES: Graph = Graph::new(3);

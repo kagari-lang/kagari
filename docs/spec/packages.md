@@ -91,8 +91,10 @@ dispatch are involved. Compatible edits follow [ordinary publication](module-act
   with nonnegative `u64` costs. Return `None` for unreachable goals and reject
   cost or priority overflow rather than wrapping. A* requires a stable
   admissible heuristic, zero at the goal. Kahn returns `None` on a cycle.
-  Invalid indices trap. Searches use private working state, not scratch stored
-  on the graph.
+  Invalid indices trap. Check both endpoints before adding an edge or searching.
+  A* then checks the heuristic length and goal estimate, even for a zero-cost
+  path from a vertex to itself. Searches use private working state, not scratch
+  stored on the graph.
 - `kagari-spatial` (Collections): `SlotMap` keys identify an insertion by
   slot and non-repeating actor-local generation. Removed or foreign keys
   miss, including after slot reuse; exhaustion traps rather than wrapping.
@@ -103,6 +105,7 @@ dispatch are involved. Compatible edits follow [ordinary publication](module-act
   within each cell including duplicates. Rebuild after movement. This is
   a neighborhood query, not an exact Euclidean distance test.
   `Noise` is a seeded deterministic 2D lattice sampler, not a random stream.
+  Adjacent cells agree exactly at their shared edge for the same offset along it.
 
 ## Authored Native provider captures
 

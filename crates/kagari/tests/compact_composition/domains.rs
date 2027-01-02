@@ -24,6 +24,29 @@ fn check(
     let error = actor.call(program.bind::<(), ()>("fail")?, ()).unwrap_err();
     assert_eq!(error.kind(), RuntimeErrorKind::ScriptPanic);
     assert_eq!(error.to_string(), format!("script panic: {panic}"));
+    if alias == "graph" {
+        for (function, message) in [
+            ("bad_source", "graph vertex out of bounds"),
+            ("bad_target", "graph vertex out of bounds"),
+            ("empty_search", "graph vertex out of bounds"),
+            ("bad_start", "graph vertex out of bounds"),
+            ("bad_goal", "graph vertex out of bounds"),
+            ("bad_length", "invalid graph heuristic"),
+            ("bad_estimate", "invalid graph heuristic"),
+            ("branch_overflow", "graph path cost overflow"),
+            ("priority_overflow", "graph priority overflow"),
+        ] {
+            let error = actor
+                .call(program.bind::<(), ()>(function)?, ())
+                .unwrap_err();
+            assert_eq!(error.kind(), RuntimeErrorKind::ScriptPanic, "{function}");
+            assert_eq!(
+                error.to_string(),
+                format!("script panic: {message}"),
+                "{function}"
+            );
+        }
+    }
     actor.collect_idle()?;
     assert_eq!(actor.call(program.bind::<(), i32>("probe")?, ())?, expected);
     assert_eq!(actor.jit_entries() > 0, jit);
