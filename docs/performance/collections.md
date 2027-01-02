@@ -113,6 +113,34 @@ Separate export medians (off/on) were 145.66/150.92 ms initially and
 stripped VM load/link took 2.58–2.70 vs 2.56–2.66 ms, eager Cranelift
 84.38–102.70 vs 84.54–102.72 ms. None enter the warm ratios.
 
+### Geometric sequence reservation
+
+`1d4b6e514` versus `c94e3cafa`, same locked Release settings, hardware,
+features, default parallelism and CPU 6 as above. With warm dependencies,
+seven alternating pairs ran the unchanged [`copied` workload](../../crates/kagari/tests/fixtures/measurements/sequence-reserve.kgr)
+on both revisions. Each invocation reserves one slot before each Vec push
+and deque front push, checks capacity agreement and verifies both sequences.
+Direct and stripped results matched the respective growth models. Time only
+stripped calls, excluding compile/export and load/link: three warmups, eleven
+batches of four calls at 1,024 items or one at 4,096. Mean process system load
+was 17.84%. Ratios are medians of pairs, not quotients of marginal medians.
+
+| Items | Inferred copies per container, old → new | VM off/on | Cranelift off/on |
+| ---: | ---: | ---: | ---: |
+| 1,024 | 523,776 → 1,023 | 0.3928 / 0.3969 | 0.0222 / 0.0262 |
+| 4,096 | 8,386,560 → 4,095 | 0.2671 / 0.3040 | 0.0061 / 0.0075 |
+
+The separate fixed-batch matrix passed **117/120** at 1.05 (system load
+15.32%). With cancellation on, JIT `fixed` measured 1.1082 / 1.0996 / 1.1248
+(absent / unused / revoked); all 21 pairs slowed. Accept these as a placement
+exception, not a passing ratio. No production Rust changed. The fixed array
+calls neither sequence, all 120 work vectors matched, and the 528-byte JIT
+body including both call-free loops matched byte for byte (SHA-256 prefix
+`8c1c4235dab36c8c`). Collections grew 23,725 → 28,858 bytes. In separate
+publication probes without work counters, entry page offsets moved from
+`0x0b0` to `0xd30` with identical alignment modulo 64. Placement is the
+working explanation; the specific CPU aliasing mechanism was not isolated.
+
 ## Spatial neighborhood selection
 
 The [spatial package](../spec/packages.md#reloadable-domain-packages) targets

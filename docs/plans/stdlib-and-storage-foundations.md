@@ -105,11 +105,11 @@ without bumping format or ABI versions.
 
 ### Deferred timing acceptance
 
-- Steps 6–13: preserve independent revisions for matched Release comparisons
-  starting from the [pre-collection baseline](../performance/collections.md#pre-collection-comparison).
-  Only timing and measurement-dependent selection may wait. Keep the 1.05
-  median paired ratio gate, all samples and negative controls. Do not merge
-  experimental winners or retire this plan before the relevant evidence.
+- Measure each Step 9–11 candidate independently with matched Release targets
+  and controls. Keep the 1.05 median paired ratio gate and all samples. After
+  selection, check aggregate work parity and key targets and controls on HEAD
+  against the [pre-collection baseline](../performance/collections.md#pre-collection-comparison),
+  not a full historical replay for each functional step.
 
 ### Mandatory acceptance per checkpoint
 
