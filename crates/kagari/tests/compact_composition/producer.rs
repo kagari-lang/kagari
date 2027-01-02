@@ -245,14 +245,29 @@ fn instrument_a_branch_and_allocating_call_without_source() {
             .prepare_bytes(&bytes, &owners, &cancel)
             .unwrap();
         let mut actor = shared.runtime(Default::default());
-        assert_eq!(actor.run_entry(&cancel).unwrap().scalar::<i32>(), Some(20));
+        assert_eq!(
+            actor
+                .run_entry_with_cancel(&cancel)
+                .unwrap()
+                .scalar::<i32>(),
+            Some(20)
+        );
         shared.publish(update).unwrap();
-        assert_eq!(actor.run_entry(&cancel).unwrap().scalar::<i32>(), Some(42));
+        assert_eq!(
+            actor
+                .run_entry_with_cancel(&cancel)
+                .unwrap()
+                .scalar::<i32>(),
+            Some(42)
+        );
         for (input, expected) in [(&standalone, 20), (&changed, 42)] {
             let linked = engine.link(load(input, &cancel), &cancel).unwrap();
             let mut actor = linked.runtime(Default::default());
             assert_eq!(
-                actor.run_entry(&cancel).unwrap().scalar::<i32>(),
+                actor
+                    .run_entry_with_cancel(&cancel)
+                    .unwrap()
+                    .scalar::<i32>(),
                 Some(expected)
             );
             assert_eq!(actor.jit_entries() > 0, jit);

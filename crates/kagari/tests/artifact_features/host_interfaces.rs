@@ -18,7 +18,7 @@ use kagari_bytecode::{
 };
 use kagari_exec::declarations::executable::ExecutableModule;
 use kagari_runtime::compact::{
-    CompactProviders, HostDeclaration, HostRoot, LinkError, NativeLinkFault,
+    CompactProviders, Declared, HostDeclaration, HostRoot, LinkError, NativeLinkFault,
 };
 use kagari_types::{scalar::BuiltinType, ty::Ty};
 use std::assert_matches;
@@ -31,11 +31,13 @@ fn exercise(
 ) {
     let (engine, schema) = compact::install::<Read>(provider, cancel);
     let program = engine.link(compact::decode(bytes, cancel), cancel).unwrap();
-    let run = program.bind::<(HostRoot<Counter>,), i32>("run").unwrap();
+    let run = program
+        .bind::<(HostRoot<Counter, Declared>,), i32>("run")
+        .unwrap();
     let trace = Trace::default();
     let mut actor = program.runtime(Default::default());
     let registration = actor
-        .register_host::<Counter, _>(&schema, trace.clone())
+        .register_host_as::<Counter, _>(&schema, trace.clone())
         .unwrap();
     let root = actor.root_host(&registration).unwrap();
     assert!(trace.lock().unwrap().is_empty());
@@ -248,11 +250,13 @@ fn dynamic_host_calls_enforce_permissions_and_registered_output_contracts() {
     let program = incompatible
         .link(compact::decode(&bytes, &cancel), &cancel)
         .unwrap();
-    let run = program.bind::<(HostRoot<Counter>,), i64>("run").unwrap();
+    let run = program
+        .bind::<(HostRoot<Counter, Declared>,), i64>("run")
+        .unwrap();
     let mut actor = program.runtime(Default::default());
     let trace = Trace::default();
     let registration = actor
-        .register_host::<Counter, _>(&schema, trace.clone())
+        .register_host_as::<Counter, _>(&schema, trace.clone())
         .unwrap();
     let root = actor.root_host(&registration).unwrap();
     assert!(trace.lock().unwrap().is_empty());

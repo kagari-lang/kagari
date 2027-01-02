@@ -100,7 +100,7 @@ impl MainLoop<'_> {
             DidSaveTextDocument::METHOD => {
                 let params: DidSaveTextDocumentParams = decode(params)?;
                 let name = source_name(&params.text_document.uri)?;
-                if !library::reserved(&name) {
+                if !library::reserved(&name) && !self.roots.standalone_readonly(&name) {
                     self.save_document(&name);
                     self.publication.focus(self.text.sources.file_id(&name));
                     self.check_on_save();
@@ -168,7 +168,11 @@ impl MainLoop<'_> {
 
     fn refresh_document(&mut self, name: &str, delay: Duration) {
         self.roots.document_changed(name);
-        for id in self.roots.relevant(name) {
+        let mut affected = self.reconcile_unfoldered(None);
+        affected.extend(self.roots.relevant(name));
+        affected.sort_unstable();
+        affected.dedup();
+        for id in affected {
             self.begin_discovery(id, DeclarationScan::AllowMissing);
         }
         self.changed(delay);

@@ -144,23 +144,19 @@ fn cancelled_purchases_reconcile_original_quotes_after_slot_reuse() -> kagari::R
             m.shared_type::<Skill>()?;
             m.host_type::<Player>()?;
             m.value_type::<Order>()?;
-            m.method(
-                "Player",
-                "reserve",
-                move |player: &mut Player, price: i32| {
-                    if player.pending.is_some() || price <= 0 || player.gold < price {
-                        return None;
-                    }
-                    let id = ids.fetch_add(1, Ordering::Relaxed);
-                    player.gold -= price;
-                    player.pending = Some(id);
-                    Some(Order {
-                        id,
-                        session: player.session,
-                        price,
-                    })
-                },
-            )?;
+            m.method("reserve", move |player: &mut Player, price: i32| {
+                if player.pending.is_some() || price <= 0 || player.gold < price {
+                    return None;
+                }
+                let id = ids.fetch_add(1, Ordering::Relaxed);
+                player.gold -= price;
+                player.pending = Some(id);
+                Some(Order {
+                    id,
+                    session: player.session,
+                    price,
+                })
+            })?;
             m.pending_func(
                 "charge",
                 move |done: Completion<bool>, token: CancellationToken, order: Order| {
@@ -292,7 +288,7 @@ fn changing_a_host_parameter_requires_a_new_caller_and_installation() -> kagari:
     let original = Engine::builder()
         .module("game", |m| {
             m.host_type::<Player>()?;
-            m.method("Player", "add_gold", |player: &mut Player, amount: i32| {
+            m.method("add_gold", |player: &mut Player, amount: i32| {
                 add_gold(player, amount.into())
             })
         })?
@@ -308,7 +304,7 @@ fn changing_a_host_parameter_requires_a_new_caller_and_installation() -> kagari:
     let updated = Engine::builder()
         .module("game", |m| {
             m.host_type::<Player>()?;
-            m.method("Player", "add_gold", add_gold)
+            m.method("add_gold", add_gold)
         })?
         .build()?;
     assert_ne!(
@@ -432,5 +428,39 @@ fn check_editor_update(
     assert_eq!(record.span.unwrap().range, expected.span.unwrap().range);
     assert_eq!(record.labels[0].message, expected.labels[0].message);
     previous.check_program(file, cancel).unwrap();
+    Ok(())
+}
+
+#[test]
+fn standalone_publication_preserves_provider_edges_for_the_editor() -> kagari::Result<()> {
+    let cancel = CancellationToken::default();
+    let engine = Engine::builder()
+        .module("orders", ModuleBuilder::value_type::<Order>)?
+        .module("app", |m| m.func("echo", |order: Order| order))?
+        .build()?;
+    let root = Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("standalone-imports-{}", process::id()));
+    let source = include_str!("../fixtures/sdk/values/standalone-imports.kgr");
+    fs::create_dir_all(&root)?;
+    let script = root.join("plugin.kgr");
+    fs::write(&script, source)?;
+    engine.compile_file(&script)?;
+    engine.export_declarations(root.join(".kagari-host/declarations"))?;
+    let mut editor = EditorWorkspace::from_disk(&root, &cancel).unwrap();
+    let id = editor.open("plugin.kgr", source.into()).unwrap();
+    let view = editor.analyze(&cancel).unwrap();
+    view.check_program(id, &cancel).unwrap();
+    let sources = view.physical_sources();
+    let consumer = sources.file(id).unwrap().module_identity().package();
+    let aliases = &sources
+        .packages()
+        .scope(consumer)
+        .unwrap()
+        .dependency_aliases;
+    let app = sources.packages().scope(&aliases["app"]).unwrap();
+    assert_eq!(app.dependency_aliases["orders"], aliases["orders"]);
+    let orders = sources.packages().scope(&aliases["orders"]).unwrap();
+    assert!(!orders.dependency_aliases.contains_key("app"));
+    assert!(app.prelude.is_none() && orders.prelude.is_none());
     Ok(())
 }

@@ -439,7 +439,6 @@ fn map_adapter_keeps_implicit_batch_operations_in_stripped_bytecode() -> kagari:
             module.value_type::<Ranking>()?;
             module.host_type::<Referee>()?;
             module.method(
-                "Referee",
                 "apply_bonus",
                 |cancel: &CancellationToken,
                  referee: &mut Referee,
@@ -683,7 +682,6 @@ fn wide_callbacks_preserve_banks_and_injected_parameters() -> kagari::Result<()>
                 },
             )?;
             m.method(
-                "Counter",
                 "add",
                 |cancel: &CancellationToken,
                  counter: &mut GameCounter,
@@ -816,8 +814,11 @@ fn input_failure_prevents_entry_and_output_failure_preserves_one_write() -> kaga
         ..defaults
     };
     let dedicated = program.fixed_actor_with_limits(overrides);
+    let pinned = program.fixed_actor_with_data(17u32);
+    assert_eq!(pinned.actor_data::<u32>(), Some(&17));
     for mut actor in [
         dedicated,
+        program.fixed_actor_with_limits_and_data(overrides, ()),
         program.actor_with_limits(overrides),
         program.actor_with_limits_and_data(overrides, ()),
     ] {
@@ -893,11 +894,13 @@ fn dynamic_rejection_precedes_script_effects_and_the_handle_remains_reusable() -
         .compile(include_str!("fixtures/sdk/values/effects.kgr"))?;
     let add = program.function("add")?;
     assert!(matches!(
-        program.function("snapshot"),
+        program.function("non_numeric"),
         Err(Error::Bind(BindError::Signature))
     ));
     let calls = program.bind::<(), i32>("calls")?;
     let mut actor = program.actor();
+    let snapshot = actor.call_dynamic(&program.function("snapshot")?, &[])?;
+    assert_eq!(actor.borrow_dynamic_array::<i32>(&snapshot)?, &[0]);
     assert_eq!(
         actor
             .call_dynamic(&add, &[Value::I32(1)])
@@ -942,6 +945,14 @@ fn dynamic_struct_lease_survives_collection_only_in_its_actor() -> kagari::Resul
     let increment = program.function("increment")?;
     let mut actor = program.actor();
     let args = [actor.call_dynamic(&make, &[])?];
+    let pair = program.try_function("increment_and_read")?.unwrap();
+    assert!(program.try_function("missing")?.is_none());
+    let counter = make.return_type().clone();
+    pair.check_signature(&[counter.clone(), counter.clone()], &ValType::I32)?;
+    assert!(matches!(
+        pair.check_signature(&[counter, ValType::String], &ValType::I32),
+        Err(BindError::Signature)
+    ));
     drop(actor.root("x".repeat(512 * 1024))?);
     assert!(matches!(
         actor.call_dynamic(&increment, &args)?,
@@ -959,6 +970,15 @@ fn dynamic_struct_lease_survives_collection_only_in_its_actor() -> kagari::Resul
         actor.call_dynamic(&increment, &args)?,
         Value::I32(2)
     ));
+    let [Value::Struct(root)] = args else {
+        panic!("expected Counter")
+    };
+    let aliases = [Value::Struct(root.clone()), Value::Struct(root.clone())];
+    drop(root);
+    actor.collect_idle()?;
+    for expected in [3, 4] {
+        assert!(matches!(actor.call_dynamic(&pair, &aliases)?, Value::I32(n) if n == expected));
+    }
     Ok(())
 }
 
@@ -1011,6 +1031,33 @@ fn dynamic_value_struct_preserves_a_readonly_field_snapshot() -> kagari::Result<
         RuntimeErrorKind::StaleHandle
     );
     assert!(matches!(actor.call_dynamic(&delta, &old)?, Value::I32(7)));
+    Ok(())
+}
+
+#[test]
+fn dynamic_string_inputs_retain_their_actor_after_cloning() -> kagari::Result<()> {
+    let program = Engine::builder()
+        .build()?
+        .compile(include_str!("fixtures/sdk/values/effects.kgr"))?;
+    let write = program.function("write")?;
+    let calls = program.bind::<(), i32>("calls")?;
+    let mut actor = program.actor();
+    let mut other = program.actor();
+    let root = actor.root_string("input")?;
+    let args = [Value::StringRoot(root.clone())];
+    drop(root);
+    actor.collect_idle()?;
+    assert_eq!(
+        other.call_dynamic(&write, &args).unwrap_err().kind(),
+        RuntimeErrorKind::StaleHandle
+    );
+    assert_eq!(other.call(calls, ())?, 0);
+    for _ in 0..2 {
+        assert!(
+            matches!(actor.call_dynamic(&write, &args)?, Value::String(s) if s == "long result")
+        );
+    }
+    assert_eq!(actor.call(calls, ())?, 2);
     Ok(())
 }
 

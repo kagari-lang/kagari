@@ -121,7 +121,7 @@ fn check_buffer_elements(
     cancel: &CancellationToken,
 ) {
     let make = program
-        .bind_struct::<(u64,)>("flags", "Flags", &[])
+        .bind_struct_as::<(u64,)>("flags", "Flags", &[])
         .unwrap();
     let flag = program
         .bind_method::<(u64,), i32>("Flags", &[], "flag", &[])
@@ -144,11 +144,11 @@ fn check_buffer_elements(
             max_heap_bytes: 32,
             ..Default::default()
         });
-        let Err(error) = tight.call_struct(&make, (9,), cancel) else {
+        let Err(error) = tight.call_struct_with_cancel(&make, (9,), cancel) else {
             panic!("nine flags and their owner fit in the two-slot budget");
         };
         assert_eq!(error.kind(), RuntimeErrorKind::ResourceLimitExceeded);
-        let flags = tight.call_struct(&make, (8,), cancel).unwrap();
+        let flags = tight.call_struct_with_cancel(&make, (8,), cancel).unwrap();
         for (count, kind) in [
             (4, RuntimeErrorKind::ScriptTrap),
             (3, RuntimeErrorKind::ResourceLimitExceeded),
@@ -167,12 +167,12 @@ fn check_buffer_elements(
             max_heap_bytes: 48,
             ..Default::default()
         });
-        let flags = actor.call_struct(&make, (8,), cancel).unwrap();
+        let flags = actor.call_struct_with_cancel(&make, (8,), cancel).unwrap();
         assert!(actor.call_method(&flags, &snapshot, (3,)).unwrap());
     }
 
     let mut actor = program.runtime(Default::default());
-    let flags = actor.call_struct(&make, (8,), cancel).unwrap();
+    let flags = actor.call_struct_with_cancel(&make, (8,), cancel).unwrap();
     assert_eq!(actor.jit_entries(), u64::from(jit));
     let error = actor.call_method(&flags, &duplicate, (8,)).unwrap_err();
     assert_eq!(error.kind(), RuntimeErrorKind::IndexOutOfBounds);
@@ -274,7 +274,7 @@ fn native_result_propagation_and_explicit_protocol_preserve_the_payload() {
         actor.start_backend_observation();
         for observed in [true, false] {
             let before = actor.jit_entries();
-            let result = actor.run_entry(&cancel).unwrap();
+            let result = actor.run_entry_with_cancel(&cancel).unwrap();
             let expected = if observed {
                 actor.set_public_jit_entries(false);
                 assert_eq!(actor.take_backend_observation().unwrap().jit, entries);

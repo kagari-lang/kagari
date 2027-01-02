@@ -270,7 +270,7 @@ fn interpreted_caller_retires_dead_locals_before_child_collection() {
 
 #[cfg(feature = "aot-build")]
 #[test]
-#[ignore = "requires KAGARI_LLVM_BIN and lld-link 22.1.8"]
+#[ignore = "requires KAGARI_LLVM_BIN and lld-link 23.x"]
 fn static_llvm_package_preserves_the_interpreted_caller() {
     let directory = TestDirectory::new();
     let output = directory.0.join("bundle");
@@ -436,7 +436,10 @@ fn run_package(
     ));
     let mut actor = program.runtime(Default::default());
     actor.start_backend_observation();
-    assert_eq!(actor.run_entry(cancel).unwrap().scalar::<i32>(), Some(42));
+    assert_eq!(
+        actor.run_entry_with_cancel(cancel).unwrap().scalar::<i32>(),
+        Some(42)
+    );
     assert_eq!(actor.take_backend_observation(), Some(expected));
     program
 }

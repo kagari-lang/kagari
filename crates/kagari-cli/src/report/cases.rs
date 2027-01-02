@@ -1,8 +1,9 @@
 //! Stream individual test outcomes. Only the aggregate survives a case.
 
-use super::{MessageFormat, human};
+use super::MessageFormat;
 use crate::{args::OutputOptions, progress::Request};
 use kagari::{Error, Result, RuntimeErrorKind};
+use kagari_source::presentation::render::escape;
 use serde::Serialize;
 use serde_json::to_writer;
 use std::{
@@ -200,13 +201,13 @@ impl<'a> Case<'a> {
                     out,
                     "  {} at {}:{}..{}: {}",
                     error.code,
-                    human::escape(&site.path),
+                    escape(&site.path),
                     site.byte_start,
                     site.byte_end,
-                    human::escape(&error.message)
+                    escape(&error.message)
                 )?;
                 for line in self.output.lines() {
-                    writeln!(out, "  {}", human::escape(line))?;
+                    writeln!(out, "  {}", escape(line))?;
                 }
                 if self.output_truncated {
                     writeln!(out, "  [output truncated]")?;

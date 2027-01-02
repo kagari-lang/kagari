@@ -21,14 +21,14 @@ use crate::{
     },
     host::HostError,
     native::{
-        binding::{NativeFault, NativeOutput, NativeValue},
-        provider::{Async, Callback, IntoCallback, Pending, ProviderIndex},
+        binding::{NativeFault, NativeOutput, NativeValue, arguments::ArgumentCursor},
+        provider::{Async, Callback, IntoCallback, Pending, ProviderIndex, ValueUses},
     },
     task::{ProducerOwner, discard_panic},
     vm::{Fault, conversion::element::Types, native::NativeCtx},
 };
 
-use super::{Cursor, Input, callback};
+use super::{Input, callback};
 
 /// Queue callbacks and spawned futures share the same snapshot and endpoint.
 /// The start guard handles panics while creating or handing off the future.
@@ -55,8 +55,7 @@ async fn worker<R: PendingValue>(work: impl Future<Output = R>, done: Completion
     }
 }
 
-fn signature<R: PendingValue>(index: &ProviderIndex, params: Vec<Ty>) -> Option<Signature> {
-    let types = Types::Preparing(index);
+fn signature<R: PendingValue>(types: Types<'_>, params: Vec<Ty>) -> Option<Signature> {
     if !params.iter().all(|ty| types.detached(ty)) {
         return None;
     }
@@ -66,11 +65,11 @@ fn signature<R: PendingValue>(index: &ProviderIndex, params: Vec<Ty>) -> Option<
     })
 }
 
-fn snapshot<T: Input<K, Staged = T>, K>(
+pub(super) fn snapshot<T: Input<K, Staged = T>, K>(
     cx: &mut NativeCtx<'_, '_>,
-    cursor: &mut Cursor,
+    cursor: &mut ArgumentCursor,
 ) -> Result<T, NativeFault> {
-    let index = cursor.next[0] - cursor.bases[0] + (cursor.next[1] - cursor.bases[1]);
+    let index = cursor.ordinal();
     T::decode(cx, cursor).map_err(|error| match error.into_fault() {
         Fault::Cancelled => NativeFault::from(Fault::Cancelled),
         cause => NativeFault::from(ConversionStage::Input { index }.failure(cause)),
@@ -112,10 +111,12 @@ macro_rules! infer {
             R: PendingValue,
             $($param: Input<$kind, Staged = $param> + Send + 'static,)*
         {
-            let signature = signature::<R>(index, vec![$($param::ty(index)?),*])?;
+            let mut uses = ValueUses::default();
+            let params = vec![$($param::ty(index, &mut uses)?),*];
+            let signature = signature::<R>(Types::Preparing(index, &mut uses), params)?;
             let start = Arc::new(start);
-            Some(callback(signature, None, Vec::new(), Arc::new(move |mut cx, bases| {
-                let mut cursor = Cursor { bases, next: bases };
+            Some(callback(signature, None, uses, Arc::new(move |mut cx, bases| {
+                let mut cursor = ArgumentCursor::new(bases);
                 let _ = &mut cursor;
                 $(let $arg = snapshot::<$param, $kind>(&mut cx, &mut cursor)?;)*
                 let start = start.clone();
@@ -142,3 +143,57 @@ macro_rules! infer {
 
 infer!(0, prepare_0;);
 call_arities!(infer);
+
+#[cfg(test)]
+mod tests {
+    use std::{rc::Rc, sync::Mutex};
+
+    use kagari_base::identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId};
+    use kagari_derive::HostType;
+    use kagari_types::ty::Ty;
+
+    use crate::{
+        api::{
+            runtime::conversion::callback_type,
+            value::{ArrayRoot, CallbackRoot, FutureRoot, HostRoot, StringRoot, TaskScopeRoot},
+        },
+        native::provider::{ContextUses, ProviderIndex},
+        vm::conversion::element::Types,
+    };
+
+    use super::signature;
+
+    #[test]
+    fn callback_root_is_a_shareable_lease_not_a_detached_value() {
+        type NotClone = Mutex<Rc<()>>;
+
+        fn assert_lease<T: Send + Sync + Clone>() {}
+
+        assert_lease::<CallbackRoot<(NotClone,), NotClone>>();
+
+        #[derive(HostType)]
+        struct Counter {
+            value: i32,
+        }
+
+        let mut index = ProviderIndex::default();
+        let id = DefinitionId::root(ModuleIdentity::root("hooks"))
+            .unwrap()
+            .child(DefinitionKind::HostType, "Counter", 0)
+            .unwrap();
+        index.insert_host::<Counter>(&id).unwrap();
+        let mut uses = ContextUses::default();
+        let callback =
+            callback_type::<(StringRoot, ()), ArrayRoot<i32>>(&index, &mut uses).unwrap();
+        let host =
+            callback_type::<(HostRoot<Counter>,), HostRoot<Counter>>(&index, &mut uses).unwrap();
+        for ty in [callback.clone(), Ty::array(Box::new(callback)), host] {
+            assert!(
+                signature::<i32>(Types::Preparing(&index, &mut uses.values), vec![ty]).is_none()
+            );
+        }
+        assert!(callback_type::<(TaskScopeRoot,), ()>(&index, &mut uses).is_none());
+        assert!(callback_type::<(), FutureRoot<i32>>(&index, &mut uses).is_none());
+        assert!(callback_type::<(ArrayRoot<FutureRoot<i32>>,), ()>(&index, &mut uses).is_none());
+    }
+}

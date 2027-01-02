@@ -1,0 +1,17 @@
+use game::{ping, score, increment, combine};
+
+pub fn probe() -> i32 {
+    ping()
+}
+
+pub fn read() -> i32 {
+    score()
+}
+
+pub fn bump() -> i32 {
+    increment()
+}
+
+pub fn wide() -> i32 {
+    combine(1, "two", 3, 4, [5], 6, 7, 8, 9, 10, [11], 12, 13, 14, "fifteen", 16)
+}

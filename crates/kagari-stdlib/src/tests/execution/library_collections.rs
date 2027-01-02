@@ -95,7 +95,7 @@ fn run_compact<T: Scalar + Copy + PartialEq + Debug>(name: &str, text: &str, exp
     // A leaked capture cycle or cursor would exhaust the actor's small heap.
     for _ in 0..256 {
         assert_eq!(
-            actor.run_entry(&cancel).unwrap().scalar::<T>(),
+            actor.run_entry_with_cancel(&cancel).unwrap().scalar::<T>(),
             Some(expected)
         );
     }
@@ -116,7 +116,7 @@ fn list_equality_calls_selected_script_comparator_and_stops_at_first_difference(
     let program = engine.link(verified, &cancel).unwrap();
     let value = program
         .runtime(Default::default())
-        .run_entry(&cancel)
+        .run_entry_with_cancel(&cancel)
         .unwrap();
     assert_eq!(value.scalar::<i32>(), Some(21));
 }

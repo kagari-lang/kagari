@@ -4,13 +4,48 @@ use kagari_types::{scalar::BuiltinType, ty::Ty};
 
 use crate::{
     host::HostFault,
+    task::script::TaskResult,
     vm::{
-        Argument, Fault, RuntimeLimits, TypedRoot, Value, Vm, aggregate::ReflectionAccessError,
-        driver::DriveStatus,
+        Argument, Fault, RuntimeLimits, TypedRoot, Value, Vm,
+        aggregate::ReflectionAccessError,
+        driver::{
+            DriveStatus,
+            join::{ColdJoin, JoinValue},
+        },
     },
 };
 
 use super::{link_fixture, retention_fixture, run_ref};
+
+#[test]
+fn script_tasks_and_join_branches_return_revoked_proxies_without_export() {
+    let cancel = CancellationToken::default();
+    let (mut vm, [factory], schema) = retention_fixture(&cancel).link(["return_player"], &cancel);
+    let handle = vm.insert_host(&schema, 11_i32).unwrap();
+    let player = vm.host_root(handle, schema.ty()).unwrap();
+    let [cold, left, right] =
+        [(); 3].map(|()| run_ref(&mut vm, &factory, &[Argument::Ref(&player)], &cancel));
+    let scope = vm.open_task_scope();
+    let script = vm.start_script_task(&scope, &cold).unwrap();
+    let joined = vm.start_join(ColdJoin::new([&left, &right])).unwrap();
+    vm.remove_host(handle).unwrap();
+    assert_eq!(vm.drive_watched(None).unwrap(), DriveStatus::Idle);
+
+    let slot = vm.heap.root_slot(script.root()).unwrap();
+    assert!(matches!(
+        vm.heap.script_task(slot).unwrap().outcome(),
+        Some(Ok(TaskResult::Ref))
+    ));
+    assert!(vm.take_task_event().is_none());
+    let outcome = joined.outcome().unwrap();
+    let Ok(JoinValue::Pair(pair)) = outcome.as_ref() else {
+        panic!("both internal branches must return the proxy");
+    };
+    for value in pair {
+        assert!(matches!(value, Value::Ref(root)
+            if vm.heap.root_slot(root.root()).unwrap() == vm.heap.root_slot(player.root()).unwrap()));
+    }
+}
 
 #[test]
 fn parked_roots_keep_component_aliases_and_watches() {

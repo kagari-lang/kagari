@@ -6,7 +6,42 @@
 [[exceptions]]
 path = "crates/kagari-runtime/src/compact.rs"
 rule = "reexport-whitelist"
-declaration = "pub use crate::{ api::{ engine::{ Engine, registration::{HostPackage, InstallError}, }, program::{AsyncFunc, BindError, Program, ScopedFunc, SharedProgram, TypedFunc, Update}, runtime::{ Outcome, Runtime, Task, completion::Completion, conversion::{BorrowRoot, CallParameters, CallResult, Root, SnapshotRoot}, diagnostics::ConversionStage, dynamic::{Func, ValType, Value}, entry::{EntryFailure, EntryOutcome, EntryTask, EntryValue}, }, value::{FutureRoot, Parameter, Parameters, StringRoot, TaskScopeRoot, ValueType}, }, code::{LinkError, aot::AotAdmissionError, symbols::ErrorSource}, host::{HostError, HostFault, HostFieldBinding, HostSchema, HostType}, native::{ binding::{ Managed, ManagedOutput, MutableReceiver, NativeArray, NativeFault, NativeFn, NativeLinkFault, NativeLoanFn, NativeRef, PendingNative, SharedReceiver, storage::NativeStorageFault, typed, }, bundled::CompactProviders, managed::{ManagedType, ModuleRelative, NativeIdentity, NativeTarget}, payload::NativeData, shared::{SharedField, SharedType, Snapshot, projection::SnapshotFields}, }, scalar::{ArrayElement, Scalar}, vm::{ ExecutionError, Location, RuntimeLimits, backtrace::{ErrorFrame, ErrorTrace}, driver::{DriveStatus, TaskScope}, native::NativeCtx, watchdog::Watchdog, }, };"
+declaration = "pub use crate::api::runtime::{completion::DynamicCompletion, dynamic::task::DynamicTask};"
+reason = "Dynamic async calls use opaque task leases and detached producers, not driver internals."
+evidence = "docs/spec/embedding-api.md"
+
+[[exceptions]]
+path = "crates/kagari/src/lib.rs"
+rule = "reexport-whitelist"
+declaration = "pub use kagari_runtime::compact::{DynamicCompletion, DynamicTask};"
+reason = "The source-free SDK exposes dynamic tasks and detached completions for foreign executors."
+evidence = "docs/spec/embedding-api.md"
+
+[[exceptions]]
+path = "crates/kagari-runtime/src/compact.rs"
+rule = "reexport-whitelist"
+declaration = "pub use crate::{ api::runtime::dynamic::host::{DynamicHostRoot, DynamicHostTypeId, DynamicRegisteredHost}, host::binding::DynamicHostField, native::binding::host::DynamicHostMethod, };"
+reason = "Descriptor-based Host registration and invocation expose installed authority and loans without exporting runtime storage."
+evidence = "docs/spec/host-interop.md"
+
+[[exceptions]]
+path = "crates/kagari/src/lib.rs"
+rule = "reexport-whitelist"
+declaration = "pub use kagari_runtime::compact::{DynamicHostRoot, DynamicHostTypeId, DynamicRegisteredHost};"
+reason = "Dynamic callers need installation-bound Host types, durable registrations and rooted proxies."
+evidence = "docs/spec/host-interop.md"
+
+[[exceptions]]
+path = "crates/kagari/src/advanced.rs"
+rule = "reexport-whitelist"
+declaration = "pub use kagari_runtime::compact::{DynamicHostField, DynamicHostMethod};"
+reason = "Foreign providers install checked field and method adapters through the public SDK."
+evidence = "docs/spec/host-interop.md"
+
+[[exceptions]]
+path = "crates/kagari-runtime/src/compact.rs"
+rule = "reexport-whitelist"
+declaration = "pub use crate::{ api::{ engine::{ Engine, registration::{HostPackage, InstallError}, }, program::{AsyncFunc, BindError, Program, ScopedFunc, SharedProgram, TypedFunc, Update}, runtime::{ Outcome, Runtime, Task, completion::Completion, conversion::{BorrowRoot, CallParameters, CallResult, Root, SnapshotRoot}, diagnostics::ConversionStage, dynamic::{Func, ValType, Value}, entry::{EntryFailure, EntryOutcome, EntryTask, EntryValue}, }, value::{ CallbackRoot, FutureRoot, Parameter, Parameters, StringRoot, TaskScopeRoot, ValueType, }, }, code::{LinkError, aot::AotAdmissionError, symbols::ErrorSource}, host::{HostError, HostFault, HostFieldBinding, HostSchema, HostType}, native::{ binding::{ Managed, ManagedOutput, MutableReceiver, NativeArray, NativeFault, NativeFn, NativeLinkFault, NativeLoanFn, NativeRef, PendingNative, SharedReceiver, storage::NativeStorageFault, typed, }, bundled::CompactProviders, managed::{ManagedType, ModuleRelative, NativeIdentity, NativeTarget}, payload::NativeData, shared::{SharedField, SharedType, Snapshot, projection::SnapshotFields}, }, scalar::{ArrayElement, Scalar}, vm::{ ExecutionError, Location, RuntimeLimits, backtrace::{ErrorFrame, ErrorTrace}, driver::{DriveStatus, TaskScope}, native::NativeCtx, watchdog::Watchdog, }, };"
 reason = "The SDK shares Runtime actors, typed and dynamic handles, conversion stages and explicit roots. SDK value tests and direct Runtime consumers use checked call and Host/Native installation contracts without exposing raw bank coordinates, heap slots or registries."
 evidence = "docs/architecture/runtime.md"
 
@@ -56,7 +91,7 @@ evidence = "docs/architecture/runtime.md"
 [[exceptions]]
 path = "crates/kagari-runtime/src/compact.rs"
 rule = "reexport-whitelist"
-declaration = "pub use crate::{ api::value::{HostRoot, NativeRoot, RegisteredHost}, native::binding::host::{Host, HostDeclaration, HostFn, HostOutput, SharedHost, UniqueHost}, vm::native::host::HostCtx, };"
+declaration = "pub use crate::{ api::value::{Declared, HostRoot, NativeRoot, RegisteredHost}, native::binding::host::{Host, HostDeclaration, HostFn, HostOutput, SharedHost, UniqueHost}, vm::native::host::HostCtx, };"
 reason = "Embedders access actor-local Host and Native roots through checked Rust loans without accessing the store, heap, or proxy identities."
 evidence = "docs/architecture/runtime.md"
 
@@ -203,7 +238,7 @@ evidence = "docs/spec/embedding-api.md"
 [[exceptions]]
 path = "crates/kagari/src/lib.rs"
 rule = "reexport-whitelist"
-declaration = "pub use kagari_runtime::{ compact::{ ArrayElement, ArrayRoot, AsyncFunc, Completion, DriveStatus, ExecutionError, Func, HostPackage, NativeCtx, NativeFault, NativeRef, Root, Runtime, RuntimeLimits, ScopedFunc, Task, TypedFunc, ValType, Value, }, error::RuntimeErrorKind, native::shared::{ Shared, collections::{SharedList, SharedMap, SharedSet}, }, };"
+declaration = "pub use kagari_runtime::{ compact::{ ArrayElement, ArrayRoot, AsyncFunc, CallbackRoot, Completion, DriveStatus, EntryValue, ExecutionError, Func, HostPackage, HostRoot, NativeCtx, NativeFault, NativeRef, RegisteredHost, Root, Runtime, RuntimeLimits, ScopedFunc, Task, TypedFunc, ValType, Value, }, error::RuntimeErrorKind, native::{ provider::ActorData, shared::{ Shared, collections::{SharedList, SharedMap, SharedSet}, }, }, };"
 reason = "Hosts import the SDK installation, result and handle types or derive macros from their one kagari dependency."
 evidence = "docs/spec/embedding-api.md"
 
@@ -245,7 +280,7 @@ evidence = "docs/spec/embedding-api.md"
 [[exceptions]]
 path = "crates/kagari/src/prelude.rs"
 rule = "reexport-whitelist"
-declaration = "pub use crate::{ ArrayRoot, ArtifactInput, AsyncFunc, Completion, DriveStatus, Engine, EngineBuilder, Func, ModuleBuilder, NativeBundle, NativeCtx, NativeFault, NativeModule, NativeRef, Program, Root, Runtime, RuntimeLimits, ScopedFunc, Shared, SharedList, SharedMap, SharedSet, Task, TypedFunc, ValType, Value, };"
+declaration = "pub use crate::{ ActorData, ArrayRoot, ArtifactInput, AsyncFunc, Completion, DriveStatus, Engine, EngineBuilder, Func, HostRoot, ModuleBuilder, NativeBundle, NativeCtx, NativeFault, NativeModule, NativeRef, Program, RegisteredHost, Root, Runtime, RuntimeLimits, ScopedFunc, Shared, SharedList, SharedMap, SharedSet, Task, TypedFunc, ValType, Value, };"
 reason = "Embedding examples opt into short call, binding, registration and derive names while retaining the standard two-parameter Result."
 evidence = "docs/spec/embedding-api.md"
 
@@ -280,7 +315,7 @@ evidence = "docs/spec/embedding-api.md"
 [[exceptions]]
 path = "crates/kagari/src/advanced.rs"
 rule = "reexport-whitelist"
-declaration = "pub use kagari_base::{ cancellation::CancellationToken, identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId}, };"
+declaration = "pub use kagari_base::{ cancellation::CancellationToken, identity::{ DefinitionKind, MAX_IDENTITY_PATH_BYTES, MAX_IDENTITY_PATH_SEGMENTS, ModuleIdentity, definition::DefinitionId, }, };"
 reason = "Tooling and hosts with explicit execution policies need the precise originating types for SDK signatures and staged publication."
 evidence = "docs/spec/embedding-api.md"
 
@@ -308,7 +343,7 @@ evidence = "docs/spec/embedding-api.md"
 [[exceptions]]
 path = "crates/kagari/src/advanced.rs"
 rule = "reexport-whitelist"
-declaration = "pub use kagari_runtime::compact::{ BindError, BorrowRoot, CallParameters, CallResult, CompactProviders, ConversionLimits, ConversionStage, FunctionMetadata, FutureRoot, Host, HostCtx, HostDeclaration, HostError, HostFn, HostOutput, HostSchema, InherentBindError, InstallError, LinkError, Managed, ManagedOutput, NativeRoot, Outcome, ReflectionAccessError, SharedHost, SnapshotRoot, StringRoot, StructField, StructMethod, StructRoot, TaskScopeRoot, TypeMetadata, UniqueHost, Watchdog, };"
+declaration = "pub use kagari_runtime::compact::{ AsyncStructMethod, BindError, BorrowRoot, CallParameters, CallResult, CompactProviders, ConversionLimits, ConversionStage, Declared, FunctionMetadata, FutureRoot, Host, HostCtx, HostDeclaration, HostError, HostFn, HostOutput, HostSchema, InherentBindError, InstallError, LinkError, Managed, ManagedOutput, NativeRoot, Outcome, ReflectionAccessError, SharedHost, SnapshotRoot, StringRoot, StructBindError, StructField, StructFieldBindError, StructFunc, StructMethod, StructRoot, TaskScopeRoot, TypeMetadata, TypeMetadataError, UniqueHost, Watchdog, };"
 reason = "Tooling and hosts with explicit execution policies need the precise originating types for SDK signatures and staged publication."
 evidence = "docs/spec/embedding-api.md"
 

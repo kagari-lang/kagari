@@ -1,0 +1,52 @@
+pub fn signed8() -> [i8] {
+    [-1, 2]
+}
+
+pub fn signed16() -> [i16] {
+    [-1, 2]
+}
+
+pub fn signed32() -> [i32] {
+    [-1, 2]
+}
+
+pub fn signed64() -> [i64] {
+    [-1, 2]
+}
+
+pub fn unsigned8() -> [u8] {
+    [1, 2]
+}
+
+pub fn unsigned16() -> [u16] {
+    [1, 2]
+}
+
+pub fn unsigned32() -> [u32] {
+    [1, 2]
+}
+
+pub fn unsigned64() -> [u64] {
+    [1, 2]
+}
+
+pub fn float32() -> [f32] {
+    [1.5, 2.5]
+}
+
+pub fn float64() -> [f64] {
+    [1.5, 2.5]
+}
+
+pub fn empty_array() -> [i32] {
+    []
+}
+
+pub fn update(first: [i32], second: [i32]) -> i32 {
+    first[1] += 1;
+    second[1]
+}
+
+fn main() -> [i32] {
+    signed32()
+}

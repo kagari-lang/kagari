@@ -197,6 +197,25 @@ fn check(info: Option<SignatureInfo>, label: &str, slot: usize) -> SignatureInfo
 }
 
 #[test]
+fn trait_default_self_calls_keep_the_applied_supertrait_and_active_slot() {
+    let source = include_str!("../../../tests/fixtures/lsp/trait-default-self.kgr");
+    let at = signatures(source);
+    let inner = check(at(after(source, "self.offset(")), "fn offset() -> i32", 0);
+    assert!(inner.parameters.is_empty());
+    let outer = check(
+        at(after(source, "self.read(self.offset(), ")),
+        "fn read(index: i32, enabled: bool) -> i32",
+        1,
+    );
+    assert_eq!(
+        outer.declaration.unwrap().range.start,
+        source.find("read(self,").unwrap()
+    );
+    let slot = outer.parameters[outer.active_parameter].label;
+    assert_eq!(&outer.label[slot.start..slot.end], "enabled: bool");
+}
+
+#[test]
 fn declared_order_survives_alias_expansion_and_body_selection() {
     let at = signatures(GENERIC);
     let header = check(

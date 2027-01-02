@@ -1,0 +1,35 @@
+use alloc::string::String;
+
+mod detail {
+    use alloc::string::String;
+
+    pub struct Cell<T> {
+        pub val item: T,
+        pub val label: String,
+    }
+}
+
+pub mod api {
+    pub type Total = crate::detail::Cell<i32>;
+
+    pub value struct Pair {
+        pub val left: i32,
+        pub val right: i32,
+    }
+
+    pub fn pair() -> Pair {
+        Pair { left: 12, right: 30 }
+    }
+}
+
+pub struct Adjustment {
+    pub var delta: i32,
+}
+
+pub fn total(values: [i32], label: String, adjustment: Adjustment) -> detail::Cell<i32> {
+    detail::Cell { item: values[1] + adjustment.delta, label: label }
+}
+
+pub fn flag() -> detail::Cell<bool> {
+    detail::Cell { item: true, label: "flag" }
+}

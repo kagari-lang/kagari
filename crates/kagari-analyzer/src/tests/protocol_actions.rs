@@ -2,6 +2,10 @@
 
 mod completion;
 mod extract;
+mod on_type_formatting;
+mod refactor;
+mod rewrite;
+mod syntax_edit;
 
 use super::harness::{Scratch, TestLspClient, file_uri};
 use crate::{language::offset, main_loop::Hooks, protocol::local_file_path};
@@ -438,6 +442,32 @@ fn missing_labels_replay_one_trigger_for_the_entire_literal() {
         .unwrap();
     let repaired = apply(&broken, vec![versioned_edit(&file, 1, resolved)]);
     assert_eq!(repaired, with_other_error);
+
+    let missing = broken.replace("fn pack(amount:", "fn pack(value:");
+    client.change(&file, 2, &missing);
+    let trigger = client
+        .wait_diagnostics(&file, 2)
+        .diagnostics
+        .into_iter()
+        .find(|item| code_of(item, "E0222"))
+        .unwrap();
+    let action = quickfix(
+        &mut client,
+        &file,
+        trigger,
+        "Fill missing fields with TODOs",
+    );
+    assert_eq!(action.is_preferred, Some(false));
+    let resolved = client
+        .roundtrip::<CodeActionResolveRequest>(action)
+        .unwrap();
+    let repaired = apply(&missing, vec![versioned_edit(&file, 2, resolved)]);
+    assert_eq!(
+        repaired,
+        with_other_error
+            .replace("fn pack(amount:", "fn pack(value:")
+            .replace("        amount,\n", "        amount: todo(),\n")
+    );
     client.shutdown();
 }
 
@@ -800,6 +830,43 @@ fn stale_host_overlay_blocks_fixes_until_the_published_signature_matches() {
 }
 
 #[test]
+fn collection_quickfix_removes_only_the_type_argument_separator() {
+    let source = include_str!("../../tests/fixtures/lsp/completion-iterator.kgr");
+    let broken = source.replace("Vec::[", "/* 📦 */ Vec::/* type */<i32>::[");
+    let scratch = Scratch::new();
+    let root = scratch.package("actions", &broken);
+    let file = file_uri(&root.join("root.kgr"));
+    let capabilities = from_value(json!({
+        "workspace": { "workspaceEdit": { "documentChanges": true } }
+    }))
+    .unwrap();
+    let mut client = TestLspClient::start_with_capabilities(
+        &scratch.0,
+        &[&root],
+        Hooks::default(),
+        capabilities,
+    );
+    client.open(&file, 7, &broken);
+    let error = diagnostic(&mut client, &file, 7, "E0065");
+    let range = find_range(&broken, "::");
+    assert_eq!(error.range, range);
+    let action = quickfix(
+        &mut client,
+        &file,
+        error,
+        "remove `::` before collection type arguments",
+    );
+    let edit = versioned_edit(&file, 7, action);
+    assert_eq!(edit.range, range);
+    assert!(edit.new_text.is_empty());
+    assert_eq!(
+        apply(&broken, vec![edit]),
+        source.replace("Vec::[", "/* 📦 */ Vec/* type */<i32>::[")
+    );
+    client.shutdown();
+}
+
+#[test]
 fn clients_without_resolve_data_only_get_edits_when_versions_are_protected() {
     let scratch = Scratch::new();
     let root = scratch.package("actions", ARGUMENTS);
@@ -966,7 +1033,12 @@ fn apply(text: &str, edits: Vec<TextEdit>) -> String {
         })
         .collect();
     edits.sort_by_key(|(range, _)| range.start);
-    assert!(edits.windows(2).all(|pair| pair[0].0.end < pair[1].0.start));
+    // Half-open split edits may touch, but cannot overlap or share an insertion point.
+    assert!(
+        edits
+            .windows(2)
+            .all(|pair| { pair[0].0.start < pair[1].0.start && pair[0].0.end <= pair[1].0.start })
+    );
     let mut updated = text.to_owned();
     for (range, text) in edits.into_iter().rev() {
         updated.replace_range(range, &text);

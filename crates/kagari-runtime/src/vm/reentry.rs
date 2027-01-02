@@ -9,7 +9,6 @@ use kagari_exec::ids::FunctionRef;
 
 use super::{
     Argument, Execution, ExecutionError, Fault, FaultOrigin, ResultOwner, Value,
-    closures::{ResolvedClosure, resolve_closure},
     native::guard::GuardFloor,
     statics::{abandoned_initializer, initializer_failure},
 };
@@ -29,13 +28,36 @@ impl Execution<'_> {
         entry: &NamedEntry,
         arguments: &[Argument<'_>],
     ) -> Result<Value, NativeFault> {
+        self.with_reentry_result(|execution| {
+            let slot = execution
+                .image
+                .resolve_named(entry)
+                .ok_or(Fault::InvalidHandle)?;
+            execution.reenter_named(slot, arguments)
+        })
+    }
+
+    /// Arbitrate the entire provider request, including codecs that can themselves
+    /// reenter. The first terminal failure wins over a later error or success.
+    pub(super) fn with_reentry_result<T>(
+        &mut self,
+        run: impl FnOnce(&mut Self) -> Result<T, ExecutionError>,
+    ) -> Result<T, NativeFault> {
         self.check_reentry_failure()?;
-        let slot = self
-            .image
-            .resolve_named(entry)
-            .ok_or(Fault::InvalidHandle)?;
-        let result = self.reenter_named(slot, arguments);
-        self.check_reentry_failure()?;
+        let result = run(self);
+        if let Some(first) = &mut self.scratch.reentry_failure {
+            // A collection adapter records its failure before the enclosing codec
+            // can attach a field path and stage. Never accept a different cause.
+            if let Err(error) = result
+                && error
+                    .fault
+                    .conversion_callback()
+                    .is_some_and(|cause| Arc::ptr_eq(cause, first))
+            {
+                *first = Arc::new(error);
+            }
+            return Err(NativeFault::Execution(Arc::clone(first)));
+        }
         result.map_err(|error| {
             let error = Arc::new(error);
             if terminal(&error.fault) {
@@ -52,34 +74,6 @@ impl Execution<'_> {
         Ok(())
     }
 
-    /// Invoke a managed callback for a VM operation such as `Array::from_fn`.
-    /// Its temporary result root stays internal, unlike `reenter_export`.
-    ///
-    /// # Safety
-    /// `receiver` must be a live, function-typed argument rooted below the
-    /// nested frame, in this execution's heap and lineage.
-    pub(super) unsafe fn reenter(
-        &mut self,
-        receiver: GcSlot,
-        arguments: &[Argument<'_>],
-    ) -> Result<Value, ExecutionError> {
-        self.check_cancel()?;
-        // SAFETY: the exact function-typed Native argument is still rooted in
-        // the outer outgoing bank. No bank or heap borrow spans the callback.
-        let resolved = unsafe { resolve_closure(self.image, self.heap, receiver, None, |_| true) }?;
-        match resolved {
-            ResolvedClosure::Active(index, body) => {
-                self.reenter_admitted((index, Some(body)), None, Some(receiver), arguments)
-            }
-            ResolvedClosure::Retained(lease) => self.reenter_admitted(
-                (lease.body.local(), None),
-                Some(lease.clone()),
-                Some(receiver),
-                arguments,
-            ),
-        }
-    }
-
     pub(super) fn reenter_named(
         &mut self,
         slot: FunctionRef,
@@ -91,7 +85,13 @@ impl Execution<'_> {
             .code
             .direct_target(slot)
             .ok_or(Fault::InvalidCallable)?;
-        self.reenter_admitted((index, Some(body)), None, None, arguments)
+        self.reenter_admitted(
+            (index, Some(body)),
+            None,
+            None,
+            arguments,
+            ResultOwner::Rust,
+        )
     }
 
     pub(super) fn reenter_exact(
@@ -100,7 +100,7 @@ impl Execution<'_> {
         arguments: &[Argument<'_>],
     ) -> Result<Value, ExecutionError> {
         self.check_cancel()?;
-        self.reenter_admitted((body, None), None, None, arguments)
+        self.reenter_admitted((body, None), None, None, arguments, ResultOwner::Rust)
     }
 
     /// Restore the temporary-root stack on normal return, failure, or unwind.
@@ -127,25 +127,15 @@ impl Execution<'_> {
         &mut self,
         (index, prepared): (BodyIndex, Option<&PreparedFunc>),
         retained: Option<Selection>,
-        callback: Option<GcSlot>,
+        captures: Option<GcSlot>,
         arguments: &[Argument<'_>],
+        owner: ResultOwner,
     ) -> Result<Value, ExecutionError> {
-        // A managed callback can be a named function with no capture prefix.
-        // Its result still belongs to the VM operation, not a Rust caller.
-        let (owner, receiver) = match callback {
-            Some(slot) => (
-                ResultOwner::Script,
-                prepared
-                    .is_none_or(|body| body.closure_captures.is_some())
-                    .then_some(slot),
-            ),
-            None => (ResultOwner::Rust, None),
-        };
         let mut suffix = Reentry::new(self)?;
         let execution = &mut suffix.execution;
         let mut origin = FaultOrigin::Instruction;
         let result = execution
-            .enter_body(index, prepared, retained, receiver, arguments)
+            .enter_body(index, prepared, retained, captures, arguments)
             .and_then(|()| {
                 #[cfg(feature = "jit-dump")]
                 execution.scratch.frames[suffix.frames].mark_reentry();
@@ -176,32 +166,22 @@ impl Execution<'_> {
     }
 }
 
-fn terminal(mut fault: &Fault) -> bool {
-    loop {
-        fault = match fault {
-            Fault::NativeCallback(error) => &error.fault,
-            Fault::TaskDependency(error) => &error.original.fault,
-            Fault::PairBranch(error) => &error.fault,
-            Fault::ConversionMember { cause, .. } | Fault::Conversion { cause, .. } => cause,
-            _ => break,
-        };
-    }
-    matches!(
-        fault,
+fn terminal(fault: &Fault) -> bool {
+    match fault.original() {
         Fault::Cancelled
-            | Fault::StackOverflow
-            | Fault::NativeStackOverflow
-            | Fault::AllocationFailure
-            | Fault::ArrayTooLong
-            | Fault::StringTooLong
-            | Fault::StringFormatLimit
-            | Fault::ConversionStringLimit
-            | Fault::Heap(
-                GcError::AllocationFailure
-                    | GcError::LimitExceeded
-                    | GcError::NativeFinalizerPanicked
-            )
-    )
+        | Fault::StackOverflow
+        | Fault::NativeStackOverflow
+        | Fault::AllocationFailure
+        | Fault::ArrayTooLong
+        | Fault::StringTooLong
+        | Fault::StringFormatLimit
+        | Fault::ConversionStringLimit => true,
+        Fault::Heap(error) | Fault::Native(NativeFault::Heap(error)) => matches!(
+            error,
+            GcError::AllocationFailure | GcError::LimitExceeded | GcError::NativeFinalizerPanicked
+        ),
+        _ => false,
+    }
 }
 
 struct TempRoots<'run, 'vm> {

@@ -1,0 +1,14 @@
+struct Callback {
+    val read: fn(i32),
+}
+
+trait Reader: base::Read<i32> {
+    fn existing(self, callback: Callback) {
+        callback.read(1);
+        self.read();
+    }
+}
+
+fn run() {
+    extension::fetch();
+}

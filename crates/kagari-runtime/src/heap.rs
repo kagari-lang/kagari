@@ -635,7 +635,6 @@ impl GcHeap {
     /// # Safety
     /// Object slots must be live in this heap or leased immutable literals.
     /// The visitor must not reenter the heap.
-    #[cfg(test)]
     pub(super) unsafe fn visit_edges(
         &self,
         slot: GcSlot,

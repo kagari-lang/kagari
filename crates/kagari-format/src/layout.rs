@@ -128,18 +128,101 @@ fn fixed_text_width(text: &str, cancel: &CancellationToken) -> Result<FlatSummar
     })
 }
 
+#[derive(Clone, Copy)]
+pub(crate) struct Budget {
+    pub bytes: usize,
+    pub lines: usize,
+}
+
+impl Budget {
+    pub(crate) fn fits(self, text: &str) -> bool {
+        self.after(text).is_some()
+    }
+
+    fn after(self, text: &str) -> Option<Self> {
+        let bytes = self.bytes.checked_sub(text.len())?;
+        let mut lines = self.lines;
+        // Match str::lines across writes: a partial line can be continued,
+        // and a final LF closes a line without starting another one.
+        for line in text.split_inclusive('\n') {
+            if lines == 0 {
+                return None;
+            }
+            lines -= usize::from(line.ends_with('\n'));
+        }
+        Some(Self { bytes, lines })
+    }
+}
+
+#[derive(Debug)]
+enum PrintError {
+    Cancelled(Cancelled),
+    Limit,
+}
+
+impl From<Cancelled> for PrintError {
+    fn from(error: Cancelled) -> Self {
+        Self::Cancelled(error)
+    }
+}
+
+struct Output {
+    text: String,
+    remaining: Option<Budget>,
+}
+
+impl Output {
+    fn push_str(&mut self, text: &str) -> Result<(), PrintError> {
+        if let Some(budget) = &mut self.remaining {
+            *budget = budget.after(text).ok_or(PrintError::Limit)?;
+        }
+        self.text.push_str(text);
+        Ok(())
+    }
+
+    fn spaces(&mut self, count: usize) -> Result<(), PrintError> {
+        if let Some(budget) = &mut self.remaining {
+            if count > 0 && budget.lines == 0 {
+                return Err(PrintError::Limit);
+            }
+            budget.bytes = budget.bytes.checked_sub(count).ok_or(PrintError::Limit)?;
+        }
+        self.text.extend(repeat_n(' ', count));
+        Ok(())
+    }
+}
+
 pub(crate) fn print(
     doc: &Doc<'_>,
     options: Options,
     newline: &str,
-    fragment_prefix: Option<&str>,
     cancel: &CancellationToken,
 ) -> Result<String, Cancelled> {
-    let prefix = fragment_prefix.unwrap_or("");
+    let mut output = print_fragment(doc, options, newline, "", None, cancel)?
+        .expect("unlimited document output");
+    while output.ends_with(['\r', '\n']) {
+        output.pop();
+    }
+    output.push_str(newline);
+    cancel.check()?;
+    Ok(output)
+}
+
+pub(crate) fn print_fragment(
+    doc: &Doc<'_>,
+    options: Options,
+    newline: &str,
+    prefix: &str,
+    budget: Option<Budget>,
+    cancel: &CancellationToken,
+) -> Result<Option<String>, Cancelled> {
     let line_indent = &prefix[..prefix.len() - prefix.trim_start_matches([' ', '\t']).len()];
     let column = advance_column(0, prefix, options.indent_width);
     let mut printer = Printer {
-        output: String::new(),
+        output: Output {
+            text: String::new(),
+            remaining: budget,
+        },
         column,
         pending_indent: None,
         breaks: 0,
@@ -151,17 +234,18 @@ pub(crate) fn print(
         newline,
         cancel,
     };
-    printer.write(doc, 0, false)?;
-    printer.flush_suffixes()?;
-    debug_assert!(printer.suffixes.is_empty());
-    if fragment_prefix.is_none() {
-        while printer.output.ends_with(['\r', '\n']) {
-            printer.output.pop();
-        }
-        printer.output.push_str(newline);
-    }
+    let result = printer
+        .write(doc, 0, false)
+        .and_then(|()| printer.flush_suffixes());
     cancel.check()?;
-    Ok(printer.output)
+    match result {
+        Ok(()) => {
+            debug_assert!(printer.suffixes.is_empty());
+            Ok(Some(printer.output.text))
+        }
+        Err(PrintError::Limit) => Ok(None),
+        Err(PrintError::Cancelled(error)) => Err(error),
+    }
 }
 
 fn advance_column(column: usize, text: &str, tab_width: usize) -> usize {
@@ -180,7 +264,7 @@ fn advance_column(column: usize, text: &str, tab_width: usize) -> usize {
 }
 
 struct Printer<'text, 'run> {
-    output: String,
+    output: Output,
     column: usize,
     pending_indent: Option<usize>,
     breaks: usize,
@@ -194,7 +278,7 @@ struct Printer<'text, 'run> {
 }
 
 impl<'text> Printer<'text, '_> {
-    fn write(&mut self, doc: &Doc<'text>, depth: usize, flat: bool) -> Result<(), Cancelled> {
+    fn write(&mut self, doc: &Doc<'text>, depth: usize, flat: bool) -> Result<(), PrintError> {
         self.cancel.check()?;
         match doc {
             Doc::Text(text) => self.write_text(text, depth)?,
@@ -235,7 +319,7 @@ impl<'text> Printer<'text, '_> {
         Ok(())
     }
 
-    fn write_text(&mut self, text: &str, depth: usize) -> Result<(), Cancelled> {
+    fn write_text(&mut self, text: &str, depth: usize) -> Result<(), PrintError> {
         if text.is_empty() {
             return Ok(());
         }
@@ -247,40 +331,40 @@ impl<'text> Printer<'text, '_> {
             }
             self.line_break(depth, 1)?;
         }
-        self.write_indent();
-        self.output.push_str(text);
+        self.write_indent()?;
+        self.output.push_str(text)?;
         self.column = advance_column(self.column, text, self.options.indent_width);
         self.breaks = 0;
         Ok(())
     }
 
-    fn write_indent(&mut self) {
+    fn write_indent(&mut self) -> Result<(), PrintError> {
         let Some(indent) = self.pending_indent.take() else {
-            return;
+            return Ok(());
         };
-        self.output.push_str(self.line_indent);
+        self.output.push_str(self.line_indent)?;
         let mut column = self.line_indent_column;
         let block_column = column.saturating_add(indent);
         let tab_width = self.options.indent_width;
         if self.options.indent_style == IndentStyle::Tabs {
             while tab_width - column % tab_width <= block_column - column {
-                self.output.push('\t');
+                self.output.push_str("\t")?;
                 column += tab_width - column % tab_width;
             }
         }
         self.column = self.base_column.saturating_add(indent);
-        self.output.extend(repeat_n(' ', self.column - column));
+        self.output.spaces(self.column - column)
     }
 
-    fn flush_suffixes(&mut self) -> Result<(), Cancelled> {
+    fn flush_suffixes(&mut self) -> Result<(), PrintError> {
         if self.suffixes.is_empty() {
             return Ok(());
         }
-        self.write_indent();
+        self.write_indent()?;
         for suffix in self.suffixes.drain(..) {
             self.cancel.check()?;
-            self.output.push(' ');
-            self.output.push_str(suffix);
+            self.output.push_str(" ")?;
+            self.output.push_str(suffix)?;
             self.column = advance_column(
                 self.column.saturating_add(1),
                 suffix,
@@ -291,10 +375,10 @@ impl<'text> Printer<'text, '_> {
         Ok(())
     }
 
-    fn line_break(&mut self, depth: usize, lines: usize) -> Result<(), Cancelled> {
+    fn line_break(&mut self, depth: usize, lines: usize) -> Result<(), PrintError> {
         self.flush_suffixes()?;
         for _ in self.breaks..lines {
-            self.output.push_str(self.newline);
+            self.output.push_str(self.newline)?;
         }
         self.breaks = self.breaks.max(lines);
         self.column = 0;
@@ -473,7 +557,6 @@ mod tests {
                 &doc,
                 Options { indent_width, max_width, ..Default::default() },
                 newline,
-                None,
                 &CancellationToken::default(),
             ).unwrap();
             let padding = " ".repeat(indent_width);
@@ -502,7 +585,7 @@ mod tests {
         .group(&CancellationToken::default())
         .unwrap();
         assert_eq!(
-            print(&list, Options::default(), "\n", None, &Default::default()).unwrap(),
+            print(&list, Options::default(), "\n", &Default::default()).unwrap(),
             "call(first, second)\n"
         );
         let narrow = Options {
@@ -511,7 +594,7 @@ mod tests {
             ..Options::default()
         };
         assert_eq!(
-            print(&list, narrow, "\r\n", None, &Default::default()).unwrap(),
+            print(&list, narrow, "\r\n", &Default::default()).unwrap(),
             "call(\r\n  first,\r\n  second\r\n)\r\n"
         );
         let literal = Doc::Concat(vec![Doc::hard(), Doc::text("\"first\n  second\n\"")]).indent();
@@ -520,7 +603,7 @@ mod tests {
             ..Options::default()
         };
         assert_eq!(
-            print(&literal, width_one, "\r\n", None, &Default::default()).unwrap(),
+            print(&literal, width_one, "\r\n", &Default::default()).unwrap(),
             "\r\n    \"first\n  second\n\"\r\n"
         );
     }
@@ -544,7 +627,6 @@ mod tests {
                     ..Options::default()
                 },
                 "\n",
-                None,
                 &cancel,
             )
             .unwrap()
@@ -564,11 +646,64 @@ mod tests {
             Doc::LineSuffix("// at end"),
         ]);
         assert_eq!(
-            print(&doc, Options::default(), "\r\n", Some(""), &cancel).unwrap(),
+            print_fragment(&doc, Options::default(), "\r\n", "", None, &cancel)
+                .unwrap()
+                .unwrap(),
             "first // first // second\r\n\r\nnext // before literal\r\n\"line\nstill\" // at end",
         );
         cancel.cancel();
-        assert!(print(&doc, Options::default(), "\n", None, &cancel).is_err());
+        assert!(print(&doc, Options::default(), "\n", &cancel).is_err());
+    }
+
+    #[test]
+    fn bounded_output_refuses_expansion_before_appending() {
+        let mut output = Output {
+            text: String::new(),
+            remaining: Some(Budget { bytes: 8, lines: 1 }),
+        };
+        output.push_str("x").unwrap();
+        assert!(matches!(output.spaces(8), Err(PrintError::Limit)));
+        assert!(matches!(output.push_str("🙂🙂"), Err(PrintError::Limit)));
+        assert!(matches!(output.push_str("\ny"), Err(PrintError::Limit)));
+        assert_eq!(output.text, "x");
+        output.push_str("\r").unwrap();
+        output.push_str("\n").unwrap();
+        assert!(matches!(output.spaces(1), Err(PrintError::Limit)));
+        assert_eq!(output.text, "x\r\n");
+    }
+
+    #[test]
+    fn fragment_budget_counts_alignment_multiline_text_and_final_suffix() {
+        let cancel = CancellationToken::default();
+        let doc = Doc::Concat(vec![
+            Doc::text("a"),
+            Doc::hard().indent(),
+            Doc::text("b\nc"),
+            Doc::LineSuffix("// 🙂"),
+        ]);
+        let options = Options {
+            indent_style: IndentStyle::Tabs,
+            ..Options::default()
+        };
+        let render = |bytes, lines| {
+            print_fragment(
+                &doc,
+                options,
+                "\r\n",
+                "  x",
+                Some(Budget { bytes, lines }),
+                &cancel,
+            )
+        };
+        let expected = "a\r\n  \t   b\nc // 🙂";
+        assert_eq!(
+            render(expected.len(), 3).unwrap().as_deref(),
+            Some(expected)
+        );
+        assert_eq!(render(expected.len() - 1, 3).unwrap(), None);
+        assert_eq!(render(expected.len(), 2).unwrap(), None);
+        cancel.cancel();
+        assert!(matches!(render(0, 0), Err(Cancelled)));
     }
 
     #[test]
@@ -583,7 +718,7 @@ mod tests {
         .group(&cancel)
         .unwrap();
         let render = |width| {
-            print(
+            print_fragment(
                 &doc,
                 Options {
                     indent_style: IndentStyle::Tabs,
@@ -592,9 +727,11 @@ mod tests {
                     ..Options::default()
                 },
                 "\n",
-                Some("  x"),
+                "  x",
+                None,
                 &cancel,
             )
+            .unwrap()
             .unwrap()
         };
         assert_eq!(render(10), "f(\tx)");

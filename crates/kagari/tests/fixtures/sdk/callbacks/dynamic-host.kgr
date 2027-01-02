@@ -1,0 +1,35 @@
+use app::{Player, register};
+
+static var SAVED: [Player] = [];
+static var READS: i32 = 0;
+
+pub fn reads() -> i32 {
+    READS
+}
+
+pub fn reader() -> fn() -> i32 {
+    val players = SAVED;
+    || {
+        READS += 1;
+        players[0].hp
+    }
+}
+
+pub fn store(player: Player) {
+    SAVED = [player];
+}
+
+pub fn capture(player: Player) -> fn() -> i32 {
+    store(player);
+    val read = reader();
+    player.hp = read() - 1;
+    read
+}
+
+pub fn install(player: Player) {
+    register(capture(player));
+}
+
+pub fn publish_saved() {
+    register(reader());
+}

@@ -1,6 +1,6 @@
 //! Automatic edits may change implicit lookup without introducing a spelling.
 
-use crate::file::SelectedBody;
+use crate::file::{FileQueries, SelectedBody};
 use kagari_base::{
     cancellation::{CancellationToken, Cancelled},
     identity::{ModuleIdentity, PackageId, definition::DefinitionId},
@@ -9,7 +9,7 @@ use kagari_base::{
 use kagari_hir::{
     hir::{
         expr::{ExprKind, ExprPath},
-        ids::{ExprId, HirOwner, LocalId},
+        ids::{BodyOwner, ExprId, HirOwner, LocalId},
         pattern::PatternKind,
         stmt::StmtKind,
         writeability::Writeability,
@@ -24,13 +24,20 @@ use kagari_sema::{
     analysis::error::AnalysisError,
     db::{ModuleView, ProjectView},
     resolver::resolved::ResolvedName,
-    typeck::{members::MemberQuery, table::CallTarget},
+    typeck::{
+        GenericBounds,
+        members::{self, MemberQuery},
+        table::CallTarget,
+    },
 };
 use kagari_types::{
     names::NameNamespace,
     ty::{Ty, TyKind, matching::impl_headers_overlap},
 };
-use std::collections::{HashMap, HashSet};
+use std::{
+    cell::OnceCell,
+    collections::{HashMap, HashSet, hash_map::Entry},
+};
 
 /// Collect potential implicit lookups once per affected module. Only a matching
 /// selector needs receiver facts. Explicit `<T as Trait>` is not implicit.
@@ -140,24 +147,77 @@ fn edits_segment(path: Span, edit: Span, head: &str, member: &str) -> bool {
         || (edit.end == path.end && width == Some(member.len()))
 }
 
+// BodyOwner is local to the module whose uses we collected. Only body-wide
+// facts are shared: the selection offset is never used for cursor queries.
+#[derive(Default)]
+struct Bodies<'a>(HashMap<BodyOwner, Option<ReceiverBody<'a>>>);
+
+struct ReceiverBody<'a> {
+    selected: SelectedBody<'a>,
+    bounds: OnceCell<Option<GenericBounds>>,
+}
+
+impl<'a> Bodies<'a> {
+    fn for_receiver(
+        &mut self,
+        module: ModuleView<'a>,
+        receiver: ExprId,
+        cancel: &CancellationToken,
+    ) -> Result<Option<&ReceiverBody<'a>>, AnalysisError> {
+        let HirOwner::Body(owner) = receiver.owner() else {
+            return Ok(None);
+        };
+        let body = match self.0.entry(owner) {
+            Entry::Occupied(entry) => entry.into_mut(),
+            Entry::Vacant(entry) => {
+                let offset = module.lowered().module.expr_span(receiver).start;
+                let selected = SelectedBody::for_owner(module, owner, offset, cancel)?;
+                entry.insert(selected.map(|selected| ReceiverBody {
+                    selected,
+                    bounds: OnceCell::new(),
+                }))
+            }
+        };
+        Ok(body.as_ref())
+    }
+}
+
+impl ReceiverBody<'_> {
+    fn assumptions(
+        &self,
+        file: &FileQueries<'_>,
+        catalog: &CatalogView<'_>,
+        cancel: &CancellationToken,
+    ) -> Result<Option<&GenericBounds>, Cancelled> {
+        if let Some(bounds) = self.bounds.get() {
+            return Ok(bounds.as_ref());
+        }
+        let Some(owner) = file.body_owner() else {
+            return Ok(None);
+        };
+        let bounds = file.body_assumptions(owner, catalog, cancel)?;
+        Ok(self.bounds.get_or_init(|| bounds).as_ref())
+    }
+}
+
 struct Selector<'a> {
     owner: &'a Ty,
     interface: Option<&'a DefinitionId>,
 }
 
-fn preserves_receiver(
-    module: ModuleView<'_>,
+fn preserves_receiver<'a>(
+    module: ModuleView<'a>,
     uses: &Uses<'_>,
+    bodies: &mut Bodies<'a>,
     call: ExprId,
     receiver: ExprId,
     headers: &[Selector<'_>],
     cancel: &CancellationToken,
 ) -> Result<bool, AnalysisError> {
-    let offset = module.lowered().module.expr_span(receiver).start;
-    let Some(body) = SelectedBody::at(module, offset, cancel)? else {
+    let Some(body) = bodies.for_receiver(module, receiver, cancel)? else {
         return Ok(false);
     };
-    let file = body.queries(cancel);
+    let file = body.selected.queries(cancel);
     let facts = file.facts();
     let table = facts.typed.type_table();
     let Some(ty) = table.expr_type(receiver) else {
@@ -191,18 +251,17 @@ fn preserves_receiver(
             return Ok(false);
         };
         if scope.is_none() {
-            let catalog = file.facts().aggregates.scope(cancel)?;
-            let lookup = file
-                .method_bounds(&catalog, offset, cancel)
-                .and_then(|bounds| {
-                    MemberQuery {
-                        aggregates: &catalog,
-                        receiver: &ty,
-                        assumptions: &bounds,
-                        cancel,
-                    }
-                    .method_trait_scope(&module.names().imports)
-                });
+            let catalog = facts.aggregates.scope(cancel)?;
+            let Some(bounds) = body.assumptions(&file, &catalog, cancel)? else {
+                return Ok(false);
+            };
+            let lookup = MemberQuery {
+                aggregates: &catalog,
+                receiver: &ty,
+                assumptions: bounds,
+                cancel,
+            }
+            .method_trait_scope(&module.names().imports);
             scope = match lookup {
                 Ok(scope) => Some(scope),
                 Err(ImplementationSearchError::LimitExceeded) => return Ok(false),
@@ -220,7 +279,7 @@ pub(super) struct Effects<'a> {
     view: &'a ProjectView,
     importer: ModuleView<'a>,
     editing: Span,
-    uses: HashMap<&'a ModuleIdentity, Uses<'a>>,
+    uses: HashMap<&'a ModuleIdentity, (Uses<'a>, Bodies<'a>)>,
     traits: HashMap<DefinitionId, bool>,
     packages: HashMap<PackageId, bool>,
     consumers: Option<Vec<ModuleView<'a>>>,
@@ -245,13 +304,14 @@ impl<'a> Effects<'a> {
         &mut self,
         module: ModuleView<'a>,
         cancel: &CancellationToken,
-    ) -> Result<&Uses<'a>, Cancelled> {
-        let edit = (module.identity() == self.importer.identity()).then_some(self.editing);
-        if !self.uses.contains_key(module.identity()) {
-            self.uses
-                .insert(module.identity(), Uses::collect(module, edit, cancel)?);
-        }
-        Ok(&self.uses[module.identity()])
+    ) -> Result<&mut (Uses<'a>, Bodies<'a>), Cancelled> {
+        Ok(match self.uses.entry(module.identity()) {
+            Entry::Occupied(entry) => entry.into_mut(),
+            Entry::Vacant(entry) => {
+                let edit = (module.identity() == self.importer.identity()).then_some(self.editing);
+                entry.insert((Uses::collect(module, edit, cancel)?, Bodies::default()))
+            }
+        })
     }
 
     /// A qualification also admits the facade package, not just the final
@@ -411,7 +471,7 @@ impl<'a> Effects<'a> {
             {
                 continue;
             }
-            let uses = self.uses(module, cancel)?;
+            let (uses, bodies) = self.uses(module, cancel)?;
             if uses
                 .associated
                 .iter()
@@ -425,7 +485,7 @@ impl<'a> Effects<'a> {
                 };
                 for &(call, receiver) in sites {
                     cancel.check()?;
-                    if !preserves_receiver(module, uses, call, receiver, headers, cancel)? {
+                    if !preserves_receiver(module, uses, bodies, call, receiver, headers, cancel)? {
                         return Ok(false);
                     }
                 }
@@ -472,7 +532,7 @@ impl<'a> Effects<'a> {
         let Some(contract) = catalog.trait_(target) else {
             return Ok(false);
         };
-        let uses = self.uses(module, cancel)?;
+        let (uses, bodies) = self.uses(module, cancel)?;
         for id in contract.associated_consts.keys() {
             cancel.check()?;
             if id.name().is_some_and(|name| uses.associated.contains(name)) {
@@ -490,11 +550,10 @@ impl<'a> Effects<'a> {
             }
             for &(call, receiver) in uses.calls.get(name).into_iter().flatten() {
                 cancel.check()?;
-                let offset = module.lowered().module.expr_span(receiver).start;
-                let Some(body) = SelectedBody::at(module, offset, cancel)? else {
+                let Some(body) = bodies.for_receiver(module, receiver, cancel)? else {
                     return Ok(false);
                 };
-                let query = body.queries(cancel);
+                let query = body.selected.queries(cancel);
                 let table = query.facts().typed.type_table();
                 if table.call_resolution(call).is_some_and(|call| {
                     matches!(
@@ -507,8 +566,26 @@ impl<'a> Effects<'a> {
                 let Some(ty) = table.expr_type(receiver) else {
                     return Ok(false);
                 };
-                if query.trait_may_apply(catalog, &ty, target, offset, cancel)? {
+                if ty.is_unresolved() {
                     return Ok(false);
+                }
+                // The candidate catalog can span the project; caller assumptions cannot.
+                let scope = query.facts().aggregates.scope(cancel)?;
+                let Some(bounds) = body.assumptions(&query, &scope, cancel)? else {
+                    return Ok(false);
+                };
+                let mut pending = Vec::new();
+                match members::interfaces(
+                    catalog,
+                    &ty,
+                    Some(target),
+                    bounds,
+                    Some(&mut pending),
+                    cancel,
+                ) {
+                    Ok(hits) if hits.is_empty() && pending.is_empty() => {}
+                    Err(ImplementationSearchError::Cancelled) => return Err(Cancelled.into()),
+                    Ok(_) | Err(ImplementationSearchError::LimitExceeded) => return Ok(false),
                 }
             }
         }

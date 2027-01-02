@@ -1,0 +1,23 @@
+use core::future::Future;
+use game::combat::Player;
+
+static var RESUMED: i32 = 0;
+
+pub fn health(player: Player) -> i32 {
+    player.hp
+}
+
+pub fn hit(player: Player, amount: i32) -> Player {
+    player.hp = player.hp - amount;
+    player
+}
+
+pub async fn delayed(player: Player, gate: Future<i32>) -> Player {
+    hit(player, 1);
+    RESUMED = gate.await;
+    player
+}
+
+pub fn resumed() -> i32 {
+    RESUMED
+}

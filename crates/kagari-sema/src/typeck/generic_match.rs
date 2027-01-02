@@ -214,10 +214,7 @@ impl Context<'_> {
                     target,
                     &receiver,
                     self.assumptions,
-                    ImplementationSearchLimits {
-                        max_checks: 100_000,
-                        max_depth: 64,
-                    },
+                    ImplementationSearchLimits::DISCOVERY,
                     cancel,
                 )?
                 .is_none()

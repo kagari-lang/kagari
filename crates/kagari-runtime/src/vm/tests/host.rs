@@ -1,8 +1,10 @@
+mod callback;
 #[cfg(all(feature = "debugger", not(target_family = "wasm")))]
 mod debugger;
 mod exports;
 mod parking;
 mod references;
+mod retained;
 
 use std::sync::{Arc, Mutex};
 
@@ -73,7 +75,20 @@ impl AuthoredHost {
         cancel: &CancellationToken,
     ) -> Self {
         let file = Arc::new(SourceFile::new(uri, source));
-        let owner = file.module_identity().clone();
+        let provider = Self::provider(file.module_identity().clone());
+        let bytes = compile_with_host_provider(file, &provider, foundation, cancel);
+        Self::new(bytes, &provider)
+    }
+
+    fn new(bytes: Vec<u8>, provider: &ExecutableModule) -> Self {
+        Self {
+            bytes,
+            schema: provider.host_schemas[0].clone(),
+            field: provider.host_fields[0].clone(),
+        }
+    }
+
+    fn provider(owner: ModuleIdentity) -> ExecutableModule {
         let declaration = DefinitionId::root(owner.clone())
             .unwrap()
             .child(DefinitionKind::HostType, "Player", 0)
@@ -100,18 +115,12 @@ impl AuthoredHost {
                 variants: vec![],
             },
         };
-        let provider = ExecutableModule {
-            identity: owner.clone(),
+        ExecutableModule {
+            identity: owner,
             native_declarations: vec![],
             native_storage: vec![],
-            host_schemas: vec![schema.clone()],
-            host_fields: vec![field.clone()],
-        };
-        let bytes = compile_with_host_provider(file, &provider, foundation, cancel);
-        Self {
-            bytes,
-            schema,
-            field,
+            host_schemas: vec![schema],
+            host_fields: vec![field],
         }
     }
 

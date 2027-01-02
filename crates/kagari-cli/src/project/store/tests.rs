@@ -67,7 +67,7 @@ fn exact_run_cache_preserves_the_requested_watches(#[case] debug_first: bool) {
             published.export.unwrap();
             let program = engine.link(published.program.unwrap(), cancel).unwrap();
             let mut actor = program.runtime(Default::default());
-            let task = actor.start_entry(cancel).unwrap();
+            let task = actor.start_entry_with_cancel(cancel).unwrap();
             let mut observed = false;
             let mut watched = false;
             let status = actor

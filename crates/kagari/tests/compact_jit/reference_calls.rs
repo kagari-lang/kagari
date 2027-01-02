@@ -543,57 +543,53 @@ fn nested_terminal_buffer_store_cannot_replay_after_a_parent_miss() {
         .bind::<(ArrayRoot<i32>, u64, u64), i32>("exchange_slot")
         .unwrap();
     let mut actor = program.runtime(RuntimeLimits::default());
-    let items = actor.call_with_cancel(make, (0,), &cancel).unwrap();
-    actor.set_public_jit_entries(true);
-    actor.start_backend_observation();
-    assert_eq!(
-        actor
-            .call_with_cancel(exchange, (&items, 1, 1), &cancel)
-            .unwrap(),
-        1
-    );
-    actor.set_public_jit_entries(false);
-    assert_eq!(actor.take_backend_observation().unwrap().jit, 4);
-    let before = actor.jit_entries();
-    assert_eq!(
-        actor
-            .call_with_cancel(exchange, (&items, 1, 1), &cancel)
-            .unwrap(),
-        2
-    );
-    // fill may finish with store_item. Its parent still has a fallible read.
-    assert_eq!(actor.jit_entries() - before, counted_entries(1, 4));
-    for (put, pick, name, pc, saved) in [
-        (1, 1u64 << 32, "filled_at", read, 3),
-        (1u64 << 32, 1, "store_item", write, 4),
-    ] {
-        let error = actor
-            .call_with_cancel(exchange, (&items, put, pick), &cancel)
-            .unwrap_err();
-        assert_eq!(error.kind(), RuntimeErrorKind::IndexOutOfBounds);
-        let at = error.location().unwrap();
-        assert_eq!(at.function().declaration.name(), Some(name));
-        assert_eq!(at.word_pc(), pc);
-        assert_eq!(
-            actor.call_with_cancel(peek, (&items,), &cancel).unwrap(),
-            saved
-        );
-    }
-
-    // Inside one region a staged edge fills the hole before the vacancy
-    // test. Reading the other hole must still replay the increment once.
     let same = program
         .bind::<(ArrayRoot<i32>, u64, u64), i32>("fill_and_read")
         .unwrap();
-    let before = actor.jit_entries();
-    assert_eq!(actor.call(same, (&items, 1, 1)).unwrap(), 5);
-    assert_eq!(actor.jit_entries() - before, counted_entries(1, 2));
-    let error = actor.call(same, (&items, 1, 0)).unwrap_err();
-    assert_eq!(error.kind(), RuntimeErrorKind::ScriptTrap);
-    let at = error.location().unwrap();
-    assert_eq!(at.function().declaration.name(), Some("staged_slot"));
-    assert_eq!(at.word_pc(), staged_read);
-    assert_eq!(actor.call(peek, (&items,)).unwrap(), 6);
+    // Installed reference stores can expand through the entire chain. Force
+    // physical frames for the faults too, not just the successful warmup.
+    for physical in [true, false] {
+        actor.set_public_jit_entries(physical);
+        let items = actor.call_with_cancel(make, (0,), &cancel).unwrap();
+        let mut invoke = |func, put, pick, frames| {
+            actor.start_backend_observation();
+            let before = actor.jit_entries();
+            let result = actor.call_with_cancel(func, (&items, put, pick), &cancel);
+            let seen = actor.take_backend_observation().unwrap();
+            let expected = if physical { frames } else { 1 };
+            assert_eq!((seen.jit, seen.interpreted, seen.aot), (expected, 0, 0));
+            assert_eq!(actor.jit_entries() - before, expected);
+            let saved = actor.call_with_cancel(peek, (&items,), &cancel).unwrap();
+            (result, saved)
+        };
+        for expected in 1..=2 {
+            let (result, saved) = invoke(exchange, 1, 1, 4);
+            assert_eq!((result.unwrap(), saved), (expected, expected));
+        }
+        for (put, pick, name, pc, expected) in [
+            (1, 1u64 << 32, "filled_at", read, 3),
+            (1u64 << 32, 1, "store_item", write, 4),
+        ] {
+            let (result, saved) = invoke(exchange, put, pick, 4);
+            let error = result.unwrap_err();
+            assert_eq!(error.kind(), RuntimeErrorKind::IndexOutOfBounds);
+            let at = error.location().unwrap();
+            assert_eq!(at.function().declaration.name(), Some(name));
+            assert_eq!(at.word_pc(), pc);
+            assert_eq!(saved, expected);
+        }
+
+        // Reading the other hole must not repeat the increment or the store.
+        let (result, saved) = invoke(same, 1, 1, 2);
+        assert_eq!((result.unwrap(), saved), (5, 5));
+        let (result, saved) = invoke(same, 1, 0, 2);
+        let error = result.unwrap_err();
+        assert_eq!(error.kind(), RuntimeErrorKind::ScriptTrap);
+        let at = error.location().unwrap();
+        assert_eq!(at.function().declaration.name(), Some("staged_slot"));
+        assert_eq!(at.word_pc(), staged_read);
+        assert_eq!(saved, 6);
+    }
 }
 
 #[test]

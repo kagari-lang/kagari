@@ -1,0 +1,27 @@
+use core::ops::{Fn, Index};
+
+struct Node {
+    val next: Node,
+}
+
+impl Node {
+    fn hop(self, distance: i64) -> Node {
+        self
+    }
+}
+
+impl Fn<()> for Node {
+    type Output = Node;
+
+    fn call(self, args: ()) -> Node {
+        self
+    }
+}
+
+impl Index<u64> for Node {
+    type Output = Node;
+
+    fn index(self, key: u64) -> Node {
+        self
+    }
+}

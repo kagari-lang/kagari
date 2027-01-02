@@ -3,7 +3,10 @@
 #[cfg(test)]
 use crate::tests::cancellation::{Checkpoint, checkpoint};
 use crate::{
-    aggregates::{CatalogView, implementations::ImplementationSearchError},
+    aggregates::{
+        CatalogView,
+        implementations::{ImplementationSearchError, ImplementationSearchLimits},
+    },
     declarations::Declarations,
     resolver::resolved::{ResolvedName, ResolvedNames},
     typeck::{
@@ -13,7 +16,7 @@ use crate::{
         queries::{BorrowedSema, Recorder},
         scalar::ScalarValue,
         state::TypeCheckState,
-        trait_solver::{BODY_SEARCH_LIMITS, BoundScope, TraitSolver},
+        trait_solver::{BoundScope, TraitSolver},
         ty::TypeContext,
     },
     types::TyExt,
@@ -21,7 +24,7 @@ use crate::{
 use kagari_hir::{
     collections::{HashMap, HashSet},
     hir::{
-        expr::{ExprKind, literal::LiteralKind},
+        expr::{ExprKind, ExprList, literal::LiteralKind, ops::BinaryOp},
         ids::{BlockId, ExprId},
     },
     lower::LoweredModule,
@@ -39,6 +42,8 @@ use kagari_base::{
 use kagari_source::diagnostic::{Diagnostic, DiagnosticKind};
 use smallvec::SmallVec;
 use std::cell::Cell;
+
+use self::{joins::IfJoin, operators::binary_protocol, trait_calls::TraitCallSite};
 
 mod asynchronous;
 mod bounds;
@@ -63,6 +68,51 @@ mod operators;
 mod relations;
 mod solving;
 mod standard;
+
+struct Expression {
+    id: ExprId,
+    expected: Option<Ty>,
+}
+
+impl Expression {
+    fn uncontextualized(id: ExprId) -> Self {
+        Self { id, expected: None }
+    }
+}
+
+/// The source's normal exit is independent of the type borrowed by a coercion.
+struct Operand {
+    id: ExprId,
+    ty: Ty,
+    normal: bool,
+}
+
+enum Step<'a> {
+    Done(Value),
+    Descend(Expression, Continuation<'a>),
+}
+
+enum Value {
+    /// Reused expression or independently checked declaration reference.
+    Checked(Ty),
+    /// Non-spine expression; use the general control-flow walk.
+    Walk(Ty),
+    /// A resumed operation has already combined its required operands.
+    Composed(Ty, bool),
+}
+
+enum Continuation<'a> {
+    Binary(BinaryOp, ExprId),
+    Field(&'a str),
+    Index(ExprId),
+    Call(ExprList<'a>),
+    Method {
+        callee: ExprId,
+        name: &'a str,
+        args: ExprList<'a>,
+    },
+    Else(IfJoin),
+}
 
 enum LoopResult {
     UnitOnly,
@@ -247,7 +297,7 @@ impl<'a> BodyChecker<'a> {
             Some(ImplementationSearchError::LimitExceeded) => self.diagnostics.push(
                 Diagnostic::error(DiagnosticKind::CompileLimitExceeded {
                     resource: "trait implementation search",
-                    limit: BODY_SEARCH_LIMITS.max_checks,
+                    limit: ImplementationSearchLimits::PROOF.max_checks,
                 })
                 .with_span(self.body_span),
             ),
@@ -383,44 +433,205 @@ impl<'a> BodyChecker<'a> {
             return Ty::unknown();
         }
         self.inference_depth += 1;
-        let expected = self
-            .expression_context(expr_id, expected)
-            .map(|ty| self.semantic_type(&ty));
-        self.prepare_call_type_arguments(expr_id, env);
-        if self.stop_requested() {
-            self.inference_depth -= 1;
-            return Ty::unknown();
-        }
-        let result = self.infer_expr_type_expected_inner(expr_id, env, expected.as_ref());
-        let result = self.semantic_type(&result);
-        if self.stop_requested() {
-            self.inference_depth -= 1;
-            return Ty::unknown();
-        }
-        self.type_table.insert_expr(expr_id, result.clone());
-        let result = if result.is_never()
-            || completion::expr_can_complete(
-                &self.lowered.module,
-                self.names,
-                self.type_table,
-                expr_id,
-                self.cancel,
-            )
-            .unwrap_or_else(|_| {
-                self.stopped = true;
-                true
-            }) {
-            result
-        } else {
-            Ty::builtin(BuiltinType::Never)
-        };
-        let result = self.constrain_expression(expr_id, result, expected.as_ref());
-        let result = self.semantic_type(&result);
-        self.check_call_type_arguments_used(expr_id);
-        env.exprs.insert(expr_id, result.clone());
-        self.type_table.insert_expr(expr_id, result.clone());
+        let result = self.infer_chain(
+            Expression {
+                id: expr_id,
+                expected: expected.cloned(),
+            },
+            env,
+        );
         self.inference_depth -= 1;
         result
+    }
+
+    /// Only spine edges share a depth entry. RHSs, arguments, keys, conditions
+    /// and branch bodies re-enter through the ordinary bounded entry point.
+    fn infer_chain(&mut self, mut expr: Expression, env: &mut BodyTypeEnv) -> Ty {
+        let mut pending = Vec::new();
+        let mut operand = loop {
+            self.enter_expr(&mut expr, env);
+            if self.stop_requested() {
+                return Ty::unknown();
+            }
+            if let Some(ty) = env.exprs.get(&expr.id).cloned() {
+                break self.finish_expr(expr, Value::Checked(ty), env);
+            }
+            match self.step_expr(&expr, env) {
+                Step::Done(value) => break self.finish_expr(expr, value, env),
+                Step::Descend(child, continuation) => {
+                    if !self.checkpoint() {
+                        return Ty::unknown();
+                    }
+                    pending.push((expr, continuation));
+                    expr = child;
+                }
+            }
+        };
+        while let Some((parent, continuation)) = pending.pop() {
+            if !self.checkpoint() {
+                return Ty::unknown();
+            }
+            let (ty, normal) = self.resume_expr(&parent, continuation, operand, env);
+            operand = self.finish_expr(parent, Value::Composed(ty, normal), env);
+        }
+        operand.ty
+    }
+
+    fn enter_expr(&mut self, expr: &mut Expression, env: &BodyTypeEnv) {
+        expr.expected = self
+            .expression_context(expr.id, expr.expected.as_ref())
+            .map(|ty| self.semantic_type(&ty));
+        self.prepare_call_type_arguments(expr.id, env);
+    }
+
+    fn resume_expr(
+        &mut self,
+        parent: &Expression,
+        continuation: Continuation<'_>,
+        operand: Operand,
+        env: &mut BodyTypeEnv,
+    ) -> (Ty, bool) {
+        let id = parent.id;
+        let normal = operand.normal;
+        match continuation {
+            Continuation::Binary(op, rhs) => self.infer_binary_operator(id, operand, op, rhs, env),
+            Continuation::Field(name) => (self.field_type(id, name, &operand), normal),
+            Continuation::Index(index) => {
+                let ty = self.infer_index_operator(id, operand, index, env);
+                (ty, normal && self.checked_operand_normal(index))
+            }
+            Continuation::Call(args) => {
+                let ty = self.infer_value_call(id, operand, args, env);
+                (
+                    ty,
+                    normal && args.iter().all(|arg| self.checked_operand_normal(arg)),
+                )
+            }
+            Continuation::Method { callee, name, args } => {
+                let expected = parent.expected.as_ref();
+                let (ty, callee_normal) = if let Some(ty) = self.infer_inherent_method_call_type(
+                    id,
+                    callee,
+                    operand.ty.clone(),
+                    args,
+                    env,
+                    expected,
+                ) {
+                    (ty, normal)
+                } else if let Some(ty) = self.infer_trait_method_call_type(
+                    id,
+                    callee,
+                    TraitCallSite {
+                        receiver: Some(operand.id),
+                        receiver_type: operand.ty.clone(),
+                        name: name.to_owned(),
+                        interface: None,
+                    },
+                    args,
+                    env,
+                    expected,
+                ) {
+                    (ty, normal)
+                } else {
+                    // A callable field is a value only after both method lookups
+                    // decline it. Reuse the receiver instead of entering it again.
+                    let mut field = Expression::uncontextualized(callee);
+                    self.enter_expr(&mut field, env);
+                    let ty = self.field_type(callee, name, &operand);
+                    let field = self.finish_expr(field, Value::Composed(ty, normal), env);
+                    let field_normal = field.normal;
+                    (self.infer_value_call(id, field, args, env), field_normal)
+                };
+                (
+                    ty,
+                    callee_normal && args.iter().all(|arg| self.checked_operand_normal(arg)),
+                )
+            }
+            Continuation::Else(join) => self.finish_if(join, operand, env),
+        }
+    }
+
+    fn field_type(&mut self, id: ExprId, name: &str, receiver: &Operand) -> Ty {
+        if name.is_empty() {
+            // The parser already diagnosed the missing name after the dot.
+            Ty::error()
+        } else if !receiver.normal {
+            Ty::unknown()
+        } else {
+            self.checked_member_type(&receiver.ty, name, id)
+        }
+    }
+
+    fn finish_expr(
+        &mut self,
+        expr: Expression,
+        mut value: Value,
+        env: &mut BodyTypeEnv,
+    ) -> Operand {
+        let id = expr.id;
+        if self.stop_requested() {
+            return Operand {
+                id,
+                ty: Ty::unknown(),
+                normal: false,
+            };
+        }
+        if let Value::Walk(ty) | Value::Composed(ty, _) = &mut value
+            && !self.validate_value_application(id, ty, self.lowered.module.expr_span(id))
+        {
+            // Keep control flow, but never substitute an over-budget type into
+            // the next field or render it in a cascading diagnostic.
+            *ty = Ty::error();
+        }
+        let (raw, normal) = match value {
+            Value::Checked(ty) => (ty, Some(true)),
+            Value::Composed(ty, normal) => (ty, Some(normal)),
+            Value::Walk(ty) => (ty, None),
+        };
+        let mut result = self.semantic_type(&raw);
+        let normal = normal.unwrap_or_else(|| {
+            self.type_table.insert_expr(id, result.clone());
+            !result.is_never() && self.walk_completion(id)
+        });
+        if !normal {
+            result = Ty::builtin(BuiltinType::Never);
+        }
+        let result = self.constrain_expression(id, result, expr.expected.as_ref());
+        let ty = self.semantic_type(&result);
+        self.check_call_type_arguments_used(id);
+        env.exprs.insert(id, ty.clone());
+        self.type_table.insert_expr(id, ty.clone());
+        Operand {
+            id,
+            normal: !ty.is_never(),
+            ty,
+        }
+    }
+
+    fn walk_completion(&mut self, id: ExprId) -> bool {
+        completion::expr_can_complete(
+            &self.lowered.module,
+            self.names,
+            self.type_table,
+            id,
+            self.cancel,
+        )
+        .unwrap_or_else(|_| {
+            self.stopped = true;
+            false
+        })
+    }
+
+    /// Read the source fact, not a coerced argument or a substituted index
+    /// contract. Recovery may have skipped inference for this operand.
+    fn checked_operand_normal(&mut self, id: ExprId) -> bool {
+        if self.interrupted() {
+            return false;
+        }
+        match self.type_table.expr_type_ref(id) {
+            Some(ty) => !ty.is_never(),
+            None => self.walk_completion(id),
+        }
     }
 
     /// Use the normalized type from immediate operand inference. Recovery
@@ -430,33 +641,16 @@ impl<'a> BodyChecker<'a> {
             return false;
         }
         if matches!(ty.kind(), TyKind::Unknown) {
-            return completion::expr_can_complete(
-                &self.lowered.module,
-                self.names,
-                self.type_table,
-                id,
-                self.cancel,
-            )
-            .unwrap_or_else(|_| {
-                self.stopped = true;
-                false
-            });
+            return self.checked_operand_normal(id);
         }
         !ty.is_never()
     }
 
-    fn infer_expr_type_expected_inner(
-        &mut self,
-        expr_id: ExprId,
-        env: &mut BodyTypeEnv,
-        expected: Option<&Ty>,
-    ) -> Ty {
-        if let Some(ty) = env.exprs.get(&expr_id).cloned() {
-            return ty;
-        }
-
+    fn step_expr(&mut self, input: &Expression, env: &mut BodyTypeEnv) -> Step<'a> {
+        let expr_id = input.id;
+        let expected = input.expected.as_ref();
         if let Some(ty) = self.infer_named_function_value(expr_id, expected) {
-            return ty;
+            return Step::Done(Value::Checked(ty));
         }
         let expr = self.lowered.module.expr(expr_id);
         let ty = match &expr.kind {
@@ -467,9 +661,7 @@ impl<'a> BodyChecker<'a> {
                 self.infer_unit_constructor(id, *path, expr_id, env, expected)
             }
             ExprKind::Name { .. } if let Some(ty) = self.infer_associated_const(expr_id, env) => {
-                env.exprs.insert(expr_id, ty.clone());
-                self.type_table.insert_expr(expr_id, ty.clone());
-                return ty;
+                return Step::Done(Value::Checked(ty));
             }
             ExprKind::Missing => {
                 self.diagnostics.push(
@@ -620,55 +812,67 @@ impl<'a> BodyChecker<'a> {
                 inclusive,
             } => self.infer_range(expr_id, *start, *end, *inclusive, env, expected),
             ExprKind::Binary { lhs, op, rhs } => {
-                self.infer_binary_operator(expr_id, lhs, op, rhs, env, expected)
+                let expected = expected
+                    .filter(|ty| {
+                        binary_protocol(*op).is_some() && matches!(ty.kind(), TyKind::Builtin(_))
+                    })
+                    .cloned();
+                return Step::Descend(
+                    Expression { id: *lhs, expected },
+                    Continuation::Binary(*op, *rhs),
+                );
             }
             ExprKind::Call { callee, args, .. } => {
-                if matches!(
-                    self.lowered.module.expr(*callee).kind,
-                    ExprKind::Name { .. }
-                ) && let Some(ty) =
-                    self.infer_trait_method_call_type(expr_id, *callee, *args, env, expected)
+                if let ExprKind::Field { receiver, name } = self.lowered.module.expr(*callee).kind {
+                    return Step::Descend(
+                        Expression::uncontextualized(receiver),
+                        Continuation::Method {
+                            callee: *callee,
+                            name,
+                            args: *args,
+                        },
+                    );
+                }
+                if let Some(site) = self.static_trait_call_site(*callee, env)
+                    && let Some(ty) = self
+                        .infer_trait_method_call_type(expr_id, *callee, site, *args, env, expected)
                 {
                     ty
                 } else if let Some(ty) =
                     self.infer_enum_constructor(expr_id, *callee, args.iter(), env, expected)
                 {
                     ty
-                } else if let Some(method_ty) =
-                    self.infer_inherent_method_call_type(expr_id, *callee, *args, env, expected)
+                } else if let Some(ty) =
+                    self.infer_named_call(expr_id, *callee, *args, env, expected)
                 {
-                    method_ty
-                } else if let Some(method_ty) =
-                    self.infer_trait_method_call_type(expr_id, *callee, *args, env, expected)
-                {
-                    method_ty
+                    ty
                 } else {
-                    self.infer_function_call_type(expr_id, *callee, *args, env, expected)
+                    return Step::Descend(
+                        Expression::uncontextualized(*callee),
+                        Continuation::Call(*args),
+                    );
                 }
             }
             ExprKind::Closure { .. } | ExprKind::AsyncBlock { .. } => {
                 self.infer_closure(expr_id, env, expected)
             }
             ExprKind::Field { receiver, name } => {
-                let receiver_ty = self.infer_expr_type(*receiver, env);
-                let completes = self.operand_completes(*receiver, &receiver_ty);
-                if name.is_empty() {
-                    // The parser already diagnosed the missing name after the dot.
-                    Ty::error()
-                } else if !completes {
-                    Ty::unknown()
-                } else {
-                    self.checked_member_type(&receiver_ty, name, expr_id)
-                }
+                return Step::Descend(
+                    Expression::uncontextualized(*receiver),
+                    Continuation::Field(name),
+                );
             }
             ExprKind::Index { receiver, index } => {
-                self.infer_index_operator(expr_id, receiver, index, env)
+                return Step::Descend(
+                    Expression::uncontextualized(*receiver),
+                    Continuation::Index(*index),
+                );
             }
             ExprKind::If {
                 condition,
                 then_branch,
                 else_branch,
-            } => self.infer_if_type(condition, *then_branch, *else_branch, env, expected),
+            } => return self.step_if(*condition, *then_branch, *else_branch, env, expected),
             ExprKind::Match { scrutinee, arms } => {
                 self.infer_match_type(expr_id, *scrutinee, *arms, env, expected)
             }
@@ -702,7 +906,7 @@ impl<'a> BodyChecker<'a> {
                     let mut types = Vec::with_capacity(elements.len());
                     for (index, expr) in elements.iter().enumerate() {
                         if self.interrupted() {
-                            return Ty::unknown();
+                            return Step::Done(Value::Checked(Ty::unknown()));
                         }
                         let member = match (expected).map(Ty::kind) {
                             Some(TyKind::Tuple(types)) if types.len() == elements.len() => {
@@ -749,7 +953,7 @@ impl<'a> BodyChecker<'a> {
                 let mut reachable = true;
                 for expr in elements.iter() {
                     if self.interrupted() {
-                        return Ty::unknown();
+                        return Step::Done(Value::Checked(Ty::unknown()));
                     }
                     let ty =
                         self.infer_expr_with_coercion(expr, env, member.or(element_ty.as_ref()));
@@ -763,7 +967,7 @@ impl<'a> BodyChecker<'a> {
                         expr,
                         self.cancel,
                     ) else {
-                        return Ty::unknown();
+                        return Step::Done(Value::Checked(Ty::unknown()));
                     };
                     if !completes {
                         reachable = false;
@@ -824,9 +1028,6 @@ impl<'a> BodyChecker<'a> {
             ExprKind::Block(block) => self.infer_block_types_expected(*block, env, expected),
         };
 
-        self.validate_value_application(expr_id, &ty, self.lowered.module.expr_span(expr_id));
-        env.exprs.insert(expr_id, ty.clone());
-        self.type_table.insert_expr(expr_id, ty.clone());
-        ty
+        Step::Done(Value::Walk(ty))
     }
 }

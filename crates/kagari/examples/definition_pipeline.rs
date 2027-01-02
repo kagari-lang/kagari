@@ -156,7 +156,13 @@ fn main() {
     });
     let mut second = program.runtime(Default::default());
     for actor in [&mut first, &mut second] {
-        assert_eq!(actor.run_entry(&cancel).unwrap().scalar::<i32>(), Some(31));
+        assert_eq!(
+            actor
+                .run_entry_with_cancel(&cancel)
+                .unwrap()
+                .scalar::<i32>(),
+            Some(31)
+        );
     }
     black_box((program, first, second));
 }

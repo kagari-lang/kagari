@@ -34,7 +34,7 @@ use kagari_exec::{
 };
 use kagari_runtime::{
     compact::{
-        ArrayRoot, CompactProviders, ExecutionError, HostDeclaration, HostFieldBinding,
+        ArrayRoot, CompactProviders, Declared, ExecutionError, HostDeclaration, HostFieldBinding,
         HostPackage, HostRoot, HostSchema, Program, Runtime, RuntimeLimits, StringRoot,
         gc_stress::Schedule,
     },
@@ -106,7 +106,7 @@ fn check_capture_materialization(
             assert_eq!(actor.jit_entries() - before, 1, "{name}");
         };
         probe(&mut actor);
-        let host = actor.register_host::<Player, _>(schema, 17_i32).unwrap();
+        let host = actor.register_host_as::<Player, _>(schema, 17_i32).unwrap();
         probe(&mut actor);
         actor.remove_host(&host).unwrap();
     };
@@ -133,15 +133,15 @@ fn check_stored_export(
     read_pc: usize,
     cancel: &CancellationToken,
 ) {
-    type Players = ArrayRoot<HostRoot<Player>>;
+    type Players = ArrayRoot<HostRoot<Player, Declared>>;
     let scoped = program
         .bind_scoped::<i32, (), Players>("store_array", schema)
         .unwrap();
     let store = program
-        .bind::<(HostRoot<Player>,), Players>("store_array")
+        .bind::<(HostRoot<Player, Declared>,), Players>("store_array")
         .unwrap();
     let export = program
-        .bind::<(Players,), HostRoot<Player>>("export_item")
+        .bind::<(Players,), HostRoot<Player, Declared>>("export_item")
         .unwrap();
     let read = program.bind::<(Players,), i32>("read_item").unwrap();
     let mut actor = program.runtime(RuntimeLimits::default());
@@ -158,7 +158,7 @@ fn check_stored_export(
 
     // The array keeps the old proxy alive, not its scope. Reuse the slot and
     // prove that the same instructions can export and read its new occupant.
-    let replacement = actor.register_host::<Player, _>(schema, 53_i32).unwrap();
+    let replacement = actor.register_host_as::<Player, _>(schema, 53_i32).unwrap();
     let root = actor.root_host(&replacement).unwrap();
     let live = actor.call(store, (&root,)).unwrap();
     drop(root);
@@ -331,7 +331,9 @@ fn host_dispatch_checks_live_receivers_before_entering_script() {
             .unwrap()
             .into_shared();
         let mut actor = program.runtime(Default::default());
-        let save = program.bind::<(HostRoot<Player>,), i32>("save").unwrap();
+        let save = program
+            .bind::<(HostRoot<Player, Declared>,), i32>("save")
+            .unwrap();
         let scoped = program
             .bind_scoped::<i32, (), i32>("save", &schema)
             .unwrap();
@@ -365,7 +367,9 @@ fn host_dispatch_checks_live_receivers_before_entering_script() {
                 });
             }
         };
-        let owner = actor.register_host::<Player, _>(&schema, 42_i32).unwrap();
+        let owner = actor
+            .register_host_as::<Player, _>(&schema, 42_i32)
+            .unwrap();
         let root = actor.root_host(&owner).unwrap();
         assert_eq!(actor.call(save, (&root,)).unwrap(), 42);
         drop(root);
@@ -382,7 +386,9 @@ fn host_dispatch_checks_live_receivers_before_entering_script() {
         program.publish(update).unwrap();
         warm(&mut actor, 37);
         actor.remove_host(&owner).unwrap();
-        let replacement = actor.register_host::<Player, _>(&schema, 53_i32).unwrap();
+        let replacement = actor
+            .register_host_as::<Player, _>(&schema, 53_i32)
+            .unwrap();
         actor.collect_idle().unwrap();
         stale(&mut actor);
         actor.remove_host(&replacement).unwrap();
@@ -397,7 +403,9 @@ fn host_dispatch_checks_live_receivers_before_entering_script() {
             let counts = actor.take_backend_observation().unwrap();
             counts.jit > 0 && counts.interpreted == 0
         });
-        let replacement = actor.register_host::<Player, _>(&schema, 61_i32).unwrap();
+        let replacement = actor
+            .register_host_as::<Player, _>(&schema, 61_i32)
+            .unwrap();
         actor.collect_idle().unwrap();
         stale(&mut actor);
         actor.remove_host(&replacement).unwrap();
@@ -496,7 +504,7 @@ fn scoped_host_reference_returns_internally_but_cannot_escape_to_rust() {
         .bind_scoped::<i32, (), i32>("scoped", &schema)
         .unwrap();
     let escape = program
-        .bind_scoped::<i32, (), HostRoot<Player>>("escape", &schema)
+        .bind_scoped::<i32, (), HostRoot<Player, Declared>>("escape", &schema)
         .unwrap();
     let mut actor = program.runtime(RuntimeLimits::default());
 
@@ -669,7 +677,7 @@ fn scoped_host_reference_returns_internally_but_cannot_escape_to_rust() {
         .unwrap();
     let array_ref_rw = program.bind::<(), i32>("array_ref_rw").unwrap();
     let mut actor = program.runtime(Default::default());
-    actor.register_host::<Player, _>(&schema, 0_i32).unwrap();
+    actor.register_host_as::<Player, _>(&schema, 0_i32).unwrap();
     assert_eq!(
         actor.call_with_cancel(array_ref_rw, (), &cancel).unwrap(),
         8

@@ -1,0 +1,30 @@
+trait Branch {
+    fn ifx(self);
+}
+
+impl Branch for bool {
+    fn ifx(self) {}
+}
+
+mod extra {
+    pub trait Alternative {
+        fn if_other(self);
+    }
+
+    impl Alternative for bool {
+        fn if_other(self) {}
+    }
+}
+
+fn pred(value: i32) -> bool {
+    value > 0
+}
+
+fn run(ifx: bool) {
+    ifx.ifx();
+    pred(2);
+}
+
+async fn finish(task: core::task::Task<bool>) -> bool {
+    task.await
+}

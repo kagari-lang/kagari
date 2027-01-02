@@ -20,7 +20,9 @@ pub use crate::{
             dynamic::{Func, ValType, Value},
             entry::{EntryFailure, EntryOutcome, EntryTask, EntryValue},
         },
-        value::{FutureRoot, Parameter, Parameters, StringRoot, TaskScopeRoot, ValueType},
+        value::{
+            CallbackRoot, FutureRoot, Parameter, Parameters, StringRoot, TaskScopeRoot, ValueType,
+        },
     },
     code::{LinkError, aot::AotAdmissionError, symbols::ErrorSource},
     host::{HostError, HostFault, HostFieldBinding, HostSchema, HostType},
@@ -45,10 +47,17 @@ pub use crate::{
     },
 };
 
+pub use crate::api::runtime::{completion::DynamicCompletion, dynamic::task::DynamicTask};
 pub use crate::vm::debug::{DebugPoint, DebugSite, DebugTarget, Step, StepMode, WatchValue};
 
 pub use crate::{
-    api::value::{HostRoot, NativeRoot, RegisteredHost},
+    api::runtime::dynamic::host::{DynamicHostRoot, DynamicHostTypeId, DynamicRegisteredHost},
+    host::binding::DynamicHostField,
+    native::binding::host::DynamicHostMethod,
+};
+
+pub use crate::{
+    api::value::{Declared, HostRoot, NativeRoot, RegisteredHost},
     native::binding::host::{Host, HostDeclaration, HostFn, HostOutput, SharedHost, UniqueHost},
     vm::native::host::HostCtx,
 };

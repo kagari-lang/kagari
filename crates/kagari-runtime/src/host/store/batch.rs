@@ -15,7 +15,7 @@ pub(crate) enum Loan<'a> {
 pub(crate) type Request<'a> = (HostHandle, &'a Ty, HostBorrow);
 
 // The inferred closure adapter has at most sixteen user arguments.
-const ARITY: usize = 16;
+pub(crate) const ARITY: usize = 16;
 
 pub(crate) struct Batch<'a> {
     views: [Option<Loan<'a>>; ARITY],
@@ -41,8 +41,7 @@ impl HostAccess<'_> {
         }
         let mut order = [0; ARITY];
         for (index, &(handle, ty, kind)) in requests.iter().enumerate() {
-            self.validate_ingress(handle, ty)?;
-            let entry = self.store.entry(handle)?;
+            let entry = self.checked_entry(handle, ty)?;
             let mut state = entry.borrow.get();
             for &(prior, _, loan) in &requests[..index] {
                 if prior.slot == handle.slot {

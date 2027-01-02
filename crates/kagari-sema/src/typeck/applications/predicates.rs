@@ -1,10 +1,12 @@
 //! Check written constraint applications after the aggregate catalog is complete.
-use super::{ApplicationContext, REQUIREMENT_LIMITS, check_requirement, validate};
+use super::{ApplicationContext, check_requirement, validate};
 use crate::{
     DiagnosticBuffer,
     aggregates::{
         CatalogView,
-        implementations::{ImplementationSearchContext, ImplementationSearchError},
+        implementations::{
+            ImplementationSearchContext, ImplementationSearchError, ImplementationSearchLimits,
+        },
     },
     declarations::Declarations,
     resolver::resolved::ResolvedName,
@@ -259,7 +261,7 @@ impl Checker<'_> {
         }
         let search = ImplementationSearchContext {
             assumptions: &GenericBounds::default(),
-            limits: REQUIREMENT_LIMITS,
+            limits: ImplementationSearchLimits::PROOF,
             cancel: self.cancel,
         };
         if let Err(ImplementationSearchError::LimitExceeded) = check_requirement(
@@ -274,7 +276,7 @@ impl Checker<'_> {
             self.diagnostics.push(
                 Diagnostic::error(DiagnosticKind::CompileLimitExceeded {
                     resource: "trait implementation search",
-                    limit: REQUIREMENT_LIMITS.max_checks,
+                    limit: ImplementationSearchLimits::PROOF.max_checks,
                 })
                 .with_span(span),
             );

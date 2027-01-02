@@ -35,7 +35,10 @@ Zed's log, correct it and restart the server if needed.
       "binary": { "path": "/absolute/path/to/kagari-analyzer" },
       "settings": {
         "checkOnSave": { "mode": "off" },
-        "completion": { "callableSnippets": "none" }
+        "completion": {
+          "callableSnippets": "none",
+          "postfix": { "enable": false }
+        }
       }
     }
   }
@@ -50,10 +53,20 @@ also support call insertion. An existing `(` suppresses the added call.
 If automatic signature help ran before an auto-import was applied, use
 **Show Signature Help** inside the completed call.
 
+Postfix snippets are enabled by default. For a Boolean `ready`, accept the
+`if` suggestion at `ready.if;` to create an `if ready` block with the cursor
+inside. The example above disables postfix snippets independently of call
+insertion. Set `completion.postfix.enable` to `true` in the analyzer's
+`settings` to restore them even with `callableSnippets` set to `none`.
+
 To layer semantic highlighting over syntax, set `"semantic_tokens": "combined"`
 under `languages.Kagari` in Zed. The server marks writes and bundled library
 symbols. Zed 1.33 does not request the additional `mutable` modifier.
 Unused diagnostics mark just the name. Exact colors depend on your theme.
+
+Zed does not register the Kagari-specific peek, run, debug or package test
+commands. The analyzer gates their CodeLens links on client capabilities;
+setting `codeLens.runnables` alone does not enable them in Zed.
 
 Enable **Inlay Hints** in Zed to see parameter names and inferred types.
 To hide argument labels alone, put `"inlayHints": { "parameterNames": false }`
@@ -245,6 +258,10 @@ npm run test:zed-host -- --build-json=<absolute-path-to-build.json>
 # Check native callable completion with both preference values:
 npm run test:zed-host -- --build-json=<absolute-path-to-build.json> --completion=addParentheses
 npm run test:zed-host -- --build-json=<absolute-path-to-build.json> --completion=none
+# Check .if, narrowing to the competing method and explicit opt-out:
+npm run test:zed-host -- --build-json=<absolute-path-to-build.json> --completion=postfix
+npm run test:zed-host -- --build-json=<absolute-path-to-build.json> --completion=ifx
+npm run test:zed-host -- --build-json=<absolute-path-to-build.json> --completion=postfix-off
 # Check syntax-based indentation in the native editor:
 npm run test:zed-host -- --build-json=<absolute-path-to-build.json> --indent
 # Metadata-only diagnostic; this intentionally cannot pass full acceptance:
@@ -270,14 +287,32 @@ manual input and protocol assertions.
 Success requires the native grammar loader, successful LSP initialization,
 configuration forwarding, a definition request at the caller, the exact
 cross-file declaration range and Zed opening that file in response. The
+profile enables CodeLens settings without advertising any Kagari commands.
+Any observed CodeLens replies must be empty. `codeLensReplies: 0` means no
+successful reply was observed, not that the server gate was exercised. The
 `--index-only` diagnostic exits **2** after metadata indexing. A failed probe
 exits **1**. Shutdown targets only the spawned process tree.
 
-For each `--completion` run, show completions at the fixture's initial
-caret, accept `answer`, and save the scratch file. The probe checks the actual
+For each callable `--completion` run, show completions at the fixture's
+initial caret, accept `answer`, and save the scratch file. The probe checks the actual
 completion and resolve exchange and compares the saved buffer with the expected
 insertion (`answer()` for `addParentheses` and `answer` for `none`). Run the
 default probe separately to check cross-file navigation with F12.
+
+For the three postfix probes, show completions at `ifx.if` before the `;`
+in the isolated window. Wait for the menu, then follow the selected mode:
+
+- `postfix`: choose `if` even if `ifx` ranks first. Type `// ok` at the
+  snippet caret without moving it, then save. Callable snippets are off.
+- `ifx`: type `x` with the menu open. Accept the remaining `ifx` method
+  and save. The receiver must remain in `ifx.ifx();`.
+- `postfix-off`: verify that `if` is absent, accept `ifx` and save.
+
+The relay checks the forwarded settings, the original method and snippet
+ordering, bare filter text, suffix edit and receiver deletion when enabled,
+and the saved file after an editor change. Client fuzzy order can differ
+from server order. These checks need the real editor; Node transcript tests
+alone do not establish native filtering or acceptance.
 
 For `--indent`, press Enter at the fixture's initial caret inside the inline
 array. Move to the end of the new line and left twice to put the caret before

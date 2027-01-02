@@ -145,6 +145,7 @@ pub(super) enum FieldValue {
 pub(crate) struct HostBindings {
     registry: NonZeroU64,
     schemas: HashMap<DefinitionId, Arc<HostSchema>>,
+    sdk_schemas: HashMap<TypeId, Arc<HostSchema>>,
     fields: HashMap<DefinitionId, Arc<BoundHostField>>,
 }
 

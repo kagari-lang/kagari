@@ -1,0 +1,12 @@
+use alloc::string::String;
+
+use game::{Counter, Step, Ticket};
+
+pub fn apply(c: Counter, words: [String], steps: [Step], ticket: Ticket) -> i32 {
+    c.apply(words[0], 3, words[1], steps, -2, ticket, words[2])
+}
+
+pub fn issue(c: Counter, ticket: Ticket, stop: bool) -> String {
+    val lines = c.issue("x", ticket, stop);
+    c.summary(lines[1], ticket.points)
+}

@@ -328,7 +328,13 @@ impl Writer<'_> {
                     self.sequence("<", &t.arguments, ">")?;
                 }
             }
-            TyKind::Tuple(items) => self.sequence("(", items, ")")?,
+            TyKind::Function { params, result } => {
+                self.sequence("fn(", params, ") -> ")?;
+                self.ty(result)?;
+            }
+            TyKind::Tuple(items) => {
+                self.sequence("(", items, if items.len() == 1 { ",)" } else { ")" })?
+            }
             TyKind::Array(item) => {
                 self.body.push('[');
                 self.ty(item)?;

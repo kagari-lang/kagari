@@ -1,0 +1,56 @@
+use alloc::string::String;
+
+pub native struct Counter;
+
+native fn register(handler: fn(i32, String) -> String);
+
+native fn invoke(mode: i32) -> i32;
+
+native fn visit(mode: i32);
+
+fn deep(n: i32) -> i32 {
+    if n == 0 {
+        return 0;
+    }
+    deep(n - 1) + 1
+}
+
+pub fn install(seed: i32) {
+    register(|mode: i32, text: String| {
+        visit(mode);
+        if mode == 2 {
+            return "longer than the output budget";
+        }
+        if mode == 3 {
+            deep(seed);
+        }
+        if mode == 5 {
+            invoke(2);
+        }
+        if mode == 6 {
+            invoke(6);
+        }
+        text
+    });
+}
+
+pub fn run(mode: i32) -> i32 {
+    invoke(mode)
+}
+
+fn references(n: i32, live: [i32]) -> i32 {
+    if n == 0 {
+        return 0;
+    }
+    references(n - 1, live) + live[0]
+}
+
+pub fn recover() -> i32 {
+    references(14, [3])
+}
+
+pub fn guarded() -> i32 {
+    val live = [41];
+    val result = invoke(0);
+    live[0] + result
+}

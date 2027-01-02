@@ -9,14 +9,15 @@ pub(crate) mod reload;
 use self::debug::Server;
 #[cfg(feature = "source")]
 use crate::engine::source::replay::SourceState;
-use crate::{Engine, Result, Runtime, RuntimeLimits};
+use crate::{Engine, Error, Result, Runtime, RuntimeLimits, module};
+use kagari_base::identity::DefinitionKind;
 #[cfg(all(feature = "debug-server", not(target_family = "wasm")))]
 use kagari_bytecode::source_package::SourcePackage;
 use kagari_exec::exports::path::PublicPathError;
 use kagari_runtime::compact::{
-    self, AsyncFunc, CallParameters, CallResult, ConversionLimits, Func, FunctionMetadata,
-    ScopedFunc, StructField, StructFieldBindError, StructMethod, TypeMetadata, TypeMetadataError,
-    TypedFunc, ValueType,
+    self, AsyncFunc, AsyncStructMethod, BindError, CallParameters, CallResult, ConversionLimits,
+    DynamicHostTypeId, Func, FunctionMetadata, ScopedFunc, StructField, StructFunc, StructMethod,
+    TypeMetadata, TypeMetadataError, TypedFunc, ValueType,
 };
 use kagari_types::ty::Ty;
 #[cfg(any(
@@ -45,6 +46,14 @@ pub struct Program {
     #[cfg(feature = "source")]
     replay: Arc<Mutex<Option<SourceState>>>,
     limits: Limits,
+}
+
+fn optional<T>(binding: RustResult<T, BindError>) -> Result<Option<T>> {
+    match binding {
+        Ok(handle) => Ok(Some(handle)),
+        Err(BindError::Missing) => Ok(None),
+        Err(error) => Err(error.into()),
+    }
 }
 
 impl Program {
@@ -161,6 +170,22 @@ impl Program {
             .with_conversion_limits(self.limits.conversion)
     }
 
+    /// Pin the current revision with actor-local Rust data and engine defaults.
+    pub fn fixed_actor_with_data<T: Any + Send>(&self, data: T) -> Runtime {
+        self.fixed_actor_with_limits_and_data(self.limits.runtime, data)
+    }
+
+    /// Pin the current revision with custom execution limits and actor-local Rust data.
+    pub fn fixed_actor_with_limits_and_data<T: Any + Send>(
+        &self,
+        limits: RuntimeLimits,
+        data: T,
+    ) -> Runtime {
+        self.inner
+            .fixed_runtime_with_data(limits, data)
+            .with_conversion_limits(self.limits.conversion)
+    }
+
     /// Bind a synchronous function to its exact script signature.
     pub fn bind<A: CallParameters, R: CallResult>(&self, path: &str) -> Result<TypedFunc<A, R>> {
         Ok(self.inner.bind(path)?)
@@ -183,9 +208,60 @@ impl Program {
         Ok(self.inner.bind_scoped_from_signature(path)?)
     }
 
-    /// Bind a dynamic call and inspect its supported signature.
+    /// Bind a qualified Host declaration (e.g. `game::Player`) to this installation.
+    /// Several declarations may use the same Rust payload type.
+    pub fn dynamic_host_type<T: Any + Send>(&self, path: &str) -> Result<DynamicHostTypeId<T>> {
+        let (module, name) = path
+            .rsplit_once("::")
+            .ok_or(Error::Bind(BindError::Missing))?;
+        let id = module::owner(module)?
+            .child(DefinitionKind::HostType, name, 0)
+            .map_err(|_| Error::Bind(BindError::Missing))?;
+        Ok(self.inner.dynamic_host_type(&id)?)
+    }
+
+    /// Bind a synchronous dynamic call and inspect its supported signature.
     pub fn function(&self, path: &str) -> Result<Func> {
         Ok(self.inner.function(path)?)
+    }
+
+    /// Bind a dynamic Future factory. The result descriptor describes its completed value.
+    pub fn async_function(&self, path: &str) -> Result<Func> {
+        Ok(self.inner.async_function(path)?)
+    }
+
+    /// Like [`Self::bind`], returning `None` only for a missing export.
+    pub fn try_bind<A: CallParameters, R: CallResult>(
+        &self,
+        path: &str,
+    ) -> Result<Option<TypedFunc<A, R>>> {
+        optional(self.inner.bind(path))
+    }
+
+    /// Like [`Self::bind_async`], returning `None` only for a missing export.
+    pub fn try_bind_async<A: CallParameters, R: CallResult>(
+        &self,
+        path: &str,
+    ) -> Result<Option<AsyncFunc<A, R>>> {
+        optional(self.inner.bind_async(path))
+    }
+
+    /// Like [`Self::bind_scoped`], preserving Host schema and signature errors.
+    pub fn try_bind_scoped<T: Any + Send, A: CallParameters, R: CallResult>(
+        &self,
+        path: &str,
+    ) -> Result<Option<ScopedFunc<T, A, R>>> {
+        optional(self.inner.bind_scoped_from_signature(path))
+    }
+
+    /// Like [`Self::function`], returning `None` only for a missing export.
+    pub fn try_function(&self, path: &str) -> Result<Option<Func>> {
+        optional(self.inner.function(path))
+    }
+
+    /// Like [`Self::async_function`], returning `None` only for a missing export.
+    pub fn try_async_function(&self, path: &str) -> Result<Option<Func>> {
+        optional(self.inner.async_function(path))
     }
 
     /// Bind a method without type arguments.
@@ -230,6 +306,48 @@ impl Program {
             .bind_associated_function(ty, owner_args, name, args)?)
     }
 
+    /// Bind an instance Future factory without type arguments.
+    pub fn bind_async_method<A: CallParameters, R: CallResult>(
+        &self,
+        ty: &str,
+        name: &str,
+    ) -> Result<AsyncStructMethod<A, R>> {
+        self.bind_async_method_with_types(ty, &[], name, &[])
+    }
+
+    /// Bind a linked instance Future factory with exact owner and member arguments.
+    pub fn bind_async_method_with_types<A: CallParameters, R: CallResult>(
+        &self,
+        ty: &str,
+        owner_args: &[Ty],
+        name: &str,
+        args: &[Ty],
+    ) -> Result<AsyncStructMethod<A, R>> {
+        Ok(self.inner.bind_async_method(ty, owner_args, name, args)?)
+    }
+
+    /// Bind an associated Future factory without type arguments.
+    pub fn bind_async_associated<A: CallParameters, R: CallResult>(
+        &self,
+        ty: &str,
+        name: &str,
+    ) -> Result<AsyncFunc<A, R>> {
+        self.bind_async_associated_with_types(ty, &[], name, &[])
+    }
+
+    /// Bind a linked associated Future factory with exact owner and member arguments.
+    pub fn bind_async_associated_with_types<A: CallParameters, R: CallResult>(
+        &self,
+        ty: &str,
+        owner_args: &[Ty],
+        name: &str,
+        args: &[Ty],
+    ) -> Result<AsyncFunc<A, R>> {
+        Ok(self
+            .inner
+            .bind_async_associated_function(ty, owner_args, name, args)?)
+    }
+
     /// Inspect a public function with no type arguments.
     pub fn function_metadata(&self, path: &str) -> RustResult<FunctionMetadata, PublicPathError> {
         self.inner.function_metadata(path)
@@ -253,13 +371,33 @@ impl Program {
         self.inner.public_type(path, args)
     }
 
-    /// Resolve a typed public field.
-    pub fn bind_struct_field<T: ValueType>(
+    /// Infer the public struct layout from the factory's verified return type.
+    pub fn bind_struct<A: CallParameters>(&self, function: &str) -> Result<StructFunc<A>> {
+        Ok(self.inner.bind_struct(function)?)
+    }
+
+    /// Require a factory to return this exact public struct application.
+    pub fn bind_struct_as<A: CallParameters>(
+        &self,
+        function: &str,
+        ty: &str,
+        args: &[Ty],
+    ) -> Result<StructFunc<A>> {
+        Ok(self.inner.bind_struct_as(function, ty, args)?)
+    }
+
+    /// Resolve a typed public field on a type without arguments.
+    pub fn bind_struct_field<T: ValueType>(&self, ty: &str, field: &str) -> Result<StructField<T>> {
+        self.bind_struct_field_with_types(ty, &[], field)
+    }
+
+    /// Resolve a typed public field on a linked type application.
+    pub fn bind_struct_field_with_types<T: ValueType>(
         &self,
         path: &str,
         args: &[Ty],
         field: &str,
-    ) -> RustResult<StructField<T>, StructFieldBindError> {
-        self.inner.bind_struct_field(path, args, field)
+    ) -> Result<StructField<T>> {
+        Ok(self.inner.bind_struct_field(path, args, field)?)
     }
 }

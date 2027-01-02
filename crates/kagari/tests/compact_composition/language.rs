@@ -74,7 +74,7 @@ fn scalar(
         let mut actor = linked.runtime(Default::default());
         actor.start_backend_observation();
         let result = actor
-            .run_entry(&cancel)
+            .run_entry_with_cancel(&cancel)
             .unwrap_or_else(|error| panic!("{path} execution failed {error:?}"));
         match contract {
             "i32" | "lines" => assert_eq!(result.scalar::<i32>(), Some(42), "{path}"),
@@ -507,7 +507,10 @@ fn run_stripped(bytes: &[u8], cancel: &CancellationToken, path: &str) {
     }) {
         let executable = engine.link(load(bytes, cancel), cancel).unwrap();
         let mut actor = executable.runtime(Default::default());
-        assert_eq!(actor.run_entry(cancel).unwrap().scalar::<i32>(), Some(42));
+        assert_eq!(
+            actor.run_entry_with_cancel(cancel).unwrap().scalar::<i32>(),
+            Some(42)
+        );
         stripped_route(path, jit, actor.jit_entries() > 0);
     }
 }

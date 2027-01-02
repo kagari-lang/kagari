@@ -1,0 +1,5 @@
+fn probe() {
+    val x=1;
+}
+
+fn sample(){}

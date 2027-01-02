@@ -1,10 +1,12 @@
 //! Resolve static and receiver syntax to the same checked trait call path.
 
 use crate::{
-    aggregates::implementations::{ImplementationSearchError, search::SelectionOutcome},
+    aggregates::implementations::{
+        ImplementationSearchError, ImplementationSearchLimits, search::SelectionOutcome,
+    },
     typeck::{
         BodyTypeEnv, body::BodyChecker, generic_match, members::MethodTraitScope,
-        queries::SemaQueries, trait_solver::BODY_SEARCH_LIMITS, ty,
+        queries::SemaQueries, ty,
     },
     types::{TyExt, TypeSubstitution},
 };
@@ -145,7 +147,7 @@ impl BodyChecker<'_> {
             requested,
             receiver,
             &self.scope,
-            BODY_SEARCH_LIMITS,
+            ImplementationSearchLimits::PROOF,
         ) {
             Ok(applied) => applied,
             Err(ImplementationSearchError::Cancelled) => {
@@ -156,7 +158,7 @@ impl BodyChecker<'_> {
                 self.diagnostics.push(
                     Diagnostic::error(DiagnosticKind::CompileLimitExceeded {
                         resource: "trait implementation search",
-                        limit: 4096,
+                        limit: ImplementationSearchLimits::PROOF.max_checks,
                     })
                     .with_span(self.lowered.module.expr_span(callee)),
                 );
@@ -273,34 +275,23 @@ impl BodyChecker<'_> {
         None
     }
 
-    pub(super) fn trait_call_site(
+    pub(super) fn static_trait_call_site(
         &mut self,
         callee: ExprId,
-        env: &mut BodyTypeEnv,
+        env: &BodyTypeEnv,
     ) -> Option<TraitCallSite> {
-        match &self.lowered.module.expr(callee).kind {
-            ExprKind::Field { receiver, name } => Some(TraitCallSite {
-                receiver: Some(*receiver),
-                receiver_type: self.infer_expr_type(*receiver, env),
-                name: (*name).to_owned(),
-                interface: None,
-            }),
-            ExprKind::Name { .. } => {
-                if self.names.expr_resolution(callee).is_some()
-                    || self.associated_owner_shadowed(callee)
-                    || self.associated_function(callee).is_some()
-                {
-                    return None;
-                }
-                let site = self.static_member(callee, env)?;
-                if site.interface.is_some() && matches!(site.receiver_type.kind(), TyKind::Trait(_))
-                {
-                    return None;
-                }
-                Some(site)
-            }
-            _ => None,
+        if !matches!(self.lowered.module.expr(callee).kind, ExprKind::Name { .. })
+            || self.names.expr_resolution(callee).is_some()
+            || self.associated_owner_shadowed(callee)
+            || self.associated_function(callee).is_some()
+        {
+            return None;
         }
+        let site = self.static_member(callee, env)?;
+        if site.interface.is_some() && matches!(site.receiver_type.kind(), TyKind::Trait(_)) {
+            return None;
+        }
+        Some(site)
     }
 
     /// Methods and constants share the same owner and qualifier obligations.

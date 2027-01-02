@@ -244,7 +244,7 @@ pub(crate) fn argument_at(
         return Ok(None);
     };
     let argument = semantic::at(file, call, Purpose::ArgumentContext, cancel, |contract| {
-        contract.argument(call.parameter, file, offset, cancel)
+        contract.argument(call.parameter, file, cancel)
     })?
     .transpose()?;
     cancel.check()?;

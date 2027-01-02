@@ -36,15 +36,38 @@ use crate::{
 
 use super::{
     ColdFuture, DriveStatus, MAX_ACTIVE_TASKS, Phase, ReadyQueue, SliceOutcome, Task, TaskHandle,
-    TaskOrigin, TaskRuntime, TaskScope, join::ColdJoin,
+    TaskOrigin, TaskOutput, TaskRuntime, TaskScope, join::ColdJoin,
 };
 
-fn cold_key(heap: &mut GcHeap) -> Phase {
+// Raw VM tests observe the published Value without an actor-side decoder.
+impl Vm {
+    pub(crate) fn start_task(&mut self, future: &TypedRoot) -> Result<TaskHandle, Fault> {
+        self.admit_task(future, None, TaskOutput::Detached)
+    }
+
+    pub(crate) fn start_scoped_task(
+        &mut self,
+        scope: &TaskScope,
+        future: &TypedRoot,
+    ) -> Result<TaskHandle, Fault> {
+        self.admit_task(future, Some(scope), TaskOutput::Detached)
+    }
+}
+
+fn admit_cold_key(
+    runtime: &mut TaskRuntime,
+    heap: &mut GcHeap,
+    scope: &TaskScope,
+    origin: &TaskOrigin,
+) -> TaskHandle {
     let slot = heap.alloc_leaf(0, &[]).unwrap();
     // SAFETY: the fresh key belongs to this heap and cannot yet be collected.
     let root = unsafe { heap.root(slot) }.unwrap();
     // These tests exercise the scheduler only, not script Future ingress.
-    Phase::Cold(ColdFuture { slot, _root: root })
+    let phase = Phase::Cold(ColdFuture { slot, _root: root });
+    runtime
+        .admit(phase, origin.clone(), Some(scope), TaskOutput::Detached)
+        .unwrap()
 }
 
 fn test_origin() -> TaskOrigin {
@@ -98,9 +121,7 @@ fn closing_scope_clears_queued_work_but_keeps_siblings_and_cached_aliases() {
     let runtime = vm.tasks.as_mut().unwrap();
     let heap = &mut vm.heap;
     let origin = test_origin();
-    let completed = runtime
-        .admit(cold_key(heap), origin.clone(), Some(&owner))
-        .unwrap();
+    let completed = admit_cold_key(runtime, heap, &owner, &origin);
     let completed_id = runtime.ready.pop().unwrap();
     let mut retired = runtime.tasks.remove(&completed_id).unwrap();
     retired.finish(heap, runtime, Ok(Value::Scalar(17)));
@@ -108,13 +129,9 @@ fn closing_scope_clears_queued_work_but_keeps_siblings_and_cached_aliases() {
     let original = completed.outcome().unwrap();
     drop(completed);
 
-    let owned = runtime
-        .admit(cold_key(heap), origin.clone(), Some(&owner))
-        .unwrap();
-    let survivor = runtime
-        .admit(cold_key(heap), origin.clone(), Some(&sibling))
-        .unwrap();
-    let queued = runtime.admit(cold_key(heap), origin, Some(&owner)).unwrap();
+    let owned = admit_cold_key(runtime, heap, &owner, &origin);
+    let survivor = admit_cold_key(runtime, heap, &sibling, &origin);
+    let queued = admit_cold_key(runtime, heap, &owner, &origin);
     assert_eq!(runtime.status(), DriveStatus::Runnable);
     let mut foreign = TaskRuntime::default();
     assert!(matches!(

@@ -1,5 +1,7 @@
 use alloc::string::String;
 
+use core::future::Future;
+
 pub host struct Player {
     pub var hp: i32,
     pub val label: String,
@@ -18,4 +20,13 @@ native fn forward(player: Player) -> Player;
 
 pub fn retained(player: Player) -> Player {
     forward(player)
+}
+
+pub fn identity(player: Player) -> Player {
+    player
+}
+
+pub async fn after_wait(player: Player, pending: Future<i32>) -> Player {
+    pending.await;
+    player
 }

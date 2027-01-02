@@ -11,22 +11,23 @@ use kagari_source::declaration_tree::{DEFAULT_DIRECTORY, profile};
 use kagari_std_source::packaged_modules;
 use lsp_server::{ErrorCode, RequestId};
 use lsp_types::{
-    CodeActionContext, CodeActionKind, CodeActionOrCommand, CodeActionParams, CompletionParams,
-    CompletionResponse, Diagnostic, DiagnosticSeverity, DidChangeConfigurationParams,
-    DidChangeWatchedFilesParams, DidChangeWorkspaceFoldersParams, DidCloseTextDocumentParams,
-    DocumentFormattingParams, FileChangeType, FileEvent, FormattingOptions, GotoDefinitionResponse,
-    HoverParams, Location, NumberOrString, Position, Range, ReferenceContext, ReferenceParams,
-    SignatureHelpParams, TextDocumentIdentifier, TextDocumentPositionParams, TextEdit, Uri,
-    WorkspaceFoldersChangeEvent,
+    CodeActionContext, CodeActionKind, CodeActionOrCommand, CodeActionParams, CompletionItem,
+    CompletionItemKind, CompletionParams, CompletionResponse, Diagnostic, DiagnosticSeverity,
+    DidChangeConfigurationParams, DidChangeWatchedFilesParams, DidChangeWorkspaceFoldersParams,
+    DidCloseTextDocumentParams, DocumentFormattingParams, FileChangeType, FileEvent,
+    FormattingOptions, GotoDefinitionResponse, HoverParams, Location, NumberOrString, Position,
+    Range, ReferenceContext, ReferenceParams, SignatureHelpParams, TextDocumentIdentifier,
+    TextDocumentPositionParams, TextEdit, Uri, WorkspaceFoldersChangeEvent,
     notification::{
         DidChangeConfiguration, DidChangeWatchedFiles, DidChangeWorkspaceFolders,
         DidCloseTextDocument,
     },
     request::{
         CodeActionRequest, Completion, Formatting, GotoDefinition, HoverRequest,
-        PrepareRenameRequest, References, Request, SignatureHelpRequest,
+        PrepareRenameRequest, References, Request, ResolveCompletionItem, SignatureHelpRequest,
     },
 };
+use rstest::rstest;
 use serde_json::{from_value, json};
 use std::{
     fs,
@@ -624,6 +625,258 @@ fn signature_help_requires_the_same_physical_declaration_across_owners() {
     client.shutdown();
 }
 
+fn completion_items(
+    client: &mut TestLspClient,
+    file: &Uri,
+    position: Position,
+) -> Vec<CompletionItem> {
+    let result = client
+        .roundtrip::<Completion>(CompletionParams {
+            text_document_position: TextDocumentPositionParams::new(
+                TextDocumentIdentifier::new(file.clone()),
+                position,
+            ),
+            work_done_progress_params: Default::default(),
+            partial_result_params: Default::default(),
+            context: None,
+        })
+        .unwrap();
+    let Some(CompletionResponse::List(result)) = result else {
+        panic!("{result:?}");
+    };
+    result.items
+}
+
+const POSTFIX_SHARED: &str = include_str!("../../tests/fixtures/lsp/postfix-wire-shared.kgr");
+
+fn postfix_owners(
+    workspace: &Scratch,
+    source: &str,
+    backend: &str,
+) -> (TestLspClient, Uri, PathBuf) {
+    let path = workspace.0.join("rules.kgr");
+    fs::write(&path, source).unwrap();
+    let file = file_uri(&path);
+    // Byte-identical backends provide distinct physical declarations.
+    let a = rules_root(workspace, "a", backend);
+    let b = rules_root(workspace, "b", backend);
+    let caps = from_value(
+        json!({"textDocument":{"completion":{"completionItem":{"snippetSupport":true}}}}),
+    )
+    .unwrap();
+    let mut client =
+        TestLspClient::start_with_capabilities(&workspace.0, &[&a, &b], Hooks::default(), caps);
+    client.roundtrip::<RefreshDeclarations>(()).unwrap();
+    (client, file, b)
+}
+
+#[rstest]
+#[case::terminated(";")]
+#[case::before_call("\n    check(1);")]
+fn postfix_wire_requires_agreement_on_the_inner_call_not_just_its_type(#[case] after: &str) {
+    let workspace = Scratch::new();
+    let source = POSTFIX_SHARED.replace(".ifx();", &format!(".ifx(){after}"));
+    // `check` is the same parameter in both views. Only the inner call differs.
+    let (mut client, file, b) = postfix_owners(&workspace, &source, LIB_BEFORE);
+    let disputed = MarkedSource::new(&source.replace(".ifx()", ".if$0"));
+    client.open(&file, 1, &disputed.text);
+    let menu = completion_items(&mut client, &file, disputed.caret(0));
+    assert!(
+        menu.iter()
+            .any(|i| i.label == "ifx" && i.kind == Some(CompletionItemKind::METHOD))
+    );
+    assert!(!menu.iter().any(|i| i.label == "if"));
+
+    let shared = MarkedSource::new(&source.replace("source()).ifx()", "42).if$0"));
+    client.change(&file, 2, &shared.text);
+    let agreed = completion_items(&mut client, &file, shared.caret(0))
+        .into_iter()
+        .find(|i| i.label == "if" && i.kind == Some(CompletionItemKind::SNIPPET))
+        .expect("both owners call the same check(42)");
+    client
+        .roundtrip::<ResolveCompletionItem>(agreed.clone())
+        .unwrap();
+    client.notify::<DidChangeWorkspaceFolders>(DidChangeWorkspaceFoldersParams {
+        event: WorkspaceFoldersChangeEvent {
+            added: Vec::new(),
+            removed: vec![folder(&b)],
+        },
+    });
+    let stale = client
+        .roundtrip::<ResolveCompletionItem>(agreed)
+        .unwrap_err();
+    assert_eq!(stale.code, ErrorCode::RequestFailed as i32);
+    assert!(stale.message.contains("identity"), "{stale:?}");
+    client.change(&file, 3, &disputed.text);
+    let menu = completion_items(&mut client, &file, disputed.caret(0));
+    assert!(
+        menu.iter()
+            .any(|i| i.label == "if" && i.kind == Some(CompletionItemKind::SNIPPET)),
+        "one owner can prove check(source())"
+    );
+    client.shutdown();
+}
+
+#[rstest]
+#[case::negate("not", "bool", "ifx")]
+#[case::initializer("not", "bool", "not")]
+#[case::immutable("val", "bool", "ifx")]
+#[case::mutable("var", "bool", "ifx")]
+#[case::exit("return", "bool", "ifx")]
+#[case::iteration("for", "[i32]", "len")]
+#[case::enum_match("match", "Option<i32>", "is_some")]
+fn postfix_wire_disagreement_filters_only_the_rewrite(
+    #[case] keyword: &str,
+    #[case] result: &str,
+    #[case] member: &str,
+) {
+    let workspace = Scratch::new();
+    let signature = if keyword == "return" {
+        "-> bool) -> bool {".to_owned()
+    } else {
+        format!("-> {result}) {{")
+    };
+    let text = POSTFIX_SHARED
+        .replace("-> bool) {", &signature)
+        .replace(".ifx();", &format!(".{keyword}$0;"));
+    let text = if member == "not" {
+        text.replace("check(source())", "val disabled = check(source())")
+    } else {
+        text
+    };
+    let disputed = MarkedSource::new(&text);
+    let shared = MarkedSource::new(&text.replace("source()", "42"));
+    let (mut client, file, b) = postfix_owners(&workspace, &disputed.text, LIB_BEFORE);
+    let check = |client: &mut TestLspClient, source: &MarkedSource, expected| {
+        let menu = completion_items(client, &file, source.caret(0));
+        assert!(
+            menu.iter()
+                .any(|i| i.label == member && i.kind == Some(CompletionItemKind::METHOD)),
+            "{member} on {}",
+            source.text
+        );
+        let offered = menu.iter().any(|i| {
+            i.kind == Some(CompletionItemKind::SNIPPET) && i.filter_text.as_deref() == Some(keyword)
+        });
+        assert_eq!(offered, expected, "{}", source.text);
+    };
+    client.open(&file, 1, &disputed.text);
+    check(&mut client, &disputed, false);
+    client.change(&file, 2, &shared.text);
+    check(&mut client, &shared, true);
+    client.notify::<DidChangeWorkspaceFolders>(DidChangeWorkspaceFoldersParams {
+        event: WorkspaceFoldersChangeEvent {
+            added: Vec::new(),
+            removed: vec![folder(&b)],
+        },
+    });
+    client.change(&file, 3, &disputed.text);
+    check(&mut client, &disputed, true);
+    client.shutdown();
+}
+
+#[test]
+fn postfix_wire_match_requires_one_physical_enum_even_when_all_arm_spellings_agree() {
+    let workspace = Scratch::new();
+    let source = include_str!("../../tests/fixtures/lsp/postfix-wire-match-shared.kgr");
+    let backend = include_str!("../../tests/fixtures/lsp/protocol-match-choices.kgr");
+    let (mut client, file, b) = postfix_owners(&workspace, source, backend);
+    let draft = MarkedSource::new(&source.replace(".matches()", ".match$0"));
+    client.open(&file, 1, &draft.text);
+    let menu = completion_items(&mut client, &file, draft.caret(0));
+    assert!(!menu.iter().any(|i| i.label == "match"));
+    let method = menu
+        .iter()
+        .find(|i| i.label == "matches" && i.kind == Some(CompletionItemKind::METHOD))
+        .expect("shared method survives enum disagreement");
+    assert!(method.additional_text_edits.is_none());
+    client
+        .roundtrip::<ResolveCompletionItem>(method.clone())
+        .unwrap();
+
+    client.notify::<DidChangeWorkspaceFolders>(DidChangeWorkspaceFoldersParams {
+        event: WorkspaceFoldersChangeEvent {
+            added: Vec::new(),
+            removed: vec![folder(&b)],
+        },
+    });
+    let menu = completion_items(&mut client, &file, draft.caret(0));
+    assert!(
+        menu.iter()
+            .any(|i| i.label == "match" && i.kind == Some(CompletionItemKind::SNIPPET))
+    );
+    client.shutdown();
+}
+
+#[test]
+fn postfix_wire_match_loses_only_the_arm_plan_when_one_owner_shadows_todo() {
+    let workspace = Scratch::new();
+    let source = MarkedSource::new("use backend::*;\nfn run(value: Option<i32>) { value.$0; }");
+    let (mut client, file, b) = postfix_owners(&workspace, &source.text, LIB_BEFORE);
+    let provider = file_uri(&b.join("backend/lib.kgr"));
+    client.open(&file, 1, &source.text);
+    let menu = |client: &mut TestLspClient| completion_items(client, &file, source.caret(0));
+    let before = menu(&mut client);
+    let has_match = |items: &[CompletionItem]| {
+        items.iter().any(|item| {
+            item.kind == Some(CompletionItemKind::SNIPPET)
+                && item.filter_text.as_deref() == Some("match")
+        })
+    };
+    assert!(has_match(&before));
+
+    // Only B now needs core::panic::todo(). The operand, its type, and the
+    // fresh names for both binding edits still agree across the two owners.
+    client.open(&provider, 1, &LIB_BEFORE.replace("answer", "todo"));
+    let disputed = menu(&mut client);
+    assert!(!has_match(&disputed));
+    for (label, kind) in [
+        ("val", CompletionItemKind::SNIPPET),
+        ("var", CompletionItemKind::SNIPPET),
+        ("is_some", CompletionItemKind::METHOD),
+    ] {
+        let same_item = |item: &&CompletionItem| item.label == label && item.kind == Some(kind);
+        let original = before.iter().find(same_item).unwrap();
+        let retained = disputed.iter().find(same_item).unwrap();
+        assert_eq!(retained.text_edit, original.text_edit);
+        assert_eq!(
+            retained.additional_text_edits,
+            original.additional_text_edits
+        );
+    }
+    client.close(&provider);
+    assert!(has_match(&menu(&mut client)));
+    client.shutdown();
+}
+
+#[test]
+fn postfix_wire_for_requires_one_concrete_iteration_even_with_identical_item_types() {
+    let workspace = Scratch::new();
+    let backend = include_str!("../../tests/fixtures/lsp/postfix-wire-iterable.kgr");
+    // Unlike the call-target cases the operand is just a shared parameter.
+    // Both providers yield i32 but select different Rows, iter and next declarations.
+    let source = MarkedSource::new("fn run(rows: backend::Rows) { rows.for$0; }");
+    let (mut client, file, b) = postfix_owners(&workspace, &source.text, backend);
+    client.open(&file, 1, &source.text);
+    let offers_loop = |client: &mut TestLspClient| {
+        completion_items(client, &file, source.caret(0))
+            .iter()
+            .any(|item| {
+                item.kind == Some(CompletionItemKind::SNIPPET)
+                    && item.filter_text.as_deref() == Some("for")
+            })
+    };
+    assert!(!offers_loop(&mut client));
+    client.notify::<DidChangeWorkspaceFolders>(DidChangeWorkspaceFoldersParams {
+        event: WorkspaceFoldersChangeEvent {
+            added: Vec::new(),
+            removed: vec![folder(&b)],
+        },
+    });
+    assert!(offers_loop(&mut client));
+    client.shutdown();
+}
+
 #[test]
 fn shared_source_diagnostics_survive_a_healthy_context_in_either_arrival_order() {
     let error_first = shared_rules_publication(true);
@@ -840,21 +1093,9 @@ fn check_disagreement(client: &mut TestLspClient, file: &Uri, numeric: &Path, st
     let disputed = actions(client, 6);
     assert!(disputed.is_empty(), "{disputed:?}");
     let completes = |client: &mut TestLspClient, position, label: &str| {
-        let result = client
-            .roundtrip::<Completion>(CompletionParams {
-                text_document_position: TextDocumentPositionParams::new(
-                    TextDocumentIdentifier::new(file.clone()),
-                    position,
-                ),
-                work_done_progress_params: Default::default(),
-                partial_result_params: Default::default(),
-                context: None,
-            })
-            .unwrap();
-        let Some(CompletionResponse::List(result)) = result else {
-            panic!("{result:?}");
-        };
-        result.items.iter().any(|item| item.label == label)
+        completion_items(client, file, position)
+            .iter()
+            .any(|item| item.label == label)
     };
     assert!(!completes(client, Position::new(3, 17), "accept"));
     assert!(completes(client, Position::new(7, 18), "answer"));
@@ -877,7 +1118,7 @@ fn check_disagreement(client: &mut TestLspClient, file: &Uri, numeric: &Path, st
     );
 }
 
-struct RefreshDeclarations;
+pub(super) struct RefreshDeclarations;
 
 impl Request for RefreshDeclarations {
     type Params = ();
@@ -885,7 +1126,7 @@ impl Request for RefreshDeclarations {
     const METHOD: &'static str = REFRESH_DECLARATIONS;
 }
 
-fn rules_root(workspace: &Scratch, name: &str, backend_source: &str) -> PathBuf {
+pub(super) fn rules_root(workspace: &Scratch, name: &str, backend_source: &str) -> PathBuf {
     let root = workspace.0.join(name);
     let backend = root.join("backend");
     fs::create_dir_all(&backend).unwrap();

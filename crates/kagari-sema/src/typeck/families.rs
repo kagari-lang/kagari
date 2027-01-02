@@ -1,14 +1,13 @@
 //! Check type-family contracts under their own declaration-owned binders.
 
-use super::{
-    applications,
-    trait_solver::{BODY_SEARCH_LIMITS, BoundScope},
-};
+use super::{applications, trait_solver::BoundScope};
 use crate::{
     DiagnosticBuffer,
     aggregates::{
         CatalogView,
-        implementations::{ImplementationSearchContext, ImplementationSearchError},
+        implementations::{
+            ImplementationSearchContext, ImplementationSearchError, ImplementationSearchLimits,
+        },
     },
     declarations::Declarations,
     types::NominalTyExt,
@@ -96,7 +95,7 @@ pub(super) fn validate(
             );
             let search = ImplementationSearchContext {
                 assumptions: available,
-                limits: BODY_SEARCH_LIMITS,
+                limits: ImplementationSearchLimits::PROOF,
                 cancel,
             };
             let output = match catalog.normalize_application(&family.value, search) {
@@ -106,7 +105,7 @@ pub(super) fn validate(
                     diagnostics.push(
                         Diagnostic::error(DiagnosticKind::CompileLimitExceeded {
                             resource: "associated type family normalization",
-                            limit: BODY_SEARCH_LIMITS.max_checks,
+                            limit: ImplementationSearchLimits::PROOF.max_checks,
                         })
                         .with_span(span),
                     );
@@ -131,7 +130,7 @@ pub(super) fn validate(
                             diagnostics.push(
                                 Diagnostic::error(DiagnosticKind::CompileLimitExceeded {
                                     resource: "associated type output bound",
-                                    limit: BODY_SEARCH_LIMITS.max_checks,
+                                    limit: ImplementationSearchLimits::PROOF.max_checks,
                                 })
                                 .with_span(span),
                             );

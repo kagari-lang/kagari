@@ -204,7 +204,7 @@ fn offline_buffer_reads_use_the_installed_layout_at_the_original_pc() {
 }
 
 #[test]
-#[ignore = "requires KAGARI_LLVM_BIN with LLVM 22.1.8 and a local linker"]
+#[ignore = "requires KAGARI_LLVM_BIN with LLVM 23.x and a local linker"]
 fn rooted_calls_refresh_both_banks() {
     let cancel = CancellationToken::default();
     let verified = stripped(
@@ -350,7 +350,7 @@ unsafe extern "C" fn remember_old(_: *mut c_void, parent: *mut u8) {
 }
 
 #[test]
-#[ignore = "requires KAGARI_LLVM_BIN with LLVM 22.1.8 and a local linker"]
+#[ignore = "requires KAGARI_LLVM_BIN with LLVM 23.x and a local linker"]
 fn linked_wide_arrays_publish_repeat_inputs_and_access_odd_positions() {
     let cancel = CancellationToken::default();
     let verified = stripped(
@@ -433,7 +433,7 @@ fn linked_wide_arrays_publish_repeat_inputs_and_access_odd_positions() {
 }
 
 #[test]
-#[ignore = "requires KAGARI_LLVM_BIN with LLVM 22.1.8 and a local linker"]
+#[ignore = "requires KAGARI_LLVM_BIN with LLVM 23.x and a local linker"]
 fn checked_heap_access() {
     let cancel = CancellationToken::default();
     let verified = stripped(
@@ -655,7 +655,7 @@ fn offline_packed_array_uses_the_declared_stride_without_a_constructor() {
 }
 
 #[test]
-#[ignore = "requires KAGARI_LLVM_BIN with LLVM 22.1.8 and a local linker"]
+#[ignore = "requires KAGARI_LLVM_BIN with LLVM 23.x and a local linker"]
 fn effects_renew_local_results_and_constructor_arguments() {
     let cancel = CancellationToken::default();
     let verified = stripped(EFFECTS, &cancel);
@@ -934,7 +934,7 @@ fn nested_window(library: &Library, verified: &VerifiedCompactProgram, bodies: &
 }
 
 #[test]
-#[ignore = "requires KAGARI_LLVM_BIN with LLVM 22.1.8 and a local linker"]
+#[ignore = "requires KAGARI_LLVM_BIN with LLVM 23.x and a local linker"]
 fn linked_tuple_entries_publish_only_the_declared_reply_on_success() {
     let cancel = CancellationToken::default();
     let verified = stripped(
@@ -1110,7 +1110,7 @@ unsafe extern "C" fn flow_call(
 }
 
 #[test]
-#[ignore = "requires KAGARI_LLVM_BIN with LLVM 22.1.8 and a local linker"]
+#[ignore = "requires KAGARI_LLVM_BIN with LLVM 23.x and a local linker"]
 fn linked_control_flow_uses_the_original_try_and_residual_entries() {
     let cancel = CancellationToken::default();
     let verified = stripped(

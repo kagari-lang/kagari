@@ -199,6 +199,9 @@ impl MainLoop<'_> {
             trace_started: self.trace.is_enabled().then(Instant::now),
         };
         for (&id, root) in &self.roots.entries {
+            if root.rootless {
+                continue;
+            }
             if run
                 .command
                 .as_ref()

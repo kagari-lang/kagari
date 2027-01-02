@@ -1,0 +1,30 @@
+use app::{drive, retry};
+
+static var ATTEMPTS: i32 = 0;
+
+pub fn attempts() -> i32 {
+    ATTEMPTS
+}
+
+fn descend(depth: i32, values: [i32], index: u64) -> i32 {
+    if depth == 0 {
+        return values[index];
+    }
+    val frame = [depth];
+    val child = descend(depth - 1, values, index);
+    child + frame[0]
+}
+
+pub fn run(seed: i32) -> i32 {
+    val outer = [seed];
+    val answer =
+        drive("outer", |bias| {
+            val inner =
+                retry("inner", |values, index| {
+                    ATTEMPTS += 1;
+                    descend(64, values, index) + bias[0]
+                });
+            [inner, outer[0]]
+        });
+    answer + outer[0]
+}

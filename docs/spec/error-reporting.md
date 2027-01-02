@@ -163,6 +163,13 @@ A secondary label may refer to another file. An empty label message requests
 an underline alone. The renderer validates identity, revision, bounds and UTF-8
 positions against retained source text. Unavailable locations stay explicit.
 
+With `kagari-source/presentation`, `DiagnosticReport` implements `Display`.
+It formats records in producer order, without ANSI styling, using 100 columns
+for excerpts. It consults only captured revisions, never the filesystem or a
+newer snapshot. The CLI and SDK share Unicode cell layout, underlines, fix
+previews and control and bidirectional character escaping. An unavailable edit
+suppresses its entire grouped preview, not just the missing piece.
+
 For example, when `buy("42")` expects an `i32`, E0204 points to `"42"` and
 identifies the selected parameter. The checker retains the selected definition
 and parameter ordinal. The current snapshot supplies the location even after

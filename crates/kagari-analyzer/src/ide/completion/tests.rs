@@ -64,11 +64,21 @@ fn incomplete_nested_receiver_offers_accessible_fields_and_trait_methods() {
             .collect::<Vec<_>>(),
         [
             ("length", CompletionKind::Field),
-            ("measure", CompletionKind::Method)
+            ("measure", CompletionKind::Method),
+            ("val", CompletionKind::Snippet),
+            ("var", CompletionKind::Snippet),
         ]
     );
     assert_eq!(list.candidates[0].detail.as_deref(), Some("i32"));
     for candidate in &list.candidates {
+        if candidate.kind == CompletionKind::Snippet {
+            let Insertion::Postfix(plan) = &candidate.choice else {
+                panic!("expected a receiver rewrite");
+            };
+            let deletion = plan.deletion();
+            assert_eq!(&ITEMS[deletion.start..deletion.end], "container.items.");
+            continue;
+        }
         let origin = candidate.origin.unwrap();
         assert_eq!(origin.file, file);
         assert_eq!(
@@ -540,6 +550,63 @@ fn analyze_with(
         .snapshot(assemble(sources.snapshot()), &Default::default())
         .unwrap();
     (file, view)
+}
+
+#[test]
+fn trait_default_package_import_checks_the_implicit_supertrait_scope() {
+    let base = include_str!("../../../tests/fixtures/lsp/trait-default-base.kgr");
+    let extension = include_str!("../../../tests/fixtures/lsp/trait-default-extension.kgr");
+    let consumer = include_str!("../../../tests/fixtures/lsp/trait-default-consumer.kgr");
+    let app = consumer.replace("extension::fetch", "fet");
+    let cursor = app.find("fet()").unwrap() + "fet".len();
+    let cancel = Default::default();
+    let mut sources = SourceDatabase::default();
+    let base_file = set_fixture(&mut sources, "base", fixture_module("base", &[]), base);
+    let file = set_fixture(&mut sources, "app", fixture_module("app", &[]), &app);
+    // A new Marker impl requires checking dependent Read<bool> headers.
+    // Read is in scope only on self in existing(), not at the import cursor.
+    let plain = extension.replace("impl base::Marker for Handle {}", "");
+    for (provider, safe) in [(plain.as_str(), true), (extension, false)] {
+        set_fixture(
+            &mut sources,
+            "extension",
+            fixture_module("extension", &[]),
+            provider,
+        );
+        let view = SemanticDb::default()
+            .snapshot(
+                project_packages(
+                    sources.snapshot(),
+                    &[
+                        ("app", "base", "base"),
+                        ("app", "extension", "extension"),
+                        ("extension", "base", "base"),
+                    ],
+                ),
+                &cancel,
+            )
+            .unwrap();
+        let list = view
+            .queries()
+            .completion(file, cursor, None, Default::default(), &cancel)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            list.imports
+                .iter()
+                .any(|route| route.path == "extension::fetch"),
+            safe
+        );
+        let read = view
+            .queries()
+            .definition_location(file, app.find("read()").unwrap(), &cancel)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            (read.file, read.range.start),
+            (base_file, base.find("read(self)").unwrap())
+        );
+    }
 }
 
 #[test]

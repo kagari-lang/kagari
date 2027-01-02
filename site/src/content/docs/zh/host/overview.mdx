@@ -44,11 +44,15 @@ import { source, zhPage } from '@site/links.mjs';
 - `(i32, String)` — 两个参数
 - `((i32, i32),)` — 单个元组类型参数
 
-`program.bind` 按名称绑定 `pub` 公开函数。如需运行脚本的无参 `fn main()`（不论私有还是公开），请调用 `actor.run_entry(&cancel)`，并通过 `actor.entry_failure(&value)` 检查外层 `Result::Err`。
+`program.bind` 按名称绑定 `pub` 公开函数。如需运行脚本的无参 `fn main()`（不论私有还是公开），请调用 `actor.run_entry()`，并通过 `actor.entry_failure(&value)` 检查外层 `Result::Err`。
+
+若 `make` 返回公开结构体，先用 `let make = program.bind_struct::<()>("make")?;` 绑定，再用
+`let root = actor.call_struct(&make, ())?;` 调用。用 `root.bind_field::<i32>("count")?` 在对象上绑定字段，热重载前创建的对象也适用。
+异步方法使用 `bind_async_method`，配合 `call_async_method` 或 `submit_async_method`；异步关联函数使用 `bind_async_associated` 和 `call_async`。
 
 ## 清晰区分不同阶段的错误
 
-- **编译错误**：返回带源码行列信息的结构化诊断。
+- **编译错误**：启用 `source` 后，可用 `if let Some(report) = error.diagnostics() { eprintln!("{report}"); }` 输出纯文本诊断。即使随后热重载成功，摘录仍来自被拒绝的版本。使用 `report.records()` 读取结构化数据。
 - **加载 / 链接错误**：在任何脚本代码执行前拦截非法字节码、缺失原生提供者或不兼容热重载候选。
 - **执行错误（Trap 与取消）**：可检查 `ExecutionError::code()` 与可选的 `location()`。
 - **脚本返回的 `Err(e)`**：属于 `Result` 返回值的普通业务数据，而非运行时 Trap。

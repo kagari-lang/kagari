@@ -61,7 +61,7 @@ pub(super) fn install(
 }
 
 pub(super) fn revoke(actor: &mut Runtime, schema: &Arc<HostSchema>) {
-    let key = actor.register_host::<Probe, _>(schema, 42_i32).unwrap();
+    let key = actor.register_host_as::<Probe, _>(schema, 42_i32).unwrap();
     let proxy = actor.root_host(&key).unwrap();
     actor.remove_host(&key).unwrap();
     assert!(actor.root_host(&key).is_err());

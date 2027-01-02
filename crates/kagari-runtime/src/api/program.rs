@@ -7,7 +7,7 @@ mod reflection_tests;
 
 use std::{any::Any, marker::PhantomData, sync::Arc};
 
-use kagari_base::cancellation::CancellationToken;
+use kagari_base::{cancellation::CancellationToken, identity::definition::DefinitionId};
 use kagari_exec::exports::path::PublicPathError;
 use kagari_types::{
     arithmetic::OverflowPolicy,
@@ -29,13 +29,13 @@ use crate::{
 use crate::compact::patch::PatchBase;
 
 use super::{
-    runtime::dynamic::Func,
     runtime::{
         Runtime,
         conversion::{CallParameters, CallResult},
+        dynamic::{Func, host::DynamicHostTypeId},
         reflection::{StructField, StructFieldBindError},
     },
-    value::{FutureRoot, Parameters, ValueType},
+    value::{FutureRoot, ValueType},
 };
 
 /// Detached linked code. Dedicated runtimes keep its exact image and have no
@@ -61,11 +61,23 @@ pub enum BindError {
     #[error("no closed implementation at the verified public function path")]
     Missing,
 
+    #[error("invalid public function lookup: {0:?}")]
+    Path(PublicPathError),
+
     #[error("the named implementation does not match the requested signature")]
     Signature,
 
     #[error(transparent)]
     Host(#[from] HostFault),
+}
+
+impl From<PublicPathError> for BindError {
+    fn from(error: PublicPathError) -> Self {
+        match error {
+            PublicPathError::NotFound => Self::Missing,
+            other => Self::Path(other),
+        }
+    }
 }
 
 /// Stable named slot with its introduction and lineage proof; owns no code.
@@ -166,7 +178,12 @@ impl Program {
 
     /// Bind a closed synchronous export for checked, dynamically typed calls.
     pub fn function(&self, path: &str) -> Result<Func, BindError> {
-        dynamic_function(&self.linked, path)
+        dynamic_function(&self.linked, path, false)
+    }
+
+    /// Bind a closed Future factory and its dynamic output descriptor.
+    pub fn async_function(&self, path: &str) -> Result<Func, BindError> {
+        dynamic_function(&self.linked, path, true)
     }
 
     /// Inspect a public function with no type arguments in this image.
@@ -203,14 +220,22 @@ impl Program {
         bind_struct_field(&self.linked, type_path, arguments, field)
     }
 
-    /// Bind a named function with the exact result of a verified public struct path.
-    pub fn bind_struct<A: Parameters>(
+    /// Infer the exported struct application from the verified return type.
+    pub fn bind_struct<A: CallParameters>(
+        &self,
+        function: &str,
+    ) -> Result<StructFunc<A>, StructBindError> {
+        bind_struct(&self.linked, function, None)
+    }
+
+    /// Require the exact result of a verified public struct path.
+    pub fn bind_struct_as<A: CallParameters>(
         &self,
         function: &str,
         type_path: &str,
         arguments: &[Ty],
     ) -> Result<StructFunc<A>, StructBindError> {
-        bind_struct(&self.linked, function, type_path, arguments)
+        bind_struct(&self.linked, function, Some((type_path, arguments)))
     }
 
     /// Bind a closed callable via its exact public path relative to the root.
@@ -248,10 +273,7 @@ impl Program {
     }
 
     fn binding(&self, path: &str) -> Result<ExportBinding, BindError> {
-        Ok(ExportBinding {
-            entry: self.linked.bind_export(path).ok_or(BindError::Missing)?,
-            image: self.linked.revision.clone(),
-        })
+        ExportBinding::new(&self.linked, path)
     }
 }
 
@@ -284,9 +306,33 @@ impl SharedProgram {
         Runtime::new(Vm::dedicated(self.publication.snapshot(), limits))
     }
 
+    /// Pin one committed revision and supply actor-local Rust data.
+    pub fn fixed_runtime_with_data<T: Any + Send>(
+        &self,
+        limits: RuntimeLimits,
+        data: T,
+    ) -> Runtime {
+        let mut vm = Vm::dedicated(self.publication.snapshot(), limits);
+        vm.actor_data = ActorData::new(data);
+        Runtime::new(vm)
+    }
+
+    /// Select an exact Host declaration in this installation, not by payload type.
+    pub fn dynamic_host_type<T: Any + Send>(
+        &self,
+        id: &DefinitionId,
+    ) -> Result<DynamicHostTypeId<T>, BindError> {
+        DynamicHostTypeId::bind(&self.publication.committed(), id)
+    }
+
     /// Resolve the entry and its signature in one committed publication.
     pub fn function(&self, path: &str) -> Result<Func, BindError> {
-        dynamic_function(&self.publication.committed(), path)
+        dynamic_function(&self.publication.committed(), path, false)
+    }
+
+    /// Resolve the Future factory and its output in one committed publication.
+    pub fn async_function(&self, path: &str) -> Result<Func, BindError> {
+        dynamic_function(&self.publication.committed(), path, true)
     }
 
     /// Inspect a closed function in the current committed publication.
@@ -324,8 +370,16 @@ impl SharedProgram {
         bind_struct_field(&self.publication.committed(), type_path, arguments, field)
     }
 
-    /// Resolve both paths against the same committed publication.
-    pub fn bind_struct<A: Parameters>(
+    /// Infer the exported struct application in the same publication as the function.
+    pub fn bind_struct<A: CallParameters>(
+        &self,
+        function: &str,
+    ) -> Result<StructFunc<A>, StructBindError> {
+        bind_struct(&self.publication.committed(), function, None)
+    }
+
+    /// Resolve both paths against the same committed publication and require an exact match.
+    pub fn bind_struct_as<A: CallParameters>(
         &self,
         function: &str,
         type_path: &str,
@@ -334,8 +388,7 @@ impl SharedProgram {
         bind_struct(
             &self.publication.committed(),
             function,
-            type_path,
-            arguments,
+            Some((type_path, arguments)),
         )
     }
 
@@ -374,10 +427,7 @@ impl SharedProgram {
     }
 
     fn binding(&self, path: &str) -> Result<ExportBinding, BindError> {
-        let (entry, image) = self
-            .publication
-            .bind_export(path)
-            .ok_or(BindError::Missing)?;
+        let (entry, image) = self.publication.bind_export(path)?;
         Ok(ExportBinding { entry, image })
     }
 
@@ -420,18 +470,29 @@ fn bind_struct_field<T: ValueType>(
     StructField::bind(Arc::new(layout), program.revision.epoch(), field)
 }
 
-fn bind_struct<A: Parameters>(
+fn bind_struct<A: CallParameters>(
     program: &Published,
     function: &str,
-    type_path: &str,
-    arguments: &[Ty],
+    target: Option<(&str, &[Ty])>,
 ) -> Result<StructFunc<A>, StructBindError> {
-    let layout = program.reflected_struct(type_path, arguments)?;
-    let binding = ExportBinding {
-        entry: program.bind_export(function).ok_or(BindError::Missing)?,
-        image: program.revision.clone(),
+    let expected = target
+        .map(|(path, arguments)| program.reflected_struct(path, arguments))
+        .transpose()?;
+    let binding = ExportBinding::new(program, function)?;
+    let signature = binding.signature()?;
+    if !A::accepts(&signature.params, &binding.image) {
+        return Err(BindError::Signature.into());
+    }
+    let layout = match expected {
+        Some(layout) if layout.ty() == &signature.result => layout,
+        Some(_) => return Err(BindError::Signature.into()),
+        None => {
+            let build = program
+                .exported_layout(&signature.result)
+                .ok_or(BindError::Signature)?;
+            build()
+        }
     };
-    binding.check_signature(layout.ty().clone(), A::matches)?;
     Ok(StructFunc {
         entry: binding.entry,
         layout: Arc::new(layout),
@@ -439,12 +500,9 @@ fn bind_struct<A: Parameters>(
     })
 }
 
-fn dynamic_function(program: &Published, path: &str) -> Result<Func, BindError> {
-    let binding = ExportBinding {
-        entry: program.bind_export(path).ok_or(BindError::Missing)?,
-        image: program.revision.clone(),
-    };
-    Func::bind(program, binding.entry, binding.signature()?)
+fn dynamic_function(program: &Published, path: &str, is_async: bool) -> Result<Func, BindError> {
+    let binding = ExportBinding::new(program, path)?;
+    Func::bind(program, binding.entry, binding.signature()?, is_async)
 }
 
 struct ExportBinding {
@@ -453,11 +511,29 @@ struct ExportBinding {
 }
 
 impl ExportBinding {
+    fn new(program: &Published, path: &str) -> Result<Self, BindError> {
+        Ok(Self {
+            entry: program.bind_export(path)?,
+            image: program.revision.clone(),
+        })
+    }
+
     fn typed<A: CallParameters, R: CallResult>(
         self,
         leading: Option<&Ty>,
     ) -> Result<TypedFunc<A, R>, BindError> {
-        let signature = self.signature()?;
+        self.check_types::<A, R>(self.signature()?, leading)?;
+        Ok(TypedFunc {
+            entry: self.entry,
+            signature: PhantomData,
+        })
+    }
+
+    fn check_types<A: CallParameters, R: CallResult>(
+        &self,
+        signature: &Signature,
+        leading: Option<&Ty>,
+    ) -> Result<(), BindError> {
         let params = match (leading, signature.params.as_slice()) {
             (None, params) => params,
             (Some(expected), [first, tail @ ..]) if first == expected => tail,
@@ -466,10 +542,7 @@ impl ExportBinding {
         if !A::accepts(params, &self.image) || !R::accepts_result(&signature.result, &self.image) {
             return Err(BindError::Signature);
         }
-        Ok(TypedFunc {
-            entry: self.entry,
-            signature: PhantomData,
-        })
+        Ok(())
     }
 
     fn scoped<T: Any + Send, A: CallParameters, R: CallResult>(
@@ -480,27 +553,33 @@ impl ExportBinding {
             .host_bindings()
             .ok_or(HostFault::MissingSchema)?
             .check_schema::<T>(schema)?;
-        let function = self.typed::<A, R>(Some(schema.ty()))?;
-        Ok(ScopedFunc {
-            entry: function.entry,
-            schema: schema.clone(),
-            signature: PhantomData,
-        })
+        self.scoped_entry(self.signature()?, schema)
     }
 
     fn inferred_scope<T: Any + Send, A: CallParameters, R: CallResult>(
         self,
     ) -> Result<ScopedFunc<T, A, R>, BindError> {
-        let Some(TyKind::Host(id)) = self.signature()?.params.first().map(Ty::kind) else {
+        let signature = self.signature()?;
+        let Some(TyKind::Host(id)) = signature.params.first().map(Ty::kind) else {
             return Err(BindError::Signature);
         };
-        let schema = self
-            .image
-            .host_bindings()
-            .ok_or(HostFault::MissingSchema)?
-            .schema_for_declaration(&id.declaration)?
-            .clone();
-        self.scoped(&schema)
+        let hosts = self.image.host_bindings().ok_or(HostFault::MissingSchema)?;
+        let schema = hosts.schema_for_declaration(&id.declaration)?;
+        hosts.check_schema::<T>(schema)?;
+        self.scoped_entry(signature, schema)
+    }
+
+    fn scoped_entry<T: Any + Send, A: CallParameters, R: CallResult>(
+        &self,
+        signature: &Signature,
+        schema: &Arc<HostSchema>,
+    ) -> Result<ScopedFunc<T, A, R>, BindError> {
+        self.check_types::<A, R>(signature, Some(schema.ty()))?;
+        Ok(ScopedFunc {
+            entry: self.entry,
+            schema: schema.clone(),
+            signature: PhantomData,
+        })
     }
 
     fn check_signature(
@@ -520,7 +599,7 @@ impl ExportBinding {
             .image
             .resolve_named(&self.entry)
             .and_then(|slot| self.image.function(slot))
-            .ok_or(BindError::Missing)?;
+            .ok_or(PublicPathError::InvalidGraph)?;
         if body.is_async {
             return Err(BindError::Signature);
         }

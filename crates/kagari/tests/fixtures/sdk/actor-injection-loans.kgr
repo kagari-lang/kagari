@@ -1,0 +1,10 @@
+use game::{Player, transfer};
+
+pub fn samples(value: i32) -> [i32] {
+    [value]
+}
+
+pub fn apply(player: Player, dst: [i32], src: [i32], stop: bool) -> i32 {
+    val receipt = transfer("hit", dst, player, src, stop, dst);
+    receipt[0] + receipt[1] + receipt[2]
+}

@@ -58,10 +58,31 @@ to the exact URI and name range in each root. It repeats navigation after an
 unsaved editor edit and after a disk-only change. The suite then enables CodeLens
 through VS Code settings, resolves a reference count, and executes the peek command.
 
+The runnable check verifies registration of the four client commands and the
+default-off setting. After opt-in it resolves Run and Debug on the standalone
+file, Run and package-wide Run Tests on a package root, and no runnable on a
+non-root `main`. It checks each structured target and resets the setting. It
+does not execute user programs. The Node tests cover the actual language-client
+handshake, opt-out after resolution, process argument lists and debug launch
+configuration with the VS Code task and debug APIs substituted.
+
 The completion check accepts a callable suggestion from the actual editor,
 types at the argument tab stop, resolves documentation, selects a named
 placeholder with `fillArguments` and checks plain insertion after switching
 the setting off. Resetting the setting restores the default snippet.
+
+At `ifx.if` the suite checks the suffix range, adjacent receiver deletion and
+server ordering, then records which suggestion Code actually accepts. Typing
+`x` must commit the real `ifx()` method instead of rewriting the receiver.
+The suite toggles postfix completion off and back on, then removes the competing
+trait and types `f` at `ifx.i` with callable snippets disabled. Accepting `if`
+must preserve the semicolon and place the caret inside the indented block.
+
+The syntax commands join a multiline singleton tuple, undo both joins in one
+step and move a documented function down and back up with its name selected.
+With `editor.formatOnType` temporarily enabled, the suite types `;` and `}`
+and checks the resulting text and caret. The in-memory client test checks the
+exact trigger list separately; Enter must not be an LSP formatting trigger.
 
 The formatting check executes **Format Document** on an unsaved draft with tab
 indentation, changes and resets the editor's width override, and verifies new

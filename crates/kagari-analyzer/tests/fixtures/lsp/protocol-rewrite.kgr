@@ -1,0 +1,38 @@
+trait Key {}
+
+struct Cache<T: Key, U> where U: Key {
+    val key: T,
+    val value: U,
+}
+
+/// A standalone value.
+value struct Count {
+    val size: i32,
+}
+
+enum Mode {
+    Fast,
+    Slow,
+}
+
+fn minimum(left: i32, right: i32) -> i32 {
+    if left < right {
+        left
+    } else {
+        right
+    }
+}
+
+fn read(input: Option<i32>) -> Option<i32> {
+    input
+}
+
+fn choose(input: Option<i32>, item: i32) -> i32 {
+    if val Some(item) = read(input) {
+        item + 1i32
+    } else {
+        item
+    }
+}
+
+fn witness(sentinel: bool) {}

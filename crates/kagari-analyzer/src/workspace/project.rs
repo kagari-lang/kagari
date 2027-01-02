@@ -57,7 +57,8 @@ pub(super) struct ProjectCapture {
 pub(super) struct Declarations {
     pub(super) directory: PathBuf,
     pub(super) required: bool,
-    imports: BTreeMap<PackageId, BTreeMap<String, PackageId>>,
+    pub(super) standalone: bool,
+    pub(super) imports: BTreeMap<PackageId, BTreeMap<String, PackageId>>,
     pub(super) profile: ExportProfile,
     pub(super) host: HostChecks,
 }
@@ -71,8 +72,8 @@ pub(super) struct ExportProfile {
 impl ExportProfile {
     pub(super) fn target(&self, key: &str) -> Option<PackageId> {
         match &self.packages {
-            Some(projection) => projection.hosts.get(key).cloned(),
-            None => Some(PackageId::new(key)),
+            Some(projection) if !projection.native_only => projection.hosts.get(key).cloned(),
+            _ => Some(PackageId::new(key)),
         }
     }
 
@@ -315,6 +316,7 @@ pub(super) fn capture_project(
         lookups,
         declarations: Declarations {
             directory: export_directory,
+            standalone: false,
             required: manifest.declarations_dir.is_some(),
             imports,
             profile: ExportProfile::default(),
@@ -331,7 +333,12 @@ impl Declarations {
         cancel: &CancellationToken,
     ) -> Result<(Vec<CapturedSource>, Published, ExportProfile), String> {
         check_cancel(cancel)?;
-        let publication = profile::capture(&self.directory, required).map_err(display_error)?;
+        let publication = if self.standalone {
+            profile::capture_standalone(&self.directory)
+        } else {
+            profile::capture(&self.directory, required)
+        }
+        .map_err(display_error)?;
         let generated = publication.documents;
         let selection = match publication.modules {
             None => Profile::default(),
@@ -372,6 +379,12 @@ impl Declarations {
                 .iter()
                 .map(|source| source.module.package())
                 .collect::<BTreeSet<_>>();
+            if self.standalone
+                && (!packages.native_only
+                    || packages.imports.keys().any(|id| !available.contains(id)))
+            {
+                return Err("expected native provider imports for a standalone export".into());
+            }
             for target in packages.hosts.values().chain(
                 packages
                     .imports
@@ -451,7 +464,8 @@ impl Projection<'_> {
             )
             .map_err(display_error)?;
         let mut importers = BTreeSet::new();
-        if !profile.is_empty() {
+        let standalone = self.declarations.is_some_and(|d| d.standalone);
+        if standalone || !profile.is_empty() {
             importers.extend(
                 selections
                     .iter()
@@ -466,6 +480,18 @@ impl Projection<'_> {
                 }
             }
         }
+        let source = if standalone {
+            let mut assembly = source.assembly();
+            let aliases: BTreeMap<_, _> = self
+                .exports
+                .iter()
+                .map(|id| (id.as_str().to_owned(), id.clone()))
+                .collect();
+            assembly.add_aliases(&importers, &aliases);
+            assembly.finish(cancel).map_err(display_error)?
+        } else {
+            source
+        };
         let source = mount(source, profile, &importers, cancel)?;
         if let Some(declarations) = self.declarations {
             let roots = self.files.map(|files| {

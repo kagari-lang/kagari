@@ -88,6 +88,15 @@ pub(super) struct CallableTable {
 }
 
 impl GcHeap {
+    #[cfg(test)]
+    pub(crate) fn relocate_untagged_callables(&mut self) {
+        let entries = &mut self.callables.untagged.entries;
+        assert!(!entries.is_empty());
+        // Keep the old allocation alive until the replacement has its own backing.
+        let mut old = mem::take(entries);
+        entries.extend(old.drain());
+    }
+
     #[cfg(all(test, target_pointer_width = "64", target_endian = "little"))]
     pub(crate) fn relocate_callable_index(&mut self) {
         assert!(!self.callables.index.is_empty());

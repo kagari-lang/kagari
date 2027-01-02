@@ -11,6 +11,7 @@ mod tests;
 mod views;
 
 use std::{
+    any::Any,
     collections::{BTreeMap, BTreeSet},
     result,
 };
@@ -23,15 +24,16 @@ use kagari_base::{
 #[cfg(feature = "source")]
 use kagari_exec::declarations::collection::CollectionDemand;
 use kagari_exec::declarations::{
-    TypeDeclaration, TypeDef, TypeDefKind,
+    FieldDef, TypeDeclaration, TypeDef, TypeDefKind,
     executable::ExecutableModule,
     host::{HostFieldRef, HostReflectionPolicy, HostTypeOwnership, HostTypePolicy},
     native::{NativeStorageLayout, snapshot_getter},
 };
 use kagari_runtime::{
     compact::{
-        self, CompactProviders, HostFn, HostPackage, HostType, InstallError, NativeData,
-        RecordDefinition, SnapshotFields,
+        self, CompactProviders, DynamicCompletion, DynamicHostField, DynamicHostMethod, HostFn,
+        HostPackage, HostType, InstallError, NativeCtx, NativeData, NativeFault, RecordDefinition,
+        SnapshotFields, ValType, Value,
     },
     native::{
         managed::{NativeIdentity, native_type},
@@ -127,7 +129,32 @@ pub struct ModuleBuilder {
 }
 
 impl ModuleBuilder {
-    /// Register a synchronous closure with up to sixteen arguments.
+    /// Register a synchronous closure with up to sixteen script arguments.
+    /// An optional `&CancellationToken` followed by optional `ActorData<&T>`
+    /// or `ActorData<&mut T>` precedes those arguments. Loans cannot escape.
+    ///
+    /// ```compile_fail,E0521
+    /// use kagari::{ActorData, ModuleBuilder};
+    /// fn retain(m: &mut ModuleBuilder) {
+    ///     let _ = m.func("retain", |ActorData(s): ActorData<&mut i32>| {
+    ///         std::thread::spawn(move || *s += 1);
+    ///     });
+    /// }
+    /// ```
+    ///
+    /// ```compile_fail,E0277
+    /// use kagari::{ActorData, ModuleBuilder, advanced::CancellationToken};
+    /// fn register(m: &mut ModuleBuilder) {
+    ///     let _ = m.func("wrong", |_: ActorData<&i32>, _: &CancellationToken| ());
+    /// }
+    /// ```
+    ///
+    /// ```compile_fail,E0277
+    /// use kagari::{ActorData, ModuleBuilder};
+    /// fn register(m: &mut ModuleBuilder) {
+    ///     let _ = m.func("wrong", |_: i32, _: ActorData<&mut i32>| ());
+    /// }
+    /// ```
     ///
     /// Owned arguments are converted before lending strings and dense numeric
     /// arrays (`&[T]` or `&mut [T]`). Two views of one array conflict if either
@@ -161,6 +188,31 @@ impl ModuleBuilder {
         self.callback(CallbackMode::Direct, None, name, callback)
     }
 
+    /// Register a synchronous context callback from exact descriptors, without a parser.
+    /// Accepts built-ins and `ValType::callback` inputs. Strings arrive as `Value::StringRoot`;
+    /// return a lease from this actor or an owned `Value::String`. The callback has
+    /// the same effects as [`Self::func_with_ctx`], independent of its signature.
+    pub fn dynamic_func(
+        &mut self,
+        name: &str,
+        params: &[ValType],
+        result: ValType,
+        callback: impl Fn(&mut NativeCtx<'_, '_>, &[Value]) -> result::Result<Value, NativeFault>
+        + Send
+        + Sync
+        + 'static,
+    ) -> Result<()> {
+        let operation = Callback::dynamic(params, result, callback).ok_or_else(|| {
+            Error::Configuration(format!("unsupported dynamic provider signature for {name}"))
+        })?;
+        self.register_callback(
+            CallbackMode::Direct,
+            None,
+            name,
+            Box::new(move |_| Some(operation)),
+        )
+    }
+
     /// Register a cold Future backed by a Rust future. The callback accepts an
     /// optional leading cancellation token and owned arguments. Engine build
     /// requires [`EngineBuilder::with_async_spawner`](crate::EngineBuilder::with_async_spawner)
@@ -185,6 +237,27 @@ impl ModuleBuilder {
         self.callback(CallbackMode::Pending, None, name, callback)
     }
 
+    /// Register a cold Future with an exact built-in signature. The first drive
+    /// passes owned values (including `Value::String`), a producer cancellation
+    /// token and an exclusive endpoint. Actor-local leases are not supported.
+    pub fn dynamic_pending_func(
+        &mut self,
+        name: &str,
+        params: &[ValType],
+        result: ValType,
+        callback: impl Fn(Vec<Value>, CancellationToken, DynamicCompletion) + Send + Sync + 'static,
+    ) -> Result<()> {
+        let operation = Callback::dynamic_pending(params, result, callback).ok_or_else(|| {
+            Error::Configuration(format!("unsupported dynamic pending signature for {name}"))
+        })?;
+        self.register_callback(
+            CallbackMode::Pending,
+            None,
+            name,
+            Box::new(move |_| Some(operation)),
+        )
+    }
+
     /// Register a checked Native context closure with up to sixteen other arguments.
     ///
     /// A context callback cannot take a direct slice across VM access.
@@ -207,13 +280,22 @@ impl ModuleBuilder {
 
     /// Borrow an installed Native or Host payload for a synchronous method. Accept a
     /// shared or exclusive receiver, an optional leading cancellation token and
-    /// up to sixteen user arguments.
-    pub fn method<A>(
-        &mut self,
-        receiver: &str,
-        name: &str,
-        callback: impl IntoCallback<Method, A>,
-    ) -> Result<()> {
+    /// up to sixteen user arguments. The receiver supplies its declaration name.
+    /// A Shared snapshot never grants an exclusive receiver.
+    ///
+    /// ```compile_fail,E0277
+    /// use kagari::ModuleBuilder;
+    /// use kagari_derive::SharedType;
+    /// #[derive(SharedType)]
+    /// struct Skill { damage: i32 }
+    /// fn install(module: &mut ModuleBuilder) {
+    ///     let _ = module.method("reset", |s: &mut Skill| s.damage = 0);
+    /// }
+    /// ```
+    pub fn method<A>(&mut self, name: &str, callback: impl IntoCallback<Method, A>) -> Result<()> {
+        let receiver = callback.receiver_name().ok_or_else(|| {
+            Error::Configuration(format!("missing receiver declaration for {name}"))
+        })?;
         self.callback(CallbackMode::Direct, Some(receiver), name, callback)
     }
 
@@ -223,6 +305,21 @@ impl ModuleBuilder {
         receiver: Option<&str>,
         name: &str,
         callback: impl IntoCallback<M, A>,
+    ) -> Result<()> {
+        self.register_callback(
+            mode,
+            receiver,
+            name,
+            Box::new(move |index| callback.prepare(index)),
+        )
+    }
+
+    fn register_callback(
+        &mut self,
+        mode: CallbackMode,
+        receiver: Option<&str>,
+        name: &str,
+        prepare: Prepare,
     ) -> Result<()> {
         if let Some(receiver) = receiver {
             check_name(receiver)?;
@@ -238,10 +335,7 @@ impl ModuleBuilder {
         self.callbacks.push(Callable {
             name: name.into(),
             receiver: receiver.map(str::to_owned),
-            implementation: Implementation::Closure {
-                mode,
-                prepare: Box::new(move |index| callback.prepare(index)),
-            },
+            implementation: Implementation::Closure { mode, prepare },
         });
         Ok(())
     }
@@ -276,6 +370,66 @@ impl ModuleBuilder {
         }
         let id = child(&owner(&self.path)?, DefinitionKind::HostType, name)?;
         let fields = T::host_fields();
+        self.declare_host(
+            &id,
+            name,
+            fields.iter().map(|field| field.definition().cloned()),
+        )?;
+        self.receivers.push(ReceiverRegistration {
+            id: id.clone(),
+            index: ProviderIndex::insert_host::<T>,
+        });
+        self.bindings.push(Box::new(move |package| {
+            package.bind_sdk_host_fields(&id, fields).map(|_| ())
+        }));
+        Ok(())
+    }
+
+    /// Declare a Host schema selected by its nominal path, not by `T`. Multiple
+    /// declarations may share one payload representation.
+    pub fn dynamic_host_type<T: Any + Send>(
+        &mut self,
+        name: &str,
+        fields: Vec<DynamicHostField<T>>,
+    ) -> Result<()> {
+        let id = child(&owner(&self.path)?, DefinitionKind::HostType, name)?;
+        self.declare_host(&id, name, fields.iter().map(DynamicHostField::definition))?;
+        self.bindings.push(Box::new(move |package| {
+            package.bind_dynamic_host(&id, fields)
+        }));
+        Ok(())
+    }
+
+    /// Register a non-reentrant method with a shared or exclusive receiver.
+    /// `params` excludes the receiver. String arguments and results are owned.
+    pub fn dynamic_host_method<T: Any + Send>(
+        &mut self,
+        receiver: &str,
+        name: &str,
+        params: &[ValType],
+        result: ValType,
+        method: DynamicHostMethod<T>,
+    ) -> Result<()> {
+        let id = child(&owner(&self.path)?, DefinitionKind::HostType, receiver)?;
+        let callback = method.callback(id, params, result).ok_or_else(|| {
+            Error::Configuration(format!(
+                "unsupported Host method signature for {receiver}::{name}"
+            ))
+        })?;
+        self.register_callback(
+            CallbackMode::Direct,
+            Some(receiver),
+            name,
+            Box::new(move |_| Some(callback)),
+        )
+    }
+
+    fn declare_host(
+        &mut self,
+        id: &DefinitionId,
+        name: &str,
+        fields: impl Iterator<Item = Option<FieldDef>>,
+    ) -> Result<()> {
         let mut definition = definition(
             name,
             TypeDefKind::Host(HostTypePolicy {
@@ -284,31 +438,23 @@ impl ModuleBuilder {
             }),
         );
         let mut seen = BTreeSet::new();
-        for field in &fields {
+        for field in fields {
             let field = field
-                .definition()
                 .ok_or_else(|| Error::Configuration(format!("ambiguous Host field in {name}")))?;
             check_name(&field.name)?;
-            if !seen.insert(&field.name) {
+            if !seen.insert(field.name.clone()) {
                 return Err(Error::Configuration(format!(
                     "duplicate field {name}.{}",
                     field.name
                 )));
             }
-            definition.fields.push(field.clone());
+            definition.fields.push(field);
         }
         self.reserve(name)?;
         self.declarations.push(TypeDeclaration {
             declaration: id.clone(),
             definition,
         });
-        self.receivers.push(ReceiverRegistration {
-            id: id.clone(),
-            index: ProviderIndex::insert_host::<T>,
-        });
-        self.bindings.push(Box::new(move |package| {
-            package.bind_host_fields(&id, fields).map(|_| ())
-        }));
         Ok(())
     }
 
@@ -418,16 +564,23 @@ impl ModuleBuilder {
     /// Finish local validation; all modules are indexed together at installation.
     pub fn build(self) -> Result<NativeModule> {
         let root = owner(&self.path)?;
+        // Keep diagnostics in name order without reordering receiver installation.
+        let mut missing = BTreeSet::new();
         for (receiver, _) in &self.methods {
-            if !self
-                .receivers
-                .iter()
-                .any(|entry| entry.id.name() == Some(receiver.as_str()))
-            {
-                return Err(Error::Configuration(format!(
-                    "unknown Native or Host receiver {receiver}"
-                )));
+            missing.insert(receiver.as_str());
+        }
+        for entry in &self.declarations {
+            if missing.is_empty() {
+                break;
             }
+            if let Some(name) = entry.declaration.name() {
+                missing.remove(name);
+            }
+        }
+        if let Some(receiver) = missing.first() {
+            return Err(Error::Configuration(format!(
+                "unknown Native or Host receiver {receiver}"
+            )));
         }
         Ok(NativeModule {
             root,

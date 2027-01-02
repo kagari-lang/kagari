@@ -1,5 +1,6 @@
 //! Typed Native adapters and link-time matching against checked imports.
 
+mod arguments;
 mod callback;
 pub(crate) mod host;
 mod link;
@@ -8,7 +9,7 @@ mod snapshot;
 pub(crate) mod storage;
 
 use kagari_base::{
-    cancellation::CancellationToken,
+    cancellation::{CancellationToken, Cancelled},
     identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId},
 };
 use kagari_bytecode::{
@@ -49,8 +50,7 @@ use crate::code::{interfaces::InterfaceTarget, units::Unit};
 use crate::{
     code::aggregate::{NativeOptionLayout, NativeOrderingLayout},
     heap::{GcError, roots::Root, storage::NativeString},
-    host::HostError,
-    host::HostHandle,
+    host::{HostError, HostHandle},
     native::managed::ManagedType,
     scalar::Scalar,
     vm::{
@@ -64,6 +64,7 @@ use crate::{
 };
 
 use self::{
+    arguments::Arguments,
     carrier::{NativeReturn, NominalArguments, Output, Parameters, ReceiverLoan},
     host::HostAdapter,
     snapshot::SnapshotScalar,
@@ -97,6 +98,12 @@ pub enum NativeFault {
     Execution(Arc<ExecutionError>),
 }
 
+impl From<Cancelled> for NativeFault {
+    fn from(_: Cancelled) -> Self {
+        Fault::Cancelled.into()
+    }
+}
+
 impl From<Fault> for NativeFault {
     fn from(fault: Fault) -> Self {
         Self::Execution(Arc::new(ExecutionError {
@@ -107,6 +114,11 @@ impl From<Fault> for NativeFault {
 }
 
 impl NativeFault {
+    /// Report an owned provider error without treating it as an execution trap.
+    pub fn dynamic_host(message: String) -> Self {
+        Self::Host(HostError::new(message))
+    }
+
     pub(crate) fn into_fault(self) -> Fault {
         match self {
             Self::Execution(error) if error.location.is_none() => match Arc::try_unwrap(error) {
@@ -840,13 +852,6 @@ impl NativeBindings {
         self.providers.contains_key(id)
     }
 
-    /// SDK provider assembly installs all opaque owners before callbacks.
-    /// The linker checks the same payloads against each requested application.
-    pub(crate) fn admits_payloads(&self, operation: &Operation) -> bool {
-        matches!(&operation.0, Adapter::Exact { storage, .. }
-            if storage.iter().all(|usage| self.storage.admits(usage)))
-    }
-
     pub(crate) fn bind_operation<A>(
         &mut self,
         authorized: NativeDeclaration,
@@ -1053,42 +1058,6 @@ fn invoke_loan<N: NativeLoanFn>(
     let output = N::call(cancel, loan, args)?;
     // The receiver loan ends before tuple conversion can allocate or collect.
     output.into_native_output(&mut cx)
-}
-
-/// Only the linked thunk may start decoding from a verified outgoing window.
-pub(crate) struct Arguments<'view, 'call, 'vm> {
-    cx: &'view NativeCtx<'call, 'vm>,
-    bases: [usize; 2],
-    next: [usize; 2],
-}
-
-impl<'view, 'call, 'vm> Arguments<'view, 'call, 'vm> {
-    fn new(cx: &'view NativeCtx<'call, 'vm>, bases: [usize; 2]) -> Self {
-        Self {
-            cx,
-            bases,
-            next: bases,
-        }
-    }
-
-    fn scalar<T: Scalar>(&mut self) -> Result<T, NativeFault> {
-        let index = self.next[1];
-        self.next[1] += 1;
-        T::decode(self.cx.scalar_at(index)).ok_or(NativeFault::InvalidScalar)
-    }
-
-    fn reference<T: ?Sized>(&mut self) -> NativeRef<'call, T> {
-        // The sealed tuple decoder consumes both banks in source order.
-        // Record the ordinal only for references that might need the linked type.
-        let index = self.next[0];
-        let parameter = (index - self.bases[0]) + (self.next[1] - self.bases[1]);
-        self.next[0] += 1;
-        NativeRef {
-            index,
-            parameter,
-            brand: PhantomData,
-        }
-    }
 }
 
 pub(super) mod carrier {

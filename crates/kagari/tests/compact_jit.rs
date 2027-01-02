@@ -5,6 +5,8 @@ mod edit;
 #[path = "support/patch.rs"]
 mod patch;
 
+#[path = "compact_jit/callbacks.rs"]
+mod callbacks;
 #[path = "compact_jit/derive.rs"]
 mod derive;
 #[cfg(feature = "stdlib")]
@@ -324,18 +326,20 @@ fn native_struct_fields_follow_allocation_epochs_across_publication_and_gc() {
         .into_shared();
     let check = program.bind::<(), i32>("check").unwrap();
     let ty = "PublicCounter";
-    let saved = program.bind_struct::<()>("saved", ty, &[]).unwrap();
-    let fresh = program.bind_struct::<()>("fresh", ty, &[]).unwrap();
+    let saved = program.bind_struct_as::<()>("saved", ty, &[]).unwrap();
+    let fresh = program.bind_struct_as::<()>("fresh", ty, &[]).unwrap();
     let count = || program.bind_struct_field::<i32>(ty, &[], "count").unwrap();
     let mut actor = program.runtime(RuntimeLimits {
         max_heap_bytes: 4096,
         ..RuntimeLimits::default()
     });
     let field0 = count();
-    let build = program.bind_struct::<()>("build_saved", ty, &[]).unwrap();
-    drop(actor.call_struct(&build, (), &cancel).unwrap());
+    let build = program
+        .bind_struct_as::<()>("build_saved", ty, &[])
+        .unwrap();
+    drop(actor.call_struct_with_cancel(&build, (), &cancel).unwrap());
     actor.start_backend_observation();
-    drop(actor.call_struct(&build, (), &cancel).unwrap());
+    drop(actor.call_struct_with_cancel(&build, (), &cancel).unwrap());
     let seen = actor.take_backend_observation().unwrap();
     assert_eq!((seen.jit, seen.interpreted), (1, 0));
 
@@ -375,15 +379,15 @@ fn native_struct_fields_follow_allocation_epochs_across_publication_and_gc() {
             .unwrap();
         program.publish(next).unwrap();
         // Warm the page before the unobserved constructor can reserve a slot.
-        drop(actor.call_struct(&fresh, (), &cancel).unwrap());
+        drop(actor.call_struct_with_cancel(&fresh, (), &cancel).unwrap());
         let before = actor.jit_entries();
-        let object = actor.call_struct(&fresh, (), &cancel).unwrap();
+        let object = actor.call_struct_with_cancel(&fresh, (), &cancel).unwrap();
         assert_eq!(actor.jit_entries() - before, 1);
         (object, count())
     };
     let (first, field1) = publish(&mut actor, 1);
     // The cold static still runs its initial recipe under a retained lease.
-    let original = actor.call_struct(&saved, (), &cancel).unwrap();
+    let original = actor.call_struct_with_cancel(&saved, (), &cancel).unwrap();
     actor.set_with_cancel(&first, &field1, 41, &cancel).unwrap();
     assert_eq!(actor.call(check, ()).unwrap(), 105);
     let (second, field2) = publish(&mut actor, 2);
@@ -396,7 +400,7 @@ fn native_struct_fields_follow_allocation_epochs_across_publication_and_gc() {
     // The same generated body is still installed. Publishing it as a
     // current frame would stamp the new allocation with field2's epoch.
     actor.start_backend_observation();
-    let built = actor.call_struct(&build, (), &cancel).unwrap();
+    let built = actor.call_struct_with_cancel(&build, (), &cancel).unwrap();
     let seen = actor.take_backend_observation().unwrap();
     assert_eq!((seen.jit, seen.interpreted), (2, 0));
     assert_eq!(actor.get_with_cancel(&built, &field0, &cancel).unwrap(), 7);
@@ -404,7 +408,7 @@ fn native_struct_fields_follow_allocation_epochs_across_publication_and_gc() {
         actor.get_with_cancel(&built, &field2, &cancel),
         Err(ReflectionAccessError::Generation)
     ));
-    let alias = actor.call_struct(&saved, (), &cancel).unwrap();
+    let alias = actor.call_struct_with_cancel(&saved, (), &cancel).unwrap();
     assert!(matches!(
         actor.get_with_cancel(&alias, &field2, &cancel),
         Err(ReflectionAccessError::Generation)
@@ -427,16 +431,16 @@ fn native_struct_fields_follow_allocation_epochs_across_publication_and_gc() {
         max_heap_bytes: 96,
         ..RuntimeLimits::default()
     });
-    let kept = tight.call_struct(&fresh, (), &cancel).unwrap();
+    let kept = tight.call_struct_with_cancel(&fresh, (), &cancel).unwrap();
     tight.set_with_cancel(&kept, &field2, 37, &cancel).unwrap();
-    let held = tight.call_struct(&fresh, (), &cancel).unwrap();
-    let Err(error) = tight.call_struct(&fresh, (), &cancel) else {
+    let held = tight.call_struct_with_cancel(&fresh, (), &cancel).unwrap();
+    let Err(error) = tight.call_struct_with_cancel(&fresh, (), &cancel) else {
         panic!("a third live counter exceeds the quota")
     };
     assert_eq!(error.kind(), RuntimeErrorKind::ResourceLimitExceeded);
     assert_eq!(error.location().unwrap().word_pc(), constructor);
     drop(held);
-    let replacement = tight.call_struct(&fresh, (), &cancel).unwrap();
+    let replacement = tight.call_struct_with_cancel(&fresh, (), &cancel).unwrap();
     assert_eq!(tight.get_with_cancel(&kept, &field2, &cancel).unwrap(), 37);
     assert_eq!(
         tight
@@ -466,7 +470,13 @@ fn unsupported_required_jit_entry_is_rejected_during_link() {
     let mut actor = program.runtime(Default::default());
     assert_eq!(actor.call_with_cancel(calls, (), &cancel).unwrap(), 0);
     let entries = actor.jit_entries();
-    assert_eq!(actor.run_entry(&cancel).unwrap().scalar::<i32>(), Some(1));
+    assert_eq!(
+        actor
+            .run_entry_with_cancel(&cancel)
+            .unwrap()
+            .scalar::<i32>(),
+        Some(1)
+    );
     assert_eq!(actor.jit_entries(), entries, "main stays interpreted");
     assert_eq!(actor.call_with_cancel(calls, (), &cancel).unwrap(), 1);
     assert_eq!(

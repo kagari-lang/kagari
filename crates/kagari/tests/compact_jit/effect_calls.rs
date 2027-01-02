@@ -39,9 +39,9 @@ use kagari_exec::{
 };
 use kagari_runtime::{
     compact::{
-        CompactProviders, DebugPoint, DriveStatus, Engine, ErrorSource, HostCtx, HostDeclaration,
-        HostFn, HostPackage, HostRoot, NativeCtx, NativeFault, NativeFn, NativeRef, Parameter,
-        Runtime, RuntimeLimits, StringRoot, TypedFunc, UniqueHost, typed,
+        CompactProviders, DebugPoint, Declared, DriveStatus, Engine, ErrorSource, HostCtx,
+        HostDeclaration, HostFn, HostPackage, HostRoot, NativeCtx, NativeFault, NativeFn,
+        NativeRef, Parameter, Runtime, RuntimeLimits, StringRoot, TypedFunc, UniqueHost, typed,
     },
     error::RuntimeErrorKind,
 };
@@ -322,7 +322,7 @@ fn host_contract() -> ExecutableModule {
                 owner,
                 "drive",
                 &[
-                    ("driver", HostRoot::<Driver>::ty()),
+                    ("driver", HostRoot::<Driver, Declared>::ty()),
                     ("mode", i32::ty()),
                     ("seed", i32::ty()),
                 ],
@@ -420,10 +420,10 @@ fn jit_host_reentry_cannot_publish_after_cancellation_and_unwinds_to_rust() {
         .unwrap()
         .into_shared();
     let run = program
-        .bind::<(HostRoot<Driver>, i32, i32), i32>("run")
+        .bind::<(HostRoot<Driver, Declared>, i32, i32), i32>("run")
         .unwrap();
     let scheduled = program
-        .bind_async::<(HostRoot<Driver>, i32, i32), i32>("scheduled_run")
+        .bind_async::<(HostRoot<Driver, Declared>, i32, i32), i32>("scheduled_run")
         .unwrap();
     let committed = program.bind::<(), i32>("committed").unwrap();
     let limits = RuntimeLimits {
@@ -455,7 +455,7 @@ fn jit_host_reentry_cannot_publish_after_cancellation_and_unwinds_to_rust() {
 
     let swallowed = Arc::new(AtomicBool::new(false));
     let registration = actor
-        .register_host::<Driver, _>(
+        .register_host_as::<Driver, _>(
             &schema,
             DriverState {
                 producer: program.bind("produce").unwrap(),
@@ -586,7 +586,7 @@ fn jit_host_reentry_cannot_publish_after_cancellation_and_unwinds_to_rust() {
     // JIT → private JIT → interpreter → Host → JIT. The array in the
     // outer caller and the tuple in the bridge must both survive collection.
     let through_host = program
-        .bind::<(HostRoot<Driver>, i32), i32>("through_host")
+        .bind::<(HostRoot<Driver, Declared>, i32), i32>("through_host")
         .unwrap();
     for (public, attempt, entries) in [(true, 7, 4), (false, 8, 2)] {
         actor.set_public_jit_entries(public);
@@ -610,7 +610,7 @@ fn jit_host_reentry_cannot_publish_after_cancellation_and_unwinds_to_rust() {
 
     // The ninth Host call reenters produce and mutates the same object.
     let read = program
-        .bind::<(HostRoot<Driver>,), i32>("read_across_host")
+        .bind::<(HostRoot<Driver, Declared>,), i32>("read_across_host")
         .unwrap();
     assert_eq!(
         actor.call_with_cancel(read, (&root,), &cancel).unwrap(),
@@ -620,7 +620,7 @@ fn jit_host_reentry_cannot_publish_after_cancellation_and_unwinds_to_rust() {
     // Only the pending assignment holds the Slot across collecting reentry.
     // Plain assignment must skip the trapping getter and enter the setter once.
     let indexed = program
-        .bind::<(HostRoot<Driver>, u64), i32>("indexed")
+        .bind::<(HostRoot<Driver, Declared>, u64), i32>("indexed")
         .unwrap();
     actor.set_public_jit_entries(true);
     actor.start_backend_observation();
@@ -720,12 +720,12 @@ fn jit_retained_closure_uses_its_literal_and_helper_then_traps_in_current_body()
     };
     let mut actor = program.runtime(limits);
     let mut peer = program.runtime(limits);
-    let initial = peer.run_entry(&cancel).unwrap();
+    let initial = peer.run_entry_with_cancel(&cancel).unwrap();
     assert!(peer.entry_failure(&initial).unwrap().is_none());
     peer.call_with_cancel(save, (0,), &cancel).unwrap();
     peer.call_with_cancel(save, (41,), &cancel).unwrap();
     // Initialize TRACE before the four-frame helper route stores the Err.
-    let initial = actor.run_entry(&cancel).unwrap();
+    let initial = actor.run_entry_with_cancel(&cancel).unwrap();
     assert!(actor.entry_failure(&initial).unwrap().is_none());
     // Populate the weak table and page first. Retain the second closure
     // across reload so a stale capture or a lost lease is observable.
@@ -733,7 +733,7 @@ fn jit_retained_closure_uses_its_literal_and_helper_then_traps_in_current_body()
     actor.call_with_cancel(save, (17,), &cancel).unwrap();
     let first = actor.call_with_cancel(invoke, (1,), &cancel).unwrap();
     assert_eq!(actor.borrow(&first).unwrap(), "retained-v1");
-    let marker = actor.run_entry(&cancel).unwrap();
+    let marker = actor.run_entry_with_cancel(&cancel).unwrap();
     let failure = actor.entry_failure(&marker).unwrap().expect("v1 hash");
     assert_eq!(failure.payload.scalar::<i32>(), Some(17));
     let v1_trap = actor.call_with_cancel(current, (0,), &cancel).unwrap_err();
@@ -784,7 +784,7 @@ fn jit_retained_closure_uses_its_literal_and_helper_then_traps_in_current_body()
 
     // The retained v1 helper called the current hash method with the captured
     // salt. Its write must survive the subsequent trap in current().
-    let marker = actor.run_entry(&cancel).unwrap();
+    let marker = actor.run_entry_with_cancel(&cancel).unwrap();
     let failure = actor.entry_failure(&marker).unwrap().expect("v2 hash");
     assert_eq!(failure.payload.scalar::<i32>(), Some(117));
 
@@ -808,7 +808,7 @@ fn jit_retained_closure_uses_its_literal_and_helper_then_traps_in_current_body()
     }
     let retained = peer.call_with_cancel(invoke, (1,), &cancel).unwrap();
     assert_eq!(peer.borrow(&retained).unwrap(), "retained-v1");
-    let marker = peer.run_entry(&cancel).unwrap();
+    let marker = peer.run_entry_with_cancel(&cancel).unwrap();
     let failure = peer.entry_failure(&marker).unwrap().expect("peer v2 hash");
     assert_eq!(failure.payload.scalar::<i32>(), Some(141));
     let fresh = actor.call_with_cancel(invoke, (1,), &cancel).unwrap();

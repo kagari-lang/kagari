@@ -1,6 +1,6 @@
 ---
 title: Editor setup
-description: Install VS Code or Zed support with the bundled kagari-analyzer language server.
+description: Set up kagari-analyzer in VS Code or Zed and use postfix completion, code actions, CodeLens and formatting.
 ---
 
 import { Steps, Tabs, TabItem } from '@astrojs/starlight/components';
@@ -16,7 +16,9 @@ the server. Syntax highlighting can work even when the server is missing.
 buffers, and multi-package `Kagari.toml` workspaces:
 
 - **Live diagnostics**: parse, name-resolution, and type errors as you type
-- **Code completion**: local bindings, methods, fields, enum variants, traits, and auto-imports
+- **Code completion**: local bindings, methods, fields, enum variants, traits, and auto-imports.
+  In a trait's default method, `self.` completion and signature help include methods
+  from its supertraits, even without a concrete `impl`.
 - **Navigation**: Go to Definition (including jumping into embedded `core`/`std` library source), Find References, Go to Implementation, and Workspace Symbol Search
 - **Hover & outline**: resolved types, visibility, signatures, document outline, and call/type hierarchies
 - **Refactoring & formatting**: semantic Rename across modules and document formatting matching `kg fmt`
@@ -54,7 +56,9 @@ npm ci
    Open the Command Palette, run **Extensions: Install from VSIX...**, and select
    the generated `.vsix` under `target/editors/`.
 
-3. **Open any `.kgr` file** and verify the status bar language mode shows **Kagari**.
+3. **Open a `.kgr` file in a trusted workspace.** Check that the language mode
+   is **Kagari** and try hovering over a variable. If the server fails to start,
+   check **Output → Kagari Language Server** and clear any stale `kagari.server.path` override.
 </Steps>
 
 For Extension Development Host workflows and client settings, see the
@@ -99,6 +103,141 @@ for all flags.
   </TabItem>
 </Tabs>
 
+## Postfix completion
+
+With `ready: bool` in scope, type `ready.if;` in a function and request completion
+just before `;`. Choose **if** to get `if ready { … };` with the cursor inside
+the block. You can also complete a prefix such as `ready.i`. The server ranks
+real fields and methods first; your editor may reorder matches as you type.
+
+| Suffix | When to use it |
+| --- | --- |
+| `.if`, `.not` | Wrap a `bool` in an `if` block or negate it with `!`. |
+| `.val`, `.var` | Bind the value to an immutable or mutable local. Edit the suggested fresh name (`extracted`, `extracted1`, …). |
+| `.return` | Return a value of the exact result type from the last statement or tail of a synchronous function or method, not a nested block or closure. |
+| `.for` | Generate `for _ in values { … }` when the analyzer can resolve both `Iterable` and `Iterator`. `values.iter().for` does not add another `.iter()`. Use a bounded integer range like `(0i32..4).for`, not a character or open range. |
+| `.match` | Match a concrete enum. Up to **64 variants**, the snippet fills all arms with TODO calls. Above 64 it inserts `match value { }` with the cursor inside, never a partial list or a catch-all. |
+
+For a large enum, use **Add missing match arms with TODOs** on the empty
+`match`. This explicit quick fix has no 64-arm completion budget: for example,
+it can add all 512 variants in one edit.
+
+If a snippet is missing, try a complete, single-line expression directly before
+`.` as a statement ending in `;` or at a supported unit-valued block tail.
+`!ready.if` and `a + b.val` would rewrite only part of the expression. Group the
+whole operand instead. A comment before the dot, a missing closing brace or
+conflicting types or call targets across projects sharing a file can also hide a
+suggestion. The client must support snippets and apply both completion edits:
+replace the suffix and remove the original `receiver.`. Plain-text clients still
+get ordinary members and, in an async context, eligible `.await` completions.
+
+Postfix snippets are **on by default**. To turn them off:
+
+- **VS Code:** set `"kagari.completion.postfix.enable": false` in `settings.json`.
+- **Zed:** put the following in your settings:
+
+```json
+{
+  "lsp": {
+    "kagari-analyzer": {
+      "settings": { "completion": { "postfix": { "enable": false } } }
+    }
+  }
+}
+```
+
+Call insertion is independent. Set `kagari.completion.callableSnippets` in
+VS Code or `completion.callableSnippets` under Zed's analyzer `settings` to
+`addParentheses` (default), `fillArguments` (one stop per argument) or `none`
+(name only). `none` does not disable postfix snippets.
+
+## Quick fixes and refactorings
+
+Open **Quick Fix** or **Refactor...** in VS Code, or **Code Actions** in Zed.
+On an incomplete constructor, **Fill missing fields** uses a same-name local
+of the right type first. For example, with a matching `x`, `Point {}` can become
+`Point { x, y: todo() }`. Field and match fixes marked **with TODOs** use
+`todo()` or, if shadowed, `core::panic::todo()` only when the analyzer can verify
+the target. Replace these calls before running the code: they trap if reached.
+
+The following refactorings require an open, editable document and a client that
+supports versioned edits. The analyzer omits a change if it cannot preserve
+types, name resolution or evaluation order in every project that owns the file.
+
+- **Extract variable:** select an exact expression, for example `make(n).next()`
+  in `return make(n).next().get();`. The new `val` evaluates it once. Extraction
+  won't move it past another call, a getter, a possible trap or a mutable read,
+  or out of a short-circuit right operand or assignment target.
+- **Inline variable:** put the cursor on an unannotated `val` name or its only
+  read. That read must be evaluated first in the immediately following statement
+  or tail. Both local refactorings work in the outer body of a named function or
+  method, not across branches.
+- **Generate impl:** place the cursor on a script `struct`, `value struct` or
+  `enum` header. The new inherent `impl` preserves generic bounds and `where`
+  clauses. It won't duplicate an empty implementation or target host/native types.
+- **Invert if:** on a Boolean `if` with an explicit `else` block, negate the
+  condition and swap the branches if inference stays stable. Only built-in
+  integer ordering comparisons flip operators; floats use `!(x < y)` so NaN
+  keeps its meaning. This isn't for `if val` or `else if` chains.
+- **Convert if val to match:** use one unguarded pattern and an explicit `else`
+  block. The subject is evaluated once and the fallback becomes the `_` arm.
+
+## CodeLens in VS Code
+
+Enable **Editor: Code Lens** and turn on the links you want. All three Kagari
+settings default to `false`. `kagari.codeLens.references` shows reference counts
+and `kagari.codeLens.implementations` shows implementation counts on traits.
+Click a count to peek at locations (`kagari.peekReferences`).
+
+For `kagari.codeLens.runnables`, <a href={page('start/installation')}>install `kg`</a> separately.
+Put it on `PATH` or set `kagari.debug.kgPath` to its absolute path. Save the
+active `.kgr` file before clicking. VS Code checks workspace trust and the target
+again at launch. For a package, open the source and `Kagari.toml` in the same
+trusted workspace folder.
+
+| Link | Target |
+| --- | --- |
+| **Run** (`kagari.run`) | A single top-level, non-generic `main()` with a body and no arguments. Test-only functions don't count. Runs `kg run <file>` for a standalone file or `kg run --manifest-path <manifest> -p <package>` for a package root. |
+| **Debug** (`kagari.debug`) | Standalone `main()` only. Uses the Kagari debug adapter and a `kg` built with `--features debug-server`, not the analyzer's TCP connection. |
+| **Run Tests** (`kagari.runTests`) | At the top of a package root, even without `main`. Runs `kg test --manifest-path <manifest> -p <package>` for the whole package, not one test. |
+
+Non-root modules and ambiguous package targets get no runnable links. The server
+only sends links for commands advertised in `experimental.kagari.commands`.
+Zed doesn't register these commands, so changing its CodeLens settings alone
+won't show these links.
+
+## Join lines and move declarations
+
+In a writable Kagari buffer in VS Code, use one cursor or selection and open
+the Command Palette:
+
+- **Kagari: Join Lines** (`kagari.joinLines`) joins the selected line breaks or
+  the next one. It only changes whitespace, preserving commas such as `(x,)`
+  and semicolons. It skips unsafe joins across comments or inside multiline
+  strings, including raw strings.
+- **Kagari: Move Item Up** (`kagari.moveItemUp`) and **Kagari: Move Item Down**
+  (`kagari.moveItemDown`) swap adjacent sibling declarations. Start on a function,
+  `struct`, `enum`, `trait`, `impl` or method header, or on an enum variant. Attached `///` docs
+  and attributes move with the declaration. The commands don't move statements,
+  fields or match arms, or carry `//!` comments along.
+
+These commands use the custom requests `kagari/joinLines` and `kagari/moveItem`.
+The Zed adapter doesn't register them. Each accepted change is one undo step.
+If the document, selection or server session changes while waiting, try again.
+
+## Format as you type
+
+Enable `editor.formatOnType` in VS Code. Clients that request
+`textDocument/onTypeFormatting` can format a single complete syntax unit when
+`;` or `}` ends it. Enter and doc-comment continuation are editor features,
+not server triggers.
+
+The file must parse without errors and be at most **32 KiB** (UTF-8). The unit
+must fit **1,024 bytes and 8 lines** both before and after formatting. Units
+containing comments, strings, interpolation, character or byte literals are
+skipped. For larger edits, use **Format Selection** or **Format Document**;
+these typing limits don't apply to explicit formatting.
+
 ## Teaching the editor about custom Rust host APIs
 
 If your scripts call native functions or host types registered in Rust, export
@@ -110,7 +249,9 @@ engine.export_declarations("target/kagari/declarations")?;
 
 Point your project or editor profile at that declaration directory so
 `kagari-analyzer` gives full completion, hover, and type checking for your
-application's custom native modules. See
+application's custom native modules. After exporting again, use **Kagari: Refresh
+Host Declarations** (`kagari.refreshDeclarations`) in VS Code. **Kagari: Check
+Workspace** (`kagari.runCheck`) starts a workspace check. See
 <a href={page('host/native')}>Native functions and types</a> and
 <a href={source('docs/spec/packages.md#editor-declaration-exports')}>declaration exports</a>.
 

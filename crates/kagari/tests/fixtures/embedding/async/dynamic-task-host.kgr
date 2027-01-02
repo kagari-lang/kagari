@@ -1,0 +1,5 @@
+use game::Player;
+
+pub async fn retain(player: Player) -> Player {
+    player
+}

@@ -356,3 +356,29 @@ fn sdk_profile_tracks_its_own_generation_and_preserves_user_files() {
     assert_eq!(capture.modules, Some(Vec::new()));
     assert_eq!(capture.documents.len(), 1);
 }
+
+#[test]
+fn standalone_requires_complete_bounded_sdk_metadata() {
+    let project = TestDir::new();
+    let dir = project.path().join(".kagari-host/declarations");
+    let file = profile::path(&dir);
+    publish(&dir, Vec::new()).unwrap();
+    assert!(profile::capture_standalone(&dir).is_err());
+    fs::write(&file, "modules = []").unwrap();
+    assert!(profile::capture(&dir, true).is_ok());
+    assert!(profile::capture_standalone(&dir).is_err());
+    fs::remove_file(&file).unwrap();
+    profile::publish(&dir, Vec::new(), &[], None).unwrap();
+    let captured = profile::capture_standalone(&dir).unwrap();
+    assert_eq!(captured.modules, Some(Vec::new()));
+    assert!(captured.documents.is_empty());
+    fs::remove_dir(&dir).unwrap();
+    assert!(matches!(
+        profile::capture_standalone(&dir),
+        Err(DeclarationTreeError::MissingDirectory { .. })
+    ));
+    fs::write(&file, vec![b' '; 1024 * 1024 + 1]).unwrap();
+    assert!(
+        matches!(profile::capture_standalone(&dir), Err(DeclarationTreeError::InvalidPath { reason, .. }) if reason.contains("1 MiB"))
+    );
+}

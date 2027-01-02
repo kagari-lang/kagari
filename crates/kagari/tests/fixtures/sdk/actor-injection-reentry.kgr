@@ -1,0 +1,10 @@
+use game::combat::{Player, drive, adjust, finish};
+
+pub fn step(delta: i32) -> i32 {
+    adjust(delta)
+}
+
+pub fn run(player: Player) -> i32 {
+    val result = drive(player);
+    finish(player, result)
+}

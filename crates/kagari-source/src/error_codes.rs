@@ -138,6 +138,7 @@ registry! {
     E0062 Syntax ExpectedEnumBodyStart => "expected-enum-body-start", "Expected enum body start";
     E0063 Syntax InvalidDerive { .. } => "invalid-derive", "Invalid derive request";
     E0064 Syntax InvalidTestDeclaration { .. } => "invalid-test-declaration", "Invalid test declaration";
+    E0065 Syntax UnexpectedCollectionSeparator => "unexpected-collection-separator", "Unexpected `::` before collection type arguments";
 
     E0101 Resolution UnknownName { .. } => "unknown-name", "Name not found in this scope";
     E0102 Resolution AmbiguousImport { .. } => "ambiguous-import", "Ambiguous import";
@@ -201,6 +202,7 @@ registry! {
     E0401 Interop GenericHostType { .. } => "generic-host-type", "Host structs cannot have type parameters";
     E0402 Interop InvalidNativeSignature { .. } => "invalid-native-signature", "Invalid Native signature";
     E0405 Interop CompoundAssignmentToHostField => "compound-assignment-to-host-field", "Compound assignment to a Host field";
+    E0407 Interop UnavailableHostDeclarations { .. } => "unavailable-host-declarations", "Host declarations are unavailable";
 
     E0501 Lowering InvalidLanguageRole { .. } => "invalid-language-role", "Invalid language role";
     E0502 Lowering UnresolvedConcreteType { .. } => "unresolved-concrete-type", "Lowering needs a concrete type";

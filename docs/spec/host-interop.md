@@ -129,6 +129,23 @@ outer Host call. Reserve the batch before exposing any views. End all
 views and release reservations on return, error or unwind. Encode results
 after release. A failed output conversion preserves completed writes.
 
+An SDK `HostContract` admits a [retained callback](embedding-api.md#retained-script-callbacks)
+only as a direct parameter of a synchronous free function. Its own parameters
+and result may contain nested owned values, as in `fn(Option<[i32]>) -> ()`,
+but not another callback. Neither `Option<fn(i32) -> ()>` nor a function-valued
+provider return is supported.
+
+A synchronous context adapter can receive a retained function whose
+parameters or result include durable Host handles. For example, in
+`on_save(handler: fn(Buffer) -> ())`, `handler` is passed by value. The
+installation checks the nested `Buffer` declaration and payload identity
+and all Native storage obligations. This form grants **no** top-level Host
+loan. It does not authorize a direct Host argument or a detached producer.
+The call may allocate, trap, call Host services and mutate Host state; it
+is neither pure nor suspending. Execution checks actor, generation and
+access again at the actual transfer. Retaining a callback does not extend
+a registration or make a revoked proxy usable.
+
 For a synchronous SDK Host method, the first parameter is the exact Host
 receiver. Its passing style grants a shared or exclusive loan. Borrowed
 `&str` inputs use shared String views. Other arguments and the result use
@@ -190,6 +207,12 @@ mutation or indirectly owned allocations. Script collections and
 [Alloc buffers](../architecture/runtime.md#arrays-buffers-and-guards) are not
 Rust payload registrations. An exact struct carrier can preserve identity but
 cannot expose private storage or imply a Rust collection conversion.
+
+A synchronous NativeData method stages owned inputs in declaration order
+before checking cancellation and resolving the rooted receiver again. Only
+validated string views and one edge-free payload loan may coexist. Collection,
+reentry and output conversion cannot run in that window. A subsequent output
+failure does not undo a committed receiver edit.
 
 Traceable payloads expose declared typed edges. Native
 callbacks use protected values and a bounded dynamic loan while accessing the
@@ -258,6 +281,15 @@ instead lends `&mut T` for one synchronous activation. Its capability expires
 on return, trap, cancellation or unwind. A nested call can return that
 capability within the active scope, but it cannot escape to Rust.
 
+SDK registration resolves the exact `HostType` in the current installation.
+Only `RegisteredHost<T>` authorizes SDK payload access. A `HostRoot<T>`
+result requires the originating actor, exact schema, live generation,
+retention permission and transfer authority at conversion. A readonly alias
+cannot become a writable SDK result. Low-level `register_host_as::<D, P>`
+instead uses an explicit schema for `HostDeclaration` D and payload P,
+producing `RegisteredHost<D, Declared>` and proxies `HostRoot<D, Declared>`.
+These identities remain distinct even when one type implements both traits.
+
 Both routes check actor, schema, generation, access and loan conflicts.
 Shared loans can coexist. An exclusive loan conflicts with any other
 loan on the same registration. A live reservation blocks removal.
@@ -278,19 +310,33 @@ For example, a [range](syntax.md#range-expressions) can store a start of
 both integers, but reading a field of `player` fails even if the slot has
 been reused. Prior effects stand. The same rule applies without source.
 
-Before exposing a direct proxy to Rust, validate [transfer authority](../../crates/kagari-runtime/src/host/store.rs)
+Before exposing a direct proxy to Rust or C, validate [transfer authority](../../crates/kagari-runtime/src/host/store.rs)
 in constant time: require a live, exact-schema, durable registration with no
 outstanding reservation. Preserve readonly status. This applies to `root_host`,
 execution and synchronous reentry results, directly selected Native returns,
-reflected fields, indices and interface results, entry failures, Native enum
-payloads, Watch extractions and conversion leaves. External providers must
-validate nested Host results as well. Internal Script returns are not exports.
+reflected fields, indices and interface results, [entry payloads](embedding-api.md#entry-results)
+selected from `Err` or `Ok`, Native enum payloads, Watch extractions and
+conversion leaves. External providers must validate nested Host results as
+well. Internal Script returns are not exports.
 
-An opaque `ArrayRoot`, `FutureRoot`, `NativeRoot` or `ValueRoot` may retain a
-graph containing expired proxies. It grants no access to their payloads.
-Validate a direct Host result at publication while the actor owns completion;
-`Outcome::result()` only clones that published lease. Later revocation does
-not invalidate the clone operation. Ingress and use still check liveness.
+An opaque root such as `ArrayRoot`, `FutureRoot`, `NativeRoot`, `ValueRoot`
+or an uninspected `EntryValue` may retain a graph containing expired proxies.
+It grants no access to their payloads. Exporting the container does not walk
+its descendants to validate Host authority.
+
+For [retained callbacks](embedding-api.md#retained-script-callbacks), inspect
+the entire reachable capture graph before first handing a `CallbackRoot` or
+`DynamicCallbackRoot` to Rust or C through a synchronous provider argument or
+a dynamic Script result. Reject any scoped proxy, including one nested in a
+container. A revoked durable proxy does not prevent retention, but access to
+it fails. Cloning a delivered root shares the lease without another traversal.
+
+For asynchronous results, `read_outcome` for SDK `HostRoot<T>` and
+`read_dynamic_task` for dynamic Host values revalidate transfer authority on
+each read. For a low-level `HostRoot<D, Declared>`, validate the direct
+proxy at publication while the actor owns completion. Detached `Outcome::result()`
+only clones the published lease. Later revocation does not invalidate the clone
+operation. Ingress and use still check liveness.
 
 ## Kagari-side semantics
 

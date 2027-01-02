@@ -121,18 +121,22 @@ fn main() {
         .bind::<(Player,), Player>(&path("roundtrip"))
         .unwrap();
     let reflect = program
-        .bind_struct::<(Player,)>(&path("roundtrip"), &avatar, &[])
+        .bind_struct_as::<(Player,)>(&path("roundtrip"), &avatar, &[])
         .unwrap();
     let initial_hp = program
         .bind_struct_field::<i32>(&avatar, &[], "hp")
         .unwrap();
     let hp = |actor: &mut Runtime, player: &Player, field: &StructField<i32>| {
-        let root = actor.call_struct(&reflect, (player,), &cancel).unwrap();
+        let root = actor
+            .call_struct_with_cancel(&reflect, (player,), &cancel)
+            .unwrap();
         assert_eq!(actor.reflect_type_of(&root).unwrap(), &expected);
         actor.get_with_cancel(&root, field, &cancel).unwrap()
     };
     let set_hp = |actor: &mut Runtime, player: &Player, field: &StructField<i32>, value| {
-        let root = actor.call_struct(&reflect, (player,), &cancel).unwrap();
+        let root = actor
+            .call_struct_with_cancel(&reflect, (player,), &cancel)
+            .unwrap();
         actor.set_with_cancel(&root, field, value, &cancel).unwrap();
     };
 
@@ -142,7 +146,9 @@ fn main() {
         .unwrap();
     assert_eq!(hp(&mut actor, &player, &initial_hp), 100);
     set_hp(&mut actor, &alias, &initial_hp, 90);
-    let player_receiver = actor.call_struct(&reflect, (&player,), &cancel).unwrap();
+    let player_receiver = actor
+        .call_struct_with_cancel(&reflect, (&player,), &cancel)
+        .unwrap();
     assert_eq!(
         actor
             .call_method_with_cancel(&player_receiver, &damage, (10,), &cancel)
@@ -150,7 +156,7 @@ fn main() {
         80
     );
     let healed = actor
-        .submit_async_method(&player_receiver, &heal, (5,), &cancel)
+        .submit_async_method_with_cancel(&player_receiver, &heal, (5,), &cancel)
         .unwrap();
     let healed = finish(&mut actor, healed);
     assert_eq!(hp(&mut actor, &healed, &initial_hp), 85);
@@ -265,7 +271,7 @@ fn main() {
     );
 
     let reflected = actor
-        .call_struct(&reflect, (&new_player,), &cancel)
+        .call_struct_with_cancel(&reflect, (&new_player,), &cancel)
         .unwrap();
     assert!(matches!(
         actor.set_with_cancel(&reflected, &initial_hp, 0, &cancel),
@@ -273,7 +279,7 @@ fn main() {
     ));
     assert_eq!(hp(&mut actor, &new_player, &current_hp), 200);
     let healed_new = actor
-        .submit_async_method(&reflected, &heal, (1,), &cancel)
+        .submit_async_method_with_cancel(&reflected, &heal, (1,), &cancel)
         .unwrap();
     let healed_new = finish(&mut actor, healed_new);
     assert_eq!(hp(&mut actor, &healed_new, &current_hp), 201);

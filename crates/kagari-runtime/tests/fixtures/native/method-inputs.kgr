@@ -1,0 +1,38 @@
+use alloc::string::String;
+
+pub native struct Counter;
+
+pub value struct Delta {
+    pub val amount: i32,
+    pub val scale: i32,
+}
+
+impl Counter {
+    native fn apply(
+        self,
+        start: i32,
+        label: String,
+        suffix: String,
+        end: i32,
+        changes: [Delta],
+        extra: Delta,
+    ) -> String;
+
+    native fn read(self) -> i32;
+}
+
+pub fn changes() -> [Delta] {
+    [Delta { amount: 3, scale: 4 }, Delta { amount: 5, scale: 6 }]
+}
+
+pub fn extra() -> Delta {
+    Delta { amount: 7, scale: 8 }
+}
+
+pub fn update(counter: Counter, label: String, values: [Delta], bonus: Delta) -> String {
+    counter.apply(2, label, "ok", 9, values, bonus)
+}
+
+pub fn current(counter: Counter) -> i32 {
+    counter.read()
+}

@@ -11,6 +11,7 @@ use std::{
 use kagari_base::cancellation::CancellationToken;
 #[cfg(test)]
 use kagari_exec::exec_types::ConcreteFunctionIdentity;
+use kagari_exec::exports::path::PublicPathError;
 
 use crate::{
     code::{Draft, NamedEntry, Published, Revision},
@@ -60,9 +61,12 @@ impl SharedProgram {
     }
 
     /// Name lookup and the returned image refer to the same committed epoch.
-    pub(crate) fn bind_export(&self, path: &str) -> Option<(NamedEntry, Arc<Revision>)> {
+    pub(crate) fn bind_export(
+        &self,
+        path: &str,
+    ) -> Result<(NamedEntry, Arc<Revision>), PublicPathError> {
         let current = self.committed();
-        Some((current.bind_export(path)?, current.revision))
+        Ok((current.bind_export(path)?, current.revision))
     }
 
     #[cfg(test)]

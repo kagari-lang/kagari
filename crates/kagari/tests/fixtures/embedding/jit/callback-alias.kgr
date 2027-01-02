@@ -1,0 +1,14 @@
+use app::{Counter, update};
+
+pub fn run(counter: Counter) -> i32 {
+    val before = counter.points;
+    val saved = counter.history;
+    update(|| counter, |alias, deltas| {
+        alias.points += deltas[0];
+        alias.history = [alias.points, alias.history[1] + deltas[1]];
+        alias
+    });
+    val change = counter.points - before;
+    counter.points += saved[0];
+    change + counter.history[1]
+}

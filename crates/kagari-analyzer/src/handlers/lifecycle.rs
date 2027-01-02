@@ -1,20 +1,20 @@
 //! Initialization parameters and advertised LSP capabilities.
 
-use crate::protocol::local_file_path;
+use crate::{handlers::code_lens::Commands, protocol::local_file_path};
 use lsp_types::{
     CallHierarchyServerCapability, CodeActionKind, CodeActionOptions, CodeActionProviderCapability,
     CodeLensOptions, CompletionOptions, CompletionOptionsCompletionItem, DiagnosticTag,
-    FileOperationFilter, FileOperationPattern, FileOperationRegistrationOptions,
-    FoldingRangeProviderCapability, HoverProviderCapability, ImplementationProviderCapability,
-    InitializeParams, InitializeResult, InlayHintOptions, InlayHintServerCapabilities,
-    InsertTextMode, MarkupKind, OneOf, PositionEncodingKind, RenameOptions,
-    SelectionRangeProviderCapability, SemanticTokensServerCapabilities, ServerCapabilities,
-    ServerInfo, SignatureHelpOptions, TextDocumentSyncKind, TextDocumentSyncOptions,
-    TextDocumentSyncSaveOptions, TypeDefinitionProviderCapability,
+    DocumentOnTypeFormattingOptions, FileOperationFilter, FileOperationPattern,
+    FileOperationRegistrationOptions, FoldingRangeProviderCapability, HoverProviderCapability,
+    ImplementationProviderCapability, InitializeParams, InitializeResult, InlayHintOptions,
+    InlayHintServerCapabilities, InsertTextMode, MarkupKind, OneOf, PositionEncodingKind,
+    RenameOptions, SelectionRangeProviderCapability, SemanticTokensServerCapabilities,
+    ServerCapabilities, ServerInfo, SignatureHelpOptions, TextDocumentSyncKind,
+    TextDocumentSyncOptions, TextDocumentSyncSaveOptions, TypeDefinitionProviderCapability,
     WorkspaceFileOperationsServerCapabilities, WorkspaceFoldersServerCapabilities,
     WorkspaceServerCapabilities,
 };
-use serde_json::{Value, to_value};
+use serde_json::{Value, json, to_value};
 use std::path::{Path, PathBuf};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -47,6 +47,7 @@ pub(crate) struct ClientFeatures {
     pub(crate) line_folding_only: bool,
     pub(crate) refresh_inlay_hints: bool,
     pub(crate) refresh_code_lenses: bool,
+    pub(crate) commands: Commands,
 }
 
 impl ClientFeatures {
@@ -106,6 +107,7 @@ impl ClientFeatures {
             refresh_inlay_hints: workspace
                 .and_then(|workspace| workspace.inlay_hint.as_ref())
                 .is_some_and(|cap| cap.refresh_support == Some(true)),
+            commands: Commands::negotiate(params.capabilities.experimental.as_ref()),
             refresh_code_lenses: workspace
                 .and_then(|workspace| workspace.code_lens.as_ref())
                 .is_some_and(|cap| cap.refresh_support == Some(true)),
@@ -153,6 +155,7 @@ pub(crate) fn capabilities(
     let result = InitializeResult {
         capabilities: ServerCapabilities {
             position_encoding: Some(PositionEncodingKind::UTF16),
+            experimental: Some(json!({"kagari": {"joinLines": true, "moveItem": true}})),
             definition_provider: Some(OneOf::Left(true)),
             implementation_provider: Some(ImplementationProviderCapability::Simple(true)),
             references_provider: Some(OneOf::Left(true)),
@@ -205,6 +208,10 @@ pub(crate) fn capabilities(
             selection_range_provider: Some(SelectionRangeProviderCapability::Simple(true)),
             document_formatting_provider: Some(OneOf::Left(true)),
             document_range_formatting_provider: Some(OneOf::Left(true)),
+            document_on_type_formatting_provider: Some(DocumentOnTypeFormattingOptions {
+                first_trigger_character: ";".into(),
+                more_trigger_character: Some(vec!["}".into()]),
+            }),
             text_document_sync: Some(
                 TextDocumentSyncOptions {
                     open_close: Some(true),

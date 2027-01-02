@@ -1,4 +1,4 @@
-//! One atomically replaced delivery per SDK package scope. A separate ownership
+//! One atomically replaced delivery per SDK cache scope. A separate ownership
 //! marker allows repairing truncated bytes without adopting a caller's file.
 
 use crate::{Error, Result as SdkResult};
@@ -301,7 +301,7 @@ mod tests {
         ArtifactInput, DriveStatus, Engine, Runtime,
         engine::{
             packages::PackageBuildInput,
-            source::{ArtifactOptions, cache::Request, driver::Driver},
+            source::{ArtifactOptions, cache::Request, driver::Driver, replay::SourceState},
         },
     };
     use kagari_bytecode::artifact::AdmissionMode;
@@ -334,7 +334,7 @@ mod tests {
         visible: bool,
         cancel: &CancellationToken,
     ) {
-        let task = actor.start_entry(cancel).unwrap();
+        let task = actor.start_entry_with_cancel(cancel).unwrap();
         let cancelled = CancellationToken::default();
         cancelled.cancel();
         let mut observed = false;
@@ -395,12 +395,7 @@ mod tests {
         endpoint
             .send(DebugCommand::SetBreakpoints(vec![at]))
             .unwrap();
-        let worker = thread::spawn(move || {
-            actor
-                .run_entry(&CancellationToken::default())
-                .unwrap()
-                .scalar::<i32>()
-        });
+        let worker = thread::spawn(move || actor.run_entry().unwrap().scalar::<i32>());
         let DebugEvent::Stopped { id, site, .. } = endpoint.recv().unwrap() else {
             panic!("expected a breakpoint");
         };
@@ -561,6 +556,42 @@ mod tests {
         assert!(repair.history.is_empty());
         repair.publish([5; 32], &[b"next"], b"q4", &cancel)?;
         assert_eq!(open(5)?.previous, Some(b"next".to_vec()));
+        fs::remove_dir_all(root)?;
+        Ok(())
+    }
+
+    #[test]
+    fn cached_loose_repairs_corrupt_deliveries_but_rejects_an_invalid_owner() -> SdkResult<()> {
+        let root = store_root();
+        fs::create_dir_all(&root)?;
+        let file = root.join("plugin.kgr");
+        fs::write(
+            &file,
+            include_str!("../../../../tests/fixtures/sdk/cache-watch.kgr"),
+        )?;
+        let cache = root.join("cache");
+        let engine = Engine::builder().with_compile_cache_dir(&cache).build()?;
+        let compile = || engine.compile_file(&file);
+        compile()?;
+        let directory = fs::read_dir(cache.join("sdk"))?.next().unwrap()?.path();
+        let path = directory.join(DELIVERY);
+        fs::write(&path, b"truncated")?;
+        let rebuilt = compile()?;
+        assert_eq!(rebuilt.actor().run_entry()?.scalar::<i32>(), Some(42));
+        assert!(matches!(
+            rebuilt.into_replay_parts().1,
+            Some(SourceState::Checked(_))
+        ));
+        assert!(matches!(
+            compile()?.into_replay_parts().1,
+            Some(SourceState::Captured(_))
+        ));
+        let repaired = fs::read(&path)?;
+        fs::write(directory.join(OWNER), [0; 32])?;
+        assert!(
+            matches!(compile(), Err(Error::Configuration(message)) if message.contains("owner mismatch"))
+        );
+        assert_eq!(fs::read(&path)?, repaired);
         fs::remove_dir_all(root)?;
         Ok(())
     }

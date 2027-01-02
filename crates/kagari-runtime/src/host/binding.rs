@@ -1,6 +1,7 @@
 use std::{
     any::{Any, TypeId},
     collections::{HashMap, HashSet, hash_map::Entry},
+    iter,
     marker::PhantomData,
     num::NonZeroU64,
     sync::{
@@ -22,20 +23,34 @@ use kagari_types::{
 };
 
 use crate::{
-    host::{HostError, HostField},
+    api::runtime::dynamic::{ValType, Value},
+    host::{Getter, HostError, HostField, Prepare},
     scalar::{self, Scalar},
 };
 
 use super::{
     BoundHostField, Commit, ErasedPrepare, FieldValue, HostBindings, HostFault, HostFieldBinding,
-    HostHandle, HostRefKind, HostRefValue, HostSchema, Payload,
+    HostHandle, HostRefKind, HostRefValue, HostSchema, HostType, Payload,
 };
+
+pub(crate) fn matches_sdk_declaration<T: HostType>(id: &DefinitionId) -> bool {
+    let module = id.module();
+    let path = iter::once(module.package().as_str())
+        .chain(module.segments())
+        .chain([T::NAME]);
+    id.depth() == 1
+        && id.kind() == Some(DefinitionKind::HostType)
+        && id.name() == Some(T::NAME)
+        && id.occurrence() == Some(0)
+        && T::PATH.is_none_or(|target| target.split("::").eq(path))
+}
 
 impl Default for HostBindings {
     fn default() -> Self {
         Self {
             registry: new_authority(),
             schemas: HashMap::new(),
+            sdk_schemas: HashMap::new(),
             fields: HashMap::new(),
         }
     }
@@ -79,6 +94,22 @@ impl HostBindings {
                 rust_type: TypeId::of::<T>(),
             })))),
         }
+    }
+
+    /// Only SDK declarations have a unique reverse mapping. Low-level adapters
+    /// may use the same Rust payload under any number of declarations.
+    pub(crate) fn index_sdk_schema(&mut self, schema: &Arc<HostSchema>) -> Result<(), HostFault> {
+        match self.sdk_schemas.entry(schema.rust_type) {
+            Entry::Occupied(_) => Err(HostFault::DuplicateSchema),
+            Entry::Vacant(entry) => {
+                entry.insert(Arc::clone(schema));
+                Ok(())
+            }
+        }
+    }
+
+    pub(crate) fn sdk_schema<T: HostType>(&self) -> Option<&Arc<HostSchema>> {
+        self.sdk_schemas.get(&TypeId::of::<T>())
     }
 
     /// Enumerate only installed, readable public adapters in declaration order.
@@ -168,6 +199,22 @@ impl HostBindings {
             .ok_or(HostFault::MissingSchema)?;
         if schema.rust_type != expected {
             return Err(HostFault::WrongRustType);
+        }
+        Ok(())
+    }
+
+    pub(crate) fn check_sdk_payload(
+        &self,
+        declaration: &DefinitionId,
+        expected: TypeId,
+    ) -> Result<(), HostFault> {
+        self.check_payload(declaration, expected)?;
+        let schema = self
+            .sdk_schemas
+            .get(&expected)
+            .ok_or(HostFault::MissingSchema)?;
+        if schema.declaration.declaration != *declaration {
+            return Err(HostFault::SchemaMismatch);
         }
         Ok(())
     }
@@ -296,6 +343,91 @@ impl<T: Any + Send, V: FieldCarrier> HostFieldBinding<T, V> {
                 }) as Box<ErasedPrepare>
             }),
         }
+    }
+}
+
+/// A descriptor-backed scalar or owned String field. Getters and preparation
+/// borrow shared state; only an accepted commit receives exclusive access.
+pub struct DynamicHostField<T> {
+    name: String,
+    ty: ValType,
+    get: Box<Getter<T, Value>>,
+    prepare: Option<Box<Prepare<T, Value>>>,
+}
+
+impl<T: Any + Send> DynamicHostField<T> {
+    pub fn new(
+        name: impl Into<String>,
+        ty: ValType,
+        get: impl Fn(&T) -> Result<Value, HostError> + Send + Sync + 'static,
+    ) -> Self {
+        Self {
+            name: name.into(),
+            ty,
+            get: Box::new(get),
+            prepare: None,
+        }
+    }
+
+    /// Preparation may fail, but must not mutate the target. The resulting
+    /// action must be infallible, non-reentrant and safe to drop uncommitted.
+    pub fn with_setter<C: FnOnce(&mut T) + 'static>(
+        mut self,
+        prepare: impl Fn(&T, Value) -> Result<C, HostError> + Send + Sync + 'static,
+    ) -> Self {
+        self.prepare = Some(Box::new(move |value, next| {
+            Ok(Box::new(prepare(value, next)?))
+        }));
+        self
+    }
+
+    pub(crate) fn name(&self) -> &str {
+        &self.name
+    }
+
+    pub fn definition(&self) -> Option<FieldDef> {
+        if self.ty == ValType::Unit {
+            return None;
+        }
+        Some(FieldDef {
+            host_policy: Some(HostFieldPolicy { readable: true }),
+            visibility: Visibility::Public,
+            name: self.name.clone(),
+            ty: self.ty.provider_type()?,
+            mutable: self.prepare.is_some(),
+        })
+    }
+
+    pub(crate) fn bind(
+        self,
+        bindings: &mut HostBindings,
+        id: &HostFieldRef,
+    ) -> Result<(), HostFault> {
+        let Self {
+            ty, get, prepare, ..
+        } = self;
+        // Dispatch once at installation. The typed adapter then validates the
+        // exact schema and all incoming bits before invoking user preparation.
+        macro_rules! bind {
+            ($($tag:ident),+) => {
+                match ty {
+                    $(ValType::$tag => {
+                        let mut binding = HostFieldBinding::new(move |owner| match get(owner)? {
+                            Value::$tag(value) => Ok(value),
+                            _ => Err(HostError::new("Host field result type mismatch")),
+                        });
+                        if let Some(prepare) = prepare {
+                            binding = binding.with_setter(move |owner, value| prepare(owner, Value::$tag(value)));
+                        }
+                        bindings.bind_field(id, binding)
+                    },)+
+                    _ => Err(HostFault::UnsupportedFieldType),
+                }
+            };
+        }
+        bind!(
+            I8, I16, I32, I64, U8, U16, U32, U64, F32, F64, Bool, Char, String
+        )
     }
 }
 

@@ -1,0 +1,17 @@
+mod hidden {
+    pub struct Counter {
+        pub val count: i32,
+    }
+}
+
+pub struct Wrapper {
+    pub val inner: hidden::Counter,
+}
+
+pub fn wrap() -> Wrapper {
+    Wrapper { inner: hidden::Counter { count: 11 } }
+}
+
+fn main() -> hidden::Counter {
+    hidden::Counter { count: 7 }
+}

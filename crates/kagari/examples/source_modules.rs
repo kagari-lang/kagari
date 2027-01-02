@@ -121,7 +121,12 @@ fn main() {
         .into_engine();
     let program = engine.link(decoded, &cancel).unwrap().into_shared();
     let mut actor = program.runtime(Default::default());
-    let read = |actor: &mut Runtime| actor.run_entry(&cancel).unwrap().scalar::<i32>();
+    let read = |actor: &mut Runtime| {
+        actor
+            .run_entry_with_cancel(&cancel)
+            .unwrap()
+            .scalar::<i32>()
+    };
     assert_eq!(read(&mut actor), Some(42));
     assert_eq!(read(&mut program.runtime(Default::default())), Some(42));
     println!("{module_count} modules, result 42");

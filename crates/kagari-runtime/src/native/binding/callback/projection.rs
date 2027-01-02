@@ -18,10 +18,10 @@ use crate::{
     api::runtime::diagnostics::ConversionStage,
     native::{
         binding::{
-            Adapter, NativeFault, NativeInvoker, NativeOutput, NativeValue, Operation,
-            ResultEncoding, snapshot::SnapshotScalar, storage::StorageUse,
+            NativeFault, NativeInvoker, NativeOutput, NativeValue, ResultEncoding,
+            arguments::ArgumentCursor, snapshot::SnapshotScalar, storage::StorageUse,
         },
-        provider::{Callback, ProviderIndex},
+        provider::{Callback, ProviderIndex, ValueUses},
         shared::{
             Shared, SharedField, SharedType, Snapshot,
             projection::{Projection, ViewRegistration},
@@ -35,7 +35,7 @@ use crate::{
     },
 };
 
-use super::{Cursor, callback, payload_type};
+use super::callback;
 
 /// A field is borrowed from the receiver. A collection lookup already
 /// retained the element, so it can move its handle directly into the actor.
@@ -101,39 +101,32 @@ impl<T: Element> Projection for T {
         index: &ProviderIndex,
         field: SharedField<P, Self>,
     ) -> Option<Callback> {
-        let mut storage = Vec::new();
-        let parent = payload_type::<Shared<P>>(index, &mut storage)?;
+        let mut values = ValueUses::default();
+        let parent = index.native::<Shared<P>>(&mut values.storage)?;
         let TyKind::NativeObject(owner) = parent.kind() else {
             return None;
         };
-        let target = Self::result(index, owner.declaration.module(), &mut storage)?;
+        let target = Self::result(index, owner.declaration.module(), &mut values.storage)?;
         let signature = Signature {
             params: vec![parent],
             result: target.clone(),
         };
         if let Some(encode) = Self::scalar() {
-            let receiver = Some(ReferenceAccess::Shared);
-            let operation = Operation(Adapter::Exact {
-                callbacks: Box::default(),
-                signature: signature.clone(),
-                receiver_access: receiver,
-                invoker: NativeInvoker::SnapshotScalar(SnapshotScalar::field(field, encode)),
-                encoding: ResultEncoding::Direct,
-                storage: storage.into_boxed_slice(),
-            });
             return Some(Callback {
                 signature,
-                receiver,
+                receiver: Some(ReferenceAccess::Shared),
                 host: None,
-                operation,
+                invoker: NativeInvoker::SnapshotScalar(SnapshotScalar::field(field, encode)),
+                encoding: ResultEncoding::Direct,
+                values,
             });
         }
         Some(callback(
             signature,
             Some(ReferenceAccess::Shared),
-            storage,
+            values,
             Arc::new(move |mut cx, bases| {
-                let mut cursor = Cursor { bases, next: bases };
+                let mut cursor = ArgumentCursor::new(bases);
                 let owner = cursor.retain::<Shared<P>>(&mut cx)?;
                 Self::emit((&owner, &field), &target, &mut cx)
                     .map(NativeOutput::Value)
@@ -202,7 +195,7 @@ impl<T: SharedType> Element for T {
         _: &ModuleIdentity,
         storage: &mut Vec<StorageUse>,
     ) -> Option<Ty> {
-        payload_type::<Shared<T>>(index, storage)
+        index.native::<Shared<T>>(storage)
     }
 
     fn emit(

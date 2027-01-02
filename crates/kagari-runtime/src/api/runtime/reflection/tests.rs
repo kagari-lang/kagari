@@ -1,6 +1,7 @@
 use std::slice;
 
 mod indexed;
+mod struct_calls;
 
 use kagari_base::cancellation::CancellationToken;
 use kagari_core_source::include_foundation;
@@ -17,7 +18,7 @@ use crate::{
         value::StringRoot,
     },
     code::tests::patch,
-    compact::{Update, ValType, Value},
+    compact::{ConversionLimits, Update, ValType, Value},
     heap::GcError,
     native::bundled::CompactProviders,
     vm::{ExecutionError, Fault, RuntimeLimits, aggregate::ReflectionAccessError},
@@ -40,16 +41,14 @@ fn load_program(cancel: &CancellationToken) -> Program {
 fn reflected_public_fields_alias_script_storage_and_root_managed_values() {
     let cancel = CancellationToken::default();
     let program = load_program(&cancel);
-    let saved = program
-        .bind_struct::<()>("saved", "PublicCounter", &[])
-        .unwrap();
+    let saved = program.bind_struct::<()>("saved").unwrap();
     let fresh = program
-        .bind_struct::<()>("fresh", "PublicCounter", &[])
+        .bind_struct_as::<()>("fresh", "PublicCounter", &[])
         .unwrap();
     let check = program.bind::<(), i32>("check").unwrap();
     let label = program.bind::<(), StringRoot>("saved_label").unwrap();
     let mut runtime = program.runtime(RuntimeLimits::default());
-    let receiver = runtime.call_struct(&saved, (), &cancel).unwrap();
+    let receiver = runtime.call_struct(&saved, ()).unwrap();
     let dynamic = program.function("saved").unwrap();
     let ty = program.public_type("PublicCounter", &[]).unwrap().ty;
     assert_eq!(dynamic.return_type(), &ValType::Struct(ty.clone()));
@@ -79,7 +78,9 @@ fn reflected_public_fields_alias_script_storage_and_root_managed_values() {
     );
     assert_eq!(runtime.call_with_cancel(check, (), &cancel).unwrap(), 92);
 
-    let fresh = runtime.call_struct(&fresh, (), &cancel).unwrap();
+    let fresh = runtime
+        .call_struct_with_cancel(&fresh, (), &cancel)
+        .unwrap();
     let text = "a".repeat(200) + "🦀";
     let replacement = runtime.root_string_with_cancel(&text, &cancel).unwrap();
     runtime
@@ -111,6 +112,18 @@ fn reflected_public_fields_alias_script_storage_and_root_managed_values() {
     );
     assert_eq!(runtime.borrow(&detached).unwrap(), detached_text);
     assert_eq!(runtime.borrow(&independent).unwrap(), text);
+    let before = runtime.vm.heap.live_bytes();
+    let Value::StringRoot(rooted) = runtime
+        .call_dynamic_rooted_with_cancel(&program.function("saved_label").unwrap(), &[], &cancel)
+        .unwrap()
+    else {
+        panic!("expected rooted string")
+    };
+    assert_eq!(runtime.vm.heap.live_bytes(), before);
+    assert_eq!(
+        runtime.borrow(&rooted).unwrap().as_ptr(),
+        runtime.borrow(&independent).unwrap().as_ptr()
+    );
     let script = runtime.call_with_cancel(label, (), &cancel).unwrap();
     assert_eq!(runtime.borrow(&script).unwrap(), text);
 }
@@ -120,17 +133,23 @@ fn reflection_rejects_invalid_types_fields_and_actors_without_committing() {
     let cancel = CancellationToken::default();
     let program = load_program(&cancel);
     assert!(matches!(
-        program.bind_struct::<()>("saved_label", "PublicCounter", &[]),
+        program.bind_struct_as::<()>("saved_label", "PublicCounter", &[]),
+        Err(StructBindError::Function(BindError::Signature))
+    ));
+    assert!(matches!(
+        program.bind_struct::<()>("saved_label"),
         Err(StructBindError::Function(BindError::Signature))
     ));
     let shared = program.into_shared();
-    let saved = shared
-        .bind_struct::<()>("saved", "PublicCounter", &[])
-        .unwrap();
+    let saved = shared.bind_struct::<()>("saved").unwrap();
     let check = shared.bind::<(), i32>("check").unwrap();
     let mut runtime = shared.runtime(RuntimeLimits::default());
-    let receiver = runtime.call_struct(&saved, (), &cancel).unwrap();
+    let receiver = runtime.call_struct(&saved, ()).unwrap();
     for field in ["secret_number", "missing"] {
+        assert!(matches!(
+            runtime.get_struct_field_dynamic_rooted(&receiver, field, &cancel),
+            Err(ReflectionAccessError::Missing)
+        ));
         assert!(matches!(
             runtime.reflect_get_field::<i32>(&receiver, field, &cancel),
             Err(ReflectionAccessError::Missing)
@@ -162,6 +181,22 @@ fn reflection_rejects_invalid_types_fields_and_actors_without_committing() {
         }))
     ));
 
+    assert!(matches!(
+        runtime.get_struct_field_dynamic_rooted(&receiver, "count", &stopped),
+        Err(ReflectionAccessError::Fault(ExecutionError {
+            fault: Fault::Cancelled,
+            ..
+        }))
+    ));
+    let mut stale = receiver.clone();
+    stale.generation ^= 1;
+    assert!(matches!(
+        runtime.get_struct_field_dynamic_rooted(&stale, "missing", &cancel),
+        Err(ReflectionAccessError::Fault(ExecutionError {
+            fault: Fault::StaleImage,
+            ..
+        }))
+    ));
     let mut sibling = shared.runtime(RuntimeLimits::default());
     assert!(matches!(
         sibling.reflect_get_field::<i32>(&receiver, "missing", &cancel),
@@ -189,7 +224,7 @@ fn reflection_rejects_invalid_types_fields_and_actors_without_committing() {
         })
     ));
     assert!(
-        matches!(foreign.call_struct(&saved, (), &cancel), Err(error) if matches!(error.fault, Fault::InvalidHandle))
+        matches!(foreign.call_struct(&saved, ()), Err(error) if matches!(error.fault, Fault::InvalidHandle))
     );
 
     assert_eq!(runtime.call_with_cancel(check, (), &cancel).unwrap(), 104);
@@ -202,13 +237,35 @@ fn reflection_rejects_invalid_types_fields_and_actors_without_committing() {
         .reflect_get_field::<StringRoot>(&receiver, "label", &cancel)
         .unwrap();
     assert_eq!(runtime.borrow(&label).unwrap(), "initial");
+}
 
+#[test]
+fn retained_struct_uses_current_methods_but_keeps_its_allocation_generation() {
+    let cancel = CancellationToken::default();
+    let shared = load_program(&cancel).into_shared();
+    let mut runtime = shared.runtime(RuntimeLimits::default());
+    let mut sibling = shared.runtime(RuntimeLimits::default());
+    let saved = shared.bind_struct::<()>("saved").unwrap();
+    let receiver = runtime.call_struct(&saved, ()).unwrap();
+    let check = shared.bind::<(), i32>("check").unwrap();
+    let selected = shared
+        .bind_method::<(i32,), i32>(
+            "PublicCounter",
+            &[],
+            "selected",
+            &[Ty::builtin(BuiltinType::I32)],
+        )
+        .unwrap();
     let old_count = shared
         .bind_struct_field::<i32>("PublicCounter", &[], "count")
         .unwrap();
-    let fresh = shared
-        .bind_struct::<()>("fresh", "PublicCounter", &[])
-        .unwrap();
+    let fresh = shared.bind_struct::<()>("fresh").unwrap();
+    let mut frozen = shared
+        .fixed_runtime(RuntimeLimits::default())
+        .with_conversion_limits(ConversionLimits {
+            max_string_bytes: 1,
+            ..Default::default()
+        });
     assert!(matches!(
         shared.bind_struct_field::<i32>("PublicCounter", &[], "secret_number"),
         Err(StructFieldBindError::Missing)
@@ -217,9 +274,16 @@ fn reflection_rejects_invalid_types_fields_and_actors_without_committing() {
         receiver.bind_field::<u32>("count"),
         Err(StructFieldBindError::Signature)
     ));
-    let replacement = SOURCE.replace(
-        "SAVED.count + SAVED.secret_number",
-        "SAVED.count + SAVED.secret_number + 1",
+    let method = "pub fn selected<U>(self, value: U) -> U {";
+    assert_eq!(SOURCE.matches(method).count(), 1);
+    let mut replacement = SOURCE
+        .replace(method, &format!("{method} self.secret_number += 1;"))
+        .replace(
+            "SAVED.count + SAVED.secret_number",
+            "SAVED.count + SAVED.secret_number + 1",
+        );
+    replacement.push_str(
+        "\npub fn named(label: String) -> PublicCounter { SAVED.label = label; SAVED }\n",
     );
     let update = Update(patch::edit_with(
         &shared.patch_base().0,
@@ -230,15 +294,27 @@ fn reflection_rejects_invalid_types_fields_and_actors_without_committing() {
         |file| include_foundation(SourceSnapshot::single_file(file), &cancel).unwrap(),
     ));
     shared.publish(update).unwrap();
+    let named = shared.bind_struct::<(String,)>("named").unwrap();
+    // A matching lineage is not enough: the frozen image predates this entry.
+    let error = frozen.call_struct(&named, ("new".into(),)).unwrap_err();
+    assert!(matches!(error.fault, Fault::InvalidHandle));
+    assert_eq!(error.conversion_stage(), None);
+    let renamed = runtime.call_struct(&named, ("new".into(),)).unwrap();
+    let label = renamed.bind_field::<StringRoot>("label").unwrap();
+    let text = runtime.get(&receiver, &label).unwrap();
+    assert_eq!(runtime.borrow(&text).unwrap(), "new");
     assert_eq!(runtime.call_with_cancel(check, (), &cancel).unwrap(), 105);
-    let current_saved = shared
-        .bind_struct::<()>("saved", "PublicCounter", &[])
-        .unwrap();
-    let reacquired = runtime.call_struct(&current_saved, (), &cancel).unwrap();
+    assert_eq!(
+        runtime.call_method(&receiver, &selected, (42,)).unwrap(),
+        42
+    );
+    assert_eq!(runtime.call(check, ()).unwrap(), 106);
+    let current_saved = shared.bind_struct::<()>("saved").unwrap();
+    let reacquired = runtime.call_struct(&current_saved, ()).unwrap();
     let new_count = shared
         .bind_struct_field::<i32>("PublicCounter", &[], "count")
         .unwrap();
-    let new_object = runtime.call_struct(&fresh, (), &cancel).unwrap();
+    let new_object = runtime.call_struct(&fresh, ()).unwrap();
     assert!(old_count.is_mutable());
     assert!(!receiver.bind_field::<bool>("ready").unwrap().is_mutable());
     assert!(matches!(
@@ -264,7 +340,7 @@ fn reflection_rejects_invalid_types_fields_and_actors_without_committing() {
             .unwrap(),
         12
     );
-    assert_eq!(runtime.call_with_cancel(check, (), &cancel).unwrap(), 112);
+    assert_eq!(runtime.call_with_cancel(check, (), &cancel).unwrap(), 113);
     let rebound = reacquired.bind_field::<i32>("count").unwrap();
     assert_eq!(
         runtime
@@ -274,7 +350,10 @@ fn reflection_rejects_invalid_types_fields_and_actors_without_committing() {
     );
     assert!(matches!(
         sibling.get_with_cancel(&reacquired, &old_count, &cancel),
-        Err(ReflectionAccessError::Fault(_))
+        Err(ReflectionAccessError::Fault(ExecutionError {
+            fault: Fault::Heap(GcError::InvalidSlot),
+            ..
+        }))
     ));
 }
 
@@ -282,15 +361,13 @@ fn reflection_rejects_invalid_types_fields_and_actors_without_committing() {
 fn reflected_methods_require_visible_exact_compiled_applications() {
     let cancel = CancellationToken::default();
     let program = load_program(&cancel);
-    let saved = program
-        .bind_struct::<()>("saved", "PublicCounter", &[])
-        .unwrap();
+    let saved = program.bind_struct::<()>("saved").unwrap();
     let i32_ty = Ty::builtin(BuiltinType::I32);
     let method = program
         .bind_method::<(i32,), i32>("PublicCounter", &[], "selected", slice::from_ref(&i32_ty))
         .unwrap();
     let mut actor = program.runtime(RuntimeLimits::default());
-    let object = actor.call_struct(&saved, (), &cancel).unwrap();
+    let object = actor.call_struct(&saved, ()).unwrap();
     assert_eq!(
         actor
             .call_method_with_cancel(&object, &method, (42,), &cancel)

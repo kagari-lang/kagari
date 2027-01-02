@@ -5,7 +5,7 @@
 mod patch;
 
 use crate::try_carrier::Method;
-use kagari::{Engine as SdkEngine, Error, engine::core_engine};
+use kagari::{Engine as SdkEngine, Error, ValType, Value, engine::core_engine};
 use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::{
     artifact::CompactArtifact,
@@ -78,7 +78,7 @@ fn execute_chapter_14(engine: &Engine, cancel: &CancellationToken) {
         assert_eq!(shared.patch_predecessor(), None);
         let mut actor = shared.runtime(RuntimeLimits::default());
         assert_eq!(
-            actor.run_entry(cancel).unwrap().scalar::<i32>(),
+            actor.run_entry_with_cancel(cancel).unwrap().scalar::<i32>(),
             Some(expected)
         );
         assert!(matches!(
@@ -86,10 +86,41 @@ fn execute_chapter_14(engine: &Engine, cancel: &CancellationToken) {
             Err(LinkError::MissingReloadContract)
         ));
         assert_eq!(
-            actor.run_entry(cancel).unwrap().scalar::<i32>(),
+            actor.run_entry_with_cancel(cancel).unwrap().scalar::<i32>(),
             Some(expected)
         );
     }
+}
+
+#[test]
+fn dynamic_registration_validates_descriptors_without_source() -> kagari::Result<()> {
+    SdkEngine::builder()
+        .module("app", |module| {
+            let invalid = ValType::Struct(Ty::builtin(BuiltinType::I32));
+            for (params, result) in [(vec![invalid.clone()], ValType::Unit), (vec![], invalid)] {
+                assert!(matches!(
+                    module.dynamic_func("echo", &params, result, |_, _| unreachable!()),
+                    Err(Error::Configuration(_))
+                ));
+            }
+            assert!(matches!(
+                module.dynamic_func("bad::name", &[], ValType::Unit, |_, _| Ok(Value::Unit)),
+                Err(Error::Configuration(_))
+            ));
+            module.dynamic_func("echo", &[ValType::String], ValType::String, |_, args| {
+                let [Value::StringRoot(root)] = args else {
+                    unreachable!()
+                };
+                Ok(Value::StringRoot(root.clone()))
+            })?;
+            assert!(matches!(
+                module.func("echo", || ()),
+                Err(Error::Configuration(_))
+            ));
+            Ok(())
+        })?
+        .build()?;
+    Ok(())
 }
 
 #[test]

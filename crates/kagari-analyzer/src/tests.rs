@@ -9,5 +9,6 @@ mod protocol_hierarchy;
 mod protocol_lint;
 mod protocol_presentation;
 mod protocol_refactoring;
+mod protocol_standalone;
 mod protocol_symbols;
 mod protocol_tokens;

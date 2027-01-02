@@ -19,8 +19,13 @@ use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::verify::layout::EnumStorage;
 use kagari_bytecode::word::{ResultSlot, read::PreparedInstruction};
 use kagari_exec::abi::representation::SlotBank;
-use kagari_types::ty::Ty;
+use kagari_types::{
+    callable::Signature,
+    ty::{Ty, TyKind},
+};
 
+#[cfg(test)]
+use super::ResultOwner;
 #[cfg(test)]
 use crate::{
     code::{BodyRef, ClosureTarget, Selection, interfaces::InterfaceTarget},
@@ -29,14 +34,21 @@ use crate::{
 
 use crate::{
     api::{
-        runtime::completion::{Completion, PendingValue},
-        value::NativeRoot,
+        runtime::{
+            completion::{Completion, PendingValue},
+            conversion::{CallParameters, CallResult, invoke_callback},
+            dynamic::{Value as DynamicValue, callback},
+        },
+        value::{CallbackRoot, NativeRoot, StringRoot},
     },
     code::{Descriptors, NativeMemberEntry, PreparedFunc, aggregate::NativeOptionLayout},
     heap::{
         GcError, GcHeap, GcSlot, InterfaceReceiver,
         roots::Root,
-        storage::{NativeBuilder, NativeString, native::NativePayload},
+        storage::{
+            NativeBuilder, NativeString,
+            native::{MethodStrings, NativePayload},
+        },
     },
     host::HostError,
     native::{
@@ -50,7 +62,7 @@ use crate::{
         shared::collections::ViewPayload,
         task::PreparedTaskOperation,
     },
-    task::{PendingFuture, ProducerOwner},
+    task::{Completion as Endpoint, PendingFuture, ProducerOwner},
 };
 
 use self::guard::{GuardFloor, GuardOwner};
@@ -61,9 +73,10 @@ use super::{
     call::{CallHandoff, Reply},
     conversion::{
         element::Types,
-        types::{Conversion, Converted, ValueDecode, ValueEncode, ValueReference},
+        types::{Conversion, Converted, ValueDecode, ValueEncode, ValueReference, reference},
     },
     driver::TaskOrigin,
+    host::check_callback_retention,
     text::compare_utf8,
     valid_scalar,
 };
@@ -227,6 +240,56 @@ impl<'call, 'vm> NativeCtx<'call, 'vm> {
         self.execution.check_cancel().map_err(Into::into)
     }
 
+    /// Explicitly observe the active token even without automatic execution polls.
+    /// Observed cancellation ends the enclosing call even if the provider recovers.
+    pub fn dynamic_check_cancel(&mut self) -> Result<(), NativeFault> {
+        self.execution.with_reentry_result(|execution| {
+            execution
+                .cancel
+                .check()
+                .map_err(|_| Fault::Cancelled.into())
+        })
+    }
+
+    /// Invoke a retained callback synchronously on this actor's active publication.
+    /// End payload and actor-data borrows first. Ordinary traps can be handled;
+    /// cancellation and terminal resource failures also end the enclosing call.
+    pub fn call_callback<A: CallParameters, R: CallResult>(
+        &mut self,
+        callback: &CallbackRoot<A, R>,
+        inputs: A::Arguments<'_>,
+    ) -> Result<R, NativeFault> {
+        self.execution.with_reentry_result(|execution| {
+            execution.check_cancel()?;
+            invoke_callback(
+                execution,
+                callback,
+                inputs,
+                execution.cancel,
+                Execution::reenter_callback,
+            )
+        })
+    }
+
+    /// Invoke a dynamic callback in this turn, keeping string results rooted.
+    /// Terminal failures remain sticky even if the provider returns success.
+    pub fn call_dynamic_callback(
+        &mut self,
+        callback: &DynamicValue,
+        args: &[DynamicValue],
+    ) -> Result<DynamicValue, NativeFault> {
+        self.execution.with_reentry_result(|execution| {
+            execution.check_cancel()?;
+            callback::invoke(
+                execution,
+                callback,
+                args,
+                execution.cancel,
+                Execution::reenter_callback,
+            )
+        })
+    }
+
     /// Create a cold Future. Its first drive invokes `start` once with a
     /// detached producer and its cancellation token. Retiring an exclusive
     /// wait cancels the producer. String producers can serve independent inputs.
@@ -251,27 +314,56 @@ impl<'call, 'vm> NativeCtx<'call, 'vm> {
             self.execution.image.native_storage(),
         );
         let result = T::pending_type(types).ok_or(Fault::InvalidCompletion)?;
+        let lease = T::NEEDS_LEASE.then(|| self.execution.native_descriptors().clone());
+        let root = self.cold_future(owner, result, lease, move |endpoint, producer| {
+            start(Completion::new(endpoint), producer).map_err(|error| match error {
+                NativeFault::Host(error) => error,
+                other => HostError::new(other.to_string()),
+            })
+        })?;
+        Ok(PendingNative::new(root))
+    }
+
+    pub(crate) fn cold_future(
+        &mut self,
+        owner: ProducerOwner,
+        result: Ty,
+        lease: Option<Arc<Descriptors>>,
+        start: impl FnOnce(Endpoint, CancellationToken) -> Result<(), HostError> + Send + 'static,
+    ) -> Result<Root, NativeFault> {
         let upcoming = self.execution.heap.upcoming_future_bytes(0, 0)?;
         // SAFETY: the Native input banks and registered roots remain live.
         unsafe { self.execution.poll_heap(upcoming) }?;
         let producer = CancellationToken::default();
         let cancellation = producer.clone();
-        let start = move |endpoint| {
-            start(Completion::new(endpoint), producer).map_err(|error| match error {
-                NativeFault::Host(error) => error,
-                other => HostError::new(other.to_string()),
-            })
-        };
-        let lease = T::NEEDS_LEASE.then(|| self.execution.native_descriptors().clone());
+        let start = move |endpoint| start(endpoint, producer);
         let pending = PendingFuture::cold(owner, result, lease, cancellation, start);
         let heap = &mut self.execution.heap;
         let slot = heap.alloc_pending_future(pending)?;
         // SAFETY: the Future is fresh and no safepoint precedes rooting it.
-        Ok(PendingNative::new(unsafe { heap.root(slot) }?))
+        Ok(unsafe { heap.root(slot) }?)
+    }
+
+    pub(crate) fn signature(&self) -> &'call Signature {
+        &self.linked.signature
     }
 
     pub(crate) fn scalar_at(&self, index: usize) -> u64 {
         self.execution.scratch.scalars[index]
+    }
+
+    /// Copy UTF-8 text into an actor-local lease under the active conversion limits.
+    pub fn dynamic_string_new(&mut self, text: &str) -> Result<StringRoot, NativeFault> {
+        self.execution.with_reentry_result(|execution| {
+            let mut scope = Conversion::new(execution, execution.conversion_limits);
+            Ok(StringRoot(reference(scope.encode_str(text, 0)?)?))
+        })
+    }
+
+    /// Borrow a live string from this actor until the next mutable context access.
+    pub fn dynamic_string(&self, root: &StringRoot) -> Result<&str, NativeFault> {
+        self.execution.check_reentry_failure()?;
+        Ok(root.borrow_on(self.execution.heap)?)
     }
 
     /// Read a checked String argument; the view borrows this context.
@@ -281,11 +373,6 @@ impl<'call, 'vm> NativeCtx<'call, 'vm> {
 
     pub(crate) fn string_at(&self, index: usize) -> Result<&str, NativeFault> {
         self.string_inputs().string_at(index)
-    }
-
-    pub(crate) fn plain_inputs(&mut self) -> InputWindow<'_> {
-        // SAFETY: linked decoders index only the active outgoing window.
-        unsafe { InputWindow::plain(self.execution.heap, &self.execution.scratch.refs) }
     }
 
     pub(crate) fn string_inputs(&self) -> InputWindow<'_> {
@@ -310,7 +397,13 @@ impl<'call, 'vm> NativeCtx<'call, 'vm> {
     ) -> Result<TypedRoot, NativeFault> {
         let ty = self.argument_type(value)?.clone();
         let slot = self.execution.scratch.refs[value.index()];
-        self.execution.validate_host_export(slot, &ty)?;
+        if matches!(ty.kind(), TyKind::Function { .. }) {
+            // SAFETY: the staged argument stays in the outgoing bank until return.
+            let exec = &self.execution;
+            unsafe { check_callback_retention(exec.heap, exec.host.as_ref(), slot, exec.cancel) }?;
+        } else {
+            self.execution.validate_host_export(slot, &ty)?;
+        }
 
         // SAFETY: typed admission establishes the staged slot, which stays
         // live in the outer bank until this call finishes.
@@ -365,6 +458,7 @@ impl<'call, 'vm> NativeCtx<'call, 'vm> {
         owner: &NativeRoot<T>,
         edit: impl for<'payload> FnOnce(&'payload mut T) -> R,
     ) -> Result<R, NativeFault> {
+        self.execution.check_reentry_failure()?;
         let tag = self
             .execution
             .image
@@ -438,6 +532,29 @@ impl<'call, 'vm> NativeCtx<'call, 'vm> {
         Ok(unsafe { self.execution.heap.borrow_native_slot_mut(slot, tag) }?)
     }
 
+    /// Enter only after staging all arguments. `payload_argument` checks
+    /// cancellation and resolves the current receiver, not a pre-conversion slot.
+    pub(crate) fn with_native_inputs<T: NativeData, R>(
+        &mut self,
+        owner: &NativeRef<'call, Managed<T>>,
+        run: impl for<'a> FnOnce(&'a mut T, MethodStrings<'a>) -> Result<R, NativeFault>,
+    ) -> Result<R, NativeFault> {
+        let (slot, tag) = self.payload_argument(owner)?;
+        if owner.parameter() != 0 {
+            return Err(Fault::InvalidEntry.into());
+        }
+        let refs = self.execution.scratch.refs[owner.index()..]
+            .get(1..self.linked.argument_counts[0])
+            .ok_or(Fault::InvalidEntry)?;
+        // SAFETY: the first parameter starts the linked reference bank. Only
+        // its rooted arguments follow, and the context cannot reenter during run.
+        unsafe {
+            self.execution
+                .heap
+                .with_native_inputs(slot, tag, owner.index() + 1, refs, run)
+        }?
+    }
+
     fn payload_argument<T: NativePayload>(
         &self,
         owner: &NativeRef<'call, Managed<T>>,
@@ -497,8 +614,13 @@ impl<'call, 'vm> NativeCtx<'call, 'vm> {
                     body: BodyRef::new(owner, body),
                     descriptors: self.execution.image.code.descriptors.clone(),
                 });
-                self.execution
-                    .reenter_admitted((body, None), retained, None, arguments)
+                self.execution.reenter_admitted(
+                    (body, None),
+                    retained,
+                    None,
+                    arguments,
+                    ResultOwner::Rust,
+                )
             }
             InterfaceTarget::Native(slot) => {
                 Ok(self.execution.call_native_selected(slot, arguments)?)

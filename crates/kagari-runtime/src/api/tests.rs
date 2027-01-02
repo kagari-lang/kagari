@@ -16,7 +16,9 @@ use kagari_bytecode::{
     verify::{Rule, VerifiedCompactProgram, VerifyError},
     word::{Opcode, Operands},
 };
-use kagari_exec::{abi::representation::SlotType, ids::FunctionRef};
+use kagari_exec::{
+    abi::representation::SlotType, exports::path::PublicPathError, ids::FunctionRef,
+};
 use kagari_source::source::SourceFile;
 use kagari_types::{
     arithmetic::OverflowPolicy, scalar::BuiltinType, ty::Ty, visibility::Visibility,
@@ -75,7 +77,7 @@ fn frozen_and_shared_actors_use_one_lineage_without_accepting_foreign_handles() 
     ));
     assert!(matches!(
         program.bind::<(), i32>("status::"),
-        Err(BindError::Missing)
+        Err(BindError::Path(PublicPathError::InvalidPath))
     ));
     let dynamic = program.function("status").unwrap();
     let read = program.bind::<(), i32>("status").unwrap();
@@ -195,6 +197,13 @@ fn rooted_results_survive_collection_and_cannot_enter_a_sibling_heap() {
     );
     assert_eq!(error.kind(), RuntimeErrorKind::ResourceLimitExceeded);
     let short = [Value::String("a".into()), Value::String("b".into())];
+    let Value::StringRoot(text) = bounded
+        .call_dynamic_rooted_with_cancel(&dynamic, &short, &cancel)
+        .unwrap()
+    else {
+        panic!("expected string lease")
+    };
+    assert_eq!(bounded.borrow(&text).unwrap(), "«a|b|a»");
     let error = bounded.call_dynamic(&dynamic, &short).unwrap_err();
     assert_eq!(error.conversion_stage(), Some(ConversionStage::Output));
     assert!(

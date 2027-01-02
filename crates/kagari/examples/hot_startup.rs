@@ -198,7 +198,13 @@ fn measure(mode: &str, path: &Path) {
         actor.start_backend_observation();
     }
     let tick = Instant::now();
-    assert_eq!(actor.run_entry(&cancel).unwrap().scalar::<i32>(), Some(42));
+    assert_eq!(
+        actor
+            .run_entry_with_cancel(&cancel)
+            .unwrap()
+            .scalar::<i32>(),
+        Some(42)
+    );
     let first = Instant::now();
     println!("42");
     io::stdout().flush().unwrap();

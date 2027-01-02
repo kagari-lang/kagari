@@ -2,7 +2,10 @@
 
 use crate::{
     DiagnosticBuffer,
-    aggregates::{CatalogView, implementations::ImplementationSearchError},
+    aggregates::{
+        CatalogView,
+        implementations::{ImplementationSearchError, ImplementationSearchLimits},
+    },
     declarations::Declarations,
     typeck::GenericBounds,
     types::{TyExt, TypeSubstitution},
@@ -41,7 +44,7 @@ pub(super) fn validate_type(
                     Err(ImplementationSearchError::LimitExceeded) => diagnostics.push(
                         Diagnostic::error(DiagnosticKind::CompileLimitExceeded {
                             resource: "interface compatibility",
-                            limit: 4096,
+                            limit: ImplementationSearchLimits::PROOF.max_checks,
                         })
                         .with_span(span),
                     ),

@@ -8,6 +8,7 @@ use super::{
         Declarations, ExportInputs, ManifestReads, ProjectCapture, Projection, absolute_key,
         capture_project, check_cancel, display_error, path_text,
     },
+    standalone::{Standalone, WatchKind, verify_route},
 };
 use kagari_base::{
     cancellation::CancellationToken,
@@ -41,6 +42,8 @@ pub enum DeclarationScan {
     RequireConfigured,
     /// A publisher may temporarily remove the directory while rebuilding it.
     AllowMissing,
+    /// Unfoldered files sharing a parent; do not acquire an implicit package.
+    Rootless,
 }
 
 /// Failed acquisition. A conflicting source route must still be reachable
@@ -151,6 +154,7 @@ impl From<String> for DiscoveryError {
 pub struct DiscoveredGraphDelta {
     root: PathBuf,
     graph: PackageGraph<String>,
+    standalone: Standalone,
     manifests: Arc<ManifestPaths>,
     declarations: Option<Declarations>,
     exports: BTreeMap<String, ModuleIdentity>,
@@ -165,6 +169,7 @@ pub struct DiscoveredGraphDelta {
 pub struct CommittedProjectGraph {
     root: PathBuf,
     graph: PackageGraph<FileId>,
+    standalone: Standalone,
     pub(super) paths: Arc<BTreeSet<String>>,
     routes: Routes,
     manifests: Arc<ManifestPaths>,
@@ -189,6 +194,13 @@ pub enum ProjectContext<'a> {
     Loose(&'a BTreeSet<FileId>),
 }
 
+/// Retain open names independently: read-only tabs may lack a disk base
+/// during publication replacement and must not supply overlay bytes.
+pub struct OpenDocuments<'a> {
+    pub paths: &'a [String],
+    pub overlays: &'a BTreeMap<String, Arc<SourceFile>>,
+}
+
 /// Read a root's manifests, module trees, and exports without a live source database.
 /// Supply a fresh `saved` selection for this attempt. Its observations are usable
 /// only with the resulting delta and its unchanged overlay lifetimes.
@@ -204,14 +216,21 @@ pub enum ProjectContext<'a> {
 /// observe repairs even when the first profile or declaration tree is malformed.
 pub fn discover_project(
     root: &Path,
-    overlays: &BTreeMap<String, Arc<SourceFile>>,
+    documents: OpenDocuments<'_>,
     previous: Option<&CommittedProjectGraph>,
     declaration_scan: DeclarationScan,
     saved: &mut SavedInputs,
     observe_exports: impl FnOnce(&Path),
     cancel: &CancellationToken,
 ) -> Result<DiscoveredGraphDelta, DiscoveryError> {
-    let root = PathBuf::from(absolute_key(root)?);
+    // A rootless document may sit directly on a Windows drive. Source
+    // keys omit a final slash, which would make the drive relative.
+    let key = absolute_key(root)?;
+    let root = if cfg!(windows) && root.parent().is_none() {
+        PathBuf::from(format!("{key}/"))
+    } else {
+        PathBuf::from(key)
+    };
     if previous.is_some_and(|previous| previous.root != root) {
         return Err("previous discovery graph belongs to a different root"
             .to_owned()
@@ -219,13 +238,17 @@ pub fn discover_project(
     }
     let prior = previous.map(|graph| &graph.topology.outlines);
     let mut reads = ManifestReads::default();
-    let capture = capture_project(
-        &root,
-        Some((overlays, prior)),
-        &mut reads,
-        Some(saved),
-        cancel,
-    );
+    let capture = if matches!(declaration_scan, DeclarationScan::Rootless) {
+        Ok(None)
+    } else {
+        capture_project(
+            &root,
+            Some((documents.overlays, prior)),
+            &mut reads,
+            Some(saved),
+            cancel,
+        )
+    };
     let manifests = Arc::new(ManifestPaths {
         routes: Routes::new(reads.names.iter().chain(&reads.aliases), cancel)?,
         directory_routes: Routes::new(reads.directories.iter(), cancel)?,
@@ -238,7 +261,7 @@ pub fn discover_project(
             }
             assemble(
                 root,
-                (overlays, saved),
+                (documents, saved),
                 previous,
                 declaration_scan,
                 capture,
@@ -254,7 +277,7 @@ pub fn discover_project(
 
 fn assemble(
     root: PathBuf,
-    (overlays, saved): (&BTreeMap<String, Arc<SourceFile>>, &mut SavedInputs),
+    (OpenDocuments { paths, overlays }, saved): (OpenDocuments<'_>, &mut SavedInputs),
     previous: Option<&CommittedProjectGraph>,
     declaration_scan: DeclarationScan,
     capture: Option<ProjectCapture>,
@@ -314,13 +337,34 @@ fn assemble(
             OverlayTopology::default(),
         )
     };
+    let rootless = matches!(declaration_scan, DeclarationScan::Rootless);
+    let belongs = |path: &Path| {
+        if rootless {
+            path.parent() == Some(&root)
+        } else {
+            path.starts_with(&root)
+        }
+    };
+    let standalone = if declarations.is_none() {
+        Standalone::capture(
+            paths
+                .iter()
+                .map(String::as_str)
+                .filter(|name| belongs(Path::new(name))),
+            (!rootless).then_some(root.as_path()),
+            &mut bases,
+            cancel,
+        )?
+    } else {
+        Standalone::default()
+    };
     let mut loose = overlays
         .keys()
         .filter(|path| {
             let path = Path::new(path);
-            path.is_absolute() && path.starts_with(&root)
+            path.is_absolute() && belongs(path)
         })
-        .filter(|path| !bases.contains_key(*path))
+        .filter(|path| !bases.contains_key(*path) && standalone.can_read_base(path))
         .peekable();
     if loose.peek().is_some() {
         let volume = root.ancestors().last().expect("absolute path has a root");
@@ -353,6 +397,13 @@ fn assemble(
             if bases.contains_key(path) {
                 continue;
             }
+            if previous.standalone.selection(path).is_some() {
+                // A detached publication may have been replaced by a link.
+                if !matches!(verify_route(Path::new(path), cancel), Ok(true)) {
+                    bases.insert(path.clone(), None);
+                }
+                continue;
+            }
             match fs::metadata(path) {
                 Err(error) if error.kind() == ErrorKind::NotFound => {
                     bases.insert(path.clone(), None);
@@ -373,7 +424,13 @@ fn assemble(
         .map(|module| module.package().clone())
         .collect();
     check_cancel(cancel)?;
+    exports.extend(
+        standalone
+            .modules()
+            .map(|(path, module)| (path.clone(), module.clone())),
+    );
     Ok(DiscoveredGraphDelta {
+        standalone,
         routes,
         root,
         graph,
@@ -392,10 +449,16 @@ impl DiscoveredGraphDelta {
         &self.root
     }
 
+    /// Exact manifest candidates and standalone directories, including absent ones.
+    pub fn standalone_watches(&self) -> &BTreeMap<PathBuf, WatchKind> {
+        &self.standalone.watches
+    }
+
     /// Check notifications received after the worker captured its inputs,
     /// including routes not known to the previous committed graph.
     pub fn observes(&self, name: &str) -> bool {
-        self.bases.contains_key(name)
+        self.standalone.observes(Path::new(name))
+            || self.bases.contains_key(name)
             || self.topology.lookup_bytes.contains_key(name)
             || self.manifests.routes(name)
             || self.routes.candidate(name)
@@ -448,6 +511,7 @@ impl DiscoveredGraphDelta {
             .map(|(path, module)| (ids[&path], module))
             .collect();
         Ok(CommittedProjectGraph {
+            standalone: self.standalone,
             root: self.root,
             routes: self.routes,
             graph: self.graph.bind_files(&ids),
@@ -529,11 +593,21 @@ impl CommittedProjectGraph {
     }
 
     /// The same selection used for semantic inputs, including restricted exports.
-    pub fn std_profile(&self) -> Profile {
+    pub fn std_profiles(&self) -> impl Iterator<Item = Profile> {
         self.declarations
-            .as_ref()
+            .iter()
             .map(|d| d.profile.standard)
-            .unwrap_or_default()
+            .chain(self.standalone.profiles())
+    }
+
+    /// The selected physical SDK publication, including one awaiting repair.
+    pub fn standalone_selection(&self, name: &str) -> Option<&Path> {
+        self.standalone.selection(name)
+    }
+
+    /// A generated tab can retain its selection even after losing its disk base.
+    pub fn standalone_failure(&self, name: &str) -> Option<String> {
+        self.standalone.failure(name)
     }
 
     /// All available package contexts, including external local dependencies.
@@ -575,6 +649,7 @@ impl CommittedProjectGraph {
     /// is not proof of membership and must never grant editability.
     pub fn routes_path(&self, name: &str) -> bool {
         self.contains_path(name)
+            || self.standalone.observes(Path::new(name))
             || normalize_source_name(name).is_ok_and(|name| {
                 self.routes.candidate(&name) || self.manifests.routes.candidate(&name)
             })
@@ -626,6 +701,9 @@ impl CommittedProjectGraph {
 
     /// Whether the path belongs to the declaration tree or its sibling profile.
     pub fn contains_declaration_path(&self, name: &str) -> bool {
+        if self.standalone.contains_declaration_path(name) {
+            return true;
+        }
         let Some(directory) = self
             .declaration_directory()
             .and_then(|path| absolute_key(path).ok())
@@ -646,6 +724,21 @@ impl CommittedProjectGraph {
         context: ProjectContext<'_>,
         cancel: &CancellationToken,
     ) -> Result<SourceSnapshot, ProjectionError> {
+        if let ProjectContext::Loose(files) = &context
+            && let Some(key) = files
+                .iter()
+                .find_map(|id| self.standalone.selection(physical.file(*id)?.name()))
+        {
+            if files.iter().any(|id| {
+                physical
+                    .file(*id)
+                    .and_then(|f| self.standalone.selection(f.name()))
+                    != Some(key)
+            }) {
+                return Err("mixed standalone publications".to_owned().into());
+            }
+            return self.standalone.snapshot(key, physical, files, cancel);
+        }
         let (selections, loose) = match context {
             ProjectContext::Package(selection) => (self.graph.closure(selection, cancel)?, None),
             ProjectContext::Loose(files) => (BTreeSet::new(), Some(files)),
@@ -653,7 +746,9 @@ impl CommittedProjectGraph {
         // Shared bases can be removed by another root's newer disk observation. Don't
         // offer an alias from an export that isn't present in this snapshot.
         let exports;
-        let export_inputs = if self.exports.keys().all(|id| physical.file(*id).is_some()) {
+        let export_inputs = if self.declarations.is_none()
+            || self.exports.keys().all(|id| physical.file(*id).is_some())
+        {
             &self.export_inputs
         } else {
             exports = self
@@ -674,11 +769,14 @@ impl CommittedProjectGraph {
             physical,
             selections,
             |file| {
-                self.exports.get(&file.id()).cloned().or_else(|| {
-                    (loose.is_some_and(|ids| ids.contains(&file.id()))
-                        && Path::new(file.name()).starts_with(&self.root))
-                    .then(|| file.module_identity().clone())
-                })
+                self.declarations
+                    .as_ref()
+                    .and_then(|_| self.exports.get(&file.id()).cloned())
+                    .or_else(|| {
+                        (loose.is_some_and(|ids| ids.contains(&file.id()))
+                            && Path::new(file.name()).starts_with(&self.root))
+                        .then(|| file.module_identity().clone())
+                    })
             },
             cancel,
         )

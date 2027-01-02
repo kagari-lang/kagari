@@ -260,7 +260,9 @@ impl<'a> MainLoop<'a> {
                     Ok(Message::Request(request)) => { self.handle_request(request); None }
                     Ok(Message::Notification(notification)) => self.handle_notification(notification),
                     Ok(Message::Response(response)) => {
-                        if !self.check_progress_response(&response) {
+                        if !self.lens_refresh_response(&response.id)
+                            && !self.check_progress_response(&response)
+                        {
                             self.watch_response(response);
                         }
                         None

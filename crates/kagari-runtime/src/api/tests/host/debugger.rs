@@ -30,7 +30,11 @@ use kagari_types::{
 use rstest::rstest;
 
 use crate::{
-    api::{engine::registration::HostPackage, program::TypedFunc, value::HostRoot},
+    api::{
+        engine::registration::HostPackage,
+        program::TypedFunc,
+        value::{Declared, HostRoot},
+    },
     debugger::{
         Breakpoint, DebugCommand, DebugEndpoint, DebugError, DebugEvent, EditValue, InspectHandle,
         InspectPolicy, InspectQuery, InspectReply, Page, StopId, StopReason, Variable,
@@ -48,6 +52,8 @@ use super::{compile_fixture, player_provider, stripped};
 
 const URI: &str = "compact-kernel-debugger-reentry.kgr";
 const SOURCE: &str = include_str!("../../../../tests/fixtures/compact-kernel-debugger-reentry.kgr");
+
+type PlayerRoot = HostRoot<Player, Declared>;
 
 struct Player;
 
@@ -157,8 +163,8 @@ fn scoped_debugger_getters_need_both_permissions_and_borrow_only_during_the_call
 }
 
 struct Reentry {
-    read: TypedFunc<(HostRoot<Player>,), i32>,
-    alias: Arc<HostRoot<Player>>,
+    read: TypedFunc<(PlayerRoot,), i32>,
+    alias: Arc<PlayerRoot>,
     effects: mpsc::Sender<i32>,
     enter: mpsc::Receiver<()>,
 }
@@ -280,10 +286,10 @@ fn late_pause_in_reentry_preserves_the_outer_unique_loan_and_effects(
         stripped(draft, &cancel)
     };
     let program = engine.link(product, &cancel).unwrap().into_shared();
-    let outer = program.bind::<(HostRoot<Player>,), i32>("outer").unwrap();
-    let read = program.bind::<(HostRoot<Player>,), i32>("read").unwrap();
+    let outer = program.bind::<(PlayerRoot,), i32>("outer").unwrap();
+    let read = program.bind::<(PlayerRoot,), i32>("read").unwrap();
     let mut actor = program.runtime_with_data(RuntimeLimits::default(), None::<Reentry>);
-    let registration = actor.register_host::<Player, _>(&schema, 7_i32).unwrap();
+    let registration = actor.register_host_as::<Player, _>(&schema, 7_i32).unwrap();
     let player = Arc::new(actor.root_host(&registration).unwrap());
     let (effects, writes) = mpsc::channel();
     let (resume, enter) = mpsc::channel();

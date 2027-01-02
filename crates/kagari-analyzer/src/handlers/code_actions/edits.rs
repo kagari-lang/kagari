@@ -1,6 +1,6 @@
 //! Compare evidence across project owners before merging equivalent edits.
 
-use super::{Selector, Trigger, local_kind, poll};
+use super::{Selector, Trigger, poll};
 use crate::{
     handlers::{RequestInput, refactoring::WorkspaceInputs},
     language::range,
@@ -102,9 +102,12 @@ impl Candidate {
         if self.edits.is_empty() {
             return None;
         }
-        if local_kind(&self.selector.kind())
+        if self.selector.needs_owner_versions()
             && (!document_changes
-                || !matches!(self.evidence, Evidence::Indexed(Some(EditTarget::Local(_)))))
+                || !matches!(
+                    self.evidence,
+                    Evidence::Indexed(Some(EditTarget::Local(_) | EditTarget::Rewrite(_)))
+                ))
         {
             return None;
         }
@@ -246,9 +249,12 @@ pub(super) fn offers(
             .extend(candidate.edits.iter().map(|edit| edit.span.file));
         let is_preferred = match &candidate.evidence {
             Evidence::Compiler(_, Applicability::MaybeIncorrect)
-            | Evidence::Indexed(Some(EditTarget::MatchArms { .. } | EditTarget::Local(_))) => {
-                Some(false)
-            }
+            | Evidence::Indexed(Some(
+                EditTarget::Fields { todo: Some(_), .. }
+                | EditTarget::MatchArms { .. }
+                | EditTarget::Rewrite(_)
+                | EditTarget::Local(_),
+            )) => Some(false),
             _ => None,
         };
         result.push(Offer {
@@ -278,12 +284,25 @@ fn evidence_stamp(
     let document = |span: FileSpan| (site(span), workspace.open.get(&span.file));
     match evidence {
         Evidence::Indexed(None) => STAMPS.hash_one(()),
+        Evidence::Indexed(Some(EditTarget::Rewrite(proof))) => {
+            STAMPS.hash_one((proof, request.owner_versions))
+        }
         Evidence::Indexed(Some(EditTarget::Local(local))) => {
             STAMPS.hash_one((local, request.owner_versions))
         }
         Evidence::Indexed(Some(EditTarget::Declaration(id, origin))) => {
             STAMPS.hash_one((id, document(*origin)))
         }
+        Evidence::Indexed(Some(EditTarget::Fields {
+            constructor,
+            applied,
+            todo,
+        })) => STAMPS.hash_one((
+            &constructor.0,
+            document(constructor.1),
+            applied,
+            todo.as_ref().map(|(id, origin)| (id, document(*origin))),
+        )),
         Evidence::Indexed(Some(EditTarget::MatchArms {
             applied,
             enumeration,

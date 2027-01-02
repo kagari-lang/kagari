@@ -1,0 +1,16 @@
+use alloc::string::String;
+
+use core::result::{Result, Ok, Err};
+
+static var CALLS: i32 = 0;
+
+fn main() -> Result<i32, String> {
+    CALLS += 1;
+    if CALLS == 1 {
+        Ok(42)
+    } else if CALLS == 2 {
+        Err("rejected")
+    } else {
+        Ok(1 / (CALLS - 3))
+    }
+}

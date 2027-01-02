@@ -179,15 +179,21 @@ fn aot_required_mount_checks_the_exact_entry_and_rejects_raw_updates() {
     let named = program.bind::<(), i32>("other").unwrap();
     let mut actor = program.runtime(RuntimeLimits::default());
     actor.start_backend_observation();
-    assert!(
-        matches!(actor.start_entry(&cancel), Err(error) if matches!(error.fault, Fault::RequiredAotSchedulerEntry))
-    );
+    for admission in [actor.start_entry(), actor.start_entry_with_cancel(&cancel)] {
+        assert!(
+            matches!(admission, Err(error) if matches!(error.fault, Fault::RequiredAotSchedulerEntry))
+        );
+    }
+    assert_eq!(actor.drive_ready().unwrap(), DriveStatus::Idle);
     assert_eq!(actor.call_with_cancel(named, (), &cancel).unwrap(), 7);
 
     let interrupted = CancellationToken::default();
     CANCEL_AT_RETURN.with(|slot| slot.set(Some(interrupted.clone())));
     assert_eq!(
-        actor.run_entry(&interrupted).unwrap().scalar::<i32>(),
+        actor
+            .run_entry_with_cancel(&interrupted)
+            .unwrap()
+            .scalar::<i32>(),
         Some(42)
     );
     assert!(
@@ -202,7 +208,10 @@ fn aot_required_mount_checks_the_exact_entry_and_rejects_raw_updates() {
             .prepare_bytes(&[], &HashSet::new(), &cancel),
         Err(Error::Link(LinkError::RequiredAotUpdate))
     ));
-    assert_eq!(actor.run_entry(&cancel).unwrap().scalar::<i32>(), Some(42));
+    assert!(
+        matches!(actor.start_entry_with_cancel(&interrupted), Err(error) if matches!(error.fault, Fault::Cancelled))
+    );
+    assert_eq!(actor.run_entry().unwrap().scalar::<i32>(), Some(42));
     assert_eq!((actor.jit_entries(), actor.aot_entries()), (0, 3));
     assert_eq!(
         actor.take_backend_observation(),
@@ -239,7 +248,13 @@ fn aot_fallback_scheduler_interprets_each_entered_frame() {
     ));
     let mut actor = program.runtime(RuntimeLimits::default());
     actor.start_backend_observation();
-    assert_eq!(actor.run_entry(&cancel).unwrap().scalar::<i32>(), Some(37));
+    assert_eq!(
+        actor
+            .run_entry_with_cancel(&cancel)
+            .unwrap()
+            .scalar::<i32>(),
+        Some(37)
+    );
     assert_eq!(
         actor.take_backend_observation(),
         Some(BackendCounts {
@@ -250,7 +265,7 @@ fn aot_fallback_scheduler_interprets_each_entered_frame() {
     );
 
     actor.start_backend_observation();
-    let task = actor.start_entry(&cancel).unwrap();
+    let task = actor.start_entry_with_cancel(&cancel).unwrap();
     assert_eq!(
         actor.take_backend_observation(),
         Some(BackendCounts::default())

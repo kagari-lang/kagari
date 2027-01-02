@@ -173,7 +173,7 @@ exported root file. The tree carries no package versions or acquisition metadata
 it does not satisfy ordinary `HostSourcePackage` resolution, provide Rust bindings or
 alter the package lock.
 
-The analyzer embeds Core, Alloc and Std. New projects, loose files and
+The analyzer embeds Core, Alloc and Std. By default, new projects, loose files and
 untitled buffers can use all authored modules without a Rust build. An
 explicit local `std` alias takes precedence over the default alias. Provider
 packages receive no implicit Std imports. The editor rejects declarations
@@ -193,12 +193,13 @@ modules = ["json"]
 
 This includes Collections and `Vec` because JSON depends on Collections.
 Math and `FloatMath` are absent. The names are `collections`, `math`, `json`,
-`random`, `debug`, `io`, `log`, `time`, `bytes` and `digest`. Random also requires Collections.
-Bytes includes `std::binary`, `std::hex` and `std::base64`.
-`modules = []` leaves only Core and Alloc. An absent profile enables all
-available groups in the editor. The SDK's `stdlib` selection includes six groups
-and leaves Log, Time, Bytes and Digest opt-in. A profile only changes tooling visibility. It cannot
-install services, authorize calls or change executable package resolution.
+`random`, `debug`, `io`, `log`, `time`, `bytes` and `digest`. Random also
+requires Collections. Bytes includes `std::binary`, `std::hex` and `std::base64`.
+`modules = []` leaves only Core and Alloc. Outside standalone SDK directories,
+an absent profile enables all available groups in the editor. The SDK's `stdlib`
+selection includes six groups and leaves Log, Time, Bytes and Digest opt-in.
+A profile only changes tooling visibility. It cannot install services, authorize
+calls or change executable package resolution.
 
 The SDK marks generated profiles and records a digest over the selected
 names, package projection when present, canonical paths and exact document bytes. Re-export them as a unit.
@@ -251,15 +252,47 @@ A missing optional directory supplies no exports. A generated profile
 requires its matching tree, including an empty directory for zero custom
 modules. An invalid publication cannot silently enable other groups.
 The watcher also observes repairs when the first scan found a malformed
-profile. Removing a profile deliberately restores the full editor inventory.
+profile. Removing the profile in a manifest project restores the
+full editor inventory.
 
-The editor can open overlays on exported files as on other source documents.
+For manifest exports the editor can open overlays as on other source documents.
 A rescan replaces the disk bases without overwriting open buffers. Closing an
 overlay reveals the latest base or removes the document if its base was retired.
 Two different files cannot claim one module in a
 context. A rejected scan leaves prior inputs intact; retained analysis snapshots
 still own their bytes, ranges and scopes. Go-to-definition uses the real file URI,
 not a promise that old bytes remain on disk.
+
+### Standalone editor publications
+
+For a loose local `.kgr` plugin, publish with
+`engine.export_declarations(dir.join(".kagari-host/declarations"))`. No
+manifest or Host process is required in the editor. Search starts at the
+physical parent and includes the containing workspace folder, or continues
+to the filesystem root without a folder. Check at most 64 directories;
+exhaustion is an error. A `Kagari.toml` entry stops the search before an
+export at that level, even when invalid. Manifest projects keep their own
+resolution. Virtual buffers do not search disk. Links and Windows reparse
+points cannot redirect the search or the publication.
+
+The nearest `.kagari-host` must contain both `declarations/` (possibly
+empty) and its generated, digest-matched `std-profile.toml`. Profile reads
+are limited to 1 MiB. Missing, stale, malformed or unknown settings block
+that selection, not syntax editing or independent publications. Never skip
+a broken nearer publication for an outer one or default Std. Removing the
+whole directory reselects the next eligible publication or editor defaults.
+`EditorWorkspace::file_diagnostics` reports unavailable declarations (`E0407`)
+only on requested files in the affected selection. Independent selections
+still return their own diagnostics; cancellation stops the entire batch.
+
+Loose consumers receive the exported Native package names as aliases, even
+with `modules = []`. Native-only import metadata records the providers'
+actual edges without replacing manifest Host-key lookup. Providers get no
+implicit consumer imports. Generated standalone declarations are read-only
+navigation targets. The server watches candidate directories and manifest
+boundaries, including absent nearer candidates, and accepts
+`kagari/refreshDeclarations` with no workspace folders. A refresh preserves
+unsaved consumer text. These inputs grant no execution authority.
 
 ## Workspaces
 

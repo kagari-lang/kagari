@@ -291,10 +291,7 @@ pub fn intrinsic_holds(
                 &interface,
                 ty,
                 bounds,
-                ImplementationSearchLimits {
-                    max_checks: 4096,
-                    max_depth: 64,
-                },
+                ImplementationSearchLimits::PROOF,
                 cancel,
             )
             .is_ok_and(|selected| selected.is_some());

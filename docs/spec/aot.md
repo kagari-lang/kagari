@@ -31,7 +31,7 @@ suspends nor replays in another backend.
   proceed to linking. Coverage includes synchronous functions,
   closures and managed operations supported by [JIT](jit.md).
 - `AotBackend::Llvm` builds a Static image using the pinned
-  [LLVM 22.1.8 tools](../plans/llvm-aot.md#toolchain-and-target). Set
+  [LLVM 23.x tools](../plans/llvm-aot.md#toolchain-and-target). Set
   `KAGARI_LLVM_BIN` to the directory containing opt, llc, llvm-remarkutil and
   llvm-mc. The scalar slice includes arithmetic, comparisons, branching,
   loops, selection and acyclic direct calls among local scalar bodies.
@@ -91,7 +91,7 @@ different Static image as a new installation. The host independently selects
 an entry requirement.
 
 - `AotPolicy::RequireEntry` requires DLL code for the normal entry. Use
-  `program.actor_with_limits(limits).run_entry(&cancel)` for synchronous execution;
+  `program.actor_with_limits(limits).run_entry_with_cancel(&cancel)` for synchronous execution;
   scheduler entry and bytecode-only successor preparation are rejected.
   Internal callees may still interpret.
 - `AotPolicy::AllowFallback` accepts named script functions without `main`. A Reloadable
@@ -197,7 +197,7 @@ $env:KAGARI_AOT_LINKER = 'C:\Program Files\LLVM\bin\lld-link.exe'
 # answer.kgr contains fn main() -> i32 { 6 * 7 }
 .\target\debug\kg.exe build --aot answer.kgr -o release-answer
 .\target\debug\kg.exe run --aot release-answer
-# For the Static producer, point both variables at LLVM 22.1.8.
+# For the Static producer, point both variables at LLVM 23.x.
 $env:KAGARI_LLVM_BIN = Split-Path $env:KAGARI_AOT_LINKER
 .\target\debug\kg.exe build --aot=llvm answer.kgr -o static-answer
 .\target\debug\kg.exe run --aot static-answer

@@ -1,7 +1,7 @@
 //! LSP decoding and dispatch over retained semantic or pure text inputs.
 
 mod code_actions;
-mod code_lens;
+pub(crate) mod code_lens;
 mod completion;
 pub(crate) mod formatting;
 mod hierarchy;
@@ -13,13 +13,17 @@ pub(crate) mod refactoring;
 pub(crate) mod semantic_tokens;
 mod signature;
 mod symbols;
+mod syntax_edit;
 pub(crate) mod workspace_symbols;
 
-use self::{completion::ResolveRequest, semantic_tokens::TokenRequest};
+use self::{
+    code_lens::Resolve as LensResolve, completion::ResolveRequest, semantic_tokens::TokenRequest,
+    syntax_edit::SyntaxEdit,
+};
 use crate::{
     handlers::lifecycle::ClientFeatures,
     language,
-    state::{CodeLensConfig, CompletionConfig, ContextVersion, InlayHintConfig},
+    state::{CompletionConfig, ContextVersion, InlayHintConfig},
 };
 use kagari_analyzer::{lexical_index::LexicalIndex, workspace::module_files::ModuleFiles};
 use kagari_base::cancellation::CancellationToken;
@@ -29,25 +33,27 @@ use lsp_types::{
     CallHierarchyIncomingCallsParams, CallHierarchyItem, CallHierarchyOutgoingCallsParams,
     CallHierarchyPrepareParams, CodeAction, CodeActionParams, CodeLens, CodeLensParams,
     CompletionItem, CompletionParams, DocumentFormattingParams, DocumentHighlightParams,
-    DocumentRangeFormattingParams, DocumentSymbolParams, FoldingRangeParams, GotoDefinitionParams,
-    HoverParams, InlayHintParams, ReferenceParams, RenameParams, SelectionRangeParams,
-    SignatureHelpParams, TextDocumentIdentifier, TextDocumentPositionParams, TypeHierarchyItem,
-    TypeHierarchyPrepareParams, TypeHierarchySubtypesParams, TypeHierarchySupertypesParams, Uri,
+    DocumentOnTypeFormattingParams, DocumentRangeFormattingParams, DocumentSymbolParams,
+    FoldingRangeParams, GotoDefinitionParams, HoverParams, InlayHintParams, ReferenceParams,
+    RenameParams, SelectionRangeParams, SignatureHelpParams, TextDocumentIdentifier,
+    TextDocumentPositionParams, TypeHierarchyItem, TypeHierarchyPrepareParams,
+    TypeHierarchySubtypesParams, TypeHierarchySupertypesParams, Uri,
     request::{
         CallHierarchyIncomingCalls, CallHierarchyOutgoingCalls, CallHierarchyPrepare,
         CodeActionRequest, CodeActionResolveRequest, CodeLensRequest, CodeLensResolve, Completion,
         DocumentHighlightRequest, DocumentSymbolRequest, FoldingRangeRequest, Formatting,
         GotoDefinition, GotoImplementation, GotoImplementationParams, GotoTypeDefinition,
-        GotoTypeDefinitionParams, HoverRequest, InlayHintRequest, PrepareRenameRequest,
-        RangeFormatting, References, Rename, Request as RequestMethod, ResolveCompletionItem,
-        SelectionRangeRequest, SignatureHelpRequest, TypeHierarchyPrepare, TypeHierarchySubtypes,
-        TypeHierarchySupertypes,
+        GotoTypeDefinitionParams, HoverRequest, InlayHintRequest, OnTypeFormatting,
+        PrepareRenameRequest, RangeFormatting, References, Rename, Request as RequestMethod,
+        ResolveCompletionItem, SelectionRangeRequest, SignatureHelpRequest, TypeHierarchyPrepare,
+        TypeHierarchySubtypes, TypeHierarchySupertypes,
     },
 };
 use serde::de::DeserializeOwned;
 use serde_json::{Value, from_value, json, to_value};
 use std::{
     hash::RandomState,
+    ops::Deref,
     sync::{Arc, LazyLock},
 };
 
@@ -66,16 +72,18 @@ pub(crate) enum DocumentRequest {
     Semantic(SemanticRequest, TextDocumentPositionParams),
     Resolve(Box<ResolveRequest>),
     CodeActions(Box<CodeActionParams>),
-    ResolveAction(Uri, Box<CodeAction>),
+    ResolveAction(Box<code_actions::ActionResolve>),
     Symbols(DocumentSymbolParams),
     Folding(FoldingRangeParams),
     Selection(SelectionRangeParams),
+    SyntaxEdit(SyntaxEdit),
     Formatting(DocumentFormattingParams),
     RangeFormatting(Box<DocumentRangeFormattingParams>),
+    OnTypeFormatting(Box<DocumentOnTypeFormattingParams>),
     SemanticTokens(Box<TokenRequest>),
     InlayHints(Box<InlayHintParams>),
     CodeLens(CodeLensParams),
-    ResolveLens(Uri, Box<CodeLens>),
+    ResolveLens(Box<LensResolve>),
     IncomingCalls(Uri, Box<CallHierarchyItem>),
     OutgoingCalls(Uri, Box<CallHierarchyItem>),
     Supertypes(Uri, Box<TypeHierarchyItem>),
@@ -97,6 +105,22 @@ pub(crate) enum SemanticRequest {
     PrepareTypeHierarchy,
 }
 
+/// Completion edits are issued against one open lifetime and client version,
+/// even if the source revision was reused for an identical overlay.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct CompletionInput {
+    pub(crate) config: CompletionConfig,
+    pub(crate) open: Option<(u64, i32)>,
+}
+
+impl Deref for CompletionInput {
+    type Target = CompletionConfig;
+
+    fn deref(&self) -> &Self::Target {
+        &self.config
+    }
+}
+
 pub(crate) struct RequestInput<'a> {
     pub(crate) views: &'a [Arc<ProjectView>],
     pub(crate) owner_versions: &'a [ContextVersion],
@@ -105,8 +129,8 @@ pub(crate) struct RequestInput<'a> {
     pub(crate) workspace: Option<&'a refactoring::WorkspaceInputs>,
     pub(crate) inlay_hints: InlayHintConfig,
     pub(crate) hint_stamp: Option<u64>,
-    pub(crate) code_lens: CodeLensConfig,
-    pub(crate) completion: CompletionConfig,
+    pub(crate) code_lens: code_lens::Input,
+    pub(crate) completion: CompletionInput,
     pub(crate) format: Option<&'a formatting::Settings>,
     pub(crate) generation: u64,
     pub(crate) open_files: &'a [FileId],
@@ -118,6 +142,9 @@ impl DocumentRequest {
     pub(crate) fn parse(method: &str, params: Value) -> Option<Result<Self, String>> {
         let request = match method {
             "kagari/checkRoot" => decode(params).map(Self::CheckRoot),
+            syntax_edit::JOIN_LINES | syntax_edit::MOVE_ITEM => {
+                SyntaxEdit::parse(method, params).map(Self::SyntaxEdit)
+            }
             GotoDefinition::METHOD => decode::<GotoDefinitionParams>(params).map(|params| {
                 Self::Semantic(
                     SemanticRequest::Definition,
@@ -157,12 +184,9 @@ impl DocumentRequest {
                 .map(Box::new)
                 .map(Self::Resolve),
             CodeActionRequest::METHOD => decode(params).map(Box::new).map(Self::CodeActions),
-            CodeActionResolveRequest::METHOD => decode::<CodeAction>(params).and_then(|action| {
-                Ok(Self::ResolveAction(
-                    code_actions::resolve_uri(&action)?,
-                    Box::new(action),
-                ))
-            }),
+            CodeActionResolveRequest::METHOD => decode::<CodeAction>(params)
+                .and_then(code_actions::resolve_request)
+                .map(|request| Self::ResolveAction(Box::new(request))),
             References::METHOD => decode::<ReferenceParams>(params).map(|params| {
                 Self::Semantic(
                     SemanticRequest::References(params.context.include_declaration),
@@ -191,14 +215,12 @@ impl DocumentRequest {
             SelectionRangeRequest::METHOD => decode(params).map(Self::Selection),
             Formatting::METHOD => decode(params).map(Self::Formatting),
             RangeFormatting::METHOD => decode(params).map(Box::new).map(Self::RangeFormatting),
+            OnTypeFormatting::METHOD => decode(params).map(Box::new).map(Self::OnTypeFormatting),
             InlayHintRequest::METHOD => decode(params).map(Box::new).map(Self::InlayHints),
             CodeLensRequest::METHOD => decode(params).map(Self::CodeLens),
-            CodeLensResolve::METHOD => decode::<CodeLens>(params).and_then(|lens| {
-                Ok(Self::ResolveLens(
-                    code_lens::resolve_uri(&lens)?,
-                    Box::new(lens),
-                ))
-            }),
+            CodeLensResolve::METHOD => decode::<CodeLens>(params)
+                .and_then(LensResolve::decode)
+                .map(|resolve| Self::ResolveLens(Box::new(resolve))),
             CallHierarchyPrepare::METHOD => {
                 decode::<CallHierarchyPrepareParams>(params).map(|params| {
                     Self::Semantic(
@@ -263,17 +285,19 @@ impl DocumentRequest {
             Self::Semantic(_, params) => &params.text_document.uri,
             Self::Resolve(request) => request.uri(),
             Self::CodeActions(params) => &params.text_document.uri,
-            Self::ResolveAction(uri, _) => uri,
+            Self::ResolveAction(action) => action.uri(),
             Self::Symbols(params) => &params.text_document.uri,
             Self::Folding(params) => &params.text_document.uri,
             Self::Selection(params) => &params.text_document.uri,
+            Self::SyntaxEdit(edit) => &edit.document.uri,
             Self::Formatting(params) => &params.text_document.uri,
             Self::RangeFormatting(params) => &params.text_document.uri,
+            Self::OnTypeFormatting(params) => &params.text_document_position.text_document.uri,
             Self::SemanticTokens(request) => request.uri(),
             Self::InlayHints(params) => &params.text_document.uri,
             Self::CodeLens(params) => &params.text_document.uri,
-            Self::ResolveLens(uri, _)
-            | Self::IncomingCalls(uri, _)
+            Self::ResolveLens(resolve) => resolve.uri(),
+            Self::IncomingCalls(uri, _)
             | Self::OutgoingCalls(uri, _)
             | Self::Supertypes(uri, _)
             | Self::Subtypes(uri, _) => uri,
@@ -290,10 +314,14 @@ impl DocumentRequest {
                     _
                 ) | Self::CodeActions(..)
                     | Self::ResolveAction(..)
+                    | Self::SyntaxEdit(_)
             )
     }
 
     pub(crate) fn is_text_only(&self) -> bool {
+        if let Self::ResolveLens(resolve) = self {
+            return !resolve.navigation();
+        }
         !matches!(
             self,
             Self::CheckRoot(..)
@@ -303,7 +331,6 @@ impl DocumentRequest {
                 | Self::ResolveAction(..)
                 | Self::SemanticTokens(..)
                 | Self::InlayHints(..)
-                | Self::ResolveLens(..)
                 | Self::IncomingCalls(..)
                 | Self::OutgoingCalls(..)
                 | Self::Supertypes(..)
@@ -320,12 +347,11 @@ impl DocumentRequest {
                     | SemanticRequest::PrepareRename
                     | SemanticRequest::Rename(_),
                 _
-            ) | Self::ResolveLens(..)
-                | Self::IncomingCalls(..)
+            ) | Self::IncomingCalls(..)
                 | Self::OutgoingCalls(..)
                 | Self::Supertypes(..)
                 | Self::Subtypes(..)
-        )
+        ) || matches!(self, Self::ResolveLens(resolve) if resolve.navigation())
     }
 
     pub(crate) fn is_code_action(&self) -> bool {
@@ -366,15 +392,16 @@ impl DocumentRequest {
             Self::CodeActions(params) => {
                 client.document_changes && code_actions::wants_local(params)
             }
-            Self::ResolveAction(_, action) => {
-                action.kind.as_ref().is_some_and(code_actions::local_kind)
-            }
+            Self::ResolveAction(action) => action.needs_owner_versions(),
             _ => self.needs_completion_owners(),
         }
     }
 
     pub(crate) fn is_formatting(&self) -> bool {
-        matches!(self, Self::Formatting(_) | Self::RangeFormatting(_))
+        matches!(
+            self,
+            Self::Formatting(_) | Self::RangeFormatting(_) | Self::OnTypeFormatting(_)
+        )
     }
 
     pub(crate) fn run(
@@ -445,10 +472,9 @@ impl DocumentRequest {
             }
             Self::Resolve(resolve) => resolve.run(input, request, cancel),
             Self::CodeActions(params) => code_actions::run(input, request, *params, cancel),
-            Self::ResolveAction(_, action) => {
-                code_actions::resolve(input, request, *action, cancel)
-            }
+            Self::ResolveAction(action) => code_actions::resolve(input, request, *action, cancel),
             Self::Symbols(_) => symbols::document_symbols(input, cancel),
+            Self::SyntaxEdit(edit) => edit.run(input, cancel),
             Self::Folding(_) => {
                 symbols::folding_ranges(input, request.client.line_folding_only, cancel)
             }
@@ -467,10 +493,23 @@ impl DocumentRequest {
                     .options(params.options)?;
                 formatting::run_range(input, params.range, options, cancel)
             }
+            Self::OnTypeFormatting(params) => {
+                let options = request
+                    .format
+                    .expect("format settings captured")
+                    .options(params.options)?;
+                formatting::run_on_type(
+                    input,
+                    params.text_document_position.position,
+                    &params.ch,
+                    options,
+                    cancel,
+                )
+            }
             Self::SemanticTokens(_) => unreachable!("tokens support main-owned result history"),
             Self::InlayHints(params) => inlay_hints::run(input, request, params.range, cancel),
             Self::CodeLens(_) => code_lens::run(input, request, cancel),
-            Self::ResolveLens(_, lens) => code_lens::resolve(input, request, *lens, cancel),
+            Self::ResolveLens(resolve) => resolve.run(input, request, cancel),
             Self::IncomingCalls(_, item) => {
                 hierarchy::incoming_calls(input, request, *item, cancel)
             }

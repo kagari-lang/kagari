@@ -171,6 +171,94 @@ async function checkCodeLens(uri) {
   }
 }
 
+async function checkRunnableLenses(standalone, folder) {
+  const settings = vscode.workspace.getConfiguration('kagari');
+  const option = 'codeLens.runnables';
+  const root = vscode.Uri.joinPath(folder.uri, 'root.kgr');
+  const module = vscode.Uri.joinPath(folder.uri, 'values.kgr');
+  const titles = { 'kagari.run': 'Run', 'kagari.debug': 'Debug', 'kagari.runTests': 'Run Tests' };
+  const registered = await vscode.commands.getCommands(true);
+  for (const name of ['kagari.peekReferences', ...Object.keys(titles)]) assert.ok(registered.includes(name), name);
+
+  async function commands(uri) {
+    const lenses = await vscode.commands.executeCommand('vscode.executeCodeLensProvider', uri, 10);
+    return lenses.filter(lens => Object.hasOwn(titles, lens.command?.command)).map(lens => lens.command);
+  }
+
+  async function expectTargets(uri, expected, packaged) {
+    const resolved = await waitFor(`${expected.join(', ')} at ${uri.fsPath}`, async () => {
+      const result = await commands(uri);
+      return result.length >= expected.length && result;
+    });
+    assert.deepEqual(resolved.map(item => item.command).sort(), expected.sort());
+    for (const item of resolved) {
+      assert.equal(item.title, titles[item.command]);
+      assert.equal(item.arguments.length, 1);
+      const [target] = item.arguments;
+      assert.deepEqual(Object.keys(target).sort(), packaged ? ['file', 'manifest', 'package'] : ['file']);
+      assert.ok(path.isAbsolute(target.file));
+      assert.equal(path.relative(uri.fsPath, target.file), '');
+      if (packaged) {
+        assert.equal(target.package, folder.name);
+        assert.ok(path.isAbsolute(target.manifest));
+        assert.equal(path.relative(path.join(folder.uri.fsPath, 'Kagari.toml'), target.manifest), '');
+      }
+    }
+  }
+
+  assert.equal(settings.get(option), false);
+  assert.deepEqual(await commands(standalone), []);
+  assert.deepEqual(await commands(root), []);
+  try {
+    await settings.update(option, true, vscode.ConfigurationTarget.Global);
+    await expectTargets(standalone, ['kagari.run', 'kagari.debug'], false);
+    await expectTargets(root, ['kagari.run', 'kagari.runTests'], true);
+    assert.deepEqual(await commands(module), [], 'A non-root main is not a runnable package entry');
+  } finally {
+    await settings.update(option, undefined, vscode.ConfigurationTarget.Global);
+  }
+  await waitFor('runnable CodeLens reset', async () => !(await commands(root)).length);
+  assert.deepEqual(await commands(standalone), []);
+  await record('[kagari-host] runnable command registration, live opt-in, standalone and package targets passed');
+}
+
+function itemName(item) {
+  return typeof item.label === 'string' ? item.label : item.label.label;
+}
+
+async function acceptSuggestion(editor, draft, typed = '') {
+  // triggerSuggest returns before the widget has results. Observe its selection
+  // without supplying suggestions so typing filters an already populated menu.
+  const cursor = editor.selection.active;
+  let selected = false;
+  const observer = typed && vscode.languages.registerInlineCompletionItemProvider('kagari', {
+    provideInlineCompletionItems(document, position, context) {
+      if (document === editor.document && position.isEqual(cursor) && context.selectedCompletionInfo) {
+        selected = true;
+      }
+      return [];
+    },
+  });
+  try {
+    await vscode.commands.executeCommand('editor.action.triggerSuggest');
+    if (!typed) assert.equal(editor.document.getText(), draft);
+    return await waitFor('suggestion to be inserted', async () => {
+      if (typed) {
+        if (!selected) return false;
+        await vscode.commands.executeCommand('type', { text: typed });
+        typed = '';
+        assert.equal(editor.document.getText(), draft);
+        return false;
+      }
+      await vscode.commands.executeCommand('acceptSelectedSuggestion');
+      const text = editor.document.getText();
+      return text !== draft && text;
+    });
+  } finally {
+    if (observer) observer.dispose();
+  }
+}
+
 async function checkCallableCompletion(editor, original) {
   const document = editor.document;
   const settings = vscode.workspace.getConfiguration('kagari');
@@ -184,7 +272,7 @@ async function checkCallableCompletion(editor, original) {
   const position = () => document.positionAt(offset + prefix.length);
   const completions = (resolveCount) => vscode.commands.executeCommand(
     'vscode.executeCompletionItemProvider', document.uri, position(), undefined, resolveCount);
-  const itemName = (item) => typeof item.label === 'string' ? item.label : item.label.label;
+
   const getItem = async (snippet) => {
     const { list, index } = await waitFor('configured callable completion', async () => {
       const list = await completions(0);
@@ -205,14 +293,7 @@ async function checkCallableCompletion(editor, original) {
   };
 
   async function accept(expected) {
-    await vscode.commands.executeCommand('editor.action.triggerSuggest');
-    await waitFor('suggestion to be inserted', async () => {
-      await vscode.commands.executeCommand('acceptSelectedSuggestion');
-      const text = document.getText();
-      if (text === draft) return false;
-      assert.equal(text, original.replace(call, expected));
-      return true;
-    });
+    assert.equal(await acceptSuggestion(editor, draft), original.replace(call, expected));
   }
 
   try {
@@ -241,6 +322,121 @@ async function checkCallableCompletion(editor, original) {
   } finally {
     await settings.update(option, undefined, vscode.ConfigurationTarget.Global);
     await replace(editor, original);
+  }
+}
+
+async function checkPostfixCompletion(editor, runDirectory) {
+  const document = editor.document;
+  const settings = vscode.workspace.getConfiguration('kagari');
+  const option = 'completion.postfix.enable';
+  const eol = document.eol === vscode.EndOfLine.CRLF ? '\r\n' : '\n';
+  const fixture = (await fs.readFile(path.join(runDirectory, 'postfix.kgr'), 'utf8')).replace(/\r?\n/g, eol);
+  const draft = fixture.replace('ifx.ifx()', 'ifx.if');
+  const offset = draft.indexOf('ifx.if');
+  assert.ok(offset > 0);
+  const cursor = offset + 'ifx.if'.length;
+  const expanded = ['if ifx {', '        ', '    }'].join(eol);
+  const candidates = (enabled, nameOnly = false) => waitFor(`postfix enabled=${enabled} alongside ifx`, async () => {
+    const list = await vscode.commands.executeCommand('vscode.executeCompletionItemProvider',
+      document.uri, document.positionAt(cursor));
+    const member = list?.items.find(item => itemName(item) === 'ifx');
+    const snippet = list?.items.find(item => itemName(item) === 'if');
+    if (!member || (nameOnly && member.insertText !== 'ifx')) return false;
+    return Boolean(snippet) === enabled && { member, snippet };
+  });
+
+  try {
+    await replace(editor, draft, cursor);
+    const { member, snippet } = await candidates(true);
+    // Code can omit filterText when it matches the string label.
+    assert.equal(snippet.filterText ?? itemName(snippet), 'if');
+    assert.equal(member.filterText ?? itemName(member), 'ifx');
+    assert.ok(member.sortText < snippet.sortText);
+    assert.equal(snippet.kind, vscode.CompletionItemKind.Snippet);
+    assert.ok(snippet.insertText instanceof vscode.SnippetString);
+    const suffix = snippet.range.replacing ?? snippet.range;
+    assert.ok(suffix.end.isEqual(document.positionAt(cursor)));
+    assert.equal(document.getText(suffix), 'if');
+    assert.equal(snippet.additionalTextEdits.length, 1);
+    const [deletion] = snippet.additionalTextEdits;
+    assert.equal(document.getText(deletion.range), 'ifx.');
+    assert.equal(deletion.newText, '');
+    assert.ok(deletion.range.end.isEqual(suffix.start));
+    assert.ok(!snippet.preselect && !snippet.commitCharacters?.length);
+
+    // Fuzzy ranking belongs to Code. Observe its winner, then narrow to the real method.
+    const winner = await acceptSuggestion(editor, draft);
+    assert.ok(winner === fixture || winner === draft.replace('ifx.if', expanded), winner);
+    await record(`[kagari-host] first suggestion at ifx.if: ${winner === fixture ? 'ifx()' : 'if'}`);
+    await replace(editor, draft, cursor);
+    assert.equal(await acceptSuggestion(editor, draft.replace('ifx.if', 'ifx.ifx'), 'x'), fixture);
+
+    await settings.update(option, false, vscode.ConfigurationTarget.Global);
+    await replace(editor, draft, cursor);
+    await candidates(false);
+    await settings.update(option, undefined, vscode.ConfigurationTarget.Global);
+    await settings.update('completion.callableSnippets', 'none', vscode.ConfigurationTarget.Global);
+    await candidates(true, true);
+
+    // Remove the competing trait so the snippet must commit even if the method ranked first.
+    const trait = draft.indexOf('trait Probe');
+    assert.ok(trait > cursor);
+    const standalone = draft.slice(0, trait);
+    await replace(editor, standalone.replace('ifx.if', 'ifx.i'), cursor - 1);
+    assert.equal(await acceptSuggestion(editor, standalone, 'f'), standalone.replace('ifx.if', expanded));
+    assert.equal(document.offsetAt(editor.selection.active), offset + `if ifx {${eol}        `.length);
+    await record('[kagari-host] postfix filtering, split commit, body caret, ifx() and live opt-out passed');
+  } finally {
+    await settings.update(option, undefined, vscode.ConfigurationTarget.Global);
+    await settings.update('completion.callableSnippets', undefined, vscode.ConfigurationTarget.Global);
+  }
+}
+
+async function checkSyntaxEditing(editor, original) {
+  const document = editor.document;
+  const eol = document.eol === vscode.EndOfLine.CRLF ? '\r\n' : '\n';
+  const draft = ['fn probe() {', '    val value = (', '        1,', '    );', '}', ''].join(eol);
+  await replace(editor, draft);
+  const joinPoint = document.lineAt(1).range.end;
+  editor.selection = new vscode.Selection(new vscode.Position(3, 4), joinPoint);
+  await vscode.commands.executeCommand('kagari.joinLines');
+  assert.equal(document.getText(), ['fn probe() {', '    val value = (1,);', '}', ''].join(eol));
+  assert.ok(editor.selection.isEmpty && editor.selection.active.isEqual(joinPoint),
+    'Join Lines collapses the reversed selection at the first join');
+  await vscode.commands.executeCommand('undo');
+  assert.equal(document.getText(), draft, 'A single Undo restores both joined breaks');
+
+  const [helper, main] = original.trimEnd().split(eol + eol);
+  const name = 'smoke_answer';
+  const start = original.indexOf(name);
+  await replace(editor, original, start);
+  editor.selection = new vscode.Selection(document.positionAt(start), document.positionAt(start + name.length));
+  for (const [command, expected] of [['kagari.moveItemDown', main + eol + eol + helper + eol], ['kagari.moveItemUp', original]]) {
+    await vscode.commands.executeCommand(command);
+    assert.equal(document.getText(), expected, 'Move attached documentation with its declaration');
+    await waitFor(`${command} selection`, () => document.getText(editor.selection) === name
+      && document.offsetAt(editor.selection.start) === expected.indexOf(`fn ${name}`) + 3);
+  }
+  await record('[kagari-host] singleton Join Lines, single undo and Move Item selection in both directions passed');
+}
+
+async function checkOnTypeFormatting(editor) {
+  const settings = vscode.workspace.getConfiguration('editor');
+  const eol = editor.document.eol === vscode.EndOfLine.CRLF ? '\r\n' : '\n';
+  await settings.update('formatOnType', true, vscode.ConfigurationTarget.Global);
+  try {
+    for (const [prefix, trigger, suffix, formatted] of [
+      [`fn probe() {${eol}    val x=1`, ';', `${eol}}${eol}`, `fn probe() {${eol}    val x = 1;`],
+      ['fn sample(){', '}', eol, 'fn sample() {}'],
+    ]) {
+      await replace(editor, prefix + suffix, prefix.length);
+      await vscode.commands.executeCommand('type', { text: trigger });
+      await waitFor(`format on ${trigger}`, () => editor.document.getText() === formatted + suffix
+        && editor.document.offsetAt(editor.selection.active) === formatted.length);
+    }
+    await record('[kagari-host] semicolon and closing brace formatting preserved the typing caret');
+  } finally {
+    await settings.update('formatOnType', undefined, vscode.ConfigurationTarget.Global);
   }
 }
 
@@ -415,12 +611,16 @@ exports.run = async function run() {
   }
   await record(`[kagari-host] standalone .kgr recognized; analyzer=${process.env.KAGARI_HOST_ANALYZER || 'bundled'}`);
   await checkCodeLens(await checkWorkspaceDefinitions(folders));
+  await checkRunnableLenses(document.uri, folders[0]);
   await checkFormatting(folders[0], runDirectory);
   const editor = await vscode.window.showTextDocument(document, { preview: false });
   const original = document.getText();
   const themes = [];
   try {
     await checkCallableCompletion(editor, original);
+    await checkPostfixCompletion(editor, runDirectory);
+    await checkSyntaxEditing(editor, original);
+    await checkOnTypeFormatting(editor);
     await checkIndentation(editor);
     themes.push(await checkTheme(editor, 'Default Light Modern', vscode.ColorThemeKind.Light));
     themes.push(await checkTheme(editor, 'Default Dark Modern', vscode.ColorThemeKind.Dark));
@@ -432,7 +632,8 @@ exports.run = async function run() {
       standaloneLanguageId: document.languageId,
       extensionActive: extension.isActive, themes, debugger: debugChecks,
       workspaceDefinitions: folders.map((folder) => folder.name), incrementalDefinition: true, codeLens: true,
-      callableCompletion: true, indentation: true, formatting: true,
+      runnableLenses: true, callableCompletion: true, postfixCompletion: true, indentation: true, formatting: true,
+      syntaxEditing: true, onTypeFormatting: true,
       limits: 'No public TextMate token-scope API. Automated editing checks do not establish visual or token-inspector acceptance.',
     };
     await fs.writeFile(path.join(runDirectory, 'result.json'), JSON.stringify(report, null, 2) + '\n');

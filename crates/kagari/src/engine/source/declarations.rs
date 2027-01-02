@@ -19,10 +19,36 @@ impl Engine {
     /// Returns an error for invalid documents, a conflicting profile or an I/O failure.
     pub fn export_declarations(&self, dir: impl AsRef<Path>) -> Result<()> {
         let cancel = CancellationToken::default();
+        let declarations = self.native_declarations(&cancel)?;
+        // Evidence includes qualified type owners. Publish the same per-provider
+        // bindings used by preparation, not the consumer's convenience aliases.
+        let mut projection = PackageProjection {
+            native_only: true,
+            ..Default::default()
+        };
+        let packages = self.0.providers.package_environment();
+        for owner in declarations
+            .iter()
+            .map(|d| d.identity().package())
+            .collect::<BTreeSet<_>>()
+        {
+            if let Some(scope) = packages.scope(owner)
+                && !scope.dependency_aliases.is_empty()
+            {
+                projection.imports.insert(
+                    owner.clone(),
+                    scope
+                        .dependency_aliases
+                        .iter()
+                        .map(|(name, id)| (name.clone(), id.clone()))
+                        .collect(),
+                );
+            }
+        }
         self.publish_declarations(
-            &self.native_declarations(&cancel)?,
+            &declarations,
             dir.as_ref(),
-            None,
+            (!projection.imports.is_empty()).then_some(&projection),
             &cancel,
         )
     }

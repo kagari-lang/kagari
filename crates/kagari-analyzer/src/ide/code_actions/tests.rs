@@ -602,6 +602,7 @@ fn explicit_unit_import_checks_the_introduced_spelling_in_glob_readers() {
             draft.rfind("::").unwrap() + 4,
             None,
             InsertionStyle::Plain,
+            false,
             &cancel,
         )
         .unwrap()
@@ -666,6 +667,7 @@ fn explicit_import_edits_preserve_the_effective_pattern_target() {
             draft.find('¦').unwrap(),
             None,
             InsertionStyle::Plain,
+            false,
             &cancel,
         )
         .unwrap()
@@ -715,10 +717,17 @@ fn import_replacement_checks_both_old_and_new_value_names() {
     // last removes the constructor test from only the second alternative.
     for (name, unsafe_label) in [("Field", "Fields"), ("Arg", "Args"), ("Late", "Later")] {
         let offset = start + SOURCE[start..].find(name).unwrap() + name.len();
-        let menu =
-            agreement::complete(&[&view], file, offset, None, InsertionStyle::Plain, &cancel)
-                .unwrap()
-                .unwrap();
+        let menu = agreement::complete(
+            &[&view],
+            file,
+            offset,
+            None,
+            InsertionStyle::Plain,
+            false,
+            &cancel,
+        )
+        .unwrap()
+        .unwrap();
         let offered = |label| menu.candidates.iter().any(|group| group[0].label == label);
         assert!(offered(name), "{name}");
         assert!(!offered(unsafe_label), "{unsafe_label}");
@@ -756,6 +765,7 @@ fn explicit_split_struct_leaf_requires_agreement_on_both_targets() {
             SOURCE.find("Ta as").unwrap() + 2,
             None,
             InsertionStyle::Plain,
+            false,
             &cancel,
         )
         .unwrap()
@@ -954,7 +964,7 @@ fn trait_stub_requires_a_supported_absent_constant_for_e0209() {
     let fixed = repair(LIMIT, "E0209").unwrap();
     assert!(fixed.contains("const MAX: i32 = 0;"));
     assert_eq!(fixed.matches("const DEFAULT").count(), 1);
-    check_expressions(&fixed, 0);
+    check_expressions(&fixed);
     let mixed = LIMIT.replace("const MAX: i32;", "const MAX: i32; fn read(self) -> bool;");
     let invalid = mixed.replace("Box<T> {}", "Box<T> { const MAX: bool = false; }");
     assert!(repair(&invalid, "E0209").is_none());
@@ -1058,16 +1068,11 @@ fn repair(source: &str, code: &str) -> Option<String> {
     Some(result)
 }
 
-fn check_expressions(source: &str, placeholders: usize) {
+fn check_expressions(source: &str) {
     let cancel = CancellationToken::default();
     let (view, id) = analyze(source, &cancel);
     let diagnostics = view.diagnostics(id, &cancel).unwrap();
-    assert_eq!(diagnostics.len(), placeholders, "{source}\n{diagnostics:?}");
-    for diagnostic in &diagnostics {
-        let span = diagnostic.span.unwrap();
-        assert_eq!(&source[span.start..span.end], "__todo");
-        assert_eq!(diagnostic.kind.code(), "E0101");
-    }
+    assert!(diagnostics.is_empty(), "{source}\n{diagnostics:?}");
 }
 
 #[test]
@@ -1079,7 +1084,7 @@ fn missing_labels_preserve_existing_effects_and_require_matching_visible_locals(
     );
     let fixed = repair(&partial, "E0222").unwrap();
     assert_eq!(fixed, original);
-    check_expressions(&fixed, 0);
+    check_expressions(&fixed);
 
     let empty = AGGREGATES.replace("Signal::Hit { ready, amount }", "Signal::Hit {}");
     assert_eq!(repair(&empty, "E0222").unwrap(), AGGREGATES);
@@ -1088,13 +1093,18 @@ fn missing_labels_preserve_existing_effects_and_require_matching_visible_locals(
         "Signal::Hit {}",
         "static val amount: i32 = tick();\n    Signal::Hit {}",
     );
+    let shadow = format!("use core::panic::todo;\n{shadow}");
     let fixed = repair(&shadow, "E0222").unwrap();
     assert!(
-        fixed.contains("Signal::Hit { ready, amount: __todo }"),
+        fixed.contains("Signal::Hit { ready, amount: todo() }"),
         "{fixed}"
     );
-    check_expressions(&fixed, 1);
-    let occupied = shadow.replace("Signal::Hit {}", "val __todo=1;\n    Signal::Hit {}");
+    check_expressions(&fixed);
+    let qualified = shadow.replace("Signal::Hit {}", "val todo=1;\n    Signal::Hit {}");
+    let fixed = repair(&qualified, "E0222").unwrap();
+    assert!(fixed.contains("Signal::Hit { ready, amount: core::panic::todo() }"));
+    check_expressions(&fixed);
+    let occupied = qualified.replace("Signal::Hit {}", "val core=1;\n    Signal::Hit {}");
     assert!(repair(&occupied, "E0222").is_none());
     for invalid in [
         "Signal::Hit { ready, ready }",

@@ -18,16 +18,20 @@
 pub use crate::program::reload::PreparedUpdate;
 pub use kagari_base::{
     cancellation::CancellationToken,
-    identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId},
+    identity::{
+        DefinitionKind, MAX_IDENTITY_PATH_BYTES, MAX_IDENTITY_PATH_SEGMENTS, ModuleIdentity,
+        definition::DefinitionId,
+    },
 };
 pub use kagari_runtime::compact::{
-    BindError, BorrowRoot, CallParameters, CallResult, CompactProviders, ConversionLimits,
-    ConversionStage, FunctionMetadata, FutureRoot, Host, HostCtx, HostDeclaration, HostError,
-    HostFn, HostOutput, HostSchema, InherentBindError, InstallError, LinkError, Managed,
-    ManagedOutput, NativeRoot, Outcome, ReflectionAccessError, SharedHost, SnapshotRoot,
-    StringRoot, StructField, StructMethod, StructRoot, TaskScopeRoot, TypeMetadata, UniqueHost,
-    Watchdog,
+    AsyncStructMethod, BindError, BorrowRoot, CallParameters, CallResult, CompactProviders,
+    ConversionLimits, ConversionStage, Declared, FunctionMetadata, FutureRoot, Host, HostCtx,
+    HostDeclaration, HostError, HostFn, HostOutput, HostSchema, InherentBindError, InstallError,
+    LinkError, Managed, ManagedOutput, NativeRoot, Outcome, ReflectionAccessError, SharedHost,
+    SnapshotRoot, StringRoot, StructBindError, StructField, StructFieldBindError, StructFunc,
+    StructMethod, StructRoot, TaskScopeRoot, TypeMetadata, TypeMetadataError, UniqueHost, Watchdog,
 };
+pub use kagari_runtime::compact::{DynamicHostField, DynamicHostMethod};
 #[cfg(feature = "debugger")]
 pub use kagari_runtime::debugger::{
     Breakpoint, BreakpointRule, BreakpointTarget, DebugBodyLifetime, DebugCommand, DebugEndpoint,

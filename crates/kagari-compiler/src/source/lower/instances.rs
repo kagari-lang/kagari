@@ -849,10 +849,7 @@ impl<'a> InstancePlanner<'a> {
                 &parent,
                 receiver,
                 assumptions,
-                ImplementationSearchLimits {
-                    max_checks: 100_000,
-                    max_depth: 64,
-                },
+                ImplementationSearchLimits::DISCOVERY,
                 &self.options.cancel,
             )?;
             let Some((declaration, arguments)) = selected else {

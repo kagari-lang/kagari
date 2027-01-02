@@ -4,7 +4,10 @@
 use super::invalid;
 use crate::{
     Result,
-    module::{ProviderSpec, check_name, child, owner, resolve::Types},
+    module::{
+        ProviderSpec, check_name, child, owner,
+        resolve::{TypeUse, Types},
+    },
 };
 use kagari_base::{
     cancellation::CancellationToken,
@@ -16,7 +19,7 @@ use kagari_exec::{
         NativeDeclaration, TypeDeclaration, TypeDefKind,
         callable::CallableImplementation,
         collection::CollectionDemand,
-        host::{HostPassingStyle, HostTypeOwnership},
+        host::{HostPassingStyle, HostTypeOwnership, host_value_function},
         native::{NativeStorageLayout, snapshot_getter},
         reference::ReferenceAccess,
         verify::{type_definition_valid, validate_native_declarations},
@@ -60,7 +63,7 @@ pub(super) fn check(
     }
 
     let mut members = BTreeMap::<ModuleIdentity, BTreeSet<&str>>::new();
-    let mut types = Types(BTreeSet::new());
+    let mut types = Types::default();
     for spec in specs {
         cancel.check()?;
         let module = &spec.executable;
@@ -87,9 +90,7 @@ pub(super) fn check(
             {
                 return Err(invalid("unordered provider types"));
             }
-            types
-                .0
-                .extend(group.iter().map(|item| item.declaration.clone()));
+            types.index(group);
         }
     }
     for spec in specs {
@@ -149,15 +150,15 @@ pub(super) fn check(
                     {
                         return Err(invalid("adapter does not match its record field"));
                     }
-                    types.validate(&demand.entries)?;
+                    types.validate(&demand.entries, TypeUse::Value)?;
                 } else {
-                    types.validate(&field.ty)?;
+                    types.validate(&field.ty, TypeUse::Value)?;
                 }
             }
             for variant in &def.variants {
                 check_name(&variant.name)?;
                 for ty in &variant.payload {
-                    types.validate(ty)?;
+                    types.validate(ty, TypeUse::Value)?;
                 }
             }
         }
@@ -172,7 +173,6 @@ pub(super) fn check(
         }) {
             return Err(invalid("unexpected Host or Value schema"));
         }
-        storage(spec, cancel)?;
         functions(spec, names, &types, cancel)?;
     }
     if !fields.is_empty() {
@@ -224,6 +224,7 @@ fn functions<'a>(
     cancel: &CancellationToken,
 ) -> Result<()> {
     let module = &spec.executable;
+    storage(spec, cancel)?;
     validate_native_declarations(&module.native_declarations, &module.identity, cancel)
         .map_err(|_| invalid("invalid Native declarations"))?;
     let root = DefinitionId::root(module.identity.clone()).map_err(invalid)?;
@@ -241,6 +242,17 @@ fn functions<'a>(
             || item.concrete_result.is_some()
         {
             return Err(invalid("expected a closed Native binding"));
+        }
+        // Explicit Host bindings can declare narrower effects. A function
+        // parameter with a Host policy selects the retained context adapter.
+        if item.function.host_policy.is_some()
+            && signature
+                .params
+                .iter()
+                .any(|param| matches!(param.ty.kind(), TyKind::Function { .. }))
+            && !host_value_function(item, |id| types.is_native_storage(id))
+        {
+            return Err(invalid("invalid retained Host callback"));
         }
         let receiver = if item.declaration.kind() == Some(DefinitionKind::Method) {
             Some(receiver(spec, item)?)
@@ -281,6 +293,20 @@ fn functions<'a>(
             return Err(invalid("invalid provider function identity or order"));
         }
         previous = Some(key);
+        let (result, param_use) = match signature.return_type.kind() {
+            TyKind::NativeObject(future)
+                if future.declaration == binding::future_declaration()
+                    && receiver.is_none()
+                    && future.associated_types.is_empty() =>
+            {
+                let output = future
+                    .single_argument()
+                    .ok_or_else(|| invalid("invalid Future result"))?;
+                (output, TypeUse::Value)
+            }
+            _ if receiver.is_some() => (&signature.return_type, TypeUse::Value),
+            _ => (&signature.return_type, TypeUse::SyncFreeParameter),
+        };
         for (position, parameter) in signature.params.iter().enumerate() {
             if parameter.mutable {
                 return Err(invalid("mutable provider parameter"));
@@ -288,21 +314,9 @@ fn functions<'a>(
             if receiver.is_none() || position != 0 {
                 check_name(&parameter.name)?;
             }
-            types.validate(&parameter.ty)?;
+            types.validate(&parameter.ty, param_use)?;
         }
-        let result = match signature.return_type.kind() {
-            TyKind::NativeObject(future)
-                if future.declaration == binding::future_declaration()
-                    && receiver.is_none()
-                    && future.associated_types.is_empty() =>
-            {
-                future
-                    .single_argument()
-                    .ok_or_else(|| invalid("invalid Future result"))?
-            }
-            _ => &signature.return_type,
-        };
-        types.validate(result)?;
+        types.validate(result, TypeUse::Value)?;
     }
     if indices != spec.index_impls {
         return Err(invalid("unclaimed Index implementation"));

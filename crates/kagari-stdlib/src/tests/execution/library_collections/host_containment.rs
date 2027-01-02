@@ -12,7 +12,7 @@ use kagari_exec::declarations::{
     host::{HostReflectionPolicy, HostTypeOwnership, HostTypePolicy},
 };
 use kagari_runtime::{
-    compact::{HostDeclaration, HostPackage, HostRoot},
+    compact::{Declared, HostDeclaration, HostPackage, HostRoot},
     error::RuntimeErrorKind,
 };
 use std::{iter, slice};
@@ -93,13 +93,13 @@ fn check_storage<const MAP: bool>(text: &str) {
         .bind_scoped::<u32, (), i32>("append", &schema)
         .unwrap();
     let extract = program
-        .bind::<(), HostRoot<Ticket<MAP>>>("extract")
+        .bind::<(), HostRoot<Ticket<MAP>, Declared>>("extract")
         .unwrap();
     let mut actor = program.runtime(Default::default());
     assert_eq!(actor.scope_host(&append, &mut 7, ()).unwrap(), 42);
     actor.collect_idle().unwrap();
     let replacement = actor
-        .register_host::<Ticket<MAP>, _>(&schema, 19_u32)
+        .register_host_as::<Ticket<MAP>, _>(&schema, 19_u32)
         .unwrap();
     let Err(error) = actor.call(extract, ()) else {
         panic!("{name}: expired element acquired the replacement registration");

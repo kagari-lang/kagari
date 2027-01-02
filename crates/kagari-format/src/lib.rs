@@ -18,6 +18,7 @@ use kagari_base::{
 use kagari_source::{presentation::DiagnosticRecord, source::SourceFile};
 use kagari_syntax::{
     ast::visit::NodeRef,
+    kind::SyntaxKind,
     parser::{Parse, ParseOptions, parse},
 };
 use serde::Deserialize;
@@ -95,7 +96,7 @@ pub fn format(
     let root = NodeRef::ModuleBody(module.body());
     let attached = Comments::collect(&parsed, cancel)?;
     let doc = syntax::document(root, &attached, cancel)?;
-    let output = layout::print(&doc, options, newline(source, options), None, cancel)?;
+    let output = layout::print(&doc, options, newline(source, options), cancel)?;
     if output == source.text() {
         cancel.check()?;
         return Ok(output);
@@ -128,6 +129,44 @@ pub fn format_range(
     options: Options,
     cancel: &CancellationToken,
 ) -> Result<Option<RangeEdit>, FormatError> {
+    format_selected_range(source, byte_range, None, options, cancel)
+}
+
+/// Restricts [`format_range`] to one small, complete unit ending at a typed
+/// `;` or `}`. `caret` is the UTF-8 byte offset immediately after the token.
+/// Malformed input or an unsafe trigger yields no edit. Like explicit range
+/// formatting, this parses the physical file and verifies the entire result.
+pub fn format_on_type(
+    source: &SourceFile,
+    caret: usize,
+    options: Options,
+    cancel: &CancellationToken,
+) -> Result<Option<RangeEdit>, FormatError> {
+    cancel.check()?;
+    let Some(start) = caret.checked_sub(1) else {
+        return Ok(None);
+    };
+    let trigger = match source.text().as_bytes().get(start) {
+        Some(b';') => SyntaxKind::Semi,
+        Some(b'}') => SyntaxKind::RBrace,
+        _ => return Ok(None),
+    };
+    format_selected_range(
+        source,
+        Span::new(start, caret),
+        Some(trigger),
+        options,
+        cancel,
+    )
+}
+
+fn format_selected_range(
+    source: &SourceFile,
+    byte_range: Span,
+    trigger: Option<SyntaxKind>,
+    options: Options,
+    cancel: &CancellationToken,
+) -> Result<Option<RangeEdit>, FormatError> {
     let text = source.text();
     if text.get(byte_range.start..byte_range.end).is_none()
         || [byte_range.start, byte_range.end]
@@ -137,6 +176,11 @@ pub fn format_range(
         return Err(FormatError::InvalidRange);
     }
     let parsed = parse_input(source, options, cancel)?;
+    // Recovery may widen a selection to the enclosing top-level item. That
+    // proof is appropriate for explicit selections, never a typing trigger.
+    if trigger.is_some() && !parsed.diagnostics().is_empty() {
+        return Ok(None);
+    }
     let module = parsed.module();
     let root = NodeRef::ModuleBody(module.body());
     let comments = Comments::collect(&parsed, cancel)?;
@@ -155,19 +199,28 @@ pub fn format_range(
         };
         (fragment, Some(recovery))
     };
+    if let Some(kind) = trigger
+        && !fragment.accepts_trigger(kind, byte_range, cancel)?
+    {
+        return Ok(None);
+    }
     let doc = syntax::fragment(fragment.owner, &fragment.elements, &comments, cancel)?;
     let range = fragment.span;
     let prefix = text[..range.start]
         .rsplit(['\r', '\n'])
         .next()
         .unwrap_or("");
-    let replacement = layout::print(
+    let Some(replacement) = layout::print_fragment(
         &doc,
         options,
         newline(source, options),
-        Some(prefix),
+        prefix,
+        trigger.map(|_| range::TYPING_BUDGET),
         cancel,
-    )?;
+    )?
+    else {
+        return Ok(None);
+    };
     if replacement == text[range.start..range.end] {
         cancel.check()?;
         return Ok(None);

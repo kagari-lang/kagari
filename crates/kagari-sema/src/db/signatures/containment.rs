@@ -1,12 +1,11 @@
 //! Mandatory containment follows value fields, never the complete type argument tree.
 
 use super::SignedModule;
-use crate::{
-    aggregates::{
-        AggregateCatalog, CatalogView, FieldSignature, StructSignature,
-        implementations::{ImplementationSearchContext, ImplementationSearchError},
+use crate::aggregates::{
+    AggregateCatalog, CatalogView, FieldSignature, StructSignature,
+    implementations::{
+        ImplementationSearchContext, ImplementationSearchError, ImplementationSearchLimits,
     },
-    typeck::trait_solver::BODY_SEARCH_LIMITS,
 };
 use kagari_base::{
     cancellation::{CancellationToken, Cancelled},
@@ -65,7 +64,7 @@ impl<'a> Frame<'a> {
             ty,
             ImplementationSearchContext {
                 assumptions: &self.owner.bounds,
-                limits: BODY_SEARCH_LIMITS,
+                limits: ImplementationSearchLimits::PROOF,
                 cancel,
             },
         )?;
@@ -123,7 +122,7 @@ pub(super) fn validate(
                             &owner.declaration,
                             DiagnosticKind::CompileLimitExceeded {
                                 resource: "value field projection",
-                                limit: BODY_SEARCH_LIMITS.max_checks,
+                                limit: ImplementationSearchLimits::PROOF.max_checks,
                             },
                         ));
                     }

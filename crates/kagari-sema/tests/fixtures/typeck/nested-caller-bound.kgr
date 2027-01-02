@@ -1,0 +1,27 @@
+trait Accept<T> {}
+
+struct Wrap<C> {
+    val inner: C,
+}
+
+impl<T, C: Accept<T>> Accept<T> for Wrap<C> {}
+
+struct Producer<F> {
+    val get: F,
+}
+
+impl<T, F: Fn () -> T> Accept<T> for Producer<F> {}
+
+fn apply<T, C: Accept<T>>(value: T, target: C) {}
+
+fn forward<C: Accept<Result<i32, String>>>(target: Wrap<C>) {
+    apply(Ok(42), target);
+}
+
+fn intrinsic(target: Producer<fn() -> Result<i32, String>>) {
+    apply(Ok(43), target);
+}
+
+fn explicit<C: Accept<Result<i32, String>>>(target: Wrap<C>) {
+    apply(Ok::<i32, String>(42), target);
+}

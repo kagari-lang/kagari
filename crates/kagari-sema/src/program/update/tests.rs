@@ -674,10 +674,7 @@ fn derived_update_preserves_installed_relationships_and_generic_calls() {
                 &receiver,
                 ImplementationSearchContext {
                     assumptions: &Default::default(),
-                    limits: ImplementationSearchLimits {
-                        max_checks: 4096,
-                        max_depth: 64,
-                    },
+                    limits: ImplementationSearchLimits::PROOF,
                     cancel: &cancel,
                 },
             )

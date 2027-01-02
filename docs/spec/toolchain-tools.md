@@ -585,6 +585,94 @@ Navigation uses the real file URI and parsed range, never Rust locations or
 synthetic registration spans. None of this publishes files on behalf of CLI
 `check`, `lint`, `build` or `run`, or installs a callback.
 
+## Editor requests and commands
+
+`kagari-analyzer` uses UTF-16 positions. Its editor settings below are relative
+to `kagari` in VS Code and `lsp.kagari-analyzer.settings` in Zed. A partial
+completion update retains the other preferences.
+
+### Completion and code actions
+
+`completion.postfix.enable` defaults to `true`. Rewriting postfix items require
+snippet support, independently of `completion.callableSnippets` (even `none`).
+For `ready.if;`, the snippet `textEdit` replaces `if`, an `additionalTextEdits`
+entry deletes `ready.`, and `;` stays outside both ranges. `filterText` is the
+bare keyword. `detail` always previews the rewrite (e.g. `!expr`); clients with
+label details also receive that preview in `labelDetails.description`.
+The server sorts snippets after real fields and methods without
+preselection or commit characters. Clients control final ranking and acceptance.
+Ordinary members and the async `.await` keyword are not receiver rewrites.
+
+Rewrites require a complete, checked single-line operand and agreement across
+owning projects. Statement rewrites preserve an existing `;`. At a unit tail or
+before a separate statement on the next line, `.val`, `.var` and standalone
+`.not` supply their own `;`; `.if`, `.for` and `.match` do not. Before another
+statement, type a nonempty suffix prefix (e.g. `ready.i`): a bare dot may start
+a multiline member access.
+
+`.if` and `.not` operate on booleans. Only `.not` also rewrites a whole condition,
+initializer, call argument, return value or boolean function tail without adding
+`;`, including immediately after the dot. It does not rewrite part of `!x.not`
+or `a && x.not`. `.val` and `.var` introduce a fresh binding; `.return`
+requires a matching final value directly in a synchronous named function or
+method. `.for` uses the checked iterable as written. `.match` expands a concrete
+enum up to 64 variants, otherwise inserting an empty arm list. The explicit
+missing-arm fix is not subject to this limit. Field repairs prefer type-matched
+shorthand. Placeholder fixes marked **with TODOs** are not preferred: their
+verified Core `todo()` calls trap if reached.
+
+Extract and inline variable actions require stable evaluation order, bindings
+and types. Inline requires one adjacent, first-evaluated read of an unannotated
+`val`. `refactor.rewrite` includes generating a script type's inherent `impl`,
+inverting a two-block `if` and converting a single unguarded `if val` with
+`else` to `match`. These refactorings require versioned `documentChanges`.
+
+### CodeLens negotiation
+
+Clients advertise supported command names in the string array
+`capabilities.experimental.kagari.commands` at initialization. Settings alone
+do not enable commands. `codeLens.references` and `codeLens.implementations`
+require `kagari.peekReferences`. `codeLens.runnables` enables the individually
+advertised commands below. All three settings default to `false`.
+
+| Command | Standalone `.kgr` | Unique workspace package root |
+| --- | --- | --- |
+| `kagari.run` | `kg run <file>` | `kg run --manifest-path <manifest> -p <package>` |
+| `kagari.debug` | Start the editor debugger for the file | Not offered |
+| `kagari.runTests` | Not offered | `kg test --manifest-path <manifest> -p <package>` |
+
+Run and Debug need an unambiguous entry `main`. Run Tests selects a whole
+package even without `main`. Non-root and ambiguous package targets receive
+no runnable lens. The command argument is `{ file }` or `{ file, manifest,
+package }` with absolute paths. VS Code checks workspace trust, configuration,
+the saved active document and target shape again at invocation. The client
+constructs process arguments or a debug launch, never a server shell command.
+
+### Single-document editing
+
+`experimental.kagari.joinLines` and `experimental.kagari.moveItem` in server
+capabilities advertise `kagari/joinLines` and `kagari/moveItem`. Both take
+`{ textDocument: { uri, version }, range }`; move additionally requires
+`direction: "up" | "down"`. The result is `null` or
+`{ textDocument: { uri, version }, edits: TextEdit[], selection?: Range }`.
+Apply the edits to that open version together. The optional selection is in
+**result** coordinates. VS Code also rechecks the editor, selection and server
+session before applying a single undoable edit.
+
+Join changes only safe whitespace, preserving tuple commas, block tails, string
+contents and line comments. Move swaps adjacent sibling declarations, methods
+or enum variants including their attributes and `///` docs, not `//!` docs,
+statements or match arms.
+
+`textDocument/onTypeFormatting` registers `;` and `}` only. It returns a
+minimal edit for one complete, safe syntax unit without replacing the typed
+trigger. Syntax errors, a unit containing comments, strings or character
+literals, and inputs outside the interactive budget yield no edit. The file
+limit is 32 KiB; both original and formatted units must fit 1,024 UTF-8 bytes
+and eight lines. Explicit range and document formatting have no such limits.
+Editors own Enter and doc-comment continuation. See [editing and replay](../architecture/lsp.md) for evidence and
+publication checks.
+
 ## Commands and selection
 
 ```sh

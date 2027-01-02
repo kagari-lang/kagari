@@ -63,7 +63,7 @@ impl BoundScope {
                 diagnostics.push(
                     Diagnostic::error(DiagnosticKind::CompileLimitExceeded {
                         resource: "trait assumption expansion",
-                        limit: BODY_SEARCH_LIMITS.max_checks,
+                        limit: ImplementationSearchLimits::PROOF.max_checks,
                     })
                     .with_span(span),
                 );
@@ -125,11 +125,6 @@ impl QueryCaches {
         Arc::ptr_eq(&body.0, &bounds.0).then_some(ScopeKind::Body)
     }
 }
-
-pub(crate) const BODY_SEARCH_LIMITS: ImplementationSearchLimits = ImplementationSearchLimits {
-    max_checks: 4096,
-    max_depth: 64,
-};
 
 /// One checker owns these maps. They are never retained in checked facts or
 /// accessed while recursively evaluating an obligation.

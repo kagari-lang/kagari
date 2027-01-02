@@ -1,6 +1,7 @@
 //! Apply completion edits and verify the capabilities negotiated by the running LSP.
 
 mod composition;
+mod postfix_wire;
 
 use super::{API, COMPLETION, apply, code_of, find_range};
 use crate::{

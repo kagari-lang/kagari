@@ -325,7 +325,7 @@ test('runnable binding patterns retain lexical scopes without guessing types or 
       ['reader', variable], ['wide', variable], [':', separator], ['Read', variable], ['i64', variable],
     ]],
     ['val _ =', [ ['val', storage], ['_', variable], ['=', operator] ]],
-    ['val (None, LIMIT)', [ ['None', variable], ['LIMIT', variable] ]],
+    ['val (offset, LIMIT)', [ ['offset', variable], ['LIMIT', variable] ]],
   ];
   for (const [binding, expected] of bindings) regionsIn(text, spans, binding, expected);
 });
@@ -459,6 +459,8 @@ test('embedded expressions reset both encoded categories and string theme inheri
 test('incremental retokenization from valid preceding stacks agrees with fresh tokenization', async () => {
   const { grammar, registry } = await loadGrammar();
   const documents = [
+    { text: 'val m = M::[\n"key": Vec::[1, 2],\n];\nval after = 1;',
+      from: '1, 2', to: '1; 2', needle: 'val after', type: 'code' },
     { text: 'val s = b"first\n closed";\nval after = 1;',
       from: 'closed";', to: 'open', needle: 'val after', type: 'string' },
     { text: 'val s = br##"first\n close"##;\nval after = 1;',
@@ -515,8 +517,13 @@ test('selected repository examples are read directly and have meaningful capture
       ['0xff_u8', 'code', 'constant.numeric.integer.kagari'], ['1.25f32', 'code', 'constant.numeric.float.kagari'] ]],
     ['generic-associated-types.kgr', [ ['Family', 'code', 'entity.name.type.kagari'],
       ['Item', 'code', 'entity.name.type.kagari'], ['make', 'code', 'entity.name.function.kagari'] ]],
+    ['collection-access.kgr', [ ['Vec', 'code', 'variable.other.kagari'],
+      ['[', 'code', 'punctuation.section.brackets.begin.kagari'], ['answer', 'string'],
+      ['42', 'code', 'constant.numeric.integer.kagari'], [']', 'code', 'punctuation.section.brackets.end.kagari', 2] ]],
     ['bitwise.kgr', [ ['<<=', 'code', 'keyword.operator.kagari'], ['>>=', 'code', 'keyword.operator.kagari'] ]],
-    ['attributes.kgr', [ ['meta', 'code', 'entity.other.attribute-name.kagari', 2], ['answer', 'string'],
+    ['result-option.kgr', [ ['None', 'code', 'variable.other.kagari', 2] ]],
+    ['grammar-witnesses.kgr', [ ['allow', 'code', 'entity.other.attribute-name.kagari'] ]],
+    ['attributes.kgr', [ ['demo::tag', 'code', 'entity.other.attribute-name.kagari'], ['answer', 'string'],
       ['Tagged', 'code', 'entity.name.type.kagari'] ]],
     ['async.kgr', [ ['async', 'code', 'keyword.control.kagari'], ['read', 'code', 'entity.name.function.kagari'],
       ['await', 'code', 'keyword.control.kagari'] ]],

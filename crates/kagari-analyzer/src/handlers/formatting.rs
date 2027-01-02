@@ -1,13 +1,16 @@
-//! Whole-document and range formatting over the exact admitted text revision.
+//! Explicit and on-type formatting over the exact admitted text revision.
+
+#[cfg(test)]
+mod tests;
 
 use crate::{
     language::{offset, range},
     scheduler::Pool,
 };
 use kagari_base::{cancellation::CancellationToken, span::Span};
-use kagari_format::{FormatError, IndentStyle, Options, format, format_range};
+use kagari_format::{FormatError, IndentStyle, Options, format, format_on_type, format_range};
 use kagari_source::source::SourceFile;
-use lsp_types::{FormattingOptions, Range, TextEdit};
+use lsp_types::{FormattingOptions, Position, Range, TextEdit};
 use serde::{Deserialize, de::IgnoredAny};
 use serde_json::{Value, to_value};
 use std::{
@@ -99,7 +102,11 @@ pub(crate) fn run(
         Err(FormatError::Diagnostics(_)) => return encode_edits(None),
         Err(error) => return Err(format!("cannot format document: {error:?}")),
     };
-    encode_edits(minimal_edit(input, &output)?)
+    encode_edits(minimal_edit(
+        input,
+        Span::new(0, input.text().len()),
+        &output,
+    )?)
 }
 
 pub(crate) fn run_range(
@@ -119,12 +126,47 @@ pub(crate) fn run_range(
     encode_edits(Some(TextEdit::new(range, edit.replacement)))
 }
 
+// Changed ranges require a second full parse and a whole-file grammar and
+// token comparison. Decline optional typing work before even scanning a long
+// UTF-16 line; explicit formatting has no such interactive budget.
+const MAX_ON_TYPE_BYTES: usize = 32 * 1024;
+
+pub(crate) fn run_on_type(
+    input: &SourceFile,
+    position: Position,
+    ch: &str,
+    options: Options,
+    cancel: &CancellationToken,
+) -> Result<Value, String> {
+    cancel.check().map_err(|_| "on-type formatting cancelled")?;
+    if input.text().len() > MAX_ON_TYPE_BYTES || !matches!(ch, ";" | "}") {
+        return encode_edits(None);
+    }
+    let Some(caret) = offset(input, position) else {
+        return encode_edits(None);
+    };
+    if !input.text()[..caret].ends_with(ch) {
+        return encode_edits(None);
+    }
+    let edit = match format_on_type(input, caret, options, cancel) {
+        Ok(Some(edit)) => edit,
+        Ok(None) => return encode_edits(None),
+        Err(error) => return Err(format!("cannot format on type: {error:?}")),
+    };
+    let edit = minimal_edit(input, edit.range, &edit.replacement)?;
+    // Keep the typed token itself and the caret after it outside the change.
+    encode_edits(edit.filter(|edit| edit.range.end < position))
+}
+
 fn encode_edits(edit: Option<TextEdit>) -> Result<Value, String> {
     to_value(edit.into_iter().collect::<Vec<_>>()).map_err(|error| error.to_string())
 }
 
-fn minimal_edit(input: &SourceFile, output: &str) -> Result<Option<TextEdit>, String> {
-    let original = input.text();
+fn minimal_edit(input: &SourceFile, span: Span, output: &str) -> Result<Option<TextEdit>, String> {
+    let original = input
+        .text()
+        .get(span.start..span.end)
+        .ok_or("invalid formatting span")?;
     if original == output {
         return Ok(None);
     }
@@ -148,7 +190,7 @@ fn minimal_edit(input: &SourceFile, output: &str) -> Result<Option<TextEdit>, St
     {
         suffix -= 1;
     }
-    let span = Span::new(prefix, original.len() - suffix);
+    let span = Span::new(span.start + prefix, span.end - suffix);
     let range = range(input, span).ok_or("formatted edit has an invalid input span")?;
     Ok(Some(TextEdit::new(
         range,

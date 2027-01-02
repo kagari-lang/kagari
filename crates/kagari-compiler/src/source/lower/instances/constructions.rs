@@ -245,10 +245,7 @@ impl InstancePlanner<'_> {
             interface,
             receiver,
             &Default::default(),
-            ImplementationSearchLimits {
-                max_checks: 100_000,
-                max_depth: 64,
-            },
+            ImplementationSearchLimits::DISCOVERY,
             &self.options.cancel,
         )? {
             return Ok(Some(ResolvedInterfaceImplementation::Declared {

@@ -33,6 +33,7 @@ fn constructor_imports_follow_the_edited_segment() {
             marked.find('¦').unwrap(),
             None,
             InsertionStyle::Arguments,
+            true,
             &cancel,
         )
         .unwrap()
@@ -116,6 +117,7 @@ fn first_dependency_constructor_resolves_to_the_proposed_member() {
             marked.find('¦').unwrap(),
             None,
             InsertionStyle::Arguments,
+            true,
             &cancel,
         )
         .unwrap()
@@ -177,6 +179,7 @@ fn imported_call_requires_a_callable_member_and_viable_owner() {
             marked.find('¦').unwrap(),
             None,
             InsertionStyle::Arguments,
+            true,
             &cancel,
         )
         .unwrap()
@@ -213,6 +216,7 @@ fn joint_leaf_selects_the_written_intention() {
             marked.find('¦').unwrap(),
             None,
             InsertionStyle::Arguments,
+            true,
             &cancel,
         )
         .unwrap()
@@ -258,6 +262,7 @@ fn recovery_requires_an_unbound_head_and_accessible_member() {
             marked.find('¦').unwrap(),
             None,
             InsertionStyle::Plain,
+            false,
             &cancel,
         )
         .unwrap()
@@ -308,6 +313,7 @@ fn only_closed_argument_lists_constrain_imported_calls() {
             marked.find('¦').unwrap(),
             None,
             InsertionStyle::Arguments,
+            true,
             &cancel,
         )
         .unwrap()
@@ -366,6 +372,7 @@ fn shared_constructor_checks_the_companion_binding() {
             app.rfind("ne;").unwrap() + 2,
             None,
             InsertionStyle::Plain,
+            false,
             &cancel,
         )
         .unwrap()

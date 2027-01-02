@@ -18,7 +18,10 @@ use crate::{
     },
     vm::{
         Fault, RuntimeLimits,
-        conversion::types::{Codec, Reference},
+        conversion::{
+            element::{Resolve, Types},
+            types::{Codec, Reference},
+        },
     },
 };
 
@@ -26,6 +29,12 @@ use crate::{
 pub(super) struct TextObject<S>(PhantomData<S>);
 
 impl<S: NativeNominalSchema> Reference for TextObject<S> {}
+
+impl<S: NativeNominalSchema> Resolve for TextObject<S> {
+    fn resolve(_: Types<'_>) -> Option<Ty> {
+        Some(Self::ty())
+    }
+}
 
 impl<S: NativeNominalSchema> Codec for TextObject<S> {
     fn ty() -> Ty {

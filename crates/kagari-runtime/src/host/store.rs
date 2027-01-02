@@ -1,7 +1,16 @@
 pub(crate) mod batch;
 pub(crate) mod loans;
 
-use std::{any::Any, cell::Cell, marker::PhantomData, mem, sync::Arc};
+use std::{
+    any::Any,
+    cell::Cell,
+    marker::PhantomData,
+    mem,
+    panic::{AssertUnwindSafe, catch_unwind},
+    sync::Arc,
+};
+
+use crate::task::discard_panic;
 
 use kagari_base::cancellation::CancellationToken;
 use kagari_exec::abi::native_call::EXECUTION_CANCELLATION;
@@ -206,6 +215,23 @@ impl HostStore {
             .entry_mut(handle)
     }
 
+    /// Registration fixes the schema for this generation. Unlike a script
+    /// argument, a registered handle can never refer to a scoped loan.
+    pub(crate) fn registered_receiver(
+        &mut self,
+        handle: HostHandle,
+    ) -> Result<MethodReceiver<'_, '_>, HostFault> {
+        let entry = self.entry_mut(handle)?;
+        if handle.kind == HostKind::Scoped {
+            return Err(HostFault::StaleHandle);
+        }
+        Ok(MethodReceiver {
+            handle,
+            entry,
+            scoped: None,
+        })
+    }
+
     fn revoke(&mut self, index: u32) {
         let slot = &mut self.slots[index as usize];
         let next = if let Some(generation) = slot.generation.checked_add(1) {
@@ -218,6 +244,18 @@ impl HostStore {
         };
         // Invalidate the identity before dropping a potentially unwinding payload.
         drop(mem::replace(&mut slot.state, next));
+    }
+}
+
+impl Drop for HostStore {
+    fn drop(&mut self) {
+        // A panicking destructor must not strand later registrations or
+        // cause a double panic during actor teardown.
+        for slot in self.slots.drain(..) {
+            if let Err(panic) = catch_unwind(AssertUnwindSafe(|| drop(slot))) {
+                discard_panic(panic);
+            }
+        }
     }
 }
 
@@ -294,6 +332,19 @@ impl<'scope> HostAccess<'scope> {
     ) -> Result<HostHandle, HostFault> {
         self.validate_ingress(scoped.handle, expected)?;
         Ok(scoped.handle)
+    }
+
+    /// Retaining a callback cannot revive a revoked durable registration.
+    /// Scoped proxies and outstanding payload loans must not escape this turn.
+    pub(crate) fn check_retention(&self, handle: HostHandle) -> Result<(), HostFault> {
+        self.store.check_authority(handle)?;
+        if handle.kind == HostKind::Scoped {
+            return Err(HostFault::ScopedRetention);
+        }
+        if self.store.entry(handle).is_ok_and(Entry::is_borrowed) {
+            return Err(HostFault::BorrowConflict);
+        }
+        Ok(())
     }
 
     /// Reserve access for the duration of a kernel operation. Even a panic or
@@ -389,8 +440,8 @@ impl<'scope> HostAccess<'scope> {
         Ok(())
     }
 
-    /// The reservation and exclusive store borrow keep both capabilities live
-    /// through commit; preparation cannot reenter or change the store.
+    /// Reject conflicts before invoking user code. Preparation borrows shared
+    /// state only; dropping the action on cancellation releases its resources.
     fn set_field(
         &mut self,
         handle: HostHandle,
@@ -404,14 +455,18 @@ impl<'scope> HostAccess<'scope> {
         if let FieldValue::Ref(value) = &next {
             self.validate_ref(value, field)?;
         }
-        let entry = self.store.entry_mut(handle)?;
+        let entry = self.store.entry(handle)?;
         entry.check_binding(field)?;
         let prepare = field.prepare.as_ref().ok_or(HostFault::Readonly)?;
+        entry.borrow.get().acquire(handle, HostBorrow::Unique)?;
+        let commit =
+            entry.with_shared(handle, self.scoped.as_ref(), |value| prepare(value, next))?;
+        if EXECUTION_CANCELLATION {
+            cancel.check().map_err(|_| HostFault::Cancelled)?;
+        }
+        let entry = self.store.entry_mut(handle)?;
+        entry.check_binding(field)?;
         entry.with_unique(handle, self.scoped.as_mut(), |value| {
-            let commit = prepare(&*value, next)?;
-            if EXECUTION_CANCELLATION {
-                cancel.check().map_err(|_| HostFault::Cancelled)?;
-            }
             commit(value);
             Ok(())
         })
@@ -419,6 +474,10 @@ impl<'scope> HostAccess<'scope> {
 }
 
 impl MethodReceiver<'_, '_> {
+    pub(crate) fn ty(&self) -> &Ty {
+        self.entry.schema.ty()
+    }
+
     pub(crate) fn read<T: Any + Send, R>(
         self,
         run: impl for<'payload> FnOnce(&'payload T) -> R,

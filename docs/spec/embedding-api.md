@@ -46,8 +46,17 @@ fn add(program: &Program, actor: &mut Runtime) -> kagari::Result<()> {
 }
 ```
 
-Dynamic calls support unit, exact scalar types, owned strings and actor-local
-struct roots. An exported value struct uses the same opaque root API.
+Dynamic calls support unit, exact scalar types, strings and actor-local struct,
+Host, synchronous callback and fixed numeric array roots. `Value::StringRoot` passes an existing actor string as input without
+copying its text. `call_dynamic` and `call_dynamic_with_cancel` return owned
+`Value::String` results subject to conversion limits. `call_dynamic_rooted_with_cancel`
+and `entry_dynamic_rooted` instead return the original string as an actor-local
+`Value::StringRoot`. No text copy or second script allocation is needed.
+`Func::check_signature` compares the bound parameter and result
+`ValType`s exactly without another lookup. Cloning a `StructRoot` shares its
+lease, not the object: two arguments can name the same live object, and both
+retain the original actor and generation checks. An exported value struct uses
+the same opaque root API.
 Its exact type and public fields are retained. The root owns a shallow
 snapshot and grants no field write or object identity. A method can
 return a replacement. Unsupported signatures fail at lookup. Argument count and
@@ -56,8 +65,144 @@ position of a type error, before the script runs. The checked result never
 implicitly coerces a number. `bind_method` takes the type path and member
 name. Pass the rooted receiver separately to `call_method`. Use
 `bind_associated` for an associated function and the `_with_types` forms for
-linked generic applications. See the [SDK tests](../../crates/kagari/tests/sdk.rs)
+linked generic applications. `bind_async_method` and `bind_async_associated`
+accept the same paths and type arguments (via `_with_types`) and check the
+Future output. Use `call_async` for the associated function. For an instance,
+`call_async_method` drives the invocation; `submit_async_method` only admits
+it. The latter's `_with_cancel` checks through admission, whereas
+`call_async_method_with_cancel` also forwards cancellation while parked.
+See the [SDK tests](../../crates/kagari/tests/sdk.rs)
 and [examples](../../crates/kagari/examples).
+
+## Synchronous C11 embedding
+
+The [generated header](../../crates/kagari-capi/include/kagari.h) defines ABI
+version 1. `kagari-capi` depends only on the public SDK. Its defaults are empty;
+`source`, `jit`, `stdlib` and `cancellation` are independent opt-ins. Query
+`kagari_capabilities()` before enabling optional services. All builds expose the
+same symbols. Without `source`, compilation, source reload and declaration export
+return `KAGARI_ERR_UNSUPPORTED`. Cancellation handles are always available;
+cooperative interruption during execution requires `cancellation`.
+
+- Build consumes the builder, including on failure. Invalid setter arguments do
+  not consume it or change the selection. `kagari_engine_builder_enable_std`
+  replaces the whole group mask; zero clears it. Engines, programs, bound functions, immutable errors and
+  cancellation tokens may be shared while live. Builders and drafts have one
+  owner. Never free a handle during use. Borrowed slices use explicit byte
+  lengths, not terminators. Null with length zero means empty. Release each
+  owned error or buffer with its matching destructor, not the host allocator.
+- A runtime has one owner at a time and may move between threads. Actor data
+  transfers on successful creation or replacement. Its destructor must be valid
+  on the owning thread and must not unwind. Replacement drops the old data
+  synchronously. Nested access through the same runtime ID returns
+  `KAGARI_ERR_INVALID_STATE` before borrowing the actor. A caught actor panic
+  returns `KAGARI_ERR_PANIC` and permanently poisons that actor. Free it when idle.
+- Status calls clear writable outputs first. Only `out_err` is optional; when
+  supplied it receives an owned diagnostic on failure. Runtime errors can include
+  a code, execution location and conversion stage. An entry returning an outer
+  Core `Err` succeeds with `out_is_script_err` set, unlike a script trap.
+- Bind with `KAGARI_CALL_SYNC`, `KAGARI_CALL_SCOPED` or `KAGARI_CALL_ASYNC`.
+  Unknown kinds and tags return `KAGARI_ERR_INVALID_ARGUMENT`. A signature or
+  call-mode mismatch returns `KAGARI_ERR_BIND`.
+- A null signature requests dynamic binding. Optional lookup returns success
+  with a null function only for absence. Descriptors use exact scalar tags,
+  `KAGARI_VAL_HOST_OBJ`, `KAGARI_VAL_CALLBACK`, or `KAGARI_TYPE_STRING`,
+  `KAGARI_TYPE_STRUCT` and `KAGARI_TYPE_ARRAY`. A carrier code does not grant
+  authority to substitute a different nominal type or signature. Calls still
+  check the bound SDK types, installation, actor and live leases.
+- `KagariVal` occupies 24 bytes: two 32-bit words and a 16-byte payload. Set
+  reserved bits to zero. Integers must fit their tagged width, booleans are 0 or
+  1, characters are Unicode scalars, and floats use their exact-width member.
+  Strings, structs and arrays use `KAGARI_VAL_ROOT`. Host proxies and callbacks
+  use their own tags with the root member. Each 16-byte `KagariRoot` names an
+  actor, slot and non-wrapping generation. Copying bits does not create another
+  lease. Arguments borrow roots, even when repeated; clone or accept a result
+  to own a new table entry. Drop it on the issuing actor. Actor destruction
+  releases all entries. Stale and foreign root operations fail with invalid state.
+- `kagari_struct_get_field` reads a [public field](reflection.md#access-control)
+  by UTF-8 name. Missing or private fields return `KAGARI_ERR_BIND`; unsupported
+  carriers return `KAGARI_ERR_UNSUPPORTED`. A non-struct root or invalid UTF-8
+  returns `KAGARI_ERR_INVALID_ARGUMENT`. Managed results from calls, entries and
+  field reads receive independent table entries without copying string contents.
+- A complete artifact starts a new installation. Load package companions together.
+  For a [patch](#incremental-update-target), pass the opaque package ID separately
+  from its module segments; zero segments denote the package root. Never split
+  the package string. Publication consumes the draft even on conflict. Free an
+  abandoned draft instead. Fixed actors retain their original code selection.
+
+Run `uv run --locked python scripts/check_capi.py` with cbindgen 0.29.4 and a C11 compiler
+for header, export, static-link and dynamic host checks.
+
+### Dynamic providers
+
+`ModuleBuilder::dynamic_func` accepts exact `ValType` descriptors for unit,
+scalars, strings and synchronous callback inputs over those built-ins. It uses
+the same conservative effects as `func_with_ctx`
+and requires no source parser. String arguments are actor-local leases. Rust
+callbacks may return a lease from this actor or an owned string.
+
+Use `kagari_module_add_fn` with `KAGARI_EFFECT_CONTEXT`. Success transfers
+thread-safe userdata to the provider. Its destructor runs once on final release,
+not necessarily when the engine handle is freed. `kagari_engine_builder_add_module`
+consumes the module. Callback context IDs and argument roots are valid only on
+the invoking thread during that call. Use context helpers, not the active runtime
+handle, to inspect actor data, create or copy strings, or observe cancellation.
+`kagari_ctx_set_error` records a Host failure. Returning success cannot override
+observed cancellation, stack exhaustion, allocation failure or resource limits.
+
+`KagariFnDesc.callbacks` supplies one exact signature per callback parameter,
+in order. `kagari_ctx_call_callback` reenters on the active publication using
+callback-local roots. `kagari_ctx_root_retain` promotes a parkable argument to
+an independently owned actor handle. `kagari_runtime_call_callback` adopts the
+current publication: the retained body stays pinned but ordinary inner calls
+use current implementations. The [capture check](#retained-script-callbacks)
+precedes delivery of the callback to C, not the later retain operation.
+Release actor handles with `kagari_root_drop`.
+
+`ModuleBuilder::dynamic_host_type` declares nominal types. Bind a qualified
+name with `Program::dynamic_host_type` or `kagari_program_bind_host_type` for
+one installation. The schema and installation, not the payload type, authorize
+registration. A durable registration outlives its proxies; removal revokes all
+aliases. Foreign payloads and destructors must be movable between actor threads.
+A scoped binding lends the leading Host argument exclusively for one synchronous
+call without transfer of ownership. Methods and field callbacks cannot reenter;
+scalar writes prepare under shared access and commit only after revalidation.
+
+`kagari_array_with_slice` lends one exact numeric array to a synchronous visitor.
+Only the selected read or write pointer is valid during the visit. The actor
+rejects reentry and conflicting loans even for empty arrays. Visitor failure
+does not undo writes.
+
+## Dynamic async embedding
+
+`Program::async_function` and `try_async_function` bind a closed Future factory.
+`Func::return_type` describes its awaited output. `submit_dynamic_with_cancel`
+runs the factory and admits the task under the supplied token. A `DynamicTask`
+can be cancelled or checked for readiness without driving the actor. Read the
+cached outcome with `Runtime::read_dynamic_task` on its owner. Each read keeps
+strings rooted and revalidates Host authority.
+
+- `kagari_runtime_submit` uses an async binding. Its token stops governing the
+  task after admission. Use `kagari_task_cancel` and drive to retire the wait.
+- Repeat `kagari_runtime_drive_ready` on `KAGARI_DRIVE_RUNNABLE`. Idle means no
+  active work. Waiting can coexist with completed results. Before sleeping,
+  arm `kagari_runtime_set_waker`; it rechecks readiness and may fire immediately.
+  The one-shot callback may run on any thread and must schedule, not perform,
+  actor work. Replacement or shutdown releases userdata after any in-flight wake.
+- `kagari_task_poll` inspects one task. `kagari_task_take_result` consumes one
+  terminal outcome, including failure. A pending take returns invalid state and
+  leaves the handle usable. `kagari_task_free` discards observation without
+  cancelling execution. Actor shutdown releases outstanding task handles.
+- `ModuleBuilder::dynamic_pending_func` snapshots built-ins and owned strings.
+  `kagari_module_add_pending_fn` lends the snapshot during cold startup, without
+  a VM context. Copy `KAGARI_VAL_BYTES` UTF-8 slices, clone the producer token
+  and retain one completer reference per independent worker before returning.
+  Release each retained reference after its last use. Abandonment cancels the wait.
+- Resolve with an exact scalar or copied UTF-8 bytes, reject with a Host message,
+  or cancel. Actor roots are never detached replies. Invalid input does not
+  claim the producer. `KAGARI_COMPLETE_ACCEPTED` reports publication, not actor
+  conversion or resumption. Competing producers observe `ALREADY_COMPLETED`;
+  a reply after retirement observes `RETIRED`.
 
 ## Build features and installation
 
@@ -163,8 +308,7 @@ struct Room { score: i32 }
 fn example() -> kagari::Result<()> {
     let engine = Engine::builder()
         .module("game", |m| {
-            m.func_with_ctx("add_score", |cx: &mut NativeCtx<'_, '_>, n: i32| {
-                let room = cx.actor_data_mut::<Room>()?;
+            m.func("add_score", |ActorData(room): ActorData<&mut Room>, n: i32| {
                 room.score = room.score.saturating_add(n);
                 Ok::<_, NativeFault>(room.score)
             })
@@ -201,8 +345,14 @@ Runtime. In callbacks the corresponding `NativeFault::Failed` messages are
 with `?` produces `RuntimeErrorKind::HostCallFailure`. Existing terminal
 reentry failures take precedence. Unrelated calls can still run.
 
-Use `func_with_ctx` or `host_func` for synchronous access. Any trusted
-provider with a context can request the exact type. Prefer a private
+Synchronous `func` accepts an optional leading `&CancellationToken`, then
+optional `ActorData<&T>` or `ActorData<&mut T>`, then up to sixteen script
+arguments. Neither prefix changes the script signature or loan positions.
+Owned conversions, cancellation, array alias checks and Host reservations
+precede data lookup. All loans end before result conversion. `cancel.check()?`
+in a `Result<_, NativeFault>` callback preserves `RuntimeErrorKind::Cancelled`.
+`method` does not inject actor data. `func_with_ctx` and `host_func` also
+support synchronous access. Any trusted provider can request the exact type. Prefer a private
 application type. A downcast provides no isolation between providers.
 Scripts see only exposed operations. Host reservations, payload checks
 and reentry permissions still apply.
@@ -410,7 +560,11 @@ owned Native or Host receiver can take `&T` or `&mut T` for one callback.
 A Shared receiver permits only `&T`. The declaration, Rust payload and
 access must match. For example, after
 `m.host_type::<Player>()?`, a method can take a borrowed message and return
-a registered score with `m.method("Player", "send", |p: &mut Player, text: &str| p.send(text))?`.
+a registered score with `m.method("send", |p: &mut Player, text: &str| p.send(text))?`.
+The receiver's declared name selects the local method namespace at registration;
+installation still checks the exact identity. Native methods accept scalars,
+borrowed text, owned strings, records and vectors, not numeric array loans or
+additional Host borrows.
 The [Host call contract](host-interop.md#function-registration) stages owned
 arguments before taking the loan and releases it before encoding the result.
 Use `host_func` with a `HostFn` for explicit handle arguments and reentry.
@@ -428,6 +582,60 @@ and defaults to 8 MiB. The `max_heap_bytes` field bounds the live managed
 heap and defaults to `usize::MAX`. Actual frame and bank storage, retained
 images and machine stack space determine which calls fit. The number of
 calls that fit can differ across targets and optimization modes.
+
+### Retained script callbacks
+
+A synchronous `func_with_ctx` can receive a script function by value as
+`CallbackRoot<A, R>`. For example, `CallbackRoot<(i32,), i32>` accepts
+`fn(i32) -> i32`. Store it in actor data or another host-owned registry.
+Clones share one root lease without requiring `A` or `R` to be cloneable.
+The lease is `Send + Sync` and may outlive the actor, but calling it on
+another actor, even a sibling, fails with `StaleHandle`.
+
+Script can capture and store Host proxies without walking the graph. Before
+first handing a `CallbackRoot` or `DynamicCallbackRoot` to Rust or C as a
+synchronous provider argument or a dynamic Script return value, the runtime
+checks the entire reachable capture graph. Any scoped Host proxy prevents
+handoff, even if the provider would not retain the callback. A revoked durable
+proxy may remain captured, but accessing it still fails. Cloning an existing
+callback lease does not repeat the check.
+
+`Runtime::call_callback(&hook, args)` and `call_callback_with_cancel` use
+normal synchronous entry, including publication adoption, the one-shot
+watchdog and conversion limits. The signature uses the same sealed carriers
+as typed calls: scalars, unit, owned strings, collections, records, options,
+results and supported typed roots with their exact storage obligations.
+Detached producers (`async_func` and `pending_func`) cannot receive a
+callback. A callback signature cannot carry Futures or task scopes.
+For `fn(Buffer) -> ()`, register `Buffer` and receive a
+`CallbackRoot<(HostRoot<Buffer>,), ()>`. Pass `(&buffer_root,)` when
+invoking it. The [Host policy](host-interop.md#function-registration)
+checks durable handles without lending the Rust payload at registration.
+
+Inside a synchronous provider, use `NativeCtx::call_callback(&hook, args)`
+after ending any actor-data or payload borrow. It returns `Result<R, NativeFault>`
+and shares the active turn's publication, cancellation token, conversion limits
+and execution storage. A publication made by the provider becomes visible only
+on the next outer entry. An ordinary inner trap releases the nested frames and
+can be handled by the provider. Observed cancellation, stack exhaustion,
+allocation failure and terminal resource limits still fail the outer operation
+even when the provider returns success. Neither case rolls back completed effects.
+
+[Call selection](module-activation.md#live-installations-and-call-selection)
+depends on the retained value. If a closure computes `10 + helper()` and
+an update changes `10` to `20` and `helper()` from `1` to `2`, the old
+closure returns `12` rather than `11`; registering the new closure gives
+`22`. A retained named `helper` returns `2`. The host chooses whether to
+keep or replace its registrations.
+
+The [plugin host](../../crates/kagari/examples/plugin_host/main.rs) gives each
+plugin an independent installation and actor. Its registry stores routing IDs,
+not callback roots. A command from a shortcut runs in a later host tick and
+checks both plugin generations. `KeepCallbacks` publishes to the same actor;
+`Reregister` stages setup and checks route conflicts before swapping actors.
+A failed setup leaves the old routes intact. Unloading removes routes before
+calling optional `teardown`, so a teardown trap cannot keep them live.
+These are host policies, not Runtime guarantees about application state.
 
 ### Registered module identity
 
@@ -530,7 +738,7 @@ the installed getter without embedding a Rust field offset. Reading a
 string materializes only that member, checking the actor's conversion
 limit before copying bytes.
 
-Use `module.method("Skill", "damage_at", |s: &Skill, level: i32| ...)`
+Use `module.method("damage_at", |s: &Skill, level: i32| ...)`
 for a read. The adapter checks the payload tag and retains a snapshot
 before decoding other arguments. It cannot lend `&mut Skill`. Actor calls,
 callbacks and record fields carry `Shared<Skill>` by value. Encoding creates
@@ -757,7 +965,7 @@ give the caller a checked handle and access to its own `Runtime`.
 
 Each constructor creates an independent heap, static cells and task scheduler.
 Use one actor for one game or several actors for independent rooms.
-The two constructors accepting [actor data](#actor-data) also give each
+Constructors accepting [actor data](#actor-data) also give each
 instance its own Rust value.
 
 | Constructor | Code selection | Execution limits |
@@ -768,6 +976,8 @@ instance its own Rust value.
 | `actor_with_limits_and_data(limits, data)` | Follow compatible publications | Supplied limits |
 | `fixed_actor()` | Pin the image committed at construction | Engine defaults |
 | `fixed_actor_with_limits(limits)` | Pin the image committed at construction | Supplied limits |
+| `fixed_actor_with_data(data)` | Pin the image committed at construction | Engine defaults |
+| `fixed_actor_with_limits_and_data(limits, data)` | Pin the image committed at construction | Supplied limits |
 
 A fixed actor starts with fresh state. It neither copies an existing game nor
 provides a separate publication history. Each bind and each actor construction
@@ -781,10 +991,24 @@ actors created from the linked program. A foreign program, wrong carrier or
 foreign actor-local root rejects at its corresponding binding or invocation
 boundary.
 
+For optional hooks, `Program::try_bind`, `try_bind_async`, `try_bind_scoped`
+and `try_function` perform the same single-publication lookup as their required
+counterparts. Only `NotFound` (`BindError::Missing`) returns `Ok(None)`.
+A malformed path, wrong target kind or inconsistent graph returns
+`BindError::Path` with the original lookup error. Signature and Host failures
+remain errors. For example, a missing `teardown` can be skipped, but a public
+module named `teardown` cannot stand in for the hook.
+
 `function_metadata` and `public_type` expose the declared public surface.
-`bind_struct_field` and `bind_method` check their exact type, member and
-application. Direct Runtime consumers can also use `bind_struct` and the
-interface and Native member binding APIs.
+`bind_struct::<A>(function)` resolves the verified signature and public
+struct or value-struct layout in one publication. A public closed alias
+exposes only its exact application. Use `bind_struct_as` to assert the
+expected type path and arguments. `call_struct` and `call_struct_with_cancel`
+select the current target before converting SDK arguments, then return an
+actor-local `StructRoot`. No untyped root is a generic typed argument.
+`bind_struct_field::<T>(ty, field)` and `bind_struct_field_with_types` bind
+generation-specific fields. `Error::Struct` and `Error::StructField` preserve
+binding errors. Direct Runtime consumers can also bind interface and Native members.
 Reflection and record APIs only inspect or convert values supported by the checked
 contract. Readonly capabilities do not gain write access. The APIs do not expose
 raw pointers or add arbitrary types/member metadata to the installation.
@@ -891,21 +1115,32 @@ failure is not a passing case.
 
 ### Package compilation cache
 
-SDK package compilation defaults to no disk cache. On `Engine::builder()`,
-choose `with_compile_cache()` for the project's `target/kagari/` or
-`with_compile_cache_dir(path)` for that exact store root. Relative cache
-paths use the working directory at engine construction. The last setting
-wins. Use a directory private to trusted local writers. Loose files,
-explicit exports and artifact loads do not consult this store.
+SDK compilation defaults to no disk cache. On `Engine::builder()`, choose
+`with_compile_cache()` for disk packages in the project's `target/kagari/`
+or `with_compile_cache_dir(path)` for disk packages and `compile_file` in
+that exact store root. Relative cache paths use the working directory at
+engine construction. The last setting wins. Use a directory private to
+trusted local writers. A configured debug server bypasses the cache.
+In-memory compilation, captured packages, explicit exports and artifact
+loads do not consult this store.
 
-Every disk compile captures current source and resolves dependencies. Exact
-reuse verifies the complete package and links the current Host callbacks.
-After an edit the compiler can reuse checked bodies from the last two
-generations. These private records can contain source text.
-Missing or corrupt entries permit a rebuild. Invalid ownership and unsafe
-paths are errors. The program retains its startup inputs for first-edit
-recovery, even if files change or the cache disappears before the edit.
-This source capability belongs only to the compilation request.
+Loose files never create a workspace cache. With an explicit directory,
+each logical absolute filename has its own delivery. `compile_file` and
+`compile_file_with_cancel` read the file once per request. Exact reuse
+requires matching text, providers, compiler and analysis settings, overflow
+and artifact policy. `reload_source` can recover the installed baseline
+from that capture even after the file and cache are removed. It does not
+write edits to the store. `reload_changed` remains disk-package-only.
+
+Every disk package compile captures current source and resolves dependencies.
+After a package edit the compiler can reuse checked bodies from the last
+two generations. These private records can contain source text.
+
+For both inputs, exact reuse verifies the complete delivery and links the
+current Host callbacks. Missing or corrupt entries permit a rebuild. Invalid
+ownership and unsafe paths are errors. The program retains its startup
+inputs for first-edit recovery, even if files change or the cache disappears
+before the edit. This source capability belongs only to the compilation request.
 
 The same host loop works for all three cache settings. A directory
 selects its own `Kagari.toml` without searching ancestors.
@@ -939,11 +1174,43 @@ It inspects only the outer canonical Core `Result::Err`, without running script
 or formatting the payload. `Ok(Err(e))`, `None` and lookalike enums yield
 `Ok(None)`.
 
-For `Err(e)`, the host receives `Ok(Some(failure))`. `failure.payload` is an
-`EntryValue` of the returned error type `E`, not a preview or trace. A heap-backed
-payload has its own actor-local root and survives dropping the enclosing result.
+For an exportable `Err(e)`, the host receives `Ok(Some(failure))`.
+`failure.payload` is an `EntryValue` of the returned error type `E`, not a
+preview or trace. A heap-backed payload has its own actor-local root and
+survives dropping the enclosing result.
 Use `scalar::<T>()` for an exact scalar match or `string_root()` for a `String`;
 other references can remain opaque. Presentation is a host decision.
+
+`Runtime::entry_dynamic(&value, &cancel)` returns `Some((Value, is_script_err))`
+for supported dynamic carriers, unwrapping only the outer Core `Result`.
+Plain values and `Ok` set the flag to false. Unsupported payloads return `None`;
+execution or conversion failures remain errors. Exported struct layouts are
+those of the entry's selected revision, not a later publication.
+
+Each inspection that exposes a direct Host payload checks its current
+[transfer authority](host-interop.md#external-host-access-and-scope).
+`entry_failure` skips `Ok` without inspecting its payload. Both `entry_dynamic`
+and `entry_dynamic_rooted` check either selected variant. For example, after
+revocation `entry_failure` can still extract the inner opaque `Result` from
+`Err(Err(player))`, but extracting `player` from that result fails.
+
+### Durable external Host entry
+
+After `m.host_type::<Player>()?`, `actor.register_host(player)?` moves the
+payload into the actor and returns a `RegisteredHost<Player>`. Use
+`actor.read_host(&reg, |p| p.hp)?` or `actor.edit_host(&reg, |p| p.hp += 1)?`
+for one Rust loan. All operations take mutable actor access. Dropping a
+registration token is not removal; `actor.remove_host(&reg)?` revokes it.
+
+`actor.root_host(&reg)?` returns a `HostRoot<Player>`. Bind that carrier
+and pass `(&root,)` for synchronous calls, cold Futures, `call_async` or
+`submit`. A returned proxy is not a registration. Read submitted SDK Host
+results via `actor.read_outcome(&outcome)?`, not detached `outcome.result()`.
+Like `read_dynamic_task` for dynamic Host results, each read repeats the
+[transfer checks](host-interop.md#external-host-access-and-scope), even after
+a successful read. In contrast, the low-level `HostRoot<D, Declared>` is
+checked at publication. Its detached `Outcome::result()` only clones the
+published lease; revocation prevents subsequent use, not cloning.
 
 ### Scoped external Host entry
 
@@ -1033,7 +1300,8 @@ the player again.
 SDK source preparation reports [compiler codes, slugs and source revisions](error-reporting.md#source-tool-diagnostics).
 With the `source` feature, call `diagnostics()` on an `Error`, `EmbeddingError`
 or `SourceUpdateError` to borrow a failed candidate's report. Read the ordered
-records with `report.records()`. Use `report.is_truncated()` to detect
+records with `report.records()` or print the [plain text report](error-reporting.md#source-tool-diagnostics)
+with `eprintln!("{report}")`. Use `report.is_truncated()` to detect
 [collection limits](error-reporting.md#diagnostic-recovery-and-collection).
 For a record's `FileSpan`, `report.source(span)`
 returns the captured source and `report.excerpt(span)` borrows the selected
@@ -1392,7 +1660,8 @@ The token passed to `submit_with_cancel` covers factory execution and
 admission. Use `Task::cancel` after admission. `Outcome::result` remains
 available for direct carriers without borrowing the actor. Use
 `actor.read_outcome(&outcome)` or `read_outcome_with_cancel` to decode
-an owned reply. Only the owning actor can read a reference result.
+an owned reply or [revalidate an SDK Host result](#durable-external-host-entry).
+Only the owning actor can resolve a reference.
 The outcome retains its raw root, so each read can make an independent
 copy of the current value. An execution failure keeps its original location.
 Decoding a business `Result::Err` succeeds with that value. Explicit host
@@ -1431,7 +1700,10 @@ typed task or an execution error without running the task body.
 
 A task handle lets the host observe the outcome or request cancellation.
 Dropping it alone does not cancel the task. Dropping the `EntryTask` from
-`start_entry(cancel)` requests cancellation.
+`start_entry()` or `start_entry_with_cancel(&cancel)` requests cancellation.
+The latter also keeps the external subscription until the handle is dropped.
+Both reject required AOT. Use `run_entry()` or `run_entry_with_cancel(&cancel)`
+for synchronous execution; any armed watchdog still applies.
 
 `scope.close(&mut actor)?` checks the owning actor, closes admission and
 synchronously retires active members without running their bodies or waiting

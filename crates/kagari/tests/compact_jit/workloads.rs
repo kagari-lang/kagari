@@ -47,7 +47,7 @@ fn benchmark_observation_preserves_native_call_routes() {
         let physical = if name == "fibonacci" { 22 } else { 1 };
         let mut cold = program.runtime(Default::default());
         assert_eq!(
-            cold.run_entry(&cancel).unwrap().scalar::<i32>(),
+            cold.run_entry_with_cancel(&cancel).unwrap().scalar::<i32>(),
             Some(expected),
             "{name}"
         );
@@ -55,20 +55,26 @@ fn benchmark_observation_preserves_native_call_routes() {
         let mut baseline = program.runtime(Default::default());
         baseline.set_public_jit_entries(true);
         assert_eq!(
-            baseline.run_entry(&cancel).unwrap().scalar::<i32>(),
+            baseline
+                .run_entry_with_cancel(&cancel)
+                .unwrap()
+                .scalar::<i32>(),
             Some(expected)
         );
         assert_eq!(baseline.jit_entries(), entries);
         let mut actor = program.runtime(Default::default());
         actor.start_backend_observation();
         let result = actor
-            .run_entry(&cancel)
+            .run_entry_with_cancel(&cancel)
             .unwrap_or_else(|error| panic!("run {name}: {error}"));
 
         assert_eq!(result.scalar::<i32>(), Some(expected), "{name}");
         let mut control = program.runtime(Default::default());
         assert_eq!(
-            control.run_entry(&cancel).unwrap().scalar::<i32>(),
+            control
+                .run_entry_with_cancel(&cancel)
+                .unwrap()
+                .scalar::<i32>(),
             Some(expected)
         );
         assert_eq!(actor.jit_entries(), control.jit_entries(), "{name}");
@@ -80,7 +86,7 @@ fn benchmark_observation_preserves_native_call_routes() {
             "{name}"
         );
         let before = actor.jit_entries();
-        let result = actor.run_entry(&cancel).unwrap();
+        let result = actor.run_entry_with_cancel(&cancel).unwrap();
         assert_eq!(result.scalar::<i32>(), Some(expected), "{name}");
         assert_eq!(actor.jit_entries() - before, cold.jit_entries(), "{name}");
     }

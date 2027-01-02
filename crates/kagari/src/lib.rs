@@ -37,16 +37,21 @@ pub use failure::{Error, Result};
 pub use kagari_bytecode::artifact::{ArtifactKind, PackageBytes};
 #[cfg(all(feature = "jit", not(target_family = "wasm")))]
 pub use kagari_runtime::compact::jit::JitMode;
+pub use kagari_runtime::compact::{DynamicCompletion, DynamicTask};
+pub use kagari_runtime::compact::{DynamicHostRoot, DynamicHostTypeId, DynamicRegisteredHost};
 pub use kagari_runtime::{
     compact::{
-        ArrayElement, ArrayRoot, AsyncFunc, Completion, DriveStatus, ExecutionError, Func,
-        HostPackage, NativeCtx, NativeFault, NativeRef, Root, Runtime, RuntimeLimits, ScopedFunc,
-        Task, TypedFunc, ValType, Value,
+        ArrayElement, ArrayRoot, AsyncFunc, CallbackRoot, Completion, DriveStatus, EntryValue,
+        ExecutionError, Func, HostPackage, HostRoot, NativeCtx, NativeFault, NativeRef,
+        RegisteredHost, Root, Runtime, RuntimeLimits, ScopedFunc, Task, TypedFunc, ValType, Value,
     },
     error::RuntimeErrorKind,
-    native::shared::{
-        Shared,
-        collections::{SharedList, SharedMap, SharedSet},
+    native::{
+        provider::ActorData,
+        shared::{
+            Shared,
+            collections::{SharedList, SharedMap, SharedSet},
+        },
     },
 };
 pub use program::Program;

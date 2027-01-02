@@ -635,7 +635,13 @@ fn retained_loop_rebinds_only_ordinary_edges_and_retires_their_proofs() {
     for _ in 0..16 {
         assert_eq!(actor.call(invoke, (4, 0)).unwrap(), 39);
     }
-    assert_eq!(actor.run_entry(&cancel).unwrap().scalar::<i32>(), Some(3));
+    assert_eq!(
+        actor
+            .run_entry_with_cancel(&cancel)
+            .unwrap()
+            .scalar::<i32>(),
+        Some(3)
+    );
 
     // Declining the effectful target must not disable its successor.
     install(NEW);

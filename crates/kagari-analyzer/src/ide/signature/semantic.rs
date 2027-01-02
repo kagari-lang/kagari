@@ -225,7 +225,6 @@ impl<'a> Contract<'a> {
         &self,
         parameter: usize,
         file: &FileQueries<'_>,
-        offset: usize,
         cancel: &CancellationToken,
     ) -> Result<Option<(Ty, Option<String>)>, Cancelled> {
         let Some(&(name, original)) = self.parameters.get(parameter) else {
@@ -262,18 +261,20 @@ impl<'a> Contract<'a> {
                 return Ok(None);
             };
             substitution.insert(binder.clone(), callable.clone());
+            let Some(owner) = file.body_owner() else {
+                return Ok(None);
+            };
             let catalog = file.facts().aggregates.scope(cancel)?;
-            let proof = file
-                .method_bounds(&catalog, offset, cancel)
-                .and_then(|assumptions| {
-                    MemberQuery {
-                        aggregates: &catalog,
-                        receiver: &callable,
-                        assumptions: &assumptions,
-                        cancel,
-                    }
-                    .bounds_allow(&bounds, &substitution, None, false)
-                });
+            let Some(assumptions) = file.body_assumptions(owner, &catalog, cancel)? else {
+                return Ok(None);
+            };
+            let proof = MemberQuery {
+                aggregates: &catalog,
+                receiver: &callable,
+                assumptions: &assumptions,
+                cancel,
+            }
+            .bounds_allow(&bounds, &substitution, None, false);
             match proof {
                 Ok(true) => {}
                 Ok(false) | Err(ImplementationSearchError::LimitExceeded) => return Ok(None),

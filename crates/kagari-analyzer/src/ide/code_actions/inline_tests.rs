@@ -1,6 +1,6 @@
 use super::{
     EditPlan, EditTarget, extract, inline,
-    local::Step,
+    local::{Semantics, Step},
     local_tests::{apply_edits, checked, project, select},
 };
 use crate::AnalyzerQueries;
@@ -52,7 +52,7 @@ fn cost_round_trips_from_both_names_with_carets_and_exact_ranges() {
         let Some(EditTarget::Local(proof)) = action.target else {
             panic!()
         };
-        assert!(proof.steps.iter().any(|step| matches!(step, Step::Inline { read: site, .. } if *site == (read.start..read.end))));
+        assert_eq!(proof.binding.unwrap().1, read.start..read.end);
     }
     assert!(view.module(file).unwrap().checked_analysis().is_none());
     for span in [
@@ -127,10 +127,17 @@ fn direct_negation_restores_the_shadowed_parameter_at_a_compact_join() {
     let Some(EditTarget::Local(proof)) = &action.target else {
         panic!()
     };
+    let Semantics::Scalar {
+        expression,
+        destination,
+    } = &proof.semantics
+    else {
+        panic!()
+    };
+    assert!(matches!(&destination[..], [Step::Hole(BuiltinType::I32)]));
     assert!(matches!(
-        &proof.steps[..],
+        &expression[..],
         [
-            Step::Inline { .. },
             Step::Direct(_, Protocol::Neg, BuiltinType::I32),
             Step::Parameter(..)
         ]
@@ -157,9 +164,7 @@ fn lifetime_includes_captures_interpolation_and_indexed_writes() {
         "captured",
         "contextual",
         "inferred",
-        "effect",
         "duplicate",
-        "global",
         "delayed",
         "rhs",
         "assigned",
@@ -179,6 +184,23 @@ fn lifetime_includes_captures_interpolation_and_indexed_writes() {
             None,
             "{name}"
         );
+    }
+    // A call and a lazy static read are safe when neither is delayed past
+    // another operand. They still execute exactly once.
+    for (name, value, consumer) in [
+        ("effect", "next()", "once"),
+        ("global", "GLOBAL", "earlier"),
+    ] {
+        let action = plan(&view, file, select(UNSAFE, name)).unwrap();
+        let edited = apply(UNSAFE, &action);
+        assert_eq!(
+            edited,
+            UNSAFE.replace(
+                &format!("val {name} = {value};\n    val {consumer} = {name};"),
+                &format!("val {consumer} = {value};")
+            )
+        );
+        checked(&edited);
     }
     // Removing just the late references makes each immediately following read eligible.
     let single = UNSAFE

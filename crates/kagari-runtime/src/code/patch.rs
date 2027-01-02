@@ -165,7 +165,7 @@ impl Published {
                 changes.facts.insert(Dependency::Binding(slot));
             }
             let wire = FunctionRef::new(i);
-            if self.revision.code.entry == Some(slot) {
+            if self.revision.entry() == Some(slot) {
                 entry = Some(wire)
             }
             if let Some(old) = dispatch.active_funcs.get(slot.index()) {
@@ -320,7 +320,6 @@ impl Published {
             statics,
             host: self.revision.code.host.clone(),
             natives: natives.dispatch,
-            entry: self.revision.code.entry,
         };
         let (compiled, changes) = code.prepare(
             prepared.projected,
@@ -339,11 +338,12 @@ impl Published {
             base_image_id: self.revision.image_id(),
             changes,
             next: Published {
-                revision: Revision {
+                revision: Revision::shared(
+                    image,
                     compiled,
-                    code: image,
-                }
-                .shared(),
+                    self.revision.entry(),
+                    directory.exports(),
+                ),
                 reload: Arc::new(LineageReloadState {
                     root: self.reload.root.clone(),
                     catalog: Catalog::Installed(Box::new(directory)),

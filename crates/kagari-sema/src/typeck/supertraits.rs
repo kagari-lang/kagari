@@ -158,10 +158,7 @@ pub(crate) fn validate(
         };
         let search = ImplementationSearchContext {
             assumptions: scope.assumptions(),
-            limits: ImplementationSearchLimits {
-                max_checks: 100_000,
-                max_depth: 64,
-            },
+            limits: ImplementationSearchLimits::DISCOVERY,
             cancel,
         };
         if let Some(request) = request {

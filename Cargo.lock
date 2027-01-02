@@ -751,6 +751,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "kagari-capi"
+version = "0.1.0"
+dependencies = [
+ "kagari",
+]
+
+[[package]]
 name = "kagari-cli"
 version = "0.1.0"
 dependencies = [
@@ -1054,6 +1061,8 @@ dependencies = [
  "serde",
  "thiserror",
  "toml",
+ "unicode-segmentation",
+ "unicode-width",
 ]
 
 [[package]]

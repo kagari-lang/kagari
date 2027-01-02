@@ -393,9 +393,9 @@ pub fn run(
 ) -> Run {
     run_with(program, stress, read_trace, |actor| {
         let result = if watched {
-            with_watchdog(actor, |actor| actor.run_entry(cancel))
+            with_watchdog(actor, |actor| actor.run_entry_with_cancel(cancel))
         } else {
-            actor.run_entry(cancel)
+            actor.run_entry_with_cancel(cancel)
         };
         match result {
             Ok(returned) => Outcome::Return(value(&returned)),

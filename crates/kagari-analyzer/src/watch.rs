@@ -1,6 +1,7 @@
 //! Dynamic LSP declaration watches. Workers probe; the MainLoop commits targets and owns registrations.
 
 use crate::protocol::source_uri;
+use kagari_analyzer::workspace::standalone::WatchKind;
 use kagari_source::declaration_tree::profile;
 use lsp_server::{Message, Request, RequestId, Response};
 use lsp_types::{
@@ -10,19 +11,25 @@ use lsp_types::{
 };
 use serde_json::{Value, json};
 use std::{
+    collections::BTreeMap,
     fs,
-    path::{Component, Path, PathBuf},
+    path::{Component, MAIN_SEPARATOR, Path, PathBuf},
 };
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Scope {
+    Exact,
+    Host,
     Ancestor,
     Tree,
 }
 
 /// The export watch frontier observed by a discovery worker, not a live filesystem view.
 #[derive(Clone, PartialEq, Eq)]
-pub(crate) struct WatchTarget {
+pub(crate) struct WatchTarget(Vec<Frontier>);
+
+#[derive(Clone, PartialEq, Eq)]
+struct Frontier {
     scope: Scope,
     path: PathBuf,
     base_uri: Uri,
@@ -31,6 +38,50 @@ pub(crate) struct WatchTarget {
 }
 
 impl WatchTarget {
+    pub(crate) fn probe(root: &Path, directory: &Path) -> Option<Self> {
+        Some(Self(vec![Frontier::probe(root, directory)?]))
+    }
+
+    pub(crate) fn standalone(root: &Path, paths: &BTreeMap<PathBuf, WatchKind>) -> Option<Self> {
+        let targets = paths
+            .iter()
+            .map(|(path, kind)| {
+                let base = if path != root && path.starts_with(root) {
+                    root
+                } else {
+                    path.parent()?
+                };
+                Some(Frontier {
+                    scope: match kind {
+                        WatchKind::Entry => Scope::Exact,
+                        WatchKind::Host => Scope::Host,
+                    },
+                    path: path.clone(),
+                    // A bare drive root is a directory URI, not a document key.
+                    base_uri: if cfg!(windows) && base.parent().is_none() {
+                        format!("file:///{}", base.to_str()?.replace(MAIN_SEPARATOR, "/"))
+                            .parse()
+                            .ok()?
+                    } else {
+                        source_uri(base.to_str()?)?
+                    },
+                    relative_pattern: path_pattern(path.strip_prefix(base).ok()?)?,
+                    absolute_pattern: path_pattern(path)?,
+                })
+            })
+            .collect::<Option<Vec<_>>>()?;
+        (!targets.is_empty()).then_some(Self(targets))
+    }
+
+    fn watchers(&self, relative: bool) -> Vec<Value> {
+        self.0
+            .iter()
+            .flat_map(|entry| entry.watchers(relative))
+            .collect()
+    }
+}
+
+impl Frontier {
     /// Probe only the literal intermediate directories, without following symlinks.
     /// Call off-loop with normalized absolute paths. The export directory itself may
     /// be absent; an external export keeps its own parent as the relative pattern base.
@@ -89,6 +140,11 @@ impl WatchTarget {
             json!({"globPattern": glob})
         };
         let mut watchers = vec![watcher(literal)];
+        if self.scope == Scope::Host {
+            for suffix in ["declarations", "declarations/**/*", "std-profile.toml"] {
+                watchers.push(watcher(&format!("{literal}/{suffix}")));
+            }
+        }
         if self.scope == Scope::Tree {
             let pattern = if literal.ends_with('/') || literal.is_empty() {
                 format!("{literal}**/*")
@@ -159,15 +215,14 @@ impl DeclarationWatch {
     pub(crate) fn observes(&self, path: &Path) -> bool {
         // Notifications carry no registration ID. An acknowledgement triggers a new
         // discovery to catch changes hidden during registration and ancestor handoffs.
-        self.active
-            .as_ref()
-            .is_some_and(|active| match active.target.scope {
-                Scope::Ancestor => self.pending.is_none() && path == active.target.path,
-                Scope::Tree => {
-                    path.starts_with(&active.target.path)
-                        || path == profile::path(&active.target.path)
-                }
+        self.active.as_ref().is_some_and(|active| {
+            active.target.0.iter().any(|entry| match entry.scope {
+                Scope::Exact => path == entry.path,
+                Scope::Host => path.starts_with(&entry.path),
+                Scope::Ancestor => self.pending.is_none() && path == entry.path,
+                Scope::Tree => path.starts_with(&entry.path) || path == profile::path(&entry.path),
             })
+        })
     }
 
     /// Retry or advance the frontier using only the latest committed target.

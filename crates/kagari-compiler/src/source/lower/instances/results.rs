@@ -38,10 +38,7 @@ impl InstancePlanner<'_> {
                 interface,
                 &receiver,
                 &assumptions,
-                ImplementationSearchLimits {
-                    max_checks: 100_000,
-                    max_depth: 64,
-                },
+                ImplementationSearchLimits::DISCOVERY,
                 &self.options.cancel,
             )
             .map_err(|_| invalid())?

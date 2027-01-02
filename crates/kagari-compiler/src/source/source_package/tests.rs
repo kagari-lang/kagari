@@ -172,7 +172,11 @@ fn intrinsic_helpers_have_no_fabricated_authored_owner_and_round_trip() {
     let engine = CompactProviders::core(&cancel).unwrap().into_engine();
     let program = engine.link(reopen().into_parts().0, &cancel).unwrap();
     let mut actor = program.runtime(Default::default());
-    let result = actor.run_entry(&cancel).unwrap().string_root().unwrap();
+    let result = actor
+        .run_entry_with_cancel(&cancel)
+        .unwrap()
+        .string_root()
+        .unwrap();
     assert_eq!(actor.borrow(&result).unwrap(), "witness");
 }
 
@@ -256,7 +260,7 @@ fn source_free_callable_closure_uses_the_shared_receiver_after_attachment() {
     assert_eq!(
         linked
             .runtime(Default::default())
-            .run_entry(&cancel)
+            .run_entry_with_cancel(&cancel)
             .unwrap()
             .scalar::<i32>(),
         Some(42)

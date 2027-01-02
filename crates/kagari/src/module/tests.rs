@@ -79,7 +79,6 @@ fn config(module: &mut ModuleBuilder) -> Result<()> {
 
 fn boost(module: &mut ModuleBuilder) -> Result<()> {
     module.method(
-        "Config",
         "boost",
         |cancel: &CancellationToken, config: &mut Config, value: i32| {
             assert!(cancel.check().is_ok());
@@ -89,43 +88,68 @@ fn boost(module: &mut ModuleBuilder) -> Result<()> {
 }
 
 fn multiplier(module: &mut ModuleBuilder) -> Result<()> {
-    module.method("Config", "multiplier", |c: &Config| c.multiplier)
+    module.method("multiplier", |c: &Config| c.multiplier)
+}
+
+#[test]
+fn inferred_names_reserve_local_methods_and_shared_getters() -> Result<()> {
+    #[derive(SharedType)]
+    struct Item {
+        amount: i32,
+    }
+
+    let mut module = NativeModule::builder("game");
+    module.shared_type::<Item>()?;
+    assert!(matches!(module.method("get_amount", |s: &Item| s.amount),
+        Err(Error::Configuration(message)) if message.contains("duplicate method Item::get_amount")));
+    module.method("total", |s: &Item| s.amount)?;
+    assert!(matches!(module.method("total", |s: &Item| s.amount),
+        Err(Error::Configuration(message)) if message.contains("duplicate method Item::total")));
+    let mut other = NativeModule::builder("game");
+    other.method("level", |p: &Player| p.level)?;
+    other.method("get_amount", |s: &Item| s.amount)?;
+    assert!(matches!(
+        other.shared_type::<Item>(),
+        Err(Error::Configuration(message)) if message == "duplicate snapshot projection Item::amount"
+    ));
+    other.func("Item", || 0_i32)?;
+    assert!(matches!(
+        other.build(),
+        Err(Error::Configuration(message)) if message == "unknown Native or Host receiver Item"
+    ));
+    Ok(())
 }
 
 fn exclusive_multiplier(module: &mut ModuleBuilder) -> Result<()> {
-    module.method("Config", "multiplier", |c: &mut Config| c.multiplier)
+    module.method("multiplier", |c: &mut Config| c.multiplier)
 }
 
 fn bonus(module: &mut ModuleBuilder) -> Result<()> {
     module.native_type::<BonusValue>()?;
-    module.method("Bonus", "multiplier", |bonus: &BonusValue| bonus.multiplier)?;
+    module.method("multiplier", |bonus: &BonusValue| bonus.multiplier)?;
     module.func_with_ctx("bonus", |cx: &mut NativeCtx<'_, '_>| {
         cx.alloc_payload(BonusValue { multiplier: 1 })
     })
 }
 
 fn send_message(module: &mut ModuleBuilder) -> Result<()> {
-    module.method(
-        "Player",
-        "send_message",
-        |p: &mut Player, text: &str| -> Score {
-            let points = p.hp;
-            p.hp -= text.len() as i32;
-            Score {
-                stats: Stats { points },
-            }
-        },
-    )
+    module.method("send_message", |p: &mut Player, text: &str| -> Score {
+        let points = p.hp;
+        p.hp -= text.len() as i32;
+        Score {
+            stats: Stats { points },
+        }
+    })
 }
 
 fn preview_message(module: &mut ModuleBuilder) -> Result<()> {
-    module.method("Player", "send_message", |p: &Player, _: &str| Score {
+    module.method("send_message", |p: &Player, _: &str| Score {
         stats: Stats { points: p.hp },
     })
 }
 
 fn damage(module: &mut ModuleBuilder) -> Result<()> {
-    module.method("Player", "damage", |p: &Player, before: Score| {
+    module.method("damage", |p: &Player, before: Score| {
         before.stats.points - p.hp
     })
 }
@@ -272,7 +296,7 @@ fn host_method_conversion_limits_guard_mutation_and_release_the_receiver() -> Re
             m.host_type::<Player>()?;
             m.value_type::<Score>()?;
             send_message(m)?;
-            m.method("Player", "spend", |p: &mut Player, costs: Vec<i32>| {
+            m.method("spend", |p: &mut Player, costs: Vec<i32>| {
                 p.hp -= costs.into_iter().sum::<i32>();
                 p.hp
             })
@@ -461,7 +485,7 @@ fn provider_contracts_preserve_schema_and_ownership_but_ignore_rust_identity() -
     let mismatch = Engine::builder()
         .module("game", |module| {
             module.shared_type::<BonusSnapshot>()?;
-            module.method("Bonus", "set", |bonus: &mut Editable| bonus.0 = 0)
+            module.method("set", |bonus: &mut Editable| bonus.0 = 0)
         })?
         .build();
     assert!(matches!(mismatch,
@@ -561,7 +585,7 @@ fn unresolved_types_and_wrong_storage_targets_reject_during_registration() -> Re
     ));
     // Both carriers are installed with the same short name. A method in
     // inventory must still borrow its own provider's exact payload.
-    wrong.method("Player", "level", |p: &Player| p.level)?;
+    wrong.method("level", |p: &Player| p.level)?;
     wrong.value_type::<Score>()?;
     wrong.value_type::<Stats>()?;
     assert!(

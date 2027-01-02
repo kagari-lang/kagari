@@ -34,11 +34,6 @@ mod dependencies;
 mod methods;
 mod predicates;
 
-const REQUIREMENT_LIMITS: ImplementationSearchLimits = ImplementationSearchLimits {
-    max_checks: 4096,
-    max_depth: 64,
-};
-
 /// Checked declaration sources and their retained identity scope for application validation.
 pub(super) struct ApplicationContext<'a> {
     pub catalog: &'a CatalogView<'a>,
@@ -88,7 +83,8 @@ pub(super) fn validate_in_scope(
 
 /// On failure, pass the applied nominal type and its declaration's original
 /// subject and predicate. Substitution can make distinct obligations identical.
-/// Reporting never supplies evidence for the solver.
+/// Returns whether the search stayed within budget, not whether the bounds
+/// hold. Reporting never supplies evidence for the solver.
 pub(super) fn validate_reporting(
     context: ApplicationContext<'_>,
     ty: &Ty,
@@ -97,7 +93,7 @@ pub(super) fn validate_reporting(
     diagnostics: &mut DiagnosticBuffer,
     cancel: &CancellationToken,
     report: &mut dyn FnMut(&Ty, &Ty, &NominalTy) -> bool,
-) {
+) -> bool {
     if let Err(reason) = validate_shape(context.catalog, ty, cancel) {
         if cancel.check().is_ok() {
             diagnostics.push(
@@ -109,7 +105,7 @@ pub(super) fn validate_reporting(
                 .with_span(span),
             );
         }
-        return;
+        return true;
     }
     // Signature completion and body-query publication recheck this same token;
     // cancellation is returned there, not converted into a semantic diagnostic here.
@@ -119,11 +115,13 @@ pub(super) fn validate_reporting(
         diagnostics.push(
             Diagnostic::error(DiagnosticKind::CompileLimitExceeded {
                 resource: "trait implementation search",
-                limit: 4096,
+                limit: ImplementationSearchLimits::PROOF.max_checks,
             })
             .with_span(span),
         );
+        return false;
     }
+    true
 }
 
 /// Check the complete application tree before any zip, substitution or trait search.
@@ -264,7 +262,7 @@ pub(super) fn validate_requirements(
 ) -> Result<(), ImplementationSearchError> {
     let search = ImplementationSearchContext {
         assumptions: scope.assumptions(),
-        limits: REQUIREMENT_LIMITS,
+        limits: ImplementationSearchLimits::PROOF,
         cancel,
     };
     check_requirements(
@@ -413,10 +411,7 @@ fn validate_outputs(
     let self_type = Ty::self_type(instance.declaration.clone());
     let search = ImplementationSearchContext {
         assumptions: bounds,
-        limits: ImplementationSearchLimits {
-            max_checks: 4096,
-            max_depth: 64,
-        },
+        limits: ImplementationSearchLimits::PROOF,
         cancel,
     };
     let owner = receiver.unwrap_or(&self_type);
@@ -490,7 +485,7 @@ fn validate_inner(
     let bounds = scope.assumptions();
     let search = ImplementationSearchContext {
         assumptions: bounds,
-        limits: REQUIREMENT_LIMITS,
+        limits: ImplementationSearchLimits::PROOF,
         cancel,
     };
 

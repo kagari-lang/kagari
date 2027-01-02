@@ -154,7 +154,7 @@ impl BodyChecker<'_> {
             } => {
                 let ty = self.infer_expr_type(initializer, env);
                 self.check_pattern(pattern, &ty, success);
-                Ok(!ty.is_never())
+                Ok(self.operand_completes(initializer, &ty))
             }
         }
     }

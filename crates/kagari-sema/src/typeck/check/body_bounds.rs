@@ -1,34 +1,60 @@
 //! Fixed caller assumptions used by all inference and checked passes of a body.
 
 use crate::{
-    AnalyzedModule,
-    aggregates::CatalogView,
+    aggregates::{CatalogView, implementations::ImplementationSearchError},
     declarations::Declarations,
     resolver::resolved::ResolvedName,
-    semantic::signatures::TypedFunction,
+    semantic::{body::ModuleFacts, signatures::TypedFunction},
     typeck::{GenericBounds, check::function_type_context, constraints},
 };
-use kagari_hir::hir::{
-    ids::{BodyOwner, TraitId},
-    item::storage::ConstOwner,
+use kagari_base::cancellation::CancellationToken;
+use kagari_hir::{
+    hir::{
+        ids::{BodyOwner, TraitId},
+        item::storage::ConstOwner,
+    },
+    lower::LoweredModule,
 };
 use kagari_types::ty::{NominalTy, Ty};
 
-impl AnalyzedModule {
-    /// Recover the declared assumptions used to check this body, before expansion.
-    pub(in crate::typeck) fn declared_body_bounds(
+impl ModuleFacts {
+    /// Expanded caller assumptions for a body in this lowering and its catalog.
+    /// Returns `None` for a missing body or signature, not for an empty scope.
+    ///
+    /// # Errors
+    /// Returns cancellation or a bounded inheritance expansion failure.
+    pub fn body_assumptions(
         &self,
+        lowered: &LoweredModule,
+        declarations: &Declarations,
+        owner: BodyOwner,
+        catalog: &CatalogView<'_>,
+        cancel: &CancellationToken,
+    ) -> Result<Option<GenericBounds>, ImplementationSearchError> {
+        cancel
+            .check()
+            .map_err(|_| ImplementationSearchError::Cancelled)?;
+        self.declared_body_bounds(lowered, declarations, owner, catalog)
+            .map(|bounds| catalog.expanded_bounds(&bounds, cancel))
+            .transpose()
+    }
+
+    fn declared_body_bounds(
+        &self,
+        lowered: &LoweredModule,
+        declarations: &Declarations,
         owner: BodyOwner,
         catalog: &CatalogView<'_>,
     ) -> Option<GenericBounds> {
-        let module = &self.lowered.module;
+        let module = &lowered.module;
+        module.nodes.body_root(owner)?;
         if let BodyOwner::Function(id) = owner {
             let context =
-                function_type_context(&module.headers.functions[id.index()], &self.declarations);
+                function_type_context(&module.headers.functions[id.index()], declarations);
             return Some(function_bounds(
                 context.self_type,
-                self.typed.signatures().function(id)?,
-                &self.declarations,
+                self.signatures().function(id)?,
+                declarations,
                 catalog,
             ));
         }
@@ -40,8 +66,8 @@ impl AnalyzedModule {
             return Some(constraints::implementation_bounds(
                 module,
                 header,
-                &self.declarations,
-                self.typed.type_table().signature_facts(),
+                declarations,
+                self.type_table().signature_facts(),
             ));
         }
         Some(GenericBounds::default())

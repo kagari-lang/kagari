@@ -1,0 +1,4 @@
+/// Docs for A.
+
+fn a() {}
+fn b() {}

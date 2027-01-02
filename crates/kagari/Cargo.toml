@@ -9,7 +9,7 @@ default = ["source", "native"]
 debugger = ["kagari-runtime/debugger"]
 debug-server = ["debugger", "dep:kagari-dap"]
 cancellation = ["kagari-exec/cancellation", "kagari-runtime/cancellation", "kagari-compiler?/cancellation", "kagari-codegen?/cancellation", "kagari-codegen-cranelift?/cancellation", "kagari-codegen-llvm?/cancellation", "kagari-stdlib?/cancellation"]
-source = ["kagari-stdlib?/source", "dep:kagari-core-source", "dep:kagari-source", "dep:kagari-package", "dep:kagari-compiler", "kagari-compiler/source", "dep:kagari-hir", "dep:kagari-sema", "dep:kagari-syntax", "dep:kagari-mir", "dep:blake3", "dep:postcard", "dep:serde"]
+source = ["kagari-stdlib?/source", "dep:kagari-core-source", "kagari-source/presentation", "dep:kagari-package", "dep:kagari-compiler", "kagari-compiler/source", "dep:kagari-hir", "dep:kagari-sema", "dep:kagari-syntax", "dep:kagari-mir", "dep:blake3", "dep:postcard", "dep:serde"]
 aot-load = ["dep:libloading", "dep:blake3"]
 aot-build = ["dep:kagari-codegen", "dep:kagari-codegen-cranelift", "dep:kagari-codegen-llvm", "aot-load"]
 serde = ["kagari-runtime/serde"]
@@ -73,6 +73,11 @@ serde.workspace = true
 kagari-derive.workspace = true
 kagari-codegen-cranelift.workspace = true
 tokio = { version = "1", features = ["rt-multi-thread", "sync"] }
+
+[[example]]
+name = "plugin_host"
+required-features = ["source", "cancellation"]
+test = true
 
 [[example]]
 name = "async_tasks"

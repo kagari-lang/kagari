@@ -136,7 +136,7 @@ impl Scratch {
         self.fits_chain(bytes, banks, 1, 0)
     }
 
-    fn fits_chain(
+    pub(super) fn fits_chain(
         &self,
         bytes: usize,
         [refs, scalars]: [usize; 2],

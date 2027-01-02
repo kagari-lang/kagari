@@ -228,7 +228,7 @@ impl<'a> SnapshotQueries<'a> {
                 cancel.check()?;
                 if let Some(dispatch) = dispatch {
                     if let Some(target) =
-                        self.derived_method(query, offset, declaration, &dispatch.receiver, cancel)?
+                        self.derived_method(query, declaration, &dispatch, cancel)?
                     {
                         return Ok(Some(target));
                     }
@@ -317,6 +317,7 @@ impl<'a> SnapshotQueries<'a> {
         let TraitDispatch {
             receiver,
             interface,
+            ..
         } = dispatch;
         if !receiver.is_concrete()
             || matches!(receiver.kind(), TyKind::Trait(_))
@@ -362,11 +363,11 @@ impl<'a> SnapshotQueries<'a> {
     fn derived_method(
         &self,
         query: &FileQueries<'_>,
-        offset: usize,
         method: &Declaration,
-        receiver: &Ty,
+        dispatch: &TraitDispatch,
         cancel: &CancellationToken,
     ) -> Result<Option<CursorTarget<'a>>, AnalysisError> {
+        let receiver = &dispatch.receiver;
         let (
             TyKind::Struct(ty) | TyKind::ValueStruct(ty) | TyKind::Enum(ty),
             DeclarationId::Definition(method_id),
@@ -392,7 +393,7 @@ impl<'a> SnapshotQueries<'a> {
             // Other derived protocols have no fallback for a Script nominal.
             if request.protocol == Protocol::Debug
                 && header.bounds.values().any(|bounds| !bounds.is_empty())
-                && !query.selects_debug(header, receiver, offset, cancel)?
+                && !query.selects_debug(header, receiver, dispatch.owner, cancel)?
             {
                 return Ok(None);
             }

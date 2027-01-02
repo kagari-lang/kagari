@@ -1,0 +1,59 @@
+use core::cmp::{Ordering, PartialEq, PartialOrd};
+
+host struct Handle;
+
+native struct External;
+
+struct Existing {}
+
+impl Existing {}
+
+struct Unordered {}
+
+impl PartialEq for Unordered {
+    fn eq(self, other: Self) -> bool {
+        false
+    }
+}
+
+impl PartialOrd for Unordered {
+    fn partial_cmp(self, other: Self) -> Option<Ordering> {
+        None
+    }
+}
+
+fn floating(y: f64) -> i32 {
+    val x = f64::from_bits(0x7ff8000000000000u64);
+    if x < y {
+        1i32
+    } else {
+        2i32
+    }
+}
+
+fn custom(a: Unordered, b: Unordered) -> i32 {
+    if a >= b {
+        3i32
+    } else {
+        4i32
+    }
+}
+
+fn asymmetric<F: Fn (i32) -> i32>(pick: bool, callback: fn(i32) -> i32, object: F) -> i32 {
+    val chosen = if pick {
+        callback
+    } else {
+        object
+    };
+    chosen(5i32)
+}
+
+fn incomplete(flag: bool, next: bool, input: Option<i32>) {
+    if flag {}
+    if next {} else if flag {} else {}
+    if val Some(first) = input {}
+    if val Some(second) = input {} else if next {} else {}
+    if val Some(0) | Some(1) = input {} else {}
+}
+
+fn witness(sentinel: bool) {}

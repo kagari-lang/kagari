@@ -6,7 +6,7 @@ use kagari_base::{cancellation::CancellationToken, identity::definition::Definit
 use kagari_bytecode::{evidence::Target, patch::exports::Exports};
 use kagari_exec::{
     declarations::collection::CollectionDemand, exec_types::ConcreteFunctionIdentity,
-    ids::FunctionRef,
+    exports::path::PublicPathError, ids::FunctionRef,
 };
 use kagari_types::ty::{Ty, TyKind};
 
@@ -40,14 +40,14 @@ impl Published {
     }
 
     /// Resolve a verified public path, then require a closed named body.
-    pub(crate) fn bind_export(&self, path: &str) -> Option<NamedEntry> {
+    pub(crate) fn bind_export(&self, path: &str) -> Result<NamedEntry, PublicPathError> {
         let identity = self
             .reload
             .catalog
             .exports()
-            .function(&self.reload.root, path, &[])
-            .ok()?;
+            .function(&self.reload.root, path, &[])?;
         self.bind_named(identity)
+            .ok_or(PublicPathError::InvalidGraph)
     }
 }
 

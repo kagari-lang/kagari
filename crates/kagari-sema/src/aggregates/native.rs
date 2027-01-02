@@ -29,10 +29,7 @@ impl<'a> CatalogView<'a> {
                 interface,
                 receiver,
                 bounds,
-                ImplementationSearchLimits {
-                    max_checks: 4096,
-                    max_depth: 64,
-                },
+                ImplementationSearchLimits::PROOF,
                 cancel,
             )
             .ok()??;

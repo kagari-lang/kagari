@@ -15,10 +15,11 @@ use crate::{
     native::{
         binding::{
             NativeFault, NativeOutput, NativeValue, ResultEncoding,
-            callback::{Cursor, Input, Owned, Value, encoded_callback},
+            arguments::ArgumentCursor,
+            callback::{Input, Owned, Value, encoded_callback},
             storage::StorageUse,
         },
-        provider::{Callback, ProviderIndex},
+        provider::{Callback, ProviderIndex, ValueUses},
         shared::{
             Shared,
             collections::{
@@ -101,7 +102,7 @@ impl Key for String {
     type Route = Owned;
 }
 
-fn key<K: Key>(cx: &mut NativeCtx<'_, '_>, cursor: &mut Cursor) -> Result<K, NativeFault> {
+fn key<K: Key>(cx: &mut NativeCtx<'_, '_>, cursor: &mut ArgumentCursor) -> Result<K, NativeFault> {
     K::decode(cx, cursor)
         .map_err(|error| conversion_error(ConversionStage::Input { index: 1 }, error))
 }
@@ -134,22 +135,27 @@ impl<'a, V: ViewPayload> Methods<'a, V> {
         argument: Option<Ty>,
         result: Ty,
         encoding: ResultEncoding,
-        mut storage: Vec<StorageUse>,
-        read: impl Fn(&V, &mut NativeCtx<'_, '_>, &mut Cursor) -> Result<NativeOutput, NativeFault>
+        mut uses: ValueUses,
+        read: impl Fn(
+            &V,
+            &mut NativeCtx<'_, '_>,
+            &mut ArgumentCursor,
+        ) -> Result<NativeOutput, NativeFault>
         + Send
         + Sync
         + 'static,
     ) -> Option<Callback> {
-        storage.push(StorageUse::resolved::<V>(&self.receiver)?);
+        uses.storage
+            .push(StorageUse::resolved::<V>(&self.receiver)?);
         let mut params = vec![self.receiver.clone()];
         params.extend(argument);
         Some(encoded_callback(
             Signature { params, result },
             Some(ReferenceAccess::Shared),
-            storage,
+            uses,
             encoding,
             Arc::new(move |mut cx, bases| {
-                let mut cursor = Cursor { bases, next: bases };
+                let mut cursor = ArgumentCursor::new(bases);
                 let view = cursor.retain::<V>(&mut cx)?;
                 read(&view, &mut cx, &mut cursor)
             }),
@@ -161,7 +167,7 @@ impl<'a, V: ViewPayload> Methods<'a, V> {
             None,
             Ty::builtin(T::TYPE),
             ResultEncoding::Direct,
-            Vec::new(),
+            ValueUses::default(),
             move |view, _, _| {
                 Ok(NativeOutput::Value(NativeValue::Scalar(
                     read(view).encode(),
@@ -172,11 +178,12 @@ impl<'a, V: ViewPayload> Methods<'a, V> {
     }
 
     fn contains<K: Key>(&self, name: &'static str, test: fn(&V, &K) -> bool) -> Option<ViewMethod> {
+        let mut uses = ValueUses::default();
         let callback = self.method(
-            Some(K::ty(self.index)?),
+            Some(K::ty(self.index, &mut uses)?),
             Ty::builtin(BuiltinType::Bool),
             ResultEncoding::Direct,
-            Vec::new(),
+            uses,
             move |view, cx, cursor| {
                 let found = test(view, &key::<K>(cx, cursor)?);
                 Ok(NativeOutput::Value(NativeValue::Scalar(found.encode())))
@@ -190,17 +197,17 @@ impl<'a, V: ViewPayload> Methods<'a, V> {
         mode: Lookup,
         get: fn(&V, &K) -> Option<Shared<T>>,
     ) -> Option<ViewMethod> {
-        let mut storage = Vec::new();
-        let target = T::result(self.index, self.module, &mut storage)?;
+        let mut uses = ValueUses::default();
+        let target = T::result(self.index, self.module, &mut uses.storage)?;
         let (result, encoding) = match mode {
             Lookup::Get => (binding::option(target.clone()), ResultEncoding::Option),
             Lookup::Index => (target.clone(), ResultEncoding::Direct),
         };
         let callback = self.method(
-            Some(K::ty(self.index)?),
+            Some(K::ty(self.index, &mut uses)?),
             result,
             encoding,
-            storage,
+            uses,
             move |view, cx, cursor| {
                 let item = get(view, &key::<K>(cx, cursor)?);
                 let value = item

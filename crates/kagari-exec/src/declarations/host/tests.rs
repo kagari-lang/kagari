@@ -6,7 +6,7 @@ use crate::{
         host::{
             HostCallPolicy, HostFieldPolicy, HostFieldRef, HostFunctionEffects, HostPassingStyle,
             HostReflectionPolicy, HostTypeOwnership, HostTypePolicy, host_value_function,
-            host_value_method, host_value_policy,
+            host_value_method, host_value_policy, requires_host_policy,
         },
         verify::{
             DeclarationValidationError, aggregate_shape_valid, function_valid, trait_valid,
@@ -27,7 +27,7 @@ use kagari_types::{
     declaration::{FnSignatureCore, Param},
     language::binding,
     scalar::BuiltinType,
-    ty::{GenericParam, NominalTy, Ty, validation::Parameters},
+    ty::{GenericParam, NominalTy, Ty, TyKind, validation::Parameters},
     visibility::Visibility,
 };
 use postcard::{from_bytes, to_allocvec};
@@ -533,6 +533,65 @@ fn host_value_methods_confine_loans_to_the_receiver_and_borrowed_text() {
         native.function.signature.return_type = values(invalid);
         assert!(!host_value_method(&native, |_| false));
     }
+}
+
+#[test]
+fn retained_callbacks_require_owned_parameters_and_exact_host_effects_without_loans() {
+    let mut native = fixture().native_declarations.remove(0);
+    let host = Ty::host(foreign_player());
+    let int = Ty::builtin(BuiltinType::I32);
+    let callback = |input, output| {
+        Ty::new(TyKind::Function {
+            params: vec![input],
+            result: Box::new(output),
+        })
+    };
+    let policy = host_value_policy(vec![HostPassingStyle::Owned; 2]);
+    for handler in [
+        callback(host.clone(), int.clone()),
+        callback(int.clone(), host.clone()),
+    ] {
+        native.function.signature.params[0].ty = handler;
+        native.function.host_policy = None;
+        assert!(requires_host_policy(&native.function));
+        assert!(!checked(&native.function));
+        native.function.host_policy = Some(policy.clone());
+        assert!(checked(&native.function));
+        assert!(host_value_function(&native, |_| false));
+        assert!(!host_value_method(&native, |_| true));
+    }
+    let mut bad = native.clone();
+    bad.function
+        .host_policy
+        .as_mut()
+        .unwrap()
+        .effects
+        .may_allocate = false;
+    assert!(!host_value_function(&bad, |_| true));
+    bad.function.host_policy = Some(policy.clone());
+    bad.function.signature.params[1].ty = host.clone();
+    for style in [
+        HostPassingStyle::Owned,
+        HostPassingStyle::SharedBorrow,
+        HostPassingStyle::UniqueBorrow,
+    ] {
+        bad.function.host_policy.as_mut().unwrap().passing[1] = style;
+        assert!(!host_value_function(&bad, |_| true));
+    }
+    let mut bad = native.clone();
+    bad.function.signature.return_type = host.clone();
+    assert!(!host_value_function(&bad, |_| true));
+    for invalid in [
+        Ty::array(Box::new(host.clone())),
+        binding::option(host.clone()),
+        callback(int.clone(), host.clone()),
+        Ty::host(native.declaration.clone()),
+    ] {
+        native.function.signature.params[0].ty = callback(invalid, host.clone());
+        assert!(!host_value_function(&native, |_| true));
+    }
+    native.function.signature.params[0].ty = callback(int.clone(), int);
+    assert!(!host_value_function(&native, |_| true));
 }
 
 #[test]

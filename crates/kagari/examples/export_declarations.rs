@@ -114,7 +114,9 @@ fn verify_no_export() -> ExampleResult<()> {
         |package| package.bind_native(&binding, typed::<Number>()),
     )?;
     let program = engine.link(verified, &cancel)?;
-    let result = program.runtime(Default::default()).run_entry(&cancel)?;
+    let result = program
+        .runtime(Default::default())
+        .run_entry_with_cancel(&cancel)?;
     if result.scalar::<i32>() != Some(42) {
         return Err("expected the bound number() to return 42".into());
     }

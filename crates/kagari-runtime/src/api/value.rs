@@ -10,20 +10,66 @@ use kagari_types::{
 use super::runtime::conversion::{CallArgument, CallParameters, CallResult};
 
 use crate::{
-    host::HostHandle,
+    host::{HostHandle, HostType},
     native::binding::{ReferenceType, host::HostDeclaration},
     native::managed::ManagedType,
     scalar::Scalar,
     task::scope::scope_type,
     vm::{
-        Argument, TypedRoot, Value,
+        Argument, Fault, TypedRoot, Value, Vm,
         conversion::types::{Codec, ValueReference},
     },
 };
 
+/// A synchronous function value retained by its originating actor's root slab.
+/// Clones share the lease. Moving it between threads does not transfer execution
+/// authority. Generated closures keep their captures and body; named functions
+/// follow the actor's adopted publication.
+///
+/// Detached producers cannot accept actor-local callbacks, even though the
+/// lease itself is `Send + Sync`.
+///
+/// ```compile_fail,E0277
+/// use kagari_runtime::{compact::CallbackRoot, native::provider::{Async, IntoCallback}};
+/// fn async_func<A>(_: impl IntoCallback<Async, A>) {}
+/// async_func(|_: CallbackRoot<(), ()>| async {});
+/// ```
+///
+/// ```compile_fail,E0277
+/// use kagari_base::cancellation::CancellationToken;
+/// use kagari_runtime::{
+///     compact::{CallbackRoot, Completion, NativeFault},
+///     native::provider::{IntoCallback, Pending},
+/// };
+/// fn pending_func<A>(_: impl IntoCallback<Pending, A>) {}
+/// pending_func(|_: Completion<i32>, _: CancellationToken, _: CallbackRoot<(), ()>| {
+///     Ok::<_, NativeFault>(())
+/// });
+/// ```
+pub struct CallbackRoot<A, R> {
+    pub(super) root: TypedRoot,
+    signature: PhantomData<fn(A) -> R>,
+}
+
+impl<A, R> CallbackRoot<A, R> {
+    pub(crate) fn new(root: TypedRoot) -> Self {
+        Self {
+            root,
+            signature: PhantomData,
+        }
+    }
+}
+
+impl<A, R> Clone for CallbackRoot<A, R> {
+    fn clone(&self) -> Self {
+        Self::new(self.root.clone())
+    }
+}
+
 /// An immutable managed string. The lease keeps it live, but only the actor
 /// that issued the lease may resolve it or pass it to script.
-pub struct StringRoot(pub(super) TypedRoot);
+#[derive(Clone)]
+pub struct StringRoot(pub(crate) TypedRoot);
 
 /// An actor-owned array of one exact element type.
 pub struct ArrayRoot<T> {
@@ -86,14 +132,44 @@ impl<T> ValueRoot<T> {
     }
 }
 
-/// Actor-local capability for a registered Rust payload. The actor retains the
-/// payload until explicit removal or shutdown. This token holds no Rust borrow.
-pub struct RegisteredHost<T> {
-    handle: HostHandle,
-    declaration: PhantomData<fn() -> T>,
+/// Resolve a Host by the SDK payload registered in this installation.
+pub enum Sdk {}
+
+/// Use a static `HostDeclaration` independently of the Rust payload type.
+pub enum Declared {}
+
+pub(crate) trait HostMode<T> {
+    fn check_installation(vm: &Vm) -> Result<(), Fault>;
 }
 
-impl<T> RegisteredHost<T> {
+impl<T: HostType> HostMode<T> for Sdk {
+    fn check_installation(vm: &Vm) -> Result<(), Fault> {
+        vm.sdk_host_schema::<T>().map(|_| ())
+    }
+}
+
+impl<D: HostDeclaration> HostMode<D> for Declared {
+    fn check_installation(_: &Vm) -> Result<(), Fault> {
+        Ok(())
+    }
+}
+
+/// Actor-local capability for a registered Rust payload. The actor retains the
+/// payload until explicit removal or shutdown. This token holds no Rust borrow.
+#[allow(
+    private_bounds,
+    reason = "only the runtime defines Host identity modes"
+)]
+pub struct RegisteredHost<T, M: HostMode<T> = Sdk> {
+    handle: HostHandle,
+    declaration: PhantomData<fn(T) -> (T, M)>,
+}
+
+#[allow(
+    private_bounds,
+    reason = "only the runtime defines Host identity modes"
+)]
+impl<T, M: HostMode<T>> RegisteredHost<T, M> {
     pub(super) fn new(handle: HostHandle) -> Self {
         Self {
             handle,
@@ -106,14 +182,30 @@ impl<T> RegisteredHost<T> {
     }
 }
 
-/// Rooted script proxy for an actor-local Host capability of declaration `T`.
+/// Rooted script proxy for SDK payload `T` or a `Declared` Host identity.
 /// Keeping the proxy alive does not prevent explicit removal by its Rust owner.
-pub struct HostRoot<T> {
-    root: TypedRoot,
-    declaration: PhantomData<fn() -> T>,
+/// SDK results must be decoded by the owning actor, even after completion.
+///
+/// ```compile_fail,E0599
+/// use kagari_runtime::compact::{HostRoot, HostType, Outcome};
+/// fn detached<T: HostType>(outcome: &Outcome<HostRoot<T>>) {
+///     let _ = outcome.result();
+/// }
+/// ```
+#[allow(
+    private_bounds,
+    reason = "only the runtime defines Host identity modes"
+)]
+pub struct HostRoot<T, M: HostMode<T> = Sdk> {
+    pub(super) root: TypedRoot,
+    declaration: PhantomData<fn(T) -> (T, M)>,
 }
 
-impl<T> HostRoot<T> {
+#[allow(
+    private_bounds,
+    reason = "only the runtime defines Host identity modes"
+)]
+impl<T, M: HostMode<T>> HostRoot<T, M> {
     pub(super) fn new(root: TypedRoot) -> Self {
         Self {
             root,
@@ -258,7 +350,7 @@ impl<T: ValueReference> sealed::ValueType for ValueRoot<T> {
     }
 }
 
-impl<T: HostDeclaration> Parameter for HostRoot<T> {
+impl<T: HostDeclaration> Parameter for HostRoot<T, Declared> {
     type Input<'a> = &'a Self;
 
     fn ty() -> Ty {
@@ -266,7 +358,7 @@ impl<T: HostDeclaration> Parameter for HostRoot<T> {
     }
 }
 
-impl<T: HostDeclaration> sealed::Parameter for HostRoot<T> {
+impl<T: HostDeclaration> sealed::Parameter for HostRoot<T, Declared> {
     type Arg<'a> = <Self as Parameter>::Input<'a>;
 
     fn argument<'a>(input: Self::Arg<'a>) -> Argument<'a> {
@@ -274,9 +366,9 @@ impl<T: HostDeclaration> sealed::Parameter for HostRoot<T> {
     }
 }
 
-impl<T: HostDeclaration> ValueType for HostRoot<T> {}
+impl<T: HostDeclaration> ValueType for HostRoot<T, Declared> {}
 
-impl<T: HostDeclaration> sealed::ValueType for HostRoot<T> {
+impl<T: HostDeclaration> sealed::ValueType for HostRoot<T, Declared> {
     fn read(value: Value) -> Self {
         let root = bound_root(value);
         debug_assert!(matches!(root.ty().kind(), TyKind::Host(_)));

@@ -1,5 +1,6 @@
 #[cfg(all(feature = "debugger", not(target_family = "wasm")))]
 mod debugger;
+mod sdk;
 
 use std::{slice, sync::Arc};
 
@@ -22,7 +23,7 @@ use crate::{
     api::{
         engine::registration::{HostPackage, InstallError},
         program::BindError,
-        value::HostRoot,
+        value::{Declared, HostRoot},
     },
     code::reflection::TypeMetadataError,
     host::{HostFault, HostFieldBinding},
@@ -133,6 +134,8 @@ fn host_outcome_validates_at_publication_not_when_cloning_the_lease() {
 
     struct Player;
 
+    type PlayerRoot = HostRoot<Player, Declared>;
+
     impl HostDeclaration for Player {
         fn declaration() -> DefinitionId {
             DefinitionId::root(SourceFile::new(FILE, "").module_identity().clone())
@@ -163,11 +166,13 @@ fn host_outcome_validates_at_publication_not_when_cloning_the_lease() {
     let program = engine.link(stripped(draft, &cancel), &cancel).unwrap();
     let bind = || {
         program
-            .bind_async::<(HostRoot<Player>,), HostRoot<Player>>("return_player")
+            .bind_async::<(PlayerRoot,), PlayerRoot>("return_player")
             .unwrap()
     };
     let mut actor = program.runtime(RuntimeLimits::default());
-    let registration = actor.register_host::<Player, _>(&schema, 11_i32).unwrap();
+    let registration = actor
+        .register_host_as::<Player, _>(&schema, 11_i32)
+        .unwrap();
     let root = actor.root_host(&registration).unwrap();
     let first = actor.submit(bind(), (&root,)).unwrap();
     assert_eq!(actor.drive_ready().unwrap(), DriveStatus::Idle);

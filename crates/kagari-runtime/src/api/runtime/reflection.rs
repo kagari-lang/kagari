@@ -25,10 +25,13 @@ use crate::{
 use super::{
     Runtime, Task,
     conversion::{CallParameters, CallResult},
+    dynamic::{StringOutput, ValType, Value as DynamicValue},
 };
 
 /// A live actor lease with the exact public struct layout checked at binding.
+/// Cloning shares the lease, including its allocation generation, not a copy of the object.
 /// Neither a raw heap slot nor a type name can construct this capability.
+#[derive(Clone)]
 pub struct StructRoot {
     root: TypedRoot,
     layout: Arc<ReflectedStruct>,
@@ -186,23 +189,35 @@ pub trait ReflectedRoot: sealed::Root {}
 impl<T: sealed::Root> ReflectedRoot for T {}
 
 impl Runtime {
-    pub fn call_struct<A: Parameters>(
+    /// Call the current implementation and retain its public struct result on this actor.
+    pub fn call_struct<A: CallParameters>(
         &mut self,
         function: &StructFunc<A>,
-        inputs: A::Inputs<'_>,
+        inputs: A::Arguments<'_>,
+    ) -> Result<StructRoot, ExecutionError> {
+        self.call_struct_with_cancel(function, inputs, &CancellationToken::default())
+    }
+
+    /// Call a checked struct factory with the supplied cancellation token.
+    pub fn call_struct_with_cancel<A: CallParameters>(
+        &mut self,
+        function: &StructFunc<A>,
+        inputs: A::Arguments<'_>,
         cancel: &CancellationToken,
     ) -> Result<StructRoot, ExecutionError> {
-        if !self.vm.owns_struct_layout(&function.layout) {
-            return Err(Fault::InvalidHandle.into());
-        }
-        let args = A::encode(inputs);
-        let value = self.with_execution_cancel(cancel, |vm, cancel| {
-            vm.run_named(&function.entry, args.as_ref(), cancel)
-        })?;
-        let Value::Ref(root) = value else {
-            return Err(Fault::InvalidAggregateLayout.into());
-        };
-        Ok(StructRoot::new(&self.vm, &function.layout, root)?)
+        self.with_execution_cancel(cancel, |vm, cancel| {
+            let slot = vm.select_named(&function.entry, cancel)?;
+            if !vm.owns_struct_layout(&function.layout) {
+                return Err(Fault::InvalidHandle.into());
+            }
+            let value = A::execute(inputs, vm, cancel, None, |vm, args| {
+                vm.run_current(slot, args, cancel)
+            })?;
+            let Value::Ref(root) = value else {
+                return Err(Fault::InvalidAggregateLayout.into());
+            };
+            Ok(StructRoot::new(vm, &function.layout, root)?)
+        })
     }
 
     /// Call the current body of a checked Script method on this actor's struct.
@@ -253,11 +268,26 @@ impl Runtime {
         receiver: &StructRoot,
         method: &AsyncStructMethod<A, R>,
         inputs: A::Arguments<'_>,
+    ) -> Result<Task<R>, ExecutionError> {
+        self.submit_async_method_with_cancel(
+            receiver,
+            method,
+            inputs,
+            &CancellationToken::default(),
+        )
+    }
+
+    /// Check cancellation through admission. Use the returned task to cancel later.
+    pub fn submit_async_method_with_cancel<A: CallParameters, R: CallResult>(
+        &mut self,
+        receiver: &StructRoot,
+        method: &AsyncStructMethod<A, R>,
+        inputs: A::Arguments<'_>,
         cancel: &CancellationToken,
     ) -> Result<Task<R>, ExecutionError> {
         let future = self.create_method_future(receiver, method, inputs, cancel)?;
         cancel.check().map_err(|_| Fault::Cancelled)?;
-        Ok(Task::new(self.vm.start_task(&future.root)?))
+        Task::admit(&mut self.vm, &future, None)
     }
 
     /// Call a named function that returns a boxed public interface.
@@ -319,7 +349,7 @@ impl Runtime {
     ) -> Result<Task<R>, ExecutionError> {
         let future = self.create_interface_method_future(receiver, method, inputs, cancel)?;
         cancel.check().map_err(|_| Fault::Cancelled)?;
-        Ok(Task::new(self.vm.start_task(&future.root)?))
+        Task::admit(&mut self.vm, &future, None)
     }
 
     /// Return a supported root's canonical exact type after validating its actor.
@@ -368,6 +398,43 @@ impl Runtime {
         self.vm
             .reflect_set_index(&receiver.0, index, (&T::ty(), T::argument(value)), cancel)
             .map(IndexedRoot)
+    }
+
+    /// Read a declared public field without invoking script. Strings and exported
+    /// structs receive independent leases. Private fields count as missing.
+    pub fn get_struct_field_dynamic_rooted(
+        &mut self,
+        receiver: &StructRoot,
+        name: &str,
+        cancel: &CancellationToken,
+    ) -> Result<DynamicValue, ReflectionAccessError> {
+        let root = receiver.checked_root(&self.vm)?;
+        let (value, (ty, layout)) = self.vm.read_public_field(
+            &receiver.layout,
+            root,
+            FieldSelection::Name(name),
+            |image, ty| {
+                if let TyKind::Builtin(kind) = ty.kind() {
+                    let scalar =
+                        ValType::builtin(*kind).map_err(|_| ReflectionAccessError::Unsupported)?;
+                    return Ok((scalar, None));
+                }
+                let layout = receiver
+                    .layout
+                    .nested_layout(image, ty)
+                    .ok_or(ReflectionAccessError::Unsupported)?;
+                Ok((ValType::Struct(ty.clone()), Some(layout)))
+            },
+            cancel,
+        )?;
+        Ok(DynamicValue::decode(
+            &mut self.vm,
+            &ty,
+            layout.as_ref(),
+            value,
+            StringOutput::Rooted,
+            cancel,
+        )?)
     }
 
     /// Read a declared public field of exactly `T`. Managed results get their

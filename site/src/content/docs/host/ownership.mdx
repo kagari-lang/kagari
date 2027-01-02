@@ -98,8 +98,10 @@ inputs that can outlive the call.
 ## Actor data in synchronous callbacks
 
 Create two rooms with `program.actor_with_data(Room { score: 0 })` and
-`program.actor_with_data(Room { score: 100 })`. Register a single
-`func_with_ctx` callback. In the callback, `cx.actor_data_mut::<Room>()?`
+`program.actor_with_data(Room { score: 100 })`. Register
+`m.func("score", |ActorData(r): ActorData<&Room>| r.score)?` once. To edit,
+use `ActorData<&mut Room>`. A cancellation token may precede the wrapper;
+only the following arguments appear in Script. In `func_with_ctx`, `cx.actor_data_mut::<Room>()?`
 borrows the room for the current actor. A `host_func` callback can use
 the same accessor. Rust can inspect `actor.actor_data::<Room>()` between
 calls. The score survives reload and the room drops with its actor.
@@ -109,6 +111,10 @@ with a context can request that type. End borrows before reentry or
 suspension. Send owned inputs to workers and reacquire state on resume.
 
 ## Managed native objects and loans
+
+Use `m.method("rename", |p: &mut Player, name: &str| p.rename(name))?` in the
+receiver's module. The receiver supplies the declaration name. Native methods
+can also take owned strings, records and vectors. Shared receivers are read-only.
 
 Create a managed payload with `let player = actor.root_native(value)?;`.
 The `NativeRoot<T>` lease keeps it alive on that actor. It is not `Clone`:
@@ -122,6 +128,16 @@ Method callbacks (`NativeLoanFn`) borrow the payload via `SharedReceiver<T>` or
 
 Try it locally: `cargo run -p kagari --example scoped_host --features stdlib`
 (<a href={source('crates/kagari/examples/scoped_host.rs')}>source</a>).
+
+## Durable Host access
+
+For a registered `HostType`, call `let reg = actor.register_host(player)?;` and
+`let root = actor.root_host(&reg)?;`. Bind `HostRoot<Player>` and pass `(&root,)`
+to `call`, `call_async` or `submit`. Use `actor.read_host(&reg, |p| p.hp)?` and
+`actor.edit_host(&reg, |p| p.hp += 1)?` between calls. Only the registration
+allows these loans. `actor.remove_host(&reg)?` revokes every proxy, including
+ones held by suspended calls. Use `actor.read_outcome(&outcome)?` to read a
+submitted Host result on its owning actor.
 
 ## Scoped external host access
 
@@ -151,7 +167,7 @@ When Rust retains ownership of external state, bind a scoped entrypoint with
 ## Cooperative cancellation
 
 Pass a `kagari::advanced::CancellationToken` by reference to `call_with_cancel`
-or `run_entry`. The SDK's `cancellation` feature is **off by default**. Host
+or `run_entry_with_cancel`. The SDK's `cancellation` feature is **off by default**. Host
 entry checks, explicit provider checks, cancellation of queued or waiting work
 and scope cleanup still apply. They cannot guarantee interruption of a running
 loop.

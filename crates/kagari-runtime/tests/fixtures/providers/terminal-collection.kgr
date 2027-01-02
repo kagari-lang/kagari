@@ -1,0 +1,16 @@
+fn deep(n: i32) -> i32 {
+    if n == 0 {
+        return 0;
+    }
+    deep(n - 1) + 1
+}
+
+pub fn from_entries(entries: [i32]) -> [[i32]] {
+    deep(256);
+    [entries]
+}
+
+pub fn to_entries(collection: [[i32]]) -> [i32] {
+    deep(256);
+    collection[0]
+}

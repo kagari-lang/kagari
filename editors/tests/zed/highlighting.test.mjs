@@ -97,6 +97,26 @@ test('declaration/type captures and bracket pairs use syntax, not name guesses',
   }
 });
 
+test('collection targets, entry delimiters and nested brackets keep their own roles', () => {
+  const text = 'fn f() { pkg::Map<K, Vec<V>>::["key": Vec::[item; n],][k] }';
+  const tree = parse(text);
+  assert.equal(tree.rootNode.hasError, false, tree.rootNode.toString());
+  const found = captures(text);
+  for (const [needle, scope] of [['pkg', 'variable'], ['Map', 'type'], ['Vec::', 'type'],
+    ['key', 'string'], [': Vec', 'punctuation.delimiter'], ['item', 'variable'], ['n]', 'variable']]) {
+    assert.equal(effectiveCapture(found, text.indexOf(needle)), scope, needle);
+  }
+  const ranges = [];
+  for (const { captures } of query('indents.scm').matches(tree.rootNode)) {
+    const { indent, start, end } = Object.fromEntries(captures.map(({ name, node }) => [name, node]));
+    if (indent.type === 'collection_expression') {
+      ranges.push([indent.childForFieldName('type').text, text.slice(start.startIndex, end.endIndex)]);
+    }
+  }
+  assert.equal(ranges.length, 2);
+  assert.deepEqual(Object.fromEntries(ranges), { 'pkg::Map': '["key": Vec::[item; n],]', Vec: '[item; n]' });
+});
+
 test('named variant payloads highlight declarations without field binding keywords', () => {
   const text = 'enum Event<T> where T: Show { Hit { amount: T } }';
   const found = captures(text);

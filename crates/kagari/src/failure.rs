@@ -14,7 +14,8 @@ use kagari_runtime::compact::AotAdmissionError;
 use kagari_runtime::{
     compact::{
         BindError, ExecutionError, InherentBindError, InstallError, LinkError,
-        ReflectionAccessError, patch::Error as PatchError,
+        ReflectionAccessError, StructBindError, StructFieldBindError, TypeMetadataError,
+        patch::Error as PatchError,
     },
     error::RuntimeErrorKind,
 };
@@ -52,6 +53,12 @@ pub enum Error {
     Bind(#[from] BindError),
     #[error(transparent)]
     Member(#[from] InherentBindError),
+    #[error(transparent)]
+    Struct(#[from] StructBindError),
+    #[error(transparent)]
+    StructField(#[from] StructFieldBindError),
+    #[error(transparent)]
+    TypeMetadata(#[from] TypeMetadataError),
     #[error(transparent)]
     Execution(#[from] Box<ExecutionError>),
     #[error(transparent)]

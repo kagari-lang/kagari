@@ -176,7 +176,10 @@ fn native_caller_snapshots_outgoing_arguments_and_selects_reloaded_callee() {
     actor.set_public_jit_entries(true);
     actor.start_backend_observation();
     assert_eq!(
-        actor.run_entry(&cancel).unwrap().scalar::<i32>(),
+        actor
+            .run_entry_with_cancel(&cancel)
+            .unwrap()
+            .scalar::<i32>(),
         Some(7298)
     );
     actor.set_public_jit_entries(false);
@@ -285,7 +288,7 @@ fn native_caller_snapshots_outgoing_arguments_and_selects_reloaded_callee() {
     let second = RELOAD_V2.replace("caller(7, 2)", "through(7, 2)");
     publish(&program, &second);
     let mut delayed = program.runtime(Default::default());
-    let queued = delayed.start_entry(&cancel).unwrap();
+    let queued = delayed.start_entry_with_cancel(&cancel).unwrap();
     assert!(queued.outcome().is_none());
     assert_eq!(delayed.jit_entries(), 0);
     assert_eq!(
@@ -409,7 +412,10 @@ fn native_caller_snapshots_outgoing_arguments_and_selects_reloaded_callee() {
     // The pinned v2 entry can reach the v4 body without a second Runtime entry.
     assert_eq!(delayed.jit_entries(), counted_entries(1, 2));
     assert_eq!(
-        delayed.run_entry(&cancel).unwrap().scalar::<i32>(),
+        delayed
+            .run_entry_with_cancel(&cancel)
+            .unwrap()
+            .scalar::<i32>(),
         Some(7280)
     );
 }

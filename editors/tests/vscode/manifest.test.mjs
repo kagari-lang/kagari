@@ -41,8 +41,12 @@ test('manifest contributes Kagari syntax and activates the bundled language clie
       if (suffix === 'kgr') assert.equal(language.icon[mode], iconPath);
     }
   }
-  assert.deepEqual(manifest.contributes.commands.map(({ command }) => command),
-    ['kagari.refreshDeclarations', 'kagari.runCheck']);
+  assert.deepEqual(manifest.contributes.commands.map(({ command }) => command), [
+    'kagari.refreshDeclarations', 'kagari.runCheck', 'kagari.joinLines', 'kagari.moveItemUp', 'kagari.moveItemDown',
+  ]);
+  for (const command of manifest.contributes.commands.slice(2)) {
+    assert.equal(command.enablement, 'editorLangId == kagari && !editorReadonly && !editorHasMultipleSelections');
+  }
   const settings = manifest.contributes.configuration.properties;
   assert.equal(settings['kagari.server.path'].default, '');
   assert.equal(settings['kagari.server.path'].scope, 'machine');
@@ -53,6 +57,10 @@ test('manifest contributes Kagari syntax and activates the bundled language clie
   assert.deepEqual(callableSnippets.enum, ['addParentheses', 'fillArguments', 'none']);
   assert.equal(callableSnippets.default, 'addParentheses');
   assert.equal(callableSnippets.scope, 'window');
+  const postfix = settings['kagari.completion.postfix.enable'];
+  assert.equal(postfix.type, 'boolean');
+  assert.equal(postfix.default, true);
+  assert.equal(postfix.scope, 'window');
   const maxWidth = settings['kagari.format.maxWidth'];
   assert.deepEqual(maxWidth.type, ['integer', 'null']);
   assert.equal(maxWidth.default, null);
@@ -65,6 +73,10 @@ test('manifest contributes Kagari syntax and activates the bundled language clie
   assert.equal(settings['kagari.inlayHints.chainedTypes'].default, true);
   assert.equal(settings['kagari.codeLens.references'].default, false);
   assert.equal(settings['kagari.codeLens.implementations'].default, false);
+  const runnables = settings['kagari.codeLens.runnables'];
+  assert.equal(runnables.type, 'boolean');
+  assert.equal(runnables.default, false);
+  assert.equal(runnables.scope, 'window');
   assert.equal(settings['kagari.checkOnSave.mode'].default, 'inProcess');
 });
 

@@ -1,5 +1,7 @@
 mod applications;
+mod callback;
 mod host_text;
+mod injection;
 mod option;
 mod ownership;
 mod policy;
@@ -53,10 +55,12 @@ use crate::{
         engine::registration::HostPackage,
     },
     code::{Bindings, LinkError, Published, tests::patch},
+    compact::CallbackRoot,
     heap::GcHeap,
     native::{
-        binding::{NativeFault, NativeFn, NativeLinkFault, NativeRef, Script, typed},
+        binding::{NativeFault, NativeFn, NativeLinkFault, NativeRef, Operation, typed},
         bundled::CompactProviders,
+        provider::{Context, IntoCallback, ProviderIndex},
     },
     vm::{
         Argument, CallFrame, Execution, Fault, FaultOrigin, RuntimeLimits, Scratch, Value, Vm,
@@ -651,29 +655,26 @@ fn retained_native_site_uses_its_exact_import_after_the_last_current_call_disapp
     ));
 }
 
-struct Drive;
+fn context<A>(f: impl IntoCallback<Context, A>) -> Operation {
+    f.prepare(&ProviderIndex::default())
+        .unwrap()
+        .into_operation()
+}
 
-type Counter = Script<(i32,), i32>;
-
-impl NativeFn for Drive {
-    type Args = (&'static str, Counter, i32);
-    type Output = String;
-
-    fn call<'call>(
-        cx: &mut NativeCtx<'call, '_>,
-        (prefix, callback, offset): (NativeRef<'call, str>, NativeRef<'call, Counter>, i32),
-    ) -> Result<String, NativeFault> {
-        let first = cx.call_script(&callback, &[Argument::Scalar((-1_i64) as u64)]);
-        assert!(
-            matches!(first, Err(error) if matches!(error.fault, Fault::Overflow) && error.location.is_some())
-        );
-        let again = cx.call_script(&callback, &[Argument::Scalar((-1_i64) as u64)]);
-        assert!(matches!(again, Err(error) if matches!(error.fault, Fault::StaticFailed { .. })));
-        let Ok(Value::Scalar(result)) = cx.call_script(&callback, &[Argument::Scalar(2)]) else {
-            panic!("a sibling invocation should still use the original callback and captures");
-        };
-        Ok(format!("{}: {offset}+2={result}", cx.string(&prefix)?))
-    }
+fn drive<'call>(
+    cx: &mut NativeCtx<'call, '_>,
+    prefix: NativeRef<'call, str>,
+    callback: CallbackRoot<(i32,), i32>,
+    offset: i32,
+) -> Result<String, NativeFault> {
+    let first = cx.call_callback(&callback, (-1,));
+    assert!(matches!(first, Err(NativeFault::Execution(error))
+        if matches!(error.fault, Fault::Overflow) && error.location.is_some()));
+    let again = cx.call_callback(&callback, (-1,));
+    assert!(matches!(again, Err(NativeFault::Execution(error))
+        if matches!(error.fault, Fault::StaticFailed { .. })));
+    let result = cx.call_callback(&callback, (2,))?;
+    Ok(format!("{}: {offset}+2={result}", cx.string(&prefix)?))
 }
 
 fn drive_import(owner: &ModuleIdentity) -> Native {
@@ -710,9 +711,7 @@ fn link_reentry<const N: usize>(
     let mut bindings = core_native(cancel);
     let owner = draft.modules[draft.root.index()].identity.clone();
     let authorized = reentry_provider(owner).native_declarations.pop().unwrap();
-    bindings
-        .bind_operation(authorized, typed::<Drive>())
-        .unwrap();
+    bindings.bind_operation(authorized, context(drive)).unwrap();
     let verified = VerifiedCompactProgram::new(draft, cancel).unwrap();
     let entries = names.map(|name| function(&verified, name).1);
     let linked = Published::link_with_bindings(

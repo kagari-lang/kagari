@@ -27,7 +27,13 @@ fn source_free_numeric_sampling_executes_and_reclaims_temporary_objects() {
     // Repeated calls on one small heap require reclaiming the geometry objects;
     // the artifact-only SDK does not expose individual GC root registrations.
     for _ in 0..16 {
-        assert_eq!(actor.run_entry(&cancel).unwrap().scalar::<i32>(), Some(42));
+        assert_eq!(
+            actor
+                .run_entry_with_cancel(&cancel)
+                .unwrap()
+                .scalar::<i32>(),
+            Some(42)
+        );
         assert_eq!(
             actor
                 .call_with_cancel(checksum.clone(), (), &cancel)

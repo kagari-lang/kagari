@@ -660,6 +660,42 @@ impl<'a> CatalogView<'a> {
         candidates.trait_candidates(id, head, None, &self.filter, || cancel.check())
     }
 
+    /// Prune only disjoint constructors, not unsolved arguments. Unlike proof,
+    /// inference must compare the original shapes before committing equalities.
+    /// Projection normalization may fail for the whole application or introduce
+    /// other dependencies, including via substitution into a receiver pattern.
+    pub(crate) fn inference_candidates<'probe>(
+        &'probe self,
+        application: &NominalTy,
+        receiver: &Ty,
+        cancel: &'probe CancellationToken,
+    ) -> impl Iterator<Item = Result<&'a ImplementationSignature, Cancelled>> + use<'a, 'probe>
+    {
+        let id = &application.declaration;
+        let (head, input) = if receiver.contains_projection()
+            || application.arguments.iter().any(Ty::contains_projection)
+            || application
+                .associated_types
+                .values()
+                .any(Ty::contains_projection)
+        {
+            (None, None)
+        } else {
+            let head = match receiver.kind() {
+                TyKind::Trait(_) => None,
+                _ => type_head(receiver),
+            };
+            (head, input_head(application))
+        };
+        self.indexes.candidates.trait_candidates(
+            id,
+            self.read_candidates(id, head),
+            input,
+            &self.filter,
+            || cancel.check(),
+        )
+    }
+
     /// Prove that a closed, checked application can only use the intrinsic.
     /// Even a potential blanket candidate makes the answer conservative.
     pub fn exclusively_intrinsic(

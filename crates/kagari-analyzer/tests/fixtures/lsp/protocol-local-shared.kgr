@@ -1,0 +1,20 @@
+use backend::answer;
+
+fn disputed() -> i32 {
+    val disputed_value = answer() + 1i32;
+    return disputed_value;
+}
+
+fn extract_left(n: i32) -> i32 {
+    return n * n + answer();
+}
+
+fn inline_left(n: i32) -> i32 {
+    val subtotal = n * n;
+    return subtotal + answer();
+}
+
+fn agreed() -> String {
+    val shared_value = "same";
+    return shared_value;
+}

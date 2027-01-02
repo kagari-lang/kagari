@@ -1,0 +1,63 @@
+use core::cmp::Eq;
+use core::hash::Hash;
+
+struct Cache<T: Hash> {
+    val key: T,
+}
+
+value struct Pair<T, U> where T: Hash, U: Eq {
+    val first: T,
+    val second: U,
+}
+
+impl<A: Hash, B: Eq> Pair<A, B> where B: Hash {}
+
+enum Slot<T: Eq> where T: Hash {
+    Filled(T),
+    Empty,
+}
+
+struct Token;
+
+impl Token {
+    fn code(self) -> i32 {
+        1
+    }
+}
+
+struct Box<T> {
+    val value: T,
+}
+
+impl Box<i32> {}
+
+type Wrapped<A> = Box<[A]>;
+
+impl<A> Wrapped<A> {}
+
+struct Equivalent<T: Eq, U> where U: Hash {
+    val first: T,
+    val second: U,
+}
+
+type Reverse<X: Hash, Y: Eq> = Equivalent<Y, X>;
+
+impl<A: Hash, B> Reverse<A, B> where B: Eq {}
+
+struct Existing<T>;
+
+impl<A> Existing<A> {}
+
+struct AliasTarget;
+
+type Alias = AliasTarget;
+
+impl Alias {}
+
+trait Marker {}
+
+impl Marker for Token {}
+
+mod inner {
+    pub struct Nested;
+}

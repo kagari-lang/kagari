@@ -24,7 +24,7 @@ fn hash_nc03_protocols_run_from_source_and_stripped_artifact() {
         let program = engine.link(product, &cancel).unwrap();
         let value = program
             .runtime(Default::default())
-            .run_entry(&cancel)
+            .run_entry_with_cancel(&cancel)
             .unwrap();
         assert_eq!(
             value.scalar::<i32>(),
@@ -246,7 +246,7 @@ fn hash_nc03_collisions_preserve_entries_and_original_keys_across_edits_and_grow
     );
     let value = program
         .runtime(Default::default())
-        .run_entry(&cancel)
+        .run_entry_with_cancel(&cancel)
         .unwrap();
     assert_eq!(
         value.scalar::<i32>(),

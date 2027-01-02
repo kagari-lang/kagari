@@ -1,4 +1,4 @@
-use crate::{FormatError, Newline, Options, RangeEdit, format, format_range};
+use crate::{FormatError, Newline, Options, RangeEdit, format, format_on_type, format_range};
 use kagari_base::{cancellation::CancellationToken, span::Span};
 use kagari_source::{diagnostic::DiagnosticKind, source::SourceFile};
 use kagari_syntax::{
@@ -287,6 +287,142 @@ fn range_preserves_siblings_grammar_and_trailing_comments(
         grammar(NodeRef::ModuleBody(updated_parse.module().body()))
     );
     assert_eq!(spelling(source.text()), spelling(updated.text()));
+}
+
+#[test]
+fn on_type_uses_the_exact_range_unit_and_preservation_contract() {
+    let text = include_str!("../tests/fixtures/layout/range-siblings.input.kgr");
+    let source = SourceFile::new("range.kgr", text);
+    let cancel = CancellationToken::default();
+    for marker in ["1;", "use_it( first );", "2; // retained\n    }"] {
+        let caret = text.find(marker).unwrap() + marker.len();
+        let explicit = format_range(
+            &source,
+            Span::new(caret - 1, caret),
+            Options::default(),
+            &cancel,
+        )
+        .unwrap();
+        let typed = format_on_type(&source, caret, Options::default(), &cancel).unwrap();
+        if marker.ends_with(';') {
+            assert!(explicit.is_some());
+            assert_eq!(typed, explicit);
+            assert_eq!(typed.unwrap().range.end, caret);
+        } else {
+            // The block contains attached line comments, unlike the statement.
+            assert!(typed.is_none());
+        }
+    }
+    cancel.cancel();
+    assert!(matches!(
+        format_on_type(
+            &source,
+            text.find(';').unwrap() + 1,
+            Options::default(),
+            &cancel
+        ),
+        Err(FormatError::Cancelled)
+    ));
+}
+
+#[test]
+fn on_type_never_expands_from_literals_comments_inner_tokens_or_recovery() {
+    let template = include_str!("../tests/fixtures/layout/range-siblings.input.kgr");
+    for (statement, marker) in [
+        ("val x=\"text;\";", "text;"),
+        ("val x=r#\"first\n}\"#;", "first\n}"),
+        ("val x=\"{outside}\";", "outside}"),
+        ("val x=';';", "';"),
+        ("val x=b\"text;\";", "text;"),
+        ("val x=1; // comment;", "comment;"),
+        ("val x=/* inner } */1;", "inner }"),
+        ("val x=/* inner */1;", "*/1;"),
+        ("val x=\"{outside}\";", "}\";"),
+        ("val x=[1; 3];", "[1;"),
+        ("val x=if true {1} else {2};", "{1}"),
+        ("val x=;", "x=;"),
+    ] {
+        let text = template.replace("val outside=0;", statement);
+        let caret = text.find(marker).unwrap() + marker.len();
+        let source = SourceFile::new("unsafe.kgr", text);
+        assert_eq!(
+            format_on_type(&source, caret, Options::default(), &Default::default()).unwrap(),
+            None,
+            "{statement}"
+        );
+    }
+    let malformed = SourceFile::new("recovery.kgr", format!("{template}\nfn broken("));
+    let caret = template.find(';').unwrap() + 1;
+    assert!(
+        format_range(
+            &malformed,
+            Span::new(caret - 1, caret),
+            Options::default(),
+            &Default::default()
+        )
+        .unwrap()
+        .is_some()
+    );
+    assert_eq!(
+        format_on_type(&malformed, caret, Options::default(), &Default::default()).unwrap(),
+        None
+    );
+}
+
+#[test]
+fn on_type_limits_brace_input_and_output_but_not_explicit_ranges() {
+    for body in [
+        "val x=1;\n".repeat(10),
+        "val x=1;".repeat(10),
+        " ".repeat(1024),
+    ] {
+        let text = format!("fn large(){{{body}}}");
+        let end = text.len();
+        let source = SourceFile::new("large.kgr", text);
+        let cancel = CancellationToken::default();
+        let explicit = format_range(
+            &source,
+            Span::new(end - 1, end),
+            Options::default(),
+            &cancel,
+        )
+        .unwrap();
+        assert!(explicit.is_some());
+        assert_eq!(
+            format_on_type(&source, end, Options::default(), &cancel).unwrap(),
+            None
+        );
+    }
+}
+
+#[test]
+fn on_type_counts_only_emitted_prefix_bytes_and_accepts_exact_limits() {
+    let cancel = CancellationToken::default();
+    let options = Options {
+        max_width: 1000,
+        newline: Newline::Crlf,
+        ..Options::default()
+    };
+    // Six statements copy the prefix seven times, including the closing brace.
+    for (statements, indent, name, expected_bytes, accepted) in [
+        (6, 130, "boundary", 1024, true),
+        (6, 130, "boundaryx", 1025, false),
+        (7, 0, "boundary", 130, false),
+    ] {
+        let prefix = " ".repeat(indent);
+        let body = "val x=1;".repeat(statements);
+        let text = format!("{prefix}fn {name}(){{{body}}}");
+        let end = text.len();
+        let source = SourceFile::new("prefix.kgr", text);
+        let explicit = format_range(&source, Span::new(end - 1, end), options, &cancel)
+            .unwrap()
+            .unwrap();
+        assert_eq!(explicit.range, Span::new(prefix.len(), end));
+        assert_eq!(explicit.replacement.lines().count(), statements + 2);
+        assert_eq!(explicit.replacement.len(), expected_bytes);
+        let typed = format_on_type(&source, end, options, &cancel).unwrap();
+        assert_eq!(typed, accepted.then_some(explicit));
+    }
 }
 
 fn grammar(root: NodeRef<'_>) -> Vec<(bool, SyntaxKind, &str)> {

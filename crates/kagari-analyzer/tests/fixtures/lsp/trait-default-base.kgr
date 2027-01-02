@@ -1,0 +1,9 @@
+pub trait Read<T> {
+    fn read(self);
+}
+
+pub trait Marker {}
+
+impl<T: Marker> Read<bool> for T {
+    fn read(self) {}
+}

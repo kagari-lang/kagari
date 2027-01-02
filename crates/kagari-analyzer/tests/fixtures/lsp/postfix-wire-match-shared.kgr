@@ -1,0 +1,13 @@
+use backend::Choice;
+
+trait Inspect {
+    fn matches(self);
+}
+
+impl Inspect for Choice {
+    fn matches(self) {}
+}
+
+fn run(value: Choice) {
+    value.matches();
+}

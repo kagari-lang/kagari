@@ -17,17 +17,18 @@ use clap::ValueEnum;
 use kagari_source::{
     diagnostic::Severity,
     identity::FileSpan,
-    line_index::PositionEncoding,
-    presentation::{Applicability, DiagnosticRecord, DiagnosticReport, LabelStyle},
+    presentation::{
+        DiagnosticRecord, DiagnosticReport,
+        render::{ResolvedDiagnostic, escape},
+    },
     source::SourceFile,
 };
-use serde::{Serialize, Serializer};
+use serde::Serialize;
 use serde_json::to_writer;
 use std::{
     collections::BTreeMap,
     io::{self, IsTerminal, Write},
     path::Path,
-    sync::Arc,
 };
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, ValueEnum)]
@@ -46,52 +47,6 @@ pub(crate) enum Color {
     Never,
 }
 
-#[derive(Debug, Clone, Serialize)]
-pub(crate) struct Location {
-    path: String,
-    revision: u64,
-    byte_start: usize,
-    byte_end: usize,
-    start: Position,
-    end: Position,
-    #[serde(skip)]
-    source: Arc<SourceFile>,
-}
-
-#[derive(Debug, Clone, Serialize)]
-struct Position {
-    line: usize,
-    column: usize,
-}
-
-#[derive(Debug, Serialize)]
-struct Label {
-    location: Option<Location>,
-    #[serde(serialize_with = "label_style")]
-    style: LabelStyle,
-    message: String,
-}
-
-fn label_style<S: Serializer>(style: &LabelStyle, serializer: S) -> Result<S::Ok, S::Error> {
-    serializer.serialize_str(match style {
-        LabelStyle::Primary => "primary",
-        LabelStyle::Secondary => "secondary",
-    })
-}
-
-#[derive(Debug, Serialize)]
-struct Edit {
-    location: Location,
-    replacement: String,
-}
-
-#[derive(Debug, Serialize)]
-struct Suggestion {
-    message: String,
-    applicability: &'static str,
-    edits: Vec<Edit>,
-}
-
 #[derive(Debug, Serialize)]
 pub(crate) struct Record {
     #[serde(skip)]
@@ -101,15 +56,8 @@ pub(crate) struct Record {
     context: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     mode: Option<&'static str>,
-    code: String,
-    slug: Option<&'static str>,
-    severity: &'static str,
-    message: String,
-    location: Option<Location>,
-    labels: Vec<Label>,
-    notes: Vec<String>,
-    helps: Vec<String>,
-    suggestions: Vec<Suggestion>,
+    #[serde(flatten)]
+    diagnostic: ResolvedDiagnostic,
 }
 
 #[derive(Debug, Serialize)]
@@ -131,14 +79,13 @@ pub(crate) struct Summary {
 }
 
 impl Summary {
-    fn observe(&mut self, severity: Severity, code: &str) -> &'static str {
-        let (name, total, counts) = match severity {
-            Severity::Error => ("error", &mut self.errors, &mut self.errors_by_code),
-            Severity::Warning => ("warning", &mut self.warnings, &mut self.warnings_by_code),
+    fn observe(&mut self, severity: Severity, code: &str) {
+        let (total, counts) = match severity {
+            Severity::Error => (&mut self.errors, &mut self.errors_by_code),
+            Severity::Warning => (&mut self.warnings, &mut self.warnings_by_code),
         };
         *total += 1;
         *counts.entry(code.to_owned()).or_default() += 1;
-        name
     }
 
     fn write_counts(&self, output: &mut dyn Write, omitted: usize) -> io::Result<()> {
@@ -154,7 +101,7 @@ impl Summary {
                     if index > 0 {
                         write!(output, ", ")?;
                     }
-                    write!(output, "{} ({count})", human::escape(code))?;
+                    write!(output, "{} ({count})", escape(code))?;
                 }
                 writeln!(output)?;
             }
@@ -226,9 +173,9 @@ impl Report {
 
     #[cfg(test)]
     pub(crate) fn has_diagnostic(&self, code: &str, text: &str) -> bool {
-        self.records
-            .iter()
-            .any(|record| record.code == code && record.message.contains(text))
+        self.records.iter().any(|record| {
+            record.diagnostic.code == code && record.diagnostic.message.contains(text)
+        })
     }
 
     pub fn extend(&mut self, context: &str, report: &DiagnosticReport) {
@@ -268,94 +215,39 @@ impl Report {
         diagnostic: DiagnosticRecord,
         source: impl Fn(FileSpan) -> Option<&'a SourceFile>,
     ) {
-        let locate = |span| source(span).and_then(|source| location(span, source));
-        let primary = diagnostic.span.and_then(locate);
-        let mut unavailable = diagnostic.span.is_some() && primary.is_none();
-        let labels = diagnostic
-            .labels
-            .into_iter()
-            .map(|label| {
-                let location = match label.style {
-                    LabelStyle::Primary if Some(label.span) == diagnostic.span => primary.clone(),
-                    LabelStyle::Primary => None,
-                    LabelStyle::Secondary => locate(label.span),
-                };
-                unavailable |= location.is_none();
-                Label {
-                    location,
-                    style: label.style,
-                    message: label.message,
-                }
-            })
-            .collect();
-        let mut notes = diagnostic.notes;
-        if unavailable {
-            notes.push("source location unavailable: retained source identity, revision or range does not match".into());
-        }
-        let mut suggestions = Vec::new();
-        for suggestion in diagnostic.suggestions {
-            // A replacement in one document may depend on every other edit.
-            let edits = suggestion
-                .edits()
-                .iter()
-                .map(|edit| {
-                    Some(Edit {
-                        location: locate(edit.span)?,
-                        replacement: edit.replacement.clone(),
-                    })
-                })
-                .collect::<Option<Vec<_>>>();
-            let Some(edits) = edits else {
-                notes.push(format!(
-                    "omitted suggestion `{}` because an edit location is unavailable",
-                    suggestion.message
-                ));
-                continue;
-            };
-            suggestions.push(Suggestion {
-                message: suggestion.message,
-                applicability: match suggestion.applicability {
-                    Applicability::MachineApplicable => "machine_applicable",
-                    Applicability::MaybeIncorrect => "maybe_incorrect",
-                    Applicability::HasPlaceholders => "has_placeholders",
-                    Applicability::Unspecified => "unspecified",
-                },
-                edits,
-            });
-        }
         self.summary.truncated |= diagnostic.truncated;
+        self.summary.observe(diagnostic.severity, &diagnostic.code);
         self.records.push(Record {
             limited: diagnostic.severity == Severity::Error && !diagnostic.truncated,
-            severity: self.summary.observe(diagnostic.severity, &diagnostic.code),
             kind: "diagnostic",
             context: context.into(),
             mode: None,
-            code: diagnostic.code,
-            slug: diagnostic.slug,
-            message: diagnostic.message,
-            location: primary,
-            labels,
-            notes,
-            helps: diagnostic.helps,
-            suggestions,
+            diagnostic: ResolvedDiagnostic::resolve(diagnostic, source),
         });
     }
 
     pub fn operational(&mut self, context: &str, code: &str, message: impl Into<String>) {
+        self.summary.observe(Severity::Error, code);
         self.records.push(Record {
             kind: "diagnostic",
             context: context.into(),
             mode: None,
-            code: code.into(),
-            slug: None,
             limited: false,
-            severity: self.summary.observe(Severity::Error, code),
-            message: message.into(),
-            location: None,
-            labels: Vec::new(),
-            notes: Vec::new(),
-            helps: Vec::new(),
-            suggestions: Vec::new(),
+            diagnostic: ResolvedDiagnostic::resolve(
+                DiagnosticRecord {
+                    code: code.into(),
+                    slug: None,
+                    truncated: false,
+                    severity: Severity::Error,
+                    message: message.into(),
+                    span: None,
+                    labels: Vec::new(),
+                    notes: Vec::new(),
+                    helps: Vec::new(),
+                    suggestions: Vec::new(),
+                },
+                |_| None,
+            ),
         });
     }
 
@@ -487,7 +379,7 @@ impl Report {
                 continue;
             }
             let line = match options.message_format {
-                MessageFormat::Short => short(record, screen.color),
+                MessageFormat::Short => human::short(record, screen.color),
                 MessageFormat::Human => human::render(record, screen.width, screen.color),
                 MessageFormat::Json => unreachable!("JSON always goes to stdout"),
             };
@@ -524,7 +416,7 @@ impl Report {
                 )?;
             }
             if let Some(hint) =
-                explain::hint(self.records.iter().map(|record| record.code.as_str()))
+                explain::hint(self.records.iter().map(|record| record.diagnostic.code.as_str()))
             {
                 writeln!(output, "{hint}")?;
             }
@@ -564,95 +456,16 @@ impl Report {
 }
 
 fn sort_key(record: &Record) -> (&str, usize, &str, &str, &str, &str) {
-    let (path, offset) = record
-        .location
-        .as_ref()
-        .map(|location| (location.path.as_str(), location.byte_start))
-        .unwrap_or(("", 0));
+    let diagnostic = &record.diagnostic;
+    let (path, offset) = diagnostic.primary().unwrap_or(("", 0));
     (
         path,
         offset,
-        record.severity,
-        &record.code,
+        diagnostic.severity(),
+        &diagnostic.code,
         &record.context,
-        &record.message,
+        &diagnostic.message,
     )
-}
-
-fn location(span: FileSpan, source: &SourceFile) -> Option<Location> {
-    if span.file != source.origin_id()
-        || span.revision != source.revision()
-        || source.span(span.range)? != span
-    {
-        return None;
-    }
-    let start = source.position(span.range.start, PositionEncoding::Utf8)?;
-    let end = source.position(span.range.end, PositionEncoding::Utf8)?;
-    Some(Location {
-        path: source.name().replace('\\', "/"),
-        revision: span.revision.0,
-        byte_start: span.range.start,
-        byte_end: span.range.end,
-        start: Position {
-            line: start.line,
-            column: start.character,
-        },
-        end: Position {
-            line: end.line,
-            column: end.character,
-        },
-        source: Arc::new(source.clone()),
-    })
-}
-
-fn title(record: &Record, color: bool) -> String {
-    let mut tag = format!("{}[{}]", record.severity, human::escape(&record.code));
-    if color {
-        let style = if record.severity == "error" { 31 } else { 33 };
-        tag = format!("\x1b[{style}m{tag}\x1b[0m");
-    }
-    format!("{tag}: {}", human::escape(&record.message))
-}
-
-fn context(record: &Record) -> String {
-    if let Some(mode) = record.mode {
-        return format!(" ({}, {mode})", human::escape(&record.context));
-    }
-    if record.context.is_empty()
-        || record
-            .location
-            .as_ref()
-            .is_some_and(|loc| loc.path == record.context.replace('\\', "/"))
-    {
-        String::new()
-    } else {
-        format!(" ({})", human::escape(&record.context))
-    }
-}
-
-fn short(record: &Record, color: bool) -> String {
-    let prefix = record
-        .location
-        .as_ref()
-        .map_or_else(String::new, |location| {
-            format!(
-                "{}:{}:{}: ",
-                human::escape(&location.path),
-                location.start.line + 1,
-                location.start.column + 1
-            )
-        });
-    let mut line = format!("{prefix}{}", title(record, color));
-    if let Some(label) = record
-        .labels
-        .iter()
-        .find(|label| label.style == LabelStyle::Primary && !label.message.is_empty())
-    {
-        line.push_str(": ");
-        line.push_str(&human::escape(&label.message));
-    }
-    line.push_str(&context(record));
-    line
 }
 
 #[cfg(test)]
@@ -662,7 +475,8 @@ mod tests {
     use kagari_source::{
         diagnostic::{Diagnostic, DiagnosticKind},
         presentation::{
-            DiagnosticLabel, DiagnosticReport, Suggestion as SourceSuggestion, TextEdit,
+            Applicability, DiagnosticLabel, DiagnosticReport, LabelStyle,
+            Suggestion as SourceSuggestion, TextEdit,
         },
     };
     use serde_json::{Value, from_str, json};
@@ -746,7 +560,7 @@ mod tests {
         let mut untrusted = Report::new("check");
         untrusted.operational("root\nnext", "KG_INPUT", "line\r\n\x1b[2J");
         assert_eq!(
-            short(&untrusted.records[0], false),
+            human::short(&untrusted.records[0], false),
             r"error[KG_INPUT]: line\r\n\x1b[2J (root\nnext)"
         );
     }
@@ -768,8 +582,9 @@ mod tests {
         record.span.as_mut().unwrap().revision.0 += 1;
         record.labels.clear();
         report.source_diagnostic("app", record, &source);
-        assert!(report.records[1].location.is_none());
-        assert!(!report.records[1].notes.is_empty());
+        assert!(report.records[1].diagnostic.primary().is_none());
+        let unavailable = serde_json::to_value(&report.records[1]).unwrap();
+        assert!(!unavailable["notes"].as_array().unwrap().is_empty());
         assert!(!render(&report.records[1]).contains("broken"));
         assert_eq!(
             render(&report.records[0]),
@@ -858,5 +673,9 @@ mod tests {
         assert!(text.contains("help: check both names"));
         assert!(text.contains("help: rename both"));
         assert!(!text.contains("help: stale rename"));
+
+        let mut plain = Report::new("check");
+        plain.extend("", &retained);
+        assert_eq!(render(&plain.records[0]), retained.to_string());
     }
 }

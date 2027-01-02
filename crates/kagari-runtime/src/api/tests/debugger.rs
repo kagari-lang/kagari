@@ -122,7 +122,7 @@ fn stopped_sync_entry_wakes_on_effective_cancellation_without_automatic_polls() 
         let watchdog = actor.arm_watchdog();
         endpoint.send(DebugCommand::Pause).unwrap();
         thread::scope(|scope| {
-            let worker = scope.spawn(|| actor.run_entry(&cancel));
+            let worker = scope.spawn(|| actor.run_entry_with_cancel(&cancel));
             let DebugEvent::Stopped { id, .. } = endpoint.recv().unwrap() else {
                 panic!("unexpected log output")
             };
@@ -140,8 +140,14 @@ fn stopped_sync_entry_wakes_on_effective_cancellation_without_automatic_polls() 
             );
         });
         assert_eq!(cancel.check().is_ok(), expire);
-        assert_eq!(actor.run_entry(&token).unwrap().scalar::<i32>(), Some(12));
+        assert_eq!(
+            actor.run_entry_with_cancel(&token).unwrap().scalar::<i32>(),
+            Some(12)
+        );
     }
     endpoint.close();
-    assert_eq!(actor.run_entry(&token).unwrap().scalar::<i32>(), Some(12));
+    assert_eq!(
+        actor.run_entry_with_cancel(&token).unwrap().scalar::<i32>(),
+        Some(12)
+    );
 }

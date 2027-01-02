@@ -55,14 +55,20 @@ Use a **Rust tuple** for `Args`.
 - `((i32, i32),)` — one tuple-valued argument
 
 Calling `program.bind` selects a `pub` function by name. To run a script's
-private or public zero-argument `fn main()`, call `actor.run_entry(&cancel)` and
+private or public zero-argument `fn main()`, call `actor.run_entry()` and
 inspect an outer `Result::Err` with `actor.entry_failure(&value)`.
+
+For a public struct returned by `make`, use `let make = program.bind_struct::<()>("make")?;`
+then `let root = actor.call_struct(&make, ())?;`. Bind a field on the object with
+`root.bind_field::<i32>("count")?` even if it predates a reload. For async members,
+use `bind_async_method` with `call_async_method` or `submit_async_method`. For an
+associated function use `bind_async_associated` with `call_async`.
 
 ## Handling errors cleanly
 
 Kagari distinguishes compile-time, load-time, and runtime failures:
 
-- **Compile errors**: return structured source diagnostics (line/column spans).
+- **Compile errors**: with `source`, use `if let Some(report) = error.diagnostics() { eprintln!("{report}"); }`. The plain-text excerpt shows the rejected revision even after a successful reload. Use `report.records()` for structured data.
 - **Load/link errors**: catch invalid bytecode, missing native providers, or incompatible reload candidates before any script runs.
 - **Execution errors (traps & cancellation)**: inspect `ExecutionError::code()` and the optional `location()`.
 - **Returned script `Err(e)`**: ordinary data returned by a `Result`-returning script function—not a runtime trap.

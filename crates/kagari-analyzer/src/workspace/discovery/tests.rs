@@ -1,5 +1,6 @@
 use super::{
-    CommittedProjectGraph, DeclarationScan, DiscoveredGraphDelta, ProjectContext, discover_project,
+    CommittedProjectGraph, DeclarationScan, DiscoveredGraphDelta, OpenDocuments, ProjectContext,
+    discover_project,
 };
 #[cfg(windows)]
 use crate::workspace::physical::acquire_move;
@@ -26,7 +27,10 @@ fn capture(
 ) -> Result<DiscoveredGraphDelta, String> {
     discover_project(
         root,
-        overlays,
+        OpenDocuments {
+            paths: &overlays.keys().cloned().collect::<Vec<_>>(),
+            overlays,
+        },
         previous,
         DeclarationScan::RequireConfigured,
         &mut Default::default(),
@@ -66,6 +70,25 @@ fn selection<'a>(graph: &'a CommittedProjectGraph, name: &str) -> &'a PackageSel
         .unwrap()
 }
 
+#[cfg(windows)]
+#[test]
+fn rootless_drive_parent_remains_absolute() {
+    let graph = discover_project(
+        Path::new("C:/"),
+        OpenDocuments {
+            paths: &[],
+            overlays: &BTreeMap::new(),
+        },
+        None,
+        DeclarationScan::Rootless,
+        &mut Default::default(),
+        |_| panic!("a rootless scan must not acquire a manifest project"),
+        &CancellationToken::default(),
+    )
+    .unwrap();
+    assert_eq!(graph.root(), Path::new("c:/"));
+}
+
 #[test]
 fn root_manifest_routes_before_the_first_successful_read() {
     let project = TestProject::new();
@@ -77,7 +100,10 @@ fn root_manifest_routes_before_the_first_successful_read() {
     fs::write(root.join("Kagari.toml"), "[package").unwrap();
     let failure = discover_project(
         root,
-        &BTreeMap::new(),
+        OpenDocuments {
+            paths: &[],
+            overlays: &BTreeMap::new(),
+        },
         None,
         DeclarationScan::RequireConfigured,
         &mut Default::default(),

@@ -32,7 +32,10 @@ fn seeded_stream_commits_only_complete_samples_across_aliases() {
     let reject = program.bind_async::<(), i64>("reject_prefix").unwrap();
     let mut actor = program.runtime(Default::default());
     assert_eq!(
-        actor.run_entry(&cancel).unwrap().scalar::<bool>(),
+        actor
+            .run_entry_with_cancel(&cancel)
+            .unwrap()
+            .scalar::<bool>(),
         Some(true)
     );
     assert_eq!(

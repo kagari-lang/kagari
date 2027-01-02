@@ -117,7 +117,7 @@ fn native_array_and_tuple_require_distinct_installations() {
     assert_eq!(
         program
             .runtime(Default::default())
-            .run_entry(&cancel)
+            .run_entry_with_cancel(&cancel)
             .unwrap()
             .scalar::<i32>(),
         Some(42)
@@ -154,7 +154,7 @@ fn failed_compound_shift_keeps_the_original_value_and_both_effects() {
     }) {
         let program = engine.link(load(&bytes, &cancel), &cancel).unwrap();
         let mut actor = program.runtime(Default::default());
-        let Err(fault) = actor.run_entry(&cancel) else {
+        let Err(fault) = actor.run_entry_with_cancel(&cancel) else {
             panic!("expected bad shift")
         };
         assert_eq!(fault.kind(), RuntimeErrorKind::ScriptTrap);
@@ -272,7 +272,7 @@ fn check_evaluation_order(name: &str, expected: &[&str], outcome: Outcome) {
         let running = CancellationToken::default();
         *active.lock().unwrap() = running.clone();
         actor.start_backend_observation();
-        let result = actor.run_entry(&running);
+        let result = actor.run_entry_with_cancel(&running);
         let counts = actor.take_backend_observation().unwrap();
         assert_eq!(counts.interpreted > 0, !jit, "{path} {counts:?}");
         assert_eq!(counts.jit > 0, jit, "{path} {counts:?}");

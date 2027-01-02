@@ -1,0 +1,37 @@
+use app::{Buffer, deliver, fetch, on_current, on_save};
+
+static var LOOKUPS: i32 = 0;
+static var SAVES: i32 = 0;
+
+pub fn install(active: Buffer, amount: i32) {
+    on_current(|| {
+        LOOKUPS += 1;
+        active
+    });
+    on_save(|buf: Buffer| {
+        SAVES += 1;
+        buf.saves = buf.saves + amount;
+    });
+}
+
+pub fn refresh() {
+    fetch();
+}
+
+pub fn flush(watch: Buffer) -> i32 {
+    val before = watch.saves;
+    deliver();
+    watch.saves - before
+}
+
+pub fn effects() -> (i32, i32) {
+    (LOOKUPS, SAVES)
+}
+
+pub fn escape(lent: Buffer) {
+    lent.saves = lent.saves + 1;
+    on_save(|buf: Buffer| {
+        buf.saves = lent.saves;
+    });
+    lent.saves = lent.saves + 10;
+}

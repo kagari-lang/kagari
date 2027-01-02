@@ -53,7 +53,9 @@ fn main() {
     }
     let mut runtime = program.actor();
     runtime.start_backend_observation();
-    let value = runtime.run_entry(&cancel).expect("execute native entry");
+    let value = runtime
+        .run_entry_with_cancel(&cancel)
+        .expect("execute native entry");
     let counts = runtime.take_backend_observation().expect("observe frames");
     let answer = value.scalar::<i32>().expect("i32 answer");
     assert_eq!(answer, 42);

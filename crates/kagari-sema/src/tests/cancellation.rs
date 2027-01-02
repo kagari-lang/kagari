@@ -10,6 +10,7 @@ use crate::{
 };
 use kagari_base::cancellation::CancellationToken;
 use kagari_source::source_database::{SourceDatabase, SourceLayer};
+use kagari_syntax::parser::ParseLimits;
 use kagari_types::scalar::IntegerType;
 use std::{
     cell::RefCell,
@@ -108,6 +109,65 @@ impl Drop for ResetRequest {
     fn drop(&mut self) {
         REQUEST.with(|request| *request.borrow_mut() = None);
     }
+}
+
+#[test]
+fn flat_chain_cancellation_stops_mid_spine_and_allows_a_clean_retry() {
+    let mut sources = SourceDatabase::default();
+    let file = sources
+        .set(
+            "cancel-chain.kgr",
+            format!(
+                "struct Node {{ val next: Node }} fn chain(x: Node) -> Node {{ x{} }}",
+                ".next".repeat(256)
+            ),
+            SourceLayer::Base,
+        )
+        .unwrap();
+    let cancel = CancellationToken::default();
+    let mut db = SemanticDb::default();
+    db.set_parse_limits(ParseLimits {
+        max_tree_depth: 512,
+        ..Default::default()
+    });
+    let project = db.snapshot(sources.snapshot(), &cancel).unwrap();
+    let module = project.module(file).unwrap();
+    module.signatures(&cancel).unwrap();
+
+    // No arguments or sibling expressions can supply these checkpoints.
+    const INTERRUPT_AT: usize = 96;
+    let _reset = ResetRequest;
+    REQUEST.with_borrow_mut(|slot| {
+        *slot = Some(Request {
+            point: Checkpoint::BodyNodes,
+            remaining: INTERRUPT_AT,
+            visits: 0,
+            triggered: false,
+            cancel: cancel.clone(),
+        });
+    });
+    let interrupted = module.analyze(&cancel);
+    let request = REQUEST.with_borrow_mut(|slot| slot.take().unwrap());
+    assert!(request.triggered, "only {} node visits", request.visits);
+    assert!(
+        request.visits < INTERRUPT_AT + 64,
+        "{} visits",
+        request.visits
+    );
+    assert!(matches!(interrupted, Err(AnalysisError::Cancelled)));
+
+    let retry = module.analyze(&Default::default()).unwrap();
+    assert!(retry.diagnostics().is_empty(), "{:?}", retry.diagnostics());
+    let facts = retry.facts();
+    let module = &facts.lowered.module;
+    let body = module
+        .function_body(module.headers.functions[0].id)
+        .unwrap();
+    let tail = module.block(body).tail_expr().unwrap();
+    assert_eq!(
+        facts.typed.type_table().expr_type(tail),
+        Some(facts.typed.signatures().functions()[0].return_type.clone())
+    );
 }
 
 #[test]

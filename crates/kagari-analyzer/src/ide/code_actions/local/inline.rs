@@ -1,13 +1,9 @@
 //! Removing a local requires one resolved use and an intact join on both sides.
 
-use super::{Operation, Origin, Proof, Site, Step, binding_operand};
+use super::{Change, Operation, Origin, Site, binding_operand, binding_type, evaluation};
 use crate::{
     file::FileFacts,
-    ide::{
-        code_actions::{EditPlan, EditTarget, LocalEvidence},
-        cursor,
-        imports::SourceEdit,
-    },
+    ide::{cursor, imports::SourceEdit},
 };
 use kagari_base::{cancellation::CancellationToken, span::Span};
 use kagari_hir::hir::{
@@ -15,7 +11,7 @@ use kagari_hir::hir::{
     nodes::BodyRoot,
 };
 use kagari_sema::resolver::resolved::ResolvedName;
-use kagari_source::identity::FileSpan;
+
 use kagari_syntax::{
     ast::{
         borrow::{Ast, AstNode},
@@ -26,7 +22,6 @@ use kagari_syntax::{
     },
     token::TokenKind,
 };
-use kagari_types::ty::Ty;
 
 pub(super) struct Declaration<'a> {
     pub(super) index: usize,
@@ -57,7 +52,7 @@ pub(super) fn name(block: Ast<'_, BlockExpr>, selection: Span) -> Option<Span> {
 /// Closure bodies, shorthand, interpolation holes and indices have expression
 /// slots in this same owner. A place root is separate and never substitutable.
 /// Named functions and statics have their own non-capturing owners.
-fn sole_read(
+pub(super) fn sole_read(
     facts: FileFacts<'_>,
     owner: BodyOwner,
     local: LocalId,
@@ -82,15 +77,14 @@ fn sole_read(
 }
 
 impl Declaration<'_> {
-    pub(super) fn plan(
-        &self,
-        site: &Site<'_>,
-        mut proof: Proof<'_>,
+    pub(super) fn plan<'a>(
+        &'a self,
+        site: &Site<'a>,
+        facts: FileFacts<'_>,
         owner: BodyOwner,
-        consumer: (ExprView<'_>, ExprId),
-        selection: FileSpan,
-    ) -> Option<EditPlan> {
-        let facts = proof.facts;
+        consumer: (ExprView<'a>, ExprId),
+        cancel: &CancellationToken,
+    ) -> Option<Change<'a>> {
         let hir = &facts.lowered.module;
         let BodyRoot::Block(root) = hir.nodes.body_root(owner)? else {
             return None;
@@ -104,25 +98,26 @@ impl Declaration<'_> {
             .declarations
             .target(ResolvedName::Local(local))?
             .origin;
-        let read = sole_read(facts, owner, local, proof.cancel)?;
+        let read = sole_read(facts, owner, local, cancel)?;
         let span = hir.expr_span(read);
         if site.selection != binding.range && site.selection != span {
             return None;
         }
-        let ty = proof.scalar(read)?;
-        if proof.scalar(initializer)? != ty
-            || facts.typed.type_table().local_type(local)? != Ty::builtin(ty)
-        {
-            return None;
-        }
-        let path = proof.first_operand(consumer.0, consumer.1, span, site.limits)?;
+        let ty = binding_type(facts, local, initializer, read)?;
+        let path = evaluation::path(
+            facts,
+            consumer,
+            span,
+            Operation::Inline,
+            site.limits,
+            cancel,
+        )?;
         if path.id != read || !matches!(path.expr, ExprView::PathExpr(_)) {
             return None;
         }
 
-        // Parentheses and left operands introduce no names. A following val's
-        // pattern is not visible in its initializer. Removing just this binding
-        // restores the initializer's exact parameter environment at the read.
+        // Even a newline cannot separate a preceding block from a new infix
+        // operator. Preserve both that join and the immediate parent's binding power.
         let anchor = site.anchor.body_span();
         let group = match value {
             ExprView::ParenExpr(_) => false,
@@ -130,6 +125,7 @@ impl Declaration<'_> {
             ExprView::BinaryExpr(binary) => {
                 binary.operator()?.precedence() < path.precedence.unwrap_or(0)
             }
+            ExprView::PrefixExpr(_) | ExprView::CastExpr(_) => path.precedence == Some(u8::MAX),
             _ => false,
         };
         let mut limits = path.limits;
@@ -137,12 +133,7 @@ impl Declaration<'_> {
             limits.max_nesting = limits.max_nesting.saturating_sub(3);
             limits.max_tree_depth = limits.max_tree_depth.saturating_sub(2);
         }
-        proof.steps.push(Step::Inline {
-            binding: Origin(binding),
-            read: span.start..span.end,
-            ty,
-        });
-        proof.independent(value, initializer, limits, Operation::Inline)?;
+
         let expression = value.body_span();
         let text = self.binding.source().text();
         let original = text.get(expression.start..expression.end)?;
@@ -151,8 +142,11 @@ impl Declaration<'_> {
         } else {
             original.to_owned()
         };
-        Some(EditPlan {
-            title: "Inline variable".into(),
+        Some(Change {
+            path,
+            value: (value, initializer),
+            limits,
+            binding: Some((Origin(binding), span.start..span.end, ty)),
             edits: vec![
                 SourceEdit {
                     span: deletion(text, self.binding.body_span(), anchor.start)?,
@@ -163,12 +157,6 @@ impl Declaration<'_> {
                     text: replacement,
                 },
             ],
-            target: Some(EditTarget::Local(Box::new(LocalEvidence {
-                selection: Origin(selection),
-                expression: expression.start..expression.end,
-                anchor: anchor.start..anchor.end,
-                steps: proof.steps,
-            }))),
         })
     }
 }

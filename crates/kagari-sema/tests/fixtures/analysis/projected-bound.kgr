@@ -1,0 +1,23 @@
+trait Payload {
+    type Error;
+}
+
+struct Tag {}
+
+impl Payload for Tag {
+    type Error = String;
+}
+
+trait Accept<Key, T> {}
+
+struct Sink {}
+
+impl<T> Accept<bool, Result<T, bool>> for Sink {}
+
+impl<T> Accept<String, Result<T, String>> for Sink {}
+
+fn apply<T, C: Accept<<Tag as Payload>::Error, T>>(value: T, target: C) {}
+
+fn main() {
+    apply(Ok(42), Sink {});
+}

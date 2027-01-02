@@ -15,7 +15,7 @@ use thiserror::Error;
 
 use crate::{
     code::{
-        PreparedFunc,
+        PreparedFunc, ProgramImage,
         aggregate::{AggregateSite, DIRECT_PAYLOAD, FieldTag, NESTED_PAYLOAD, field_operand},
         reflection::{FieldSelection, ReflectedStruct},
     },
@@ -39,6 +39,9 @@ pub enum ReflectionAccessError {
 
     #[error("value does not have the requested exact type")]
     Type,
+
+    #[error("field has no supported public dynamic carrier")]
+    Unsupported,
 
     #[error("value is not an array or tuple")]
     NotIndexed,
@@ -98,9 +101,10 @@ impl Vm {
             layout,
             root,
             selection,
-            |actual| check_reflection_type(actual, ty),
+            |_, actual| check_reflection_type(actual, ty),
             cancel,
         )
+        .map(|(value, ())| value)
     }
 
     pub(crate) fn reflect_indexed_field(
@@ -110,11 +114,11 @@ impl Vm {
         name: &str,
         cancel: &CancellationToken,
     ) -> Result<TypedRoot, ReflectionAccessError> {
-        let value = self.read_public_field(
+        let (value, ()) = self.read_public_field(
             layout,
             root,
             FieldSelection::Name(name),
-            |ty| match ty.kind() {
+            |_, ty| match ty.kind() {
                 TyKind::Array(_) | TyKind::Tuple(_) => Ok(()),
                 _ => Err(ReflectionAccessError::NotIndexed),
             },
@@ -126,21 +130,23 @@ impl Vm {
         }
     }
 
-    fn read_public_field(
+    /// Check the selected carrier before rooting or boxing the field, and return
+    /// the proof alongside its value so the caller need not resolve it again.
+    pub(crate) fn read_public_field<T>(
         &mut self,
         layout: &ReflectedStruct,
         root: &TypedRoot,
         selection: FieldSelection<'_>,
-        check: impl FnOnce(&Ty) -> Result<(), ReflectionAccessError>,
+        check: impl FnOnce(&ProgramImage, &Ty) -> Result<T, ReflectionAccessError>,
         cancel: &CancellationToken,
-    ) -> Result<Value, ReflectionAccessError> {
+    ) -> Result<(Value, T), ReflectionAccessError> {
         let receiver = self.struct_slot(layout, root)?;
         let field = layout
             .field(selection)
             .ok_or(ReflectionAccessError::Missing)?;
-        check(&field.ty)?;
+        let proof = check(&self.view.revision.code, &field.ty)?;
         cancel.check().map_err(|_| Fault::Cancelled)?;
-        match field.storage {
+        let value = match field.storage {
             StoredField::Bank(bank, offset) => {
                 // SAFETY: the typed receiver roots this exact public field.
                 unsafe {
@@ -163,7 +169,8 @@ impl Vm {
                     }))
                 })
             }
-        }
+        }?;
+        Ok((value, proof))
     }
 
     pub(crate) fn reflect_set_field(

@@ -6,46 +6,25 @@ use crate::{
     ide::{
         constructors::{self, FieldOwner},
         cursor,
-        imports::{self, SourceEdit},
+        enum_arms::{ArmPlan, Selection, plan_enum_arms},
+        imports::SourceEdit,
         placeholder::CoreTodo,
     },
-    scope::ScopeIndex,
 };
-use kagari_base::{
-    cancellation::{CancellationToken, Cancelled},
-    identifier::is_identifier,
-    identity::definition::DefinitionId,
-    span::Span,
-};
-use kagari_hir::{
-    hir::{
-        expr::ExprKind,
-        ids::{BodyOwner, ExprId},
-    },
-    imports::catalog::LookupResult,
-};
+use kagari_base::{cancellation::CancellationToken, identifier::is_identifier, span::Span};
+use kagari_hir::hir::{expr::ExprKind, ids::ExprId};
 use kagari_sema::{
     analysis::error::AnalysisError,
     db::{ModuleView, ProjectView},
     declarations::DeclarationId,
 };
-use kagari_syntax::{
-    ast::{
-        borrow::Ast,
-        expr::{FieldInitList, MatchArmList},
-        visit::NodeRef,
-    },
-    parser::ParseLimits,
+use kagari_syntax::ast::{
+    borrow::Ast,
+    expr::{FieldInitList, MatchArmList},
+    visit::NodeRef,
 };
-use kagari_types::{
-    names::NameNamespace,
-    scalar::BuiltinType,
-    surface::builtin_type,
-    ty::{Ty, TyKind},
-};
+use kagari_types::ty::Ty;
 use std::collections::HashSet;
-
-const TODO: &str = "__todo";
 
 pub(super) enum Request<'a> {
     Fields,
@@ -55,11 +34,6 @@ pub(super) enum Request<'a> {
 
 fn complete(list: Ast<'_, MatchArmList>) -> bool {
     list.data().open.as_ref().is_some() && list.data().close.as_ref().is_some()
-}
-
-fn arms_fit(limits: ParseLimits) -> bool {
-    // Reserve list, arm, payload rest and call with its callee and arguments.
-    limits.max_nesting >= 4 && limits.max_tree_depth >= 12
 }
 
 pub(super) fn empty_match(
@@ -91,7 +65,7 @@ pub(super) fn empty_match(
     else {
         return Ok(None);
     };
-    let plan = if arms_fit(limits) {
+    let plan = if cursor::match_arms_fit(limits) {
         entries(view, module, span, Request::Empty(node), cancel)?
     } else {
         None
@@ -162,9 +136,12 @@ pub(super) fn entries(
                 |node, limits| {
                     let fits = match node {
                         NodeRef::StructExpr(_) => {
-                            limits.max_nesting >= 2 && limits.max_tree_depth >= 8
+                            // Reserve a qualified call, including its argument list.
+                            limits.max_nesting >= 4 && limits.max_tree_depth >= 12
                         }
-                        NodeRef::MatchExpr(expr) => complete(expr.arms()) && arms_fit(limits),
+                        NodeRef::MatchExpr(expr) => {
+                            complete(expr.arms()) && cursor::match_arms_fit(limits)
+                        }
                         _ => false,
                     };
                     (fits && node.body_span() == range).then_some(node)
@@ -173,7 +150,7 @@ pub(super) fn entries(
         };
         return match (node, scrutinee) {
             (Some(NodeRef::StructExpr(literal)), None) => {
-                fields(&file, id, literal.field_list(), cancel)
+                fields(view, &file, id, literal.field_list(), cancel)
             }
             (Some(NodeRef::MatchExpr(expr)), Some((names, value))) => {
                 let Some(ty) = facts.typed.type_table().expr_type(value) else {
@@ -188,6 +165,7 @@ pub(super) fn entries(
 }
 
 fn fields(
+    view: &ProjectView,
     file: &FileQueries<'_>,
     id: ExprId,
     list: Ast<'_, FieldInitList>,
@@ -212,11 +190,11 @@ fn fields(
         last = Some(entry.body_span());
     }
     let at = list.body_span().start;
-    let scope = file.bindings_in_scope(at, at);
+    let mut scope = file.bindings_in_scope(at, at);
     let locals = constructors::shorthand_values(scope.visible);
     let substitution = owner.substitution();
     let mut parts = Vec::new();
-    let mut unfinished = false;
+    let mut todo = None;
     for field in owner.fields(file, cancel)? {
         cancel.check()?;
         if !field.visible || !is_identifier(field.name) {
@@ -231,16 +209,18 @@ fn fields(
         {
             parts.push(field.name.to_owned());
         } else {
-            unfinished = true;
-            parts.push(format!("{}: {TODO}", field.name));
+            if todo.is_none() {
+                todo = CoreTodo::checked(view, file, &mut scope.occupied, cancel)?;
+            }
+            let Some(placeholder) = &todo else {
+                return Ok(None);
+            };
+            parts.push(format!("{}: {}", field.name, placeholder.call));
         }
     }
     // A named variant may have reported an unknown label or duplicate
     // instead of a missing one. The diagnostic text is never a selector.
-    if !written.is_empty()
-        || parts.is_empty()
-        || unfinished && !free(file, &scope.occupied, cancel)?
-    {
+    if !written.is_empty() || parts.is_empty() {
         return Ok(None);
     }
     let catalog = file.facts().aggregates.scope(cancel)?;
@@ -257,7 +237,7 @@ fn fields(
         .entries
         .last()
         .is_some_and(|e| e.separator.is_some());
-    let title = if unfinished {
+    let title = if todo.is_some() {
         "Fill missing fields with TODOs"
     } else {
         "Fill missing fields"
@@ -270,7 +250,11 @@ fn fields(
         NodeRef::FieldInitList(list),
         last,
         trailing,
-        EditTarget::Declaration(id.clone(), target.origin),
+        EditTarget::Fields {
+            constructor: (id.clone(), target.origin),
+            applied: owner.applied,
+            todo: todo.map(|item| item.target),
+        },
         title,
         parts,
     ))
@@ -284,65 +268,24 @@ fn arms(
     names: &[String],
     cancel: &CancellationToken,
 ) -> Result<Option<EditPlan>, AnalysisError> {
-    let TyKind::Enum(owner) = ty.kind() else {
-        return Ok(None);
-    };
-    let catalog = file.facts().aggregates.scope(cancel)?;
-    let Some(enumeration) = catalog.enumeration(&owner.declaration) else {
-        return Ok(None);
-    };
-    if names.is_empty() || ty.is_unresolved() {
-        return Ok(None);
-    }
-    let facts = file.facts();
-    // The closing brace is outside every written arm's pattern bindings.
+    // The closing brace is outside all written arm bindings.
     let at = list.body_span().end - 1;
-    let (_, mut occupied) = ScopeIndex::at(facts.lowered, facts.names, at, at, cancel);
-    if let Some(BodyOwner::Function(id)) = file.body_owner() {
-        let Some(function) = facts.typed.signatures().function(id) else {
-            return Ok(None);
-        };
-        for parameter in &function.generic_params {
-            cancel.check()?;
-            occupied.insert(&parameter.name);
-        }
-    }
-    let todo = CoreTodo::resolve(file.module, cancel)?;
-    let Some((call, target)) = todo.call(|name| occupied.contains(name)) else {
-        return Ok(None);
-    };
-    let Some((path, head)) = enum_path(view, file, &owner.declaration, ty, &occupied, cancel)?
+    let catalog = file.facts().aggregates.scope(cancel)?;
+    let Some(ArmPlan {
+        enumeration,
+        expansion: Some(expansion),
+    }) = plan_enum_arms(
+        view,
+        file,
+        &catalog,
+        ty,
+        at,
+        Selection::Uncovered(names),
+        cancel,
+    )?
     else {
         return Ok(None);
     };
-    let origin = |id: &DefinitionId| {
-        view.declaration(&DeclarationId::Definition(id.clone()))
-            .map(|d| d.origin)
-    };
-    let (Some(path_origin), Some(todo_origin)) = (origin(&head), origin(target)) else {
-        return Ok(None);
-    };
-    // The checker emits uncovered variants in declaration order. Even a
-    // previously written constructor may have partial or guarded coverage.
-    let mut missing = names.iter().peekable();
-    let mut parts = Vec::new();
-    for variant in &enumeration.variants {
-        cancel.check()?;
-        if missing.next_if(|name| *name == &variant.name).is_none() {
-            continue;
-        }
-        if !is_identifier(&variant.name) {
-            return Ok(None);
-        }
-        parts.push(format!(
-            "{path}::{}{} => {call}",
-            variant.name,
-            constructors::pattern_suffix(variant)
-        ));
-    }
-    if missing.next().is_some() {
-        return Ok(None);
-    }
     let trailing = list
         .data()
         .arms
@@ -361,72 +304,13 @@ fn arms(
         trailing,
         EditTarget::MatchArms {
             applied: ty.clone(),
-            enumeration: enumeration.declaration.origin,
-            path: (head, path_origin),
-            todo: (target.clone(), todo_origin),
+            enumeration,
+            path: expansion.path,
+            todo: expansion.todo,
         },
         "Add missing match arms with TODOs",
-        parts,
+        expansion.parts,
     ))
-}
-
-fn enum_path(
-    view: &ProjectView,
-    file: &FileQueries<'_>,
-    owner: &DefinitionId,
-    expected: &Ty,
-    occupied: &HashSet<&str>,
-    cancel: &CancellationToken,
-) -> Result<Option<(String, DefinitionId)>, AnalysisError> {
-    let names = file.module.names();
-    // A re-export can rename a type before the local import, including
-    // through a glob. Confirm the actual binding in the consuming module.
-    let visible = names.catalog.scope_spellings(&names.items);
-    for name in owner.name().into_iter().chain(visible) {
-        cancel.check()?;
-        if name != "_"
-            && is_identifier(name)
-            && !occupied.contains(name)
-            && !matches!(builtin_type(name), Some(ty) if ty != BuiltinType::String)
-            && let Some(id) = imports::resolve(file.module, name, NameNamespace::Type, cancel)?
-            && constructors::denotes_enum(file, &id, owner, expected)
-        {
-            return Ok(Some((name.to_owned(), id)));
-        }
-    }
-    // A new foreign path can change package participation and trait
-    // selection. Use a qualified path only inside an existing dependency.
-    let package = owner.module().package();
-    if package != file.module.identity().package()
-        && names
-            .imports
-            .dependencies
-            .binary_search_by(|module| module.package().cmp(package))
-            .is_err()
-    {
-        return Ok(None);
-    }
-    Ok(constructors::qualified_enum(view, file, owner, cancel)?
-        .filter(|path| {
-            path.split_once("::")
-                .is_some_and(|(root, _)| !occupied.contains(root))
-        })
-        .map(|path| (path, owner.clone())))
-}
-
-fn free(
-    file: &FileQueries<'_>,
-    occupied: &HashSet<&str>,
-    cancel: &CancellationToken,
-) -> Result<bool, Cancelled> {
-    let names = file.facts().names;
-    Ok(!occupied.contains(TODO)
-        && matches!(
-            names
-                .catalog
-                .lookup_name(&names.items, TODO, NameNamespace::Value, cancel)?,
-            LookupResult::Missing
-        ))
 }
 
 fn append(

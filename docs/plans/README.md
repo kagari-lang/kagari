@@ -35,7 +35,9 @@ checks. The review recommends discussion order, not a migration schedule.
   [Interface downcast](proposals/interface-downcast.md),
   [Reload and JIT follow-ups](proposals/reload-followups.md),
   [Transient scripts](proposals/transient-scripts.md), [Bytecode protection](proposals/bytecode-protection.md).
-- **Codegen & GC research:** [Native call ABI performance gates](proposals/native-call-abi.md),
+- **Codegen & GC research:** [WebAssembly backend (Tier 1)](proposals/wasm-backend.md),
+  [Standalone JVM bytecode backend (Tier 3)](proposals/jvm-backend.md),
+  [Native call ABI performance gates](proposals/native-call-abi.md),
   [GC, heap and collections](proposals/gc-heap-and-collections.md),
   [Compiler optimization](proposals/compiler-optimization.md),
   [Shared codegen](proposals/shared-codegen.md),

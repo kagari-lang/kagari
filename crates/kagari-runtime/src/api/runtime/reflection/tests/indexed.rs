@@ -26,16 +26,12 @@ fn load_program(cancel: &CancellationToken) -> Program {
 fn reflected_array_banks_match_script_storage_and_managed_reads_remain_rooted() {
     let cancel = CancellationToken::default();
     let program = load_program(&cancel);
-    let saved = program
-        .bind_struct::<()>("saved", "Collections", &[])
-        .unwrap();
-    let fresh = program
-        .bind_struct::<()>("fresh", "Collections", &[])
-        .unwrap();
+    let saved = program.bind_struct::<()>("saved").unwrap();
+    let fresh = program.bind_struct::<()>("fresh").unwrap();
     let number = program.bind::<(), i32>("number").unwrap();
     let label = program.bind::<(), StringRoot>("label").unwrap();
     let mut actor = program.runtime(RuntimeLimits::default());
-    let parent = actor.call_struct(&saved, (), &cancel).unwrap();
+    let parent = actor.call_struct(&saved, ()).unwrap();
     let array = actor
         .reflect_indexed_field(&parent, "numbers", &cancel)
         .unwrap();
@@ -76,7 +72,7 @@ fn reflected_array_banks_match_script_storage_and_managed_reads_remain_rooted() 
 
     // This fresh array has no static owner. Its lease must survive dropping the
     // parent, then the read element's own lease must survive dropping the array.
-    let fresh_parent = actor.call_struct(&fresh, (), &cancel).unwrap();
+    let fresh_parent = actor.call_struct(&fresh, ()).unwrap();
     let fresh_labels = actor
         .reflect_indexed_field(&fresh_parent, "labels", &cancel)
         .unwrap();
@@ -109,11 +105,9 @@ fn reflected_array_banks_match_script_storage_and_managed_reads_remain_rooted() 
 fn reflected_index_rejects_wrong_types_bounds_cancellation_and_foreign_roots() {
     let cancel = CancellationToken::default();
     let program = load_program(&cancel);
-    let saved = program
-        .bind_struct::<()>("saved", "Collections", &[])
-        .unwrap();
+    let saved = program.bind_struct::<()>("saved").unwrap();
     let mut actor = program.runtime(RuntimeLimits::default());
-    let parent = actor.call_struct(&saved, (), &cancel).unwrap();
+    let parent = actor.call_struct(&saved, ()).unwrap();
     let array = actor
         .reflect_indexed_field(&parent, "numbers", &cancel)
         .unwrap();
@@ -254,9 +248,7 @@ fn reflected_index_rejects_wrong_types_bounds_cancellation_and_foreign_roots() {
 fn reflected_tuple_replacement_keeps_original_aliases_and_roots_both_banks() {
     let cancel = CancellationToken::default();
     let program = load_program(&cancel);
-    let fresh = program
-        .bind_struct::<(StringRoot,)>("fresh_with", "Collections", &[])
-        .unwrap();
+    let fresh = program.bind_struct::<(StringRoot,)>("fresh_with").unwrap();
     let mut actor = program.runtime(RuntimeLimits {
         max_heap_bytes: 16 * 1024,
         ..RuntimeLimits::default()
@@ -264,7 +256,7 @@ fn reflected_tuple_replacement_keeps_original_aliases_and_roots_both_banks() {
     let left = actor
         .root_string_with_cancel("managed left", &cancel)
         .unwrap();
-    let parent = actor.call_struct(&fresh, (&left,), &cancel).unwrap();
+    let parent = actor.call_struct(&fresh, (&left,)).unwrap();
     let original = actor
         .reflect_indexed_field(&parent, "pair", &cancel)
         .unwrap();

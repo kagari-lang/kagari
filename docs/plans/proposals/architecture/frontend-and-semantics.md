@@ -10,11 +10,8 @@
 **First delivery question:** can a checked answer outlive a failed executable
 projection? Hand persistent retry orchestration to [05](build-and-incremental.md) /
 [Topic 7](../ten-million-loc-build-scale.md). In Topic 6
-([converged plan](../frontend-sema-lsp.md)), prioritize the three reproduced P0
-correctness fixes (iterative flat chains, `constrain_declared_bound`
-disjoint-head probing and HIR-owner caller bounds for default-method `Self`),
-followed by P1a method classification and P1b `AnyTrait(H)` resident reads. No
-combined solver or cache replacement.
+([converged plan](../frontend-sema-lsp.md)), prioritize P1a method classification
+and P1b `AnyTrait(H)` resident reads. No combined solver or cache replacement.
 
 ## Goal and non-goals
 
@@ -209,43 +206,13 @@ Fall back on unsupported edits, including inline/copied sources.
 This module trace cannot narrow disk keys, validate a projected program or
 replace independent supplier admission. Keep its cost out of the retry trial.
 
-### 4. Narrow inference without changing the meaning of proof
+### 4. Preserve inference and proof boundaries
 
-[constrain_declared_bound](../../../../crates/kagari-sema/src/typeck/body/solving.rs) first
-tries `trait_bounds_for` for the requested trait, **not just caller assumptions**.
-Absent a unique compatible result it follows nested obligations. Each scan uses
-`declared_trait_implementations` without a receiver, recording a whole-trait read
-when tracked. It returns after 4,096 checks across that traversal and skips depth
-64. These are not limits on solver rounds. Disjoint rows suppress useful hints
-in practice (reproduced at 4,096 unrelated `Accept` impls and 2,047 on nested
-2-scan obligations, producing `E0225 + E0224`); this is upgraded to **P0** in
-the [converged Topic 6 plan](../frontend-sema-lsp.md#1-p0-correctness-fixes-reproduced-in-live-code).
-
-[Proof search](../../../performance/scale/source-analysis.md#trait-search) already uses
-receiver and first-input buckets. [rustc's `for_each_relevant_impl`](https://github.com/rust-lang/rust/blob/1.85.0/compiler/rustc_middle/src/ty/trait_def.rs#L89-L167)
-also separates blankets and simplified self types, but explicitly notes the
-whole-trait incremental dependency. Borrow the disjointness test, not Rust's
-parameter rigidity, iteration order or dependency granularity.
-
-- Add an inference-specific probe to the existing catalog. Deep-resolve current
-  bindings; admit a filter only if a mismatch stays distinct under substitution
-  and [semantic normalization](../../../../crates/kagari-sema/src/typeck/body/relations.rs).
-  Start with rigid projection-free inputs and audited header forms. If skipping
-  a row can hide normalization errors, exhaustion or other reads, keep the wide
-  path. Do not turn an unresolved projection, numeric hole, invalid interface or
-  recovery term into a rigid key. Retain all dependencies used to establish keys.
-- Use `trait_candidates` with optional safe heads. Merge the shorter exact plus
-  wildcard list, poll, apply visibility and filter the other head. Keep receiver
-  plus blanket dependencies even when selecting by first input; unknown receiver
-  reads the whole trait. Match both patterns with one substitution per candidate.
-  Count every survivor before matching. Only one complete shape after the whole
-  scan may contribute equalities and nested obligations. Never commit a prefix.
-- Preserve explicit checked search failures. Compare scan-limit transitions
-  separately: a hint obtained only by skipping disjoint rows can change typing.
-  Require review against an uncapped small-case reference before accepting any
-  changed outcome. Keep [proof replay](../../../../crates/kagari-sema/src/typeck/trait_solver/tests.rs)
-  scoped by catalog, query kind and caller assumptions; debit checks and depth
-  and honor cancellation on hits. No proof by shape or projection inversion.
+Keep the [catalog probe and independent proof](../../../architecture/hir.md#trait-search-budget-and-replay)
+separate. Future narrowing must preserve normalization errors and dependencies,
+including whole-trait reads when the receiver cannot be narrowed. Compare
+scan-limit transitions against an uncapped small-case reference: skipping a
+candidate can change available hints even if final proof is unchanged.
 
 **Keep** the [direct trial](../../../../crates/kagari-sema/src/typeck/body/direct.rs) and
 forced solving control. Fallback revisits the root and clones the entry environment;

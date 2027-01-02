@@ -1,6 +1,6 @@
 use super::{
     EditPlan, EditTarget, extract,
-    local::Step,
+    local::{Semantics, Step},
     local_tests::{apply_edits, checked, project, select},
 };
 use crate::{
@@ -41,8 +41,22 @@ fn product_stays_first_once_with_checked_dispatch_and_original_parameter_sites()
     let Some(EditTarget::Local(evidence)) = &action.target else {
         panic!("{action:?}")
     };
+    let Semantics::Scalar {
+        expression,
+        destination,
+    } = &evidence.semantics
+    else {
+        panic!()
+    };
     let [
         Step::Intrinsic { method: add, .. },
+        Step::Hole(BuiltinType::I32),
+        Step::Parameter(..),
+    ] = &destination[..]
+    else {
+        panic!()
+    };
+    let [
         Step::Intrinsic {
             method: mul,
             site: outer,
@@ -59,7 +73,7 @@ fn product_stays_first_once_with_checked_dispatch_and_original_parameter_sites()
         Step::Parameter(_, price, _),
         Step::Parameter(_, again, _),
         Step::Parameter(_, count, _),
-    ] = &evidence.steps[..]
+    ] = &expression[..]
     else {
         panic!("{evidence:?}")
     };
@@ -176,13 +190,24 @@ fn direct_arithmetic_agrees_across_arenas_but_not_different_scalar_applications(
         evidence
     };
     let small = evidence(first);
+    let Semantics::Scalar {
+        expression,
+        destination,
+    } = &small.semantics
+    else {
+        panic!()
+    };
     assert!(matches!(
-        &small.steps[..],
+        &destination[..],
         [
             Step::Direct(_, Protocol::Add, BuiltinType::I32),
-            Step::Direct(_, Protocol::Mul, BuiltinType::I32),
+            Step::Hole(BuiltinType::I32),
             ..
         ]
+    ));
+    assert!(matches!(
+        &expression[..],
+        [Step::Direct(_, Protocol::Mul, BuiltinType::I32), ..]
     ));
     let set = HashSet::from([small]);
     assert!(set.contains(&evidence(action("small"))));
@@ -214,19 +239,20 @@ fn generated_binding_avoids_glob_constructors_modules_and_nested_patterns() {
 #[test]
 fn refuse_non_first_or_contextual_operands_in_valid_bodies() {
     let (view, file) = checked(UNSAFE);
+    for part in ["16777217.0", "128i8", "1i32 + 2i32"] {
+        assert_eq!(plan(&view, file, select(UNSAFE, part)), None, "{part}");
+    }
     for part in [
         "a * n",
         "a == a",
-        "16777217.0",
-        "128i8",
         "BASE * n",
         "later * n",
-        "1i32 + 2i32",
         "pair(custom, n * n)",
         "enabled && n * n > 0",
         "self.value * n",
     ] {
-        assert_eq!(plan(&view, file, select(UNSAFE, part)), None, "{part}");
+        let action = plan(&view, file, select(UNSAFE, part)).unwrap_or_else(|| panic!("{part}"));
+        checked(&apply(UNSAFE, &action));
     }
     // At n = i32::MAX the earlier division traps first in `later`, but
     // multiplication traps first in the return. The assignment must run key() first.

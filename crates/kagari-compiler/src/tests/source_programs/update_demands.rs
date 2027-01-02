@@ -73,7 +73,10 @@ fn removing_the_last_cross_module_call_keeps_the_installed_application_and_layou
         .unwrap()
         .into_shared();
     let mut actor = installed.runtime(Default::default());
-    assert_eq!(actor.run_entry(cancel).unwrap().scalar::<i32>(), Some(41));
+    assert_eq!(
+        actor.run_entry_with_cancel(cancel).unwrap().scalar::<i32>(),
+        Some(41)
+    );
     let base = installed.patch_base();
     let directory = base.directory().unwrap();
     let layout = directory.types(slot).next().unwrap();
@@ -109,7 +112,10 @@ fn removing_the_last_cross_module_call_keeps_the_installed_application_and_layou
         .prepare_bytes(&bytes, &[input.root().clone()].into(), cancel)
         .unwrap();
     installed.publish(update).unwrap();
-    assert_eq!(actor.run_entry(cancel).unwrap().scalar::<i32>(), Some(2));
+    assert_eq!(
+        actor.run_entry_with_cancel(cancel).unwrap().scalar::<i32>(),
+        Some(2)
+    );
     let base = installed.patch_base();
     let directory = base.directory().unwrap();
     assert!(directory.has_layout(&layout));
@@ -130,7 +136,10 @@ fn removing_the_last_cross_module_call_keeps_the_installed_application_and_layou
             matches!(result,Err(ProgramCheckError::Update(message)) if message.contains("removed installed source declaration") && message.contains(removed))
         );
     }
-    assert_eq!(actor.run_entry(cancel).unwrap().scalar::<i32>(), Some(2));
+    assert_eq!(
+        actor.run_entry_with_cancel(cancel).unwrap().scalar::<i32>(),
+        Some(2)
+    );
 }
 
 #[test]

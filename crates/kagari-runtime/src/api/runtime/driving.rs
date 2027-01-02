@@ -8,7 +8,7 @@ use std::{
 use kagari_base::cancellation::CancellationToken;
 
 use crate::{
-    api::program::AsyncFunc,
+    api::program::{AsyncFunc, inherent::AsyncStructMethod},
     vm::{
         ExecutionError, Fault,
         driver::{DriveStatus, TaskHandle},
@@ -18,6 +18,7 @@ use crate::{
 use super::{
     Runtime, Task,
     conversion::{CallParameters, CallResult},
+    reflection::StructRoot,
 };
 
 impl Runtime {
@@ -43,6 +44,30 @@ impl Runtime {
         cancel: &CancellationToken,
     ) -> Result<R, ExecutionError> {
         let task = self.submit_with_cancel(function, inputs, cancel)?;
+        let _forward = task.handle.forward_cancellation(cancel);
+        self.await_call(task, cancel).await
+    }
+
+    /// Admit a bound Script method and drive its Future to completion.
+    pub async fn call_async_method<A: CallParameters, R: CallResult>(
+        &mut self,
+        receiver: &StructRoot,
+        method: &AsyncStructMethod<A, R>,
+        inputs: A::Arguments<'_>,
+    ) -> Result<R, ExecutionError> {
+        let task = self.submit_async_method(receiver, method, inputs)?;
+        self.await_call(task, &CancellationToken::default()).await
+    }
+
+    /// Forward cancellation through admission, suspension and result conversion.
+    pub async fn call_async_method_with_cancel<A: CallParameters, R: CallResult>(
+        &mut self,
+        receiver: &StructRoot,
+        method: &AsyncStructMethod<A, R>,
+        inputs: A::Arguments<'_>,
+        cancel: &CancellationToken,
+    ) -> Result<R, ExecutionError> {
+        let task = self.submit_async_method_with_cancel(receiver, method, inputs, cancel)?;
         let _forward = task.handle.forward_cancellation(cancel);
         self.await_call(task, cancel).await
     }

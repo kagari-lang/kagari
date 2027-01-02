@@ -39,7 +39,6 @@ use super::{
     parking::{ParkedChain, ParkedWatch},
     poll_heap,
     scratch::Loan,
-    statics::initializer_failure,
     watchdog::{ExecutionCancel, Watch},
 };
 #[cfg(test)]
@@ -47,7 +46,7 @@ use super::{InstructionObserver, scratch::Scratch};
 #[cfg(feature = "debugger")]
 use crate::debugger::{DebugController, DebugError, DebugRun, ThreadState};
 use crate::{
-    code::{PreparedFunc, Selection},
+    code::{PreparedFunc, Selection, reflection::EntryType},
     heap::{GcHeap, GcSlot, roots::Root},
     task::{
         FutureWait, Registration, lock,
@@ -82,9 +81,17 @@ pub(super) struct TaskRuntime {
     events: TaskEvents,
 }
 
+/// The result carrier, not the cancellation handle, determines when a direct
+/// Host proxy crosses the Rust boundary.
+pub(crate) enum TaskOutput {
+    Detached,
+    Actor,
+}
+
 struct Task {
     phase: Option<Phase>,
     owner: TaskOwner,
+    result_owner: ResultOwner,
     ticket: Arc<Ticket>,
 }
 
@@ -350,14 +357,16 @@ impl TaskRuntime {
         phase: Phase,
         origin: TaskOrigin,
         scope: Option<&TaskScope>,
+        output: TaskOutput,
     ) -> Result<TaskHandle, Fault> {
-        self.admit_with(origin, scope, |_, _, _| Ok(phase))
+        self.admit_with(origin, scope, output, |_, _, _| Ok(phase))
     }
 
     fn admit_with(
         &mut self,
         origin: TaskOrigin,
         scope: Option<&TaskScope>,
+        output: TaskOutput,
         prepare_phase: impl FnOnce(&mut Self, &Arc<Ticket>, &CancellationToken) -> Result<Phase, Fault>,
     ) -> Result<TaskHandle, Fault> {
         let ([id], [ticket]) = self.admit_batch::<1>()?;
@@ -382,6 +391,10 @@ impl TaskRuntime {
                     handle: handle.clone(),
                     scope,
                     returned_at: None,
+                },
+                result_owner: match output {
+                    TaskOutput::Detached => ResultOwner::Rust,
+                    TaskOutput::Actor => ResultOwner::Script,
                 },
                 ticket,
             },
@@ -523,12 +536,12 @@ impl Vm {
     pub(crate) fn start_entry(
         &mut self,
         cancel: &CancellationToken,
-    ) -> Result<(TaskHandle, Ty), ExecutionError> {
+    ) -> Result<(TaskHandle, EntryType), ExecutionError> {
         if self.view.revision.compiled.requires_aot_entry() {
             cancel.check().map_err(|_| Fault::Cancelled)?;
             return Err(Fault::RequiredAotSchedulerEntry.into());
         }
-        let function = self.select_entry(cancel)?;
+        let (function, ty) = self.select_entry(cancel)?;
         let resolved = self
             .view
             .revision
@@ -537,37 +550,17 @@ impl Vm {
             .expect("linked entry slot");
         let entry = resolved.capture();
         let body = entry.body.function();
-        let ty = body.signature.result.clone();
         let origin = TaskOrigin::from_body(body);
         let handle = self
             .tasks
             .get_or_insert_with(Box::default)
-            .admit(Phase::Entry(entry), origin, None)
+            .admit(Phase::Entry(entry), origin, None, TaskOutput::Detached)
             .map_err(|fault| ExecutionError::at(fault, Some(Location::entry(resolved))))?;
         Ok((handle, ty))
     }
 
-    /// Reserve a same-actor cold Future for this task without executing script.
-    /// Other aliases cannot claim it while it is queued.
-    pub(crate) fn start_task(&mut self, future: &TypedRoot) -> Result<TaskHandle, Fault> {
-        self.admit_task(future, None)
-    }
-
     pub(crate) fn open_task_scope(&mut self) -> TaskScope {
         self.tasks.get_or_insert_with(Box::default).open_scope()
-    }
-
-    pub(crate) fn start_scoped_task(
-        &mut self,
-        scope: &TaskScope,
-        future: &TypedRoot,
-    ) -> Result<TaskHandle, Fault> {
-        self.tasks
-            .as_ref()
-            .ok_or(Fault::InvalidEntry)?
-            .validate_scope(scope)?;
-        scope.closed.check().map_err(|_| Fault::Cancelled)?;
-        self.admit_task(future, Some(scope))
     }
 
     /// Cancel only the scope's active tasks, releasing parked state without a
@@ -606,11 +599,21 @@ impl Vm {
         parked_chain(self.tasks.as_deref(), handle)?.location(depth)
     }
 
-    fn admit_task(
+    /// Reserve a same-actor cold Future without executing script. Check scope
+    /// authority before claiming the Future from any other alias.
+    pub(crate) fn admit_task(
         &mut self,
         future: &TypedRoot,
         scope: Option<&TaskScope>,
+        output: TaskOutput,
     ) -> Result<TaskHandle, Fault> {
+        if let Some(scope) = scope {
+            self.tasks
+                .as_ref()
+                .ok_or(Fault::InvalidEntry)?
+                .validate_scope(scope)?;
+            scope.closed.check().map_err(|_| Fault::Cancelled)?;
+        }
         let slot = self.heap.root_slot(future.root())?;
         if let Some((plan, origin)) = self.heap.pair_future(slot) {
             if future_output(future.ty()) != Some(&plan.output) {
@@ -620,6 +623,7 @@ impl Vm {
             return self.tasks.get_or_insert_with(Box::default).admit_with(
                 origin.clone(),
                 scope,
+                output,
                 |runtime, ticket, cancel| {
                     pair.start_queued(
                         &mut self.heap,
@@ -640,6 +644,7 @@ impl Vm {
             Phase::Cold(future),
             origin,
             scope,
+            output,
         )?;
         // SAFETY: the scheduler now owns the prepared root, and the actor ran
         // no intervening operation that could change the Future's admission.
@@ -836,8 +841,7 @@ impl Task {
         }
         let mut origin = FaultOrigin::Instruction;
         if let Err(fault) = self.resume(&mut execution, phase) {
-            return SliceOutcome::Terminal(Err(execution_error(
-                &mut execution,
+            return SliceOutcome::Terminal(Err(execution.fail_drive(
                 fault,
                 origin,
                 phase.location(),
@@ -854,11 +858,7 @@ impl Task {
             }),
             _ => None,
         };
-        let owner = match self.owner {
-            TaskOwner::Host { .. } => ResultOwner::Rust,
-            TaskOwner::Script(_) | TaskOwner::Branch(_) => ResultOwner::Script,
-        };
-        let next = match execution.drive_task(&mut origin, debug, fresh_frame, owner) {
+        let next = match execution.drive_task(&mut origin, debug, fresh_frame, self.result_owner) {
             Ok(RunOutcome::Complete(value)) => {
                 if matches!(self.owner, TaskOwner::Host { .. }) {
                     let frame = *execution.scratch.frames.last().expect("returning frame");
@@ -875,18 +875,12 @@ impl Task {
             }
             Ok(RunOutcome::Waiting(pending)) => self.wait(&mut execution, pending),
             Err(fault) => {
-                return SliceOutcome::Terminal(Err(execution_error(
-                    &mut execution,
-                    fault,
-                    origin,
-                    None,
-                )));
+                return SliceOutcome::Terminal(Err(execution.fail_drive(fault, origin, None)));
             }
         };
         match next {
             Ok(phase) => SliceOutcome::Parked(phase),
-            Err(fault) => SliceOutcome::Terminal(Err(execution_error(
-                &mut execution,
+            Err(fault) => SliceOutcome::Terminal(Err(execution.fail_drive(
                 fault,
                 FaultOrigin::Instruction,
                 None,
@@ -1131,19 +1125,6 @@ fn parked_chain<'a>(
         Phase::Waiting { chain, .. } => Some(chain),
         Phase::Entry(_) | Phase::Cold(_) | Phase::Endpoint(_) | Phase::Pair(_) => None,
     }
-}
-
-fn execution_error(
-    execution: &mut Execution<'_>,
-    fault: Fault,
-    origin: FaultOrigin,
-    fallback: Option<Location>,
-) -> ExecutionError {
-    #[cfg(feature = "debugger")]
-    execution.debug_trap(&fault, 0);
-    let error = ExecutionError::at(fault, execution.location(origin).or(fallback));
-    execution.fail_initializers(|| initializer_failure(&error.fault, error.location.clone()));
-    error
 }
 
 pub(crate) fn future_output(ty: &Ty) -> Option<&Ty> {

@@ -20,8 +20,8 @@ use crate::{
         script::{ScriptTask, TaskResult},
     },
     vm::{
-        Execution, Fault, Location, TypedRoot, Value, Vm, async_failure::TaskCancellation,
-        poll_heap, valid_scalar,
+        Execution, Fault, Location, ResultOwner, TypedRoot, Value, Vm,
+        async_failure::TaskCancellation, poll_heap, valid_scalar,
     },
 };
 
@@ -318,6 +318,7 @@ impl TaskRuntime {
             id,
             Task {
                 phase: Some(phase),
+                result_owner: ResultOwner::Script,
                 owner: TaskOwner::Script(ScriptOwner {
                     scope,
                     scope_id,

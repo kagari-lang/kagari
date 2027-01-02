@@ -11,7 +11,7 @@ mod impl_members;
 mod module_names;
 mod names;
 mod patterns;
-mod postfix;
+pub mod postfix;
 mod qualifiers;
 mod struct_fields;
 mod templates;
@@ -25,6 +25,7 @@ mod tests;
 use self::{
     choice::Decision,
     context::{CompletionSite, NameRole, SiteKind, ValueUse},
+    postfix::PostfixPlan,
     qualifiers::Suffix,
 };
 use crate::{
@@ -143,10 +144,20 @@ impl InsertionStyle {
 }
 
 /// Shared inputs traverse module aliases together before projecting items.
-#[derive(Default)]
 pub struct CompletionOptions<'a> {
     pub style: InsertionStyle,
+    pub postfix: bool,
     pub shared: Option<Owner<'a>>,
+}
+
+impl Default for CompletionOptions<'_> {
+    fn default() -> Self {
+        Self {
+            style: InsertionStyle::default(),
+            postfix: true,
+            shared: None,
+        }
+    }
 }
 
 /// Exactly one initial edit, selected before agreement or rendering.
@@ -155,6 +166,8 @@ pub enum Insertion {
     #[default]
     Plain,
     Template(Cow<'static, str>),
+    /// A suffix edit and an adjacent receiver deletion agreed as one operation.
+    Postfix(Box<PostfixPlan>),
     Invoke(CallParameters),
     /// Explicit arguments required by the selected type declaration.
     Apply(usize),
@@ -466,7 +479,7 @@ impl SnapshotQueries<'_> {
                 }
                 candidates
             }
-            SiteKind::Member(anchor) => match &query {
+            SiteKind::Member(_) => match &query {
                 Some(query) => {
                     let methods = value_use != ValueUse::Place;
 
@@ -481,8 +494,9 @@ impl SnapshotQueries<'_> {
                     let members = self.member_candidates(
                         &site,
                         query,
-                        *anchor,
+                        expected.as_ref().map(|destination| &destination.ty),
                         methods.then_some(&mut search),
+                        options.postfix && style != InsertionStyle::Plain && !constant,
                         cancel,
                     )?;
                     deferred_matches = search.deferred;
@@ -614,11 +628,15 @@ impl SnapshotQueries<'_> {
         &self,
         site: &CompletionSite<'_>,
         file: &FileQueries<'_>,
-        anchor: usize,
+        expected: Option<&Ty>,
         methods: Option<&mut MethodImports<'_>>,
+        rewrites: bool,
         cancel: &CancellationToken,
     ) -> Result<Vec<CompletionCandidate>, AnalysisError> {
-        let Some(receiver) = file.member_receiver_type(anchor) else {
+        let SiteKind::Member(anchor) = site.kind else {
+            return Ok(Vec::new());
+        };
+        let Some((owner, receiver)) = file.member_receiver(anchor) else {
             return Ok(Vec::new());
         };
         let catalog = file.facts().aggregates.scope(cancel)?;
@@ -636,6 +654,17 @@ impl SnapshotQueries<'_> {
         let module = file.module.source().module_identity();
         let mut candidates = Vec::new();
         candidates.extend(postfix::await_candidate(site, file, &receiver));
+        if rewrites {
+            postfix::candidates(
+                self.analysis,
+                site,
+                file,
+                &catalog,
+                expected,
+                cancel,
+                &mut candidates,
+            )?;
+        }
         if let Some((fields, receiver)) = fields {
             let substitution =
                 TypeSubstitution::for_owner(receiver.declaration.clone(), &receiver.arguments);
@@ -661,7 +690,7 @@ impl SnapshotQueries<'_> {
         let Some(import) = methods else {
             return Ok(candidates);
         };
-        for mut method in file.methods_for(&catalog, &receiver, anchor, Some(import), cancel)? {
+        for mut method in file.methods_for(&catalog, &receiver, owner, Some(import), cancel)? {
             cancel.check()?;
             if method.origin.is_none()
                 && let Some(id) = &method.declaration

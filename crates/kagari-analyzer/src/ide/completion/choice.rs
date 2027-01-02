@@ -75,16 +75,10 @@ impl Decision {
         );
         let assumptions = if let Some(file) = file
             && expected.is_some()
+            && let Some(owner) = file.body_owner()
         {
-            match file.method_bounds(
-                &file.facts().aggregates.scope(cancel)?,
-                site.replacement.start,
-                cancel,
-            ) {
-                Ok(bounds) => bounds,
-                Err(ImplementationSearchError::Cancelled) => return Err(Cancelled.into()),
-                Err(ImplementationSearchError::LimitExceeded) => GenericBounds::default(),
-            }
+            file.body_assumptions(owner, &file.facts().aggregates.scope(cancel)?, cancel)?
+                .unwrap_or_default()
         } else {
             GenericBounds::default()
         };

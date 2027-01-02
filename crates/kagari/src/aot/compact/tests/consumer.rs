@@ -26,20 +26,27 @@ fn main() {
     let mut overflow = load();
     drop(engine);
     let rejected = answer
-        .start_entry(&cancel)
+        .start_entry_with_cancel(&cancel)
         .err()
         .expect("mounted entries run synchronously");
     assert_eq!(rejected.kind(), RuntimeErrorKind::UnsupportedExecution);
-    let answer = answer.run_entry(&cancel).unwrap().scalar::<i32>().unwrap();
+    let answer = answer
+        .run_entry_with_cancel(&cancel)
+        .unwrap()
+        .scalar::<i32>()
+        .unwrap();
     assert_eq!(answer, 42);
     let pending = CancellationToken::default();
     pending.cancel();
     let failure = overflow
-        .run_entry(&pending)
+        .run_entry_with_cancel(&pending)
         .err()
         .expect("cancellation wins before native entry");
     assert_eq!(failure.kind(), RuntimeErrorKind::Cancelled);
-    let overflow = overflow.run_entry(&cancel).err().expect("checked overflow");
+    let overflow = overflow
+        .run_entry_with_cancel(&cancel)
+        .err()
+        .expect("checked overflow");
     assert_eq!(overflow.to_string(), "integer overflow");
     let pc = overflow.location().unwrap().word_pc();
     assert_eq!(pc, 4);

@@ -141,6 +141,14 @@ fn removed_generated_body_remains_live_through_its_closure_but_named_values_use_
 
     invoke(&mut vm, &call, &generated, 5, 40); // 17 (old cell) + 20 (current helper) + 3 (old bias)
     invoke(&mut vm, &call, &named, 4, 204);
+    // Outer entry has no caller's closure site. The recycled index must not
+    // replace the generated body, and the named value must not pin old code.
+    for (callback, expected) in [(&generated, 40), (&named, 200)] {
+        let value = vm
+            .run_callback(callback, &[Argument::Scalar(0)], &cancel)
+            .unwrap();
+        assert!(matches!(value, Value::Scalar(bits) if bits == expected));
+    }
     assert!(old.upgrade().is_some());
     assert!(old_helper.upgrade().is_none());
     assert!(

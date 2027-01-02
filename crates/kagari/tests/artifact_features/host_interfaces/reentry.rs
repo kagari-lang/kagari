@@ -8,9 +8,9 @@ use kagari_bytecode::artifact::PackageBytes;
 use kagari_exec::declarations::host::HostPassingStyle;
 use kagari_runtime::{
     compact::{
-        CompactProviders, Engine, HostCtx, HostDeclaration, HostFn, HostPackage, HostRoot,
-        HostSchema, NativeFault, NativeRef, Runtime, RuntimeLimits, SharedHost, SharedProgram,
-        TypedFunc, UniqueHost, Update,
+        CompactProviders, Declared, Engine, HostCtx, HostDeclaration, HostFn, HostPackage,
+        HostRoot, HostSchema, NativeFault, NativeRef, Runtime, RuntimeLimits, SharedHost,
+        SharedProgram, TypedFunc, UniqueHost, Update,
     },
     error::RuntimeErrorKind,
 };
@@ -27,8 +27,8 @@ const PROVIDER: &str = include_str!("../../fixtures/host_interfaces/counter-reen
 const FIRST: &str = include_str!("../../fixtures/host_interfaces/client-reentry.kgr");
 const SECOND: &str = include_str!("../../fixtures/host_interfaces/client-reloaded.kgr");
 
-type HostArgument = (HostRoot<Counter>,);
-type RetainedRoot = Arc<Mutex<Option<Arc<HostRoot<Counter>>>>>;
+type HostArgument = (HostRoot<Counter, Declared>,);
+type RetainedRoot = Arc<Mutex<Option<Arc<HostRoot<Counter, Declared>>>>>;
 
 struct CounterState {
     answer: TypedFunc<(), i32>,
@@ -223,7 +223,7 @@ fn exercise(
     let save = program.bind::<HostArgument, ()>("save").unwrap();
     let saved = program.bind::<(i32,), i32>("read_saved").unwrap();
     let fresh = program
-        .bind::<(HostRoot<Counter>, i32), i32>("read_fresh")
+        .bind::<(HostRoot<Counter, Declared>, i32), i32>("read_fresh")
         .unwrap();
     let clear = program.bind::<(), ()>("clear").unwrap();
     let mutate = program.bind::<HostArgument, i32>("mutate").unwrap();
@@ -251,7 +251,7 @@ fn exercise(
         .prepare_bytes(&bytes, &owners, &cancel)
         .unwrap();
     let registration = actor
-        .register_host::<Counter, _>(
+        .register_host_as::<Counter, _>(
             schema,
             CounterState {
                 answer,
@@ -319,7 +319,7 @@ fn exercise(
 
     // Only the saved interface supplies a receiver. Revocation must be checked
     // during dispatch even with the proxy still rooted in Rust.
-    actor.remove_host::<Counter>(&registration).unwrap();
+    actor.remove_host(&registration).unwrap();
     actor.start_backend_observation();
     let revoked = actor.call_with_cancel(saved, (21,), &cancel).unwrap_err();
     assert_eq!(revoked.kind(), RuntimeErrorKind::HostCallFailure);

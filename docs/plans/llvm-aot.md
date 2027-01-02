@@ -7,14 +7,20 @@ owns shared execution contracts. [NA06](native-execution.md#na06-llvm-integratio
 protects existing consumers when those contracts change. LA delivery
 proceeds independently of NA acceptance.
 
-**LA02 deployment is still open.** The Static Windows producer publishes
-scalar and selected managed bodies. Cross-linking on macOS and host-side
-execution tests are not Windows DLL execution. Reloadable LLVM, compiled
-resumes and the remaining LA03–09 gates below are not delivered by that
-subset. See [current coverage](../spec/aot.md#supported-deployment).
+**Static Windows LLVM AOT (LA00–LA04 core) is locally verified on LLVM 23.1.7;
+CI upgrade, LA04 nested reentry GC, LA05 expansion, and LA06 Reloadable AOT
+remain open.** Local Windows x64 runs (`check_llvm_frames.py`, `check_aot.py`,
+`static_llvm_package`, and all 22 `llvm_ir` + cancellation controls) prove real
+Static DLL compilation, loading, and mixed VM fallback. Remaining blockers
+before closing LA02/LA04 and starting LA06 are: (1) upgrading `.github/workflows/ci.yml`
+from LLVM 22.1.8 to 23.x (including frame controls), (2) real DLL nested Host
+reentry with forced GC and bank growth plus independent `__chkstk` / stack
+exhaustion controls, (3) transitive installed-provider dependencies for LA05,
+and (4) the Reloadable ABI, dispatch-slot, and successor-mounting contracts for
+LA06. See [current coverage](../spec/aot.md#supported-deployment).
 [AOT deployment](../spec/aot.md), [native code generation](../spec/codegen-backend.md),
 [execution](../spec/execution.md) and [module activation](../spec/module-activation.md)
-remain authoritative. This proposal covers offline production builds.
+remain authoritative. This plan covers offline production builds.
 
 ## Product decisions
 
@@ -134,7 +140,7 @@ textual LLVM IR for inspection, use [`opt`](https://llvm.org/docs/CommandGuide/o
 for verification and optimization, [`llc`](https://llvm.org/docs/CommandGuide/llc.html)
 for native object emission and `lld-link` for Windows linking. Record exact
 tool versions, target triple, data layout, CPU baseline, features and flags
-in build evidence. Use LLVM and LLD 22.1.8, including the matching linker. Do not infer availability
+in build evidence. Pin LLVM and LLD to major release 23 (23.x), including the matching linker. Do not infer availability
 or compatibility from the LLVM version reported by `rustc`.
 
 Begin with one module per program, an unoptimized diagnostic build and
@@ -160,12 +166,17 @@ game-logic/
 
 Keep the [manifest](../../crates/kagari-exec/src/native_bundle.rs) bound to both
 exact digests, build and ABI contracts, target, effective cancellation policy
-and ordered sparse records. Each record identifies a function, owning module,
-entry PC, machine stack bound and text size. Export `kagari_compact_<function>`.
+and ordered sparse records. Each record identifies a function (current KBC wire
+index, **not** a cross-generation stable dispatch slot), owning module, entry
+PC, machine stack bound and text size. Static bundles export
+`kagari_compact_<function>`; Reloadable bundles export the read-only
+`RELOADABLE_TABLE` (`kagari_entries`, 16-byte rows of function slot,
+`requires_core`, and relocated entry pointer) per [AOT deployment](../spec/aot.md).
 Bind the update mode to the image and enforce it at mount and
 successor preparation. Validate any new target or arithmetic requirements
-before loading. Keep existing version identifiers during unpublished work.
-Invalidate affected disposable products when contracts change.
+before loading. Keep existing version identifiers (`FORMAT = 1`) during
+unpublished work; `crates/kagari/build.rs` fingerprints invalidate affected
+disposable products when contracts change.
 
 Publish only after link and validation succeed in a private staging directory.
 Cancellation or failure leaves the destination untouched. Install updates at
@@ -193,10 +204,20 @@ Keep admission independent of source and compiler availability.
 
 | Operation | Static AOT | Reloadable AOT |
 | --- | --- | --- |
-| Ordinary script call | Direct call or inline when the target and type environment are proven fixed. | Select from the actor's adopted image. Use an embedded target only while its assumptions hold. |
+| Ordinary script call | **Unrestricted by reload guards:** direct call or cross-function inlining whenever targets, stack bounds, effects and trap order are proven valid. | Select from the actor's adopted image. General entry routes mutable calls via Runtime; guarded current entry uses embedded targets only while assumptions hold. |
 | Exact internal helper or literal | Use the executing image. | Use the executing body's exact lease even after adoption. |
-| Interface or closure call | Preserve real receiver, captures and provider checks. Specialize only proven targets. | Preserve the selected closure body and environment. Resolve ordinary inner calls against the adopted image. |
-| Update | Reject before changing state. Replacing a whole installation requires a new installation. | Stage a compatible successor and publish against its expected base. Actors adopt at their next outer entry. |
+| Interface or closure call | Preserve real receiver, captures and provider checks. Specialize and inline proven fixed targets freely. | Preserve the selected closure body and environment. Resolve ordinary inner calls against the adopted image. |
+| Update | Reject before changing state. Replacing a whole installation requires a new installation. | Stage a compatible native or bytecode successor against its expected base. Actors adopt at their next outer entry. |
+
+**Static vs Reloadable fallback on restricted platforms (e.g. iOS):**
+- **Static AOT** pays zero reload-guard overhead and unlocks full direct calls
+  and cross-function inlining across the closed installation.
+- **Reloadable AOT + `AotPolicy::AllowFallback`** also supports statically
+  linked environments that prohibit loading new native shared libraries at
+  runtime (such as iOS): publishing a compatible bytecode patch falls back to
+  the VM **only for modified functions**, while all unchanged functions keep
+  executing their original AOT machine code (`code/patch.rs::link_change`
+  replaces only affected `active_funcs`).
 
 For example, a v1 closure captures a multiplier of 2 and calls ordinary
 `damage(x)`. Let v1 return `x + 1` and v2 return `x + 3`. A closure
@@ -234,11 +255,32 @@ No OSR, general deoptimization or restarting an entered body.
 2. With fallback permitted, publish compatible bytecode v2. New ordinary
    calls select v2. Previously selected bodies, providers and type environments
    remain pinned. Their ordinary inner calls select v2 after adoption.
-   Current bytecode fallback offers no automatic reuse of unchanged v1 code.
+   Unchanged bodies retain their existing execution path (`code/patch.rs::link_change`
+   replaces only affected `active_funcs`), while modified bodies execute as
+   bytecode until a matching native successor is published.
 3. In LA06, stage a complete matching AOT successor offline and publish it
    through the same [activation contract](../spec/module-activation.md#publication-boundary).
    Check the expected base, retained demands, lazy statics, required native
    entries and provider compatibility before commit. Never compile on load.
+   Before implementing LA06, close four explicit runtime/codegen prerequisites:
+   - **Conservative general entry first:** `Binding::Rebindable` disables shared
+     graph inlining, but emitted `notail call fastcc @kagari_core_*` edges can
+     still be inlined by LLVM O2. A Reloadable general entry must route mutable
+     ordinary calls through Runtime at their original word PC first, adding
+     guarded current entries and private fast dispatch only in a follow-up step.
+   - **Reloadable table & wire-to-stable mapping:** Emit read-only aligned
+     `kagari_entries`, extend `win64.rs::MachineOutput::inspect` to verify
+     table-referenced entries, and always map wire `NativeBody.function` through
+     `SlotPlan::{wire_to_stable, stable_to_body}`.
+   - **Runtime successor mounting:** Separate "allows updates", "allows
+     bytecode-only successor", and "satisfies required native entry" in
+     `code/aot.rs::Published::update_code` and `code/compiled.rs::CodePreparation::patchable`
+     (which currently skips building a `Directory` for `RequireEntry`), and wire
+     full native successor publication instead of re-running `Engine::link_aot`.
+   - **Guarded dispatch & safe retirement:** Keep `restart_self_tail` restricted
+     to `caller.image == 0`, audit `JitTrapOrigin` before allowing cross-generation
+     private calls, and prove real Windows DLL unmapping (`LibraryOwner` RAII
+     drop once all actors/closures/Futures release) in an independent process.
 4. Reclaim obsolete images after all code owners release them. Test a lagging
    actor, a stale sibling, cancellation, failed link and multiple generations.
    Use the [sustained server run](native-execution.md#sustained-server-run--closing-na09)
@@ -401,27 +443,42 @@ close independently of this work.
 
 ## Implementation and evidence
 
-LA02 is active. LA00–LA02 establish a deployable scalar slice.
-These can proceed independently of the JIT redesign. Keep source-free
-verification, the interpreter and existing deployment operational throughout.
-LA03 and LA04 have implemented paths while LA02
-deployment evidence remains open. Preserve their supported coverage when
-shared contracts change. LA owns further expansion and validation.
+**Recommended execution order:** (1) LLVM 23 Windows CI (with `check_llvm_frames.py`)
++ LA02 remaining negative deployment gates; (2) LA03 stack-probe/exhaustion
+controls + LA04 real DLL nested Host reentry & forced GC; (3) LA05 concrete
+generics, closures, interfaces, recoverable enums, and **transitive
+installed-provider dependency tracking** (a caller inlining or directly calling
+a `fastcc` helper that uses an installed Core op must inherit that installation
+requirement); (4) LA06 Reloadable general entry, complete native successor
+mounting, real Windows DLL retirement, then guarded current entry; (5) LA08
+Linux only after Windows reload/retirement contracts are stable.
+
+Engineering hygiene items tracked alongside LA04–LA06:
+- Unify LLVM local label/register numbering to eliminate potential collisions
+  between `function/dispatch.rs::selection` (`read{n}`), `function/memory.rs::load_or`
+  (`read{n}`), and `function/memory.rs::address` (`%address{pc}` under
+  multi-address ops like `buffer_product`).
+- Support COFF `CoffBigFile` alongside `CoffFile` in `win64/{tools,text}.rs` so
+  large `-function-sections`/`-data-sections` programs do not fail before PE
+  linking.
+- Guard `scripts/check_aot.py` with `if not __debug__`, unify `KAGARI_AOT_LINKER`
+  vs `KAGARI_LLD_LINK` across SDK and bench harnesses, and filter LLVM 23
+  `prolog-epilog` YAML remarks per record in `check_llvm_frames.py`.
 
 | Phase | Scope | Evidence before advancing |
 | --- | --- | --- |
-| LA00 | Pin external tools and target. Prototype the existing projection, IR verification and machine reports. | Inspect optimized IR, object and linked code. Establish stack bounds and valid dependencies. Measure compilation separately from execution. |
-| LA01 | Lower typed scalar control flow, joins, comparisons, arithmetic and traps. | Differential results, exact intermediate failure PC, actual Return PC, cancellation and untaken branches. Exercise both arithmetic policies. |
-| LA02 | Ship a Static Windows bundle with explicit coverage and update rejection. | Load in an independent compiler-free Rust host. Prove real DLL entry and mixed fallback. Reject incorrect target, digest, slot, ownership, policy, missing symbol and failed publication. |
-| LA03 | Add direct internal calls and bounded inlining. | Compare identical kernels with inlining enabled and disabled. Prove actual cross-body native calls, storage and stack limits, retained diagnostics and recursion handling. |
-| LA04 | Add rooted managed operations, fields and arrays. | Force collection at argument and result handoff, bank growth and nested reentry. Check bounds, aliases, readonly access, completed writes and actor reuse. |
-| LA05 | Expand concrete generics, interface calls, closures, enums and installed adapters. | Exercise exact and polymorphic receivers, captures, Host rejection, provider panic, reflection and source-free fallback. |
-| LA06 | Implement Reloadable AOT and full-image successors. | Exercise the v1/v2 example, both entry policies, bytecode patches, retained native calls across repeated adoption, changed callee effects, stale publication, cancellation and actual library release. |
+| LA00 | Pin external tools (LLVM/LLD major 23, `prolog-epilog`) and target. Prototype projection, IR verification and machine reports. | Inspect optimized IR, object (including BigObj) and linked code. Establish stack bounds, independent `__chkstk` probe behavior (4095/4096/4097/multi-page) and valid dependencies. |
+| LA01 | Lower typed scalar control flow, joins, comparisons, arithmetic and traps. | Differential O0/O2 results on LLVM 23, exact intermediate failure PC, actual Return PC, cancellation and untaken branches under both arithmetic policies. |
+| LA02 | Ship a Static Windows bundle with explicit coverage and update rejection. | Independent compiler-free host (`scripts/check_aot.py` + `examples/aot_host.rs`) on Windows CI with LLVM 23. Prove real DLL entry, mixed fallback, and rejection of tampered target/digest/slot/export/policy/stack/lease. |
+| LA03 | Add direct internal calls and bounded inlining. | Compare identical kernels with inlining enabled and disabled. Prove surviving cross-body native calls, real stack exhaustion & actor recovery on constrained thread stacks, retained diagnostics, and matched timings. |
+| LA04 | Add rooted managed operations, fields, arrays and nested reentry. | Real Windows DLL nested Host reentry (`LLVM outer -> Host callback -> Runtime reentry -> inner LLVM/VM -> GC + bank growth + alias write/trap/cancel -> resume outer`), write-barrier cards, readonly access, completed writes, and actor reuse. |
+| LA05 | Expand concrete generics, interface calls, closures, enums (including recoverable variant accesses) and installed adapters. | Explicit coverage matrix; transitive provider dependency enforcement across `fastcc` edges; exact and polymorphic receivers, captures, Host rejection, provider panic, reflection, and source-free fallback. |
+| LA06 | Implement Reloadable AOT (`kagari_entries`) and full-image successors. | Conservative Reloadable general entry first, then guarded current entry; exercise v1/v2 closure, both entry policies, bytecode patches, retained native calls across repeated adoption, stale publication, cancellation, and verified Windows DLL unmapping. |
 | LA07 | Measure escape analysis, scalar replacement, loop transforms and SIMD. | Count eliminated physical allocations and remaining checks. Compare escaping controls, overlap, first fault and committed prefix. Measure any remaining loss before experimenting with a bound MIR fact. |
-| LA08 | Extend deployment to Linux and assess additional targets and packaging. | Prove target-specific ABI, stack bounds, symbols, loader isolation, native execution and retirement on each supported platform. No implied cross-compilation support. |
+| LA08 | Extend deployment to Linux (after Windows LA06 stabilizes) and assess additional targets/packaging. | Prove ELF/DWARF ABI, stack bounds, symbols, loader isolation, native execution and retirement on each supported platform. No implied cross-compilation support. |
 | LA09 | Evaluate profile-guided optimization and [ThinLTO](https://clang.llvm.org/docs/ThinLTO.html) for large programs. | Compare held-out workloads, build memory and time, text growth and update latency against one-module O2. Keep profiles tied to their exact inputs. |
 
-Build on the [deployment test](../../scripts/check_aot.py), [standalone consumer](../../crates/kagari/src/aot/compact/tests/consumer.rs)
+Build on the [deployment test](../../scripts/check_aot.py), [standalone host](../../crates/kagari/examples/aot_host.rs)
 and [publication cases](../../crates/kagari/src/program/aot/tests.rs). Preserve
 independent oracles and inspect actual native entry counts. A successful
 answer alone can hide fallback. Record observed coverage separately from
@@ -450,35 +507,24 @@ polling on/off, optimized and unoptimized outputs and an independent VM.
 ### LA02 deployment checks on Windows
 
 Use `KAGARI_LLVM_BIN` and `KAGARI_AOT_LINKER` per the [deployment guide](../spec/aot.md#cli-and-verification).
-The SDK publication controls use `cargo test --locked -p kagari --features aot-build --lib aot:: -- --include-ignored`.
-A stripped [two-module input](../../crates/kagari/src/aot/compact/tests.rs)
-selects `answer` but omits its caller. Cross-link and metadata checks passed
-on the Apple Silicon build host. Wrong linker version and fake success with
-an invalid DOS header left neither destination nor staging directory.
-The [Windows job](../../.github/workflows/ci.yml) must exercise the actual
-loader separately. Do not infer a pass from configuration or from the
-older Cranelift deployment proof.
+The SDK publication controls use `cargo test --locked -p kagari --features aot-build --lib aot:: -- --include-ignored`,
+and the independent compiler-free consumer proof runs via `uv run --locked python scripts/check_aot.py`
+using [aot_host.rs](../../crates/kagari/examples/aot_host.rs).
 
-Run the deployment proof through a separate
-loader-only executable. Counting a correct result in a compiler process
-would miss accidental fallback. Use the same host for the existing
-Cranelift wide call and a Static LLVM arithmetic entry. Before running
-the Static entry, stage its own valid KBC and require StaticAotUpdate.
-In the two-module mixed case add a manifest record for the omitted caller.
-Preload verification succeeds, so Windows must reject the missing symbol
-during resolution. Restore the valid private fixture before loading and
-count one actual entry in each tier.
+Local Windows x64 runs with LLVM 23.1.7 have verified full and partial Static
+bundles (9 and 5 admitted bodies respectively, with real `aot`/`interpreted`
+frame counts, 14 KiB quota GC recovery, write-barrier card checks, invalid
+export rejection, and `LinkError::StaticAotUpdate`), plus compiler-free
+execution of Cranelift and Static LLVM entries and overflow diagnostics.
+Remaining LA02 gates are upgrading [Windows CI](../../.github/workflows/ci.yml)
+to LLVM 23.x (including `check_llvm_frames.py`) and verifying full negative
+tampered-manifest / policy coverage in CI.
 
 Require exact overflow locations, rejected tampered target, policy, digest,
 slot, export, stack and lease data, cancellation cleanup and immediate reuse.
 The loader-only dependency graph must exclude compilation and both producers.
 Keep independent evidence for Static rejection even with `AllowFallback`,
 Reloadable Cranelift bytecode fallback and `RequireEntry` rejection.
-The early `scripts/check_features.py --boundaries-only` run stopped before
-backend checks on Sema's then-present `bincode` dependency for body memo
-and persistent queries (`a2b2aac60`). The scoped producer checks did not
-cover that graph. Verify the current dependency matrix in CI; the historical
-failure is not evidence of a current blocker.
 
 ### LA03 surviving private machine edges
 
@@ -504,7 +550,7 @@ and high indices, bounds and committed prefixes. Keep unsupported variant
 fields interpreted. Shared [physical primitives](../architecture/native.md#shared-physical-lowering)
 do not authorize JIT-only installed operations or imply LLVM parity.
 
-### LA04 effect handoff in published frames
+### LA04 effect handoff, TBAA and nested reentry
 
 Keep one owner for construction, storage
 admission, static initialization and collection. LLVM names the original
@@ -517,39 +563,33 @@ the live map before dispatch and refreshes both banks on success.
 Read a scalar result only from the refreshed base. Failure returns the
 original status without resuming or replaying the operation.
 
-In [make](../../benchmarks/tests/fixtures/llvm/effects.kgr), repeat uses
-the computed element and count. The static read may relocate the banks
-before indexing and constructing the record. Keep the count attached to
-the array definition across both calls. In an isolated code-shape comparison, a handwritten
-Cranelift 0.137.1 fastcall implementation loaded the scalar base once
-before repeat and once after the read. LLVM IR and x64 loaded it four
-times because stores to frame words could alias the bank descriptors.
-Express their distinct physical classes in the same alias tree. Leave
-callbacks unconstrained. LLVM 22.1.8 O2 now emits two scalar base loads,
-the original three calls at words 1, 2 and 7 and the unsigned check
-against the original count at word 3. No timing claim.
-
-**Evidence.** The stripped host execution test replaces both banks on
-each success, checks the negative element and constructor words and
-stops at a failed static read. The SDK now publishes a full package and
-a deliberately partial one from the same KBC. The test omits main and
-grow before planning to keep both mixed call directions independent of
-operation coverage. Both packages passed cross-link and verification.
-The llvm_ir suite, selected cancellation cases, unchanged standalone
-controls, scoped graphs and local gates passed. Executing both DLLs
-under their respective entry policies remains in Windows CI. Real
-collection, reentry and actor reuse through LLVM remain open.
+Six physical TBAA classes (`emit_ir`) separate headers/cards, fields, reference
+elements, scalar elements, bank descriptors, and frame words while leaving
+collecting callbacks unconstrained so LLVM O2 reloads refreshed bank bases
+after every potentially collecting call. Do **not** treat a specific historical
+load count as a correctness oracle; assert observable behavior under LLVM 23 O2
+when a callback triggers GC, grows both banks, and mutates an array through an
+alias.
 
 ### LA04 collection across an interpreted caller
 
-The [mixed direct call case](native-execution.md#na06-llvm-integration)
-now preserves the caller's live array and retires its dead array
-independently of native selection. The partial package also omits
-pressure and retains consume. Its 14 KiB test expects one interpreted
-entry and one AOT entry on recovery. The full package expects two AOT
-entries. The diagnostic host run and cross-linked cases have separate
-evidence. Forced collection during nested reentry through a Windows DLL
-remains open.
+Local Windows x64 tests with LLVM 23.1.7 already exercise full and partial DLL
+mixed execution (including the 14 KiB recovery path across an interpreted
+caller), write-barrier cards across minor/interleaved/sweeping collection, and
+actor reuse. The remaining LA04 gate is **nested Host synchronous reentry
+through a real Windows LLVM DLL**:
+
+```text
+LLVM outer -> Host callback -> Runtime reentry -> inner LLVM/VM
+  -> allocation + GC + scalar/root bank growth + alias mutation / trap / cancel
+  -> resume outer
+```
+
+Assert that the suspended caller's sole surviving reference and last-use
+argument remain valid, returned references are rooted before callee release,
+committed writes occur once, inner terminal failures cannot be swallowed by a
+later callback success, and the actor remains reusable after callback panic,
+cancellation, or quota failure.
 
 ### Performance objectives
 

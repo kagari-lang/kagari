@@ -3,6 +3,8 @@
 //! types are finalized; source diagnostics retain unresolved or conflicting uses.
 
 use crate::{
+    aggregates::implementations::{ImplementationSearchError, ImplementationSearchLimits},
+    language::semantics::ProtocolSemantics,
     resolver::resolved::ResolvedName,
     semantic::signatures::TypedFunction,
     typeck::{
@@ -22,7 +24,10 @@ use kagari_hir::{
     },
 };
 use kagari_source::diagnostic::{Diagnostic, DiagnosticKind};
-use kagari_types::ty::{NominalTy, Ty, TyKind};
+use kagari_types::{
+    language::Protocol,
+    ty::{NominalTy, Ty, TyKind},
+};
 
 #[derive(Clone, Copy)]
 pub(super) enum InferenceRoot {
@@ -229,37 +234,48 @@ impl BodyChecker<'_> {
         }
     }
 
+    // Nested implementation lookup belongs to the shared inference scan, not
+    // a fresh member discovery and proof for each edge in the worklist.
+    fn nested_bound_facts(
+        &self,
+        actual: &Ty,
+        interface: &NominalTy,
+    ) -> Result<Vec<NominalTy>, ImplementationSearchError> {
+        if let TyKind::Trait(receiver) = actual.kind() {
+            return self.aggregates.trait_closure(receiver, actual, self.cancel);
+        }
+        let mut facts =
+            self.aggregates
+                .assumed_interfaces(actual, self.scope.assumptions(), self.cancel)?;
+        // Only operator intrinsics (including Fn and Index) supply type slots.
+        if let Some(kind) = Protocol::from_definition(&interface.declaration)
+            && kind.operator()
+            && let Some(view) = kind.intrinsic_view(self.aggregates, actual)
+            && !facts.iter().any(|bound| {
+                bound.declaration == view.declaration && bound.arguments == view.arguments
+            })
+        {
+            facts.push(view);
+        }
+        Ok(facts)
+    }
+
     pub(super) fn constrain_declared_bound(&mut self, actual: &Ty, interface: &NominalTy) {
         if !self.mode.is_solving() {
             return;
         }
-        // A caller's checked bound supplies associated equalities even when its
-        // receiver is generic and has no concrete implementation to inspect.
-        let assumptions: Vec<_> = self
-            .trait_bounds_for(actual, Some(&interface.declaration))
-            .into_iter()
-            .filter(|bound| {
-                !self.conflicts(
-                    &Ty::interface(bound.clone()),
-                    &Ty::interface(interface.clone()),
-                )
-            })
-            .collect();
-        if let [assumed] = assumptions.as_slice() {
-            self.constrain_types(
-                &Ty::interface(assumed.clone()),
-                &Ty::interface(interface.clone()),
-            );
-            return;
-        }
         // A unique declaration shape supplies equalities, including through its
         // own bounds. This does not prove applicability: the checked pass still
-        // validates all bounds and rejects ambiguity. Keep inference traversal
-        // within the same candidate/depth limits as implementation validation.
+        // validates all bounds and rejects ambiguity. Nested inference shares
+        // one budget independent of the subsequent proof.
+        let limits = ImplementationSearchLimits::INFERENCE;
         let mut pending = vec![(actual.clone(), interface.clone(), 0)];
         let mut visited = HashSet::default();
         let mut checks = 0;
         while let Some((actual, interface, depth)) = pending.pop() {
+            if self.interrupted() {
+                return;
+            }
             let actual = self.inference.deep_resolve(&actual);
             let TyKind::Trait(interface) = self
                 .inference
@@ -268,14 +284,34 @@ impl BodyChecker<'_> {
             else {
                 unreachable!("trait inference obligation");
             };
-            if depth >= 64 || !visited.insert((actual.clone(), interface.clone())) {
+            if depth >= limits.max_depth || !visited.insert((actual.clone(), interface.clone())) {
+                continue;
+            }
+            // Keep the root's checked applications: a unique applicable impl
+            // can provide context even when several raw headers match.
+            let mut facts = if depth == 0 {
+                self.trait_bounds_for(&actual, Some(&interface.declaration))
+            } else {
+                let Ok(facts) = self.checked_query(self.nested_bound_facts(&actual, &interface))
+                else {
+                    return;
+                };
+                facts
+            };
+            let requested = Ty::interface(interface.clone());
+            facts.retain(|bound| {
+                bound.declaration == interface.declaration
+                    && !self.conflicts(&Ty::interface(bound.clone()), &requested)
+            });
+            if let [assumed] = facts.as_slice() {
+                self.constrain_types(&Ty::interface(assumed.clone()), &requested);
                 continue;
             }
             let mut candidates = Vec::new();
             observe::count("sema.inference_scans", 1);
             for candidate in self
                 .aggregates
-                .declared_trait_implementations(&interface.declaration, self.cancel)
+                .inference_candidates(&interface, &actual, self.cancel)
             {
                 let Ok(implementation) = candidate else {
                     self.stopped = true;
@@ -286,7 +322,7 @@ impl BodyChecker<'_> {
                 }
                 observe::count("sema.inference_rows", 1);
                 checks += 1;
-                if checks > 4096 {
+                if checks > limits.max_checks {
                     return;
                 }
                 let mut substitution = TypeSubstitution::default();
@@ -294,7 +330,7 @@ impl BodyChecker<'_> {
                     (implementation.for_type.clone(), actual.clone()),
                     (
                         Ty::interface(implementation.trait_type.clone()),
-                        Ty::interface(interface.clone()),
+                        requested.clone(),
                     ),
                 ] {
                     if generic_match::infer(
@@ -317,10 +353,7 @@ impl BodyChecker<'_> {
                     .iter()
                     .all(|p| substitution.contains_key(p))
                     && !self.conflicts(&receiver, &actual)
-                    && !self.conflicts(
-                        &Ty::interface(declared.clone()),
-                        &Ty::interface(interface.clone()),
-                    )
+                    && !self.conflicts(&Ty::interface(declared.clone()), &requested)
                 {
                     candidates.push((implementation, substitution, declared));
                 }
@@ -328,10 +361,7 @@ impl BodyChecker<'_> {
             let [(implementation, substitution, declared)] = candidates.as_slice() else {
                 continue;
             };
-            self.constrain_types(
-                &Ty::interface(declared.clone()),
-                &Ty::interface(interface.clone()),
-            );
+            self.constrain_types(&Ty::interface(declared.clone()), &requested);
             for (target, bounds) in &implementation.bounds {
                 for bound in bounds {
                     let required = bound;

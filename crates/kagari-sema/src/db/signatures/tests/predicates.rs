@@ -25,10 +25,7 @@ fn check_applications(catalog: &CatalogView<'_>, cases: &[(&str, Protocol, bool)
         .unwrap();
     let search = ImplementationSearchContext {
         assumptions: &Default::default(),
-        limits: ImplementationSearchLimits {
-            max_checks: 4096,
-            max_depth: 64,
-        },
+        limits: ImplementationSearchLimits::PROOF,
         cancel: &CancellationToken::default(),
     };
     for &(name, protocol, expected) in cases {

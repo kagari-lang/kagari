@@ -501,7 +501,7 @@ mod tests {
         assert_eq!(
             program
                 .runtime(Default::default())
-                .run_entry(&cancel)
+                .run_entry_with_cancel(&cancel)
                 .unwrap()
                 .scalar::<()>(),
             Some(())

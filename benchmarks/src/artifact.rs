@@ -48,7 +48,7 @@ pub(crate) fn verify_artifact(bytes: &[u8], cancel: &CancellationToken) -> Verif
 
 pub(crate) fn run_entry(runtime: &mut Runtime, cancel: &CancellationToken) -> i32 {
     runtime
-        .run_entry(cancel)
+        .run_entry_with_cancel(cancel)
         .expect("Kagari execution")
         .scalar::<i32>()
         .expect("i32 benchmark result")

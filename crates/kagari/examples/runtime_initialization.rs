@@ -35,7 +35,7 @@ fn load(engine: &Engine, route: &str, bytes: &[u8], cancel: &CancellationToken) 
 fn measure(route: &str, create: &dyn Fn() -> Runtime, expected: i32, cancel: &CancellationToken) {
     let mut first = setup("actor_init", route, create);
     assert_eq!(
-        first.run_entry(cancel).unwrap().scalar::<i32>(),
+        first.run_entry_with_cancel(cancel).unwrap().scalar::<i32>(),
         Some(expected)
     );
     drop(first);

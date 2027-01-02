@@ -29,7 +29,10 @@ use crate::{
 use self::conversion::{BorrowRoot, CallParameters, CallResult};
 use super::{
     program::{AsyncFunc, ScopedFunc, TypedFunc},
-    value::{ArrayRoot, FutureRoot, Parameter, StringRoot, TaskScopeRoot, ValueRoot, ValueType},
+    value::{
+        ArrayRoot, CallbackRoot, FutureRoot, Parameter, StringRoot, TaskScopeRoot, ValueRoot,
+        ValueType,
+    },
 };
 
 /// One exclusively driven actor. It can only execute its installed lineage;
@@ -171,6 +174,30 @@ impl Runtime {
         })
     }
 
+    /// Invoke a retained function value on its originating actor.
+    pub fn call_callback<A: CallParameters, R: CallResult>(
+        &mut self,
+        callback: &CallbackRoot<A, R>,
+        inputs: A::Arguments<'_>,
+    ) -> Result<R, ExecutionError> {
+        self.call_callback_with_cancel(callback, inputs, &CancellationToken::default())
+    }
+
+    /// Adopt the current publication and invoke a retained function under `cancel`.
+    pub fn call_callback_with_cancel<A: CallParameters, R: CallResult>(
+        &mut self,
+        callback: &CallbackRoot<A, R>,
+        inputs: A::Arguments<'_>,
+        cancel: &CancellationToken,
+    ) -> Result<R, ExecutionError> {
+        self.with_execution_cancel(cancel, |vm, cancel| {
+            vm.admit(cancel)?;
+            conversion::invoke_callback(vm, callback, inputs, cancel, |vm, root, args| {
+                vm.run_callback(root, args, cancel)
+            })
+        })
+    }
+
     /// Lend `value` as the leading parameter for one synchronous entry. The
     /// VM revokes the scoped slot on exit and rejects any attempt to retain it.
     /// The return type is a sealed script carrier, not a borrow of the payload.
@@ -234,7 +261,7 @@ impl Runtime {
     ) -> Result<Task<R>, ExecutionError> {
         let future = self.create_future(function, inputs, cancel)?;
         cancel.check().map_err(|_| Fault::Cancelled)?;
-        Ok(Task::new(self.vm.start_task(&future.root)?))
+        Task::admit(&mut self.vm, &future, None)
     }
 
     /// Evaluate the factory once in the current image, without claiming or
@@ -385,7 +412,7 @@ impl TaskScope {
         actor: &mut Runtime,
         future: &FutureRoot<R>,
     ) -> Result<Task<R>, ExecutionError> {
-        Ok(Task::new(actor.vm.start_scoped_task(self, &future.root)?))
+        Task::admit(&mut actor.vm, future, Some(self))
     }
 
     /// Close this scope and retire its active tasks on the owning actor.
@@ -395,20 +422,26 @@ impl TaskScope {
 }
 
 /// The driver owns the queued/parked state. This typed handle can only request
-/// cancellation and read the detached terminal result.
+/// cancellation and obtain a lease on the terminal result.
 pub struct Task<R> {
     handle: TaskHandle,
     result: PhantomData<fn() -> R>,
 }
 
-impl<R> Task<R> {
-    fn new(handle: TaskHandle) -> Self {
-        Self {
-            handle,
+impl<R: CallResult> Task<R> {
+    fn admit(
+        vm: &mut Vm,
+        future: &FutureRoot<R>,
+        scope: Option<&TaskScope>,
+    ) -> Result<Self, ExecutionError> {
+        Ok(Self {
+            handle: vm.admit_task(&future.root, scope, R::TASK_OUTPUT)?,
             result: PhantomData,
-        }
+        })
     }
+}
 
+impl<R> Task<R> {
     /// Return the detached identity of the callable selected at admission.
     pub fn origin(&self) -> &TaskOrigin {
         self.handle.admission_origin()

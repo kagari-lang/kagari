@@ -10,13 +10,13 @@ use crate::{
     aggregates::{
         AggregateCatalog, CatalogView,
         implementations::{
-            ImplementationSearchContext, ImplementationSearchError, ImplementationSignature,
-            SearchBudget,
+            ImplementationSearchContext, ImplementationSearchError, ImplementationSearchLimits,
+            ImplementationSignature, SearchBudget,
         },
     },
     components,
     declarations::Declarations,
-    typeck::{aliases::within_expansion_limit, trait_solver::BODY_SEARCH_LIMITS},
+    typeck::aliases::within_expansion_limit,
     types::{NominalTyExt, TyExt, TypeSubstitution},
 };
 use kagari_base::{
@@ -327,7 +327,7 @@ impl Header<'_> {
         };
         let context = ImplementationSearchContext {
             assumptions: &assumptions,
-            limits: BODY_SEARCH_LIMITS,
+            limits: ImplementationSearchLimits::PROOF,
             cancel,
         };
         for seed in &self.members {
@@ -646,7 +646,7 @@ fn propagate(
         // specialization growth above, but never require its explicit method.
         if !callers[index].is_empty()
             && headers[index].request.protocol != Protocol::Debug
-            && inferred.len() <= BODY_SEARCH_LIMITS.max_checks
+            && inferred.len() <= ImplementationSearchLimits::PROOF.max_checks
         {
             if pending.try_reserve(inferred.len()).is_err() {
                 invalid(
@@ -669,7 +669,7 @@ fn propagate(
             // A permutation can generate factorially many distinct predicates.
             // Once even the unexpanded set exceeds the scope budget, leave the
             // excess entry for BoundScope to diagnose and stop growing it.
-            if bounds[edge.caller].len() > BODY_SEARCH_LIMITS.max_checks {
+            if bounds[edge.caller].len() > ImplementationSearchLimits::PROOF.max_checks {
                 continue;
             }
             let rename = &edge.substitution;

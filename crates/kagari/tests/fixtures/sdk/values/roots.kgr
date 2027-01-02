@@ -10,3 +10,8 @@ pub fn increment(value: Counter) -> i32 {
     value.count += 1;
     value.count
 }
+
+pub fn increment_and_read(first: Counter, second: Counter) -> i32 {
+    first.count += 1;
+    second.count
+}

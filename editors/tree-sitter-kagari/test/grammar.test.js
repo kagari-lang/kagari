@@ -43,7 +43,7 @@ test('native binding supports default ESM imports, parsing and queries', async (
 
 // Shared source fixtures, not copies. The complete inventory is deliberately CI-only.
 const selected = ['literals-and-comments', 'char-literals', 'byte-literals', 'string-interpolation', 'type-inference',
-  'generic-associated-types', 'bitwise', 'attributes', 'async'];
+  'generic-associated-types', 'bitwise', 'attributes', 'async', 'collection-access'];
 const representative = ['pattern-alternatives', 'callables',
   'where-bounds', 'inline-modules', 'data-model', 'control-flow', 'associated-constants', 'ranges'];
 for (const name of [...selected, ...representative]) {
@@ -394,6 +394,38 @@ test('struct update bindings precede identifier interpolation', () => {
   }
 });
 
+test('collection paths own type arguments, not the following index', () => {
+  const file = path.join(__dirname, '../../../crates/kagari-syntax/tests/fixtures/parser/collection_paths.kgr');
+  const root = valid(fs.readFileSync(file, 'utf8')).rootNode;
+  const [map, repeat, empty] = nodes(root, 'collection_expression');
+  assert.equal(map.parent.type, 'index_expression');
+  assert.equal(map.childForFieldName('type').text, 'pkg::Map');
+  assert.equal(map.namedChildren.find(child => child.type === 'generic_arguments').text, '<K, Vec<V>>');
+  const entries = nodes(map, 'collection_entry').map(entry =>
+    [entry.childForFieldName('key').text, entry.childForFieldName('value').text]);
+  assert.deepEqual(entries, [['key()', 'Vec::[value; count()]'], ['other', 'Self::[]']]);
+  assert.ok(repeat.children.some(child => child.type === ';'));
+  assert.equal(empty.namedChildCount, 1);
+  const loop = valid('fn f() { for x in C::[1, 2,] { M::[x: [x],].get(x); } }');
+  assert.equal(nodes(loop.rootNode, 'collection_expression').length, 2);
+  assert.equal(nodes(loop.rootNode, 'array_expression').length, 1);
+});
+
+test('invalid collection forms do not absorb the next declaration', () => {
+  for (const expression of ['make()::[1]', 'Vec::<T>::[1]', '[k: v]', 'C::[x, y: z]',
+    'M::[k: v, x]', 'M::[k: , x: y]', 'C::[x;]', 'C::[x; n,]', 'C::[x; n, y]']) {
+    const root = parse(`fn f() { ${expression} }\nfn after() {}`).rootNode;
+    assert.ok(root.hasError, expression);
+    assert.equal(root.lastNamedChild.type, 'function_item', expression);
+    assert.equal(root.lastNamedChild.text, 'fn after() {}', expression);
+  }
+  const root = parse('fn f() { M::[k: , z: w] }').rootNode;
+  const [missing, next] = nodes(root, 'collection_entry');
+  assert.ok(missing.hasError);
+  assert.equal(next.childForFieldName('key').text, 'z');
+  assert.equal(next.childForFieldName('value').text, 'w');
+});
+
 test('numbers, adjacency, identity and generic angles remain distinct', () => {
   const tree = valid(`fn main() {
     val range = 1..2;
@@ -564,6 +596,10 @@ function editSequence(initial, edits) {
 
 for (const [label, eol] of [['LF', '\n'], ['CRLF', '\r\n']]) {
   for (const [name, initial, edits] of [
+    ['collection', ['fn f() {', 'val m = M::["k": Vec::[1, 2],];', 'val after = 42; }'].join(eol), [
+      ['1, 2', '1; 2'], ['Vec::', 'Vec'], ['Vec[', 'Vec::['], ['"k":', '"k"'], ['"k"', '"k":'],
+      ['],];', '],;'], ['],;', '],];'], ['M::', 'M<K, Vec<V>>::'],
+    ]],
     ['static-declaration', `mod state {${eol}static var count: i64 = 0;${eol}fn after() { count }${eol}}`, [
       ['static var', 'static val'], [': i64', ':'], [': =', ': i64 ='],
       ['= 0;', '= ;'], ['= ;', '= { val initial = 1; initial };'],

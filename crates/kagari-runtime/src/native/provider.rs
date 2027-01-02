@@ -1,7 +1,7 @@
 //! Runtime-checked contracts used to compose independent SDK providers.
-use std::{any::TypeId, collections::BTreeMap, future::Future, iter, pin::Pin, sync::Arc};
+use std::{any::TypeId, collections::BTreeMap, future::Future, pin::Pin, sync::Arc};
 
-use kagari_base::identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId};
+use kagari_base::identity::{ModuleIdentity, definition::DefinitionId};
 use kagari_exec::declarations::{
     TypeDef,
     collection::CollectionDemand,
@@ -15,19 +15,22 @@ use kagari_types::{
 
 use crate::{
     api::engine::registration::InstallError,
-    host::{HostFault, HostType},
+    host::{HostFault, HostType, binding::matches_sdk_declaration},
     native::{
         binding::{
-            Operation,
+            BoundThunk, NativeInvoker, ResultEncoding,
             carrier::{Output, Parameters},
-            host::HostFn,
-            storage::{Carrier, NativeStorageFault, StorageType},
+            host::{HostAdapter, HostFn},
+            storage::{Carrier, NativeStorageFault, StorageType, StorageUse},
         },
         managed::{NativeIdentity, native_type},
         shared::collections::{ViewPayload, ViewStorage},
     },
     vm::{
-        conversion::derive::{DerivedSchemas, RecordDefinition, RecordRegistration},
+        conversion::{
+            derive::{DerivedSchemas, RecordDefinition, RecordRegistration},
+            schema::RecordIdentity,
+        },
         driver,
     },
 };
@@ -57,49 +60,56 @@ pub fn host_callback<N: HostFn>() -> (Signature, HostCallPolicy) {
 /// Checked closure and inferred declaration. Construction is confined to the
 /// Runtime so captures never have access to the VM's argument banks.
 pub struct Callback {
-    pub(crate) signature: Signature,
-    pub(crate) receiver: Option<ReferenceAccess>,
+    pub(super) signature: Signature,
+    pub(super) receiver: Option<ReferenceAccess>,
     pub(crate) host: Option<HostParameters>,
-    pub(crate) operation: Operation,
+    pub(super) invoker: NativeInvoker,
+    pub(super) encoding: ResultEncoding,
+    pub(crate) values: ValueUses,
+}
+
+/// Rust identities erased from the script signature, including structural leaves.
+#[derive(Default)]
+pub(crate) struct ValueUses {
+    pub(crate) storage: Vec<StorageUse>,
+    pub(crate) records: Vec<(DefinitionId, RecordIdentity)>,
+}
+
+#[derive(Default)]
+pub(crate) struct ContextUses {
+    pub(crate) values: ValueUses,
+    pub(crate) hosts: Vec<(DefinitionId, TypeId)>,
+}
+
+pub(crate) enum HostInputs {
+    Loans {
+        method: bool,
+        payloads: Vec<(usize, TypeId)>,
+    },
+    Retained(Vec<(DefinitionId, TypeId)>),
 }
 
 pub(crate) struct HostParameters {
-    pub(crate) method: bool,
-    pub(crate) payloads: Vec<(usize, TypeId)>,
+    pub(crate) inputs: HostInputs,
     policy: HostCallPolicy,
 }
 
 impl Callback {
-    pub(crate) fn host_method<T: HostType>(
+    pub(super) fn host(
         signature: Signature,
         passing: Vec<HostPassingStyle>,
-        operation: Operation,
+        inputs: HostInputs,
+        values: ValueUses,
+        thunk: Arc<BoundThunk>,
     ) -> Self {
         Self {
             signature,
             receiver: None,
+            invoker: NativeInvoker::HostHandles(HostAdapter::Bound(thunk)),
+            encoding: ResultEncoding::Direct,
+            values,
             host: Some(HostParameters {
-                method: true,
-                payloads: vec![(0, TypeId::of::<T>())],
-                policy: host_value_policy(passing),
-            }),
-            operation,
-        }
-    }
-
-    pub(crate) fn host_function(
-        signature: Signature,
-        passing: Vec<HostPassingStyle>,
-        payloads: Vec<(usize, TypeId)>,
-        operation: Operation,
-    ) -> Self {
-        Self {
-            signature,
-            receiver: None,
-            operation,
-            host: Some(HostParameters {
-                method: false,
-                payloads,
+                inputs,
                 policy: host_value_policy(passing),
             }),
         }
@@ -136,7 +146,11 @@ pub enum Async {}
 /// A cold callback that hands a completion endpoint to a host producer.
 pub enum Pending {}
 
-/// An ordinary closure whose borrowed strings cannot escape the call.
+/// A call-scoped actor loan injected before the script arguments, after an
+/// optional cancellation token. Use `ActorData<&T>` or `ActorData<&mut T>`.
+pub struct ActorData<T>(pub T);
+
+/// An ordinary closure whose borrowed inputs cannot escape the call.
 pub enum Plain {}
 
 /// An explicit checked context operation.
@@ -147,6 +161,11 @@ pub enum Method {}
 
 /// A Runtime-checked callback accepting closed, inferable carriers.
 pub trait IntoCallback<Mode, Shape>: Send + Sync + 'static {
+    /// Local declaration name for method registration, not proof of identity.
+    fn receiver_name(&self) -> Option<&'static str> {
+        None
+    }
+
     /// Resolve owned records and Native payloads against this installation.
     fn prepare(self, resolve: &ProviderIndex) -> Option<Callback>;
 }
@@ -296,17 +315,9 @@ impl ProviderIndex {
     /// Index a Host payload independently of any Value or Native representation.
     /// The installed schema also checks the Rust payload during binding.
     pub fn insert_host<T: HostType>(&mut self, id: &DefinitionId) -> Result<(), InstallError> {
-        let module = id.module();
-        let path = iter::once(module.package().as_str())
-            .chain(module.segments())
-            .chain([T::NAME]);
         let key = TypeId::of::<T>();
         let ty = Ty::host(id.clone());
-        if id.depth() != 1
-            || id.kind() != Some(DefinitionKind::HostType)
-            || id.name() != Some(T::NAME)
-            || id.occurrence() != Some(0)
-            || T::PATH.is_some_and(|target| !target.split("::").eq(path))
+        if !matches_sdk_declaration::<T>(id)
             || self.hosts.get(&key).is_some_and(|previous| previous != &ty)
         {
             return Err(InstallError::Host {
@@ -335,7 +346,14 @@ impl ProviderIndex {
         self.hosts.get(&TypeId::of::<T>()).cloned()
     }
 
-    pub(crate) fn native<T: NativeIdentity>(&self) -> Option<Ty> {
+    /// A nominal target alone does not authorize the Rust storage used by a codec.
+    pub(crate) fn native<T: NativeIdentity>(&self, storage: &mut Vec<StorageUse>) -> Option<Ty> {
+        let ty = self.native_target::<T>()?;
+        storage.push(StorageUse::resolved::<T>(&ty)?);
+        Some(ty)
+    }
+
+    fn native_target<T: NativeIdentity>(&self) -> Option<Ty> {
         if let Some(ty) = self.natives.get(&TypeId::of::<T>()) {
             return Some(ty.clone());
         }

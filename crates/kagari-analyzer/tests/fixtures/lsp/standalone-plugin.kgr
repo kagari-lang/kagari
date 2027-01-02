@@ -1,0 +1,9 @@
+use app::read;
+
+pub fn plugin() -> i32 {
+    read(42)
+}
+
+pub fn inspect(buffer: app::Buffer) -> i32 {
+    buffer.value
+}

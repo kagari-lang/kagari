@@ -117,6 +117,14 @@ impl Parser<'_> {
                         } else if expression.can_omit_semicolon() {
                             None
                         } else {
+                            if let Required::Present(Expr::FieldExpr(field)) = &expression.node
+                                && field.name.as_ref().is_none()
+                                && self.cursor() == field.dot.index() as usize + 1
+                                && self.detached_keyword_head()
+                            {
+                                self.position(1, 0);
+                                self.bump_as_error();
+                            }
                             Some(self.expect(
                                 TokenKind::Semi,
                                 DiagnosticKind::ExpectedStatementTerminator,
@@ -165,6 +173,28 @@ impl Parser<'_> {
             },
             self.completed_depth,
         )
+    }
+
+    // After an invalid selector like `x.if` keep the attached keyword as
+    // rejected input, not a new condition or pattern consuming the next line.
+    fn detached_keyword_head(&self) -> bool {
+        if !self.at_any(&[
+            TokenKind::IfKw,
+            TokenKind::WhileKw,
+            TokenKind::ForKw,
+            TokenKind::MatchKw,
+            TokenKind::ValKw,
+            TokenKind::VarKw,
+        ]) {
+            return false;
+        }
+        let mut next = self.cursor() + 1;
+        match self.nth_nontrivia_kind_from(&mut next) {
+            None | Some(TokenKind::Semi | TokenKind::RBrace | TokenKind::Eof) => false,
+            Some(_) => {
+                (self.cursor() + 1..next - 1).any(|index| self.token_text(index).contains('\n'))
+            }
+        }
     }
 
     fn local_function(&mut self) -> Built<Stmt> {

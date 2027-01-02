@@ -1,6 +1,6 @@
 //! Host proxy ingress, field execution and direct export.
 
-use std::{any::Any, sync::Arc};
+use std::{any::Any, collections::HashSet, sync::Arc};
 
 use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::word::Opcode;
@@ -10,8 +10,12 @@ use kagari_types::ty::{Ty, TyKind};
 #[cfg(feature = "debugger")]
 use crate::debugger::DebugController;
 use crate::{
-    heap::{GcHeap, GcSlot},
-    host::{HostAccess, HostFault, HostHandle, HostRefKind, HostRefValue, HostSchema, HostStore},
+    code::Revision,
+    heap::{GcError, GcHeap, GcSlot},
+    host::{
+        HostAccess, HostFault, HostHandle, HostRefKind, HostRefValue, HostSchema, HostStore,
+        HostType, store::MethodReceiver,
+    },
 };
 
 #[cfg(test)]
@@ -25,7 +29,133 @@ use super::{
 
 const STRING_COPY_BYTES: usize = 4096;
 
+fn sdk_host_schema<T: HostType>(image: &Revision) -> Result<&Arc<HostSchema>, Fault> {
+    image
+        .host_bindings()
+        .and_then(|bindings| bindings.sdk_schema::<T>())
+        .ok_or_else(|| HostFault::MissingSchema.into())
+}
+
+/// A completed Future keeps its proxy alive, not its registration. Check
+/// transfer on every read, including after the slot has been reused.
+pub(super) fn validate_sdk_host_result<T: HostType>(
+    image: &Revision,
+    heap: &GcHeap,
+    access: Option<&HostAccess<'_>>,
+    root: &TypedRoot,
+) -> Result<(), Fault> {
+    validate_host_result(heap, access, root, sdk_host_schema::<T>(image)?.ty())
+}
+
+fn validate_host_result(
+    heap: &GcHeap,
+    access: Option<&HostAccess<'_>>,
+    root: &TypedRoot,
+    expected: &Ty,
+) -> Result<(), Fault> {
+    let slot = heap.root_slot(root.root())?;
+    if root.ty() != expected {
+        return Err(HostFault::SchemaMismatch.into());
+    }
+    // SAFETY: the checked actor-local root stays live throughout this non-collecting read.
+    let handle = unsafe { heap.host_handle(slot) }.ok_or(HostFault::StaleHandle)?;
+    access
+        .ok_or(HostFault::MissingSchema)?
+        .validate_transfer(handle, root.ty())?;
+    if handle.is_readonly() {
+        return Err(HostFault::Readonly.into());
+    }
+    Ok(())
+}
+
+/// Only minting a publicly retainable callback lease inspects the capture graph.
+/// A revoked durable proxy is retainable even though it cannot be used.
+///
+/// # Safety
+/// The caller must keep the callback rooted in this heap for the entire walk.
+pub(super) unsafe fn check_callback_retention(
+    heap: &GcHeap,
+    access: Option<&HostAccess<'_>>,
+    callback: GcSlot,
+    cancel: &CancellationToken,
+) -> Result<(), Fault> {
+    cancel.check().map_err(|_| Fault::Cancelled)?;
+    let Some(access) = access else { return Ok(()) };
+    let mut work = Vec::new();
+    let mut seen = HashSet::new();
+    work.try_reserve(1).map_err(|_| Fault::AllocationFailure)?;
+    work.push(callback);
+    while let Some(slot) = work.pop() {
+        cancel.check().map_err(|_| Fault::Cancelled)?;
+        if slot.is_null() || seen.contains(&slot) {
+            continue;
+        }
+        seen.try_reserve(1).map_err(|_| Fault::AllocationFailure)?;
+        seen.insert(slot);
+        // SAFETY: the root keeps all reachable edges live; this walk never collects.
+        if let Some(handle) = unsafe { heap.host_handle(slot) } {
+            access.check_retention(handle)?;
+        } else {
+            // SAFETY: the visitor only copies edges into non-managed scratch.
+            unsafe {
+                heap.visit_edges(slot, &mut |edges| {
+                    work.try_reserve(edges.len())
+                        .map_err(|_| GcError::AllocationFailure)?;
+                    work.extend_from_slice(edges);
+                    Ok(())
+                })
+            }
+            .map_err(|error| match error {
+                GcError::AllocationFailure => Fault::AllocationFailure,
+                error => error.into(),
+            })?;
+        }
+    }
+    Ok(())
+}
+
 impl Vm {
+    pub(crate) fn check_callback_export(
+        &mut self,
+        root: &TypedRoot,
+        cancel: &CancellationToken,
+    ) -> Result<(), Fault> {
+        let slot = self.heap.root_slot(root.root())?;
+        let access = self.host.as_mut().map(HostStore::access);
+        // SAFETY: the checked actor-local root lives through the non-collecting walk.
+        unsafe { check_callback_retention(&self.heap, access.as_ref(), slot, cancel) }
+    }
+
+    pub(crate) fn sdk_host_schema<T: HostType>(&self) -> Result<&Arc<HostSchema>, Fault> {
+        sdk_host_schema::<T>(&self.view.revision)
+    }
+
+    pub(crate) fn check_host_lineage(&self, lineage: u64) -> Result<(), Fault> {
+        if self.view.revision.code.lineage_id() != lineage {
+            return Err(Fault::StaleImage);
+        }
+        Ok(())
+    }
+
+    pub(crate) fn check_dynamic_host(&mut self, root: &TypedRoot, ty: &Ty) -> Result<(), Fault> {
+        validate_host_result(
+            &self.heap,
+            self.host.as_mut().map(|host| host.access()).as_ref(),
+            root,
+            ty,
+        )
+    }
+
+    pub(crate) fn registered_receiver(
+        &mut self,
+        handle: HostHandle,
+    ) -> Result<MethodReceiver<'_, '_>, HostFault> {
+        self.host
+            .as_mut()
+            .ok_or(HostFault::MissingSchema)?
+            .registered_receiver(handle)
+    }
+
     pub(crate) fn insert_host<T: Any + Send>(
         &mut self,
         schema: &Arc<HostSchema>,
@@ -38,6 +168,16 @@ impl Vm {
             .insert_host(schema, value)?)
     }
 
+    pub(crate) fn registered_host_root(&mut self, handle: HostHandle) -> Result<TypedRoot, Fault> {
+        let receiver = self
+            .host
+            .as_mut()
+            .ok_or(HostFault::MissingSchema)?
+            .registered_receiver(handle)?;
+        root_proxy(&mut self.heap, handle, receiver.ty())
+    }
+
+    #[cfg(test)]
     pub(crate) fn host_root(
         &mut self,
         handle: HostHandle,

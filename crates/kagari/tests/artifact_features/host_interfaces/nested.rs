@@ -10,8 +10,8 @@ use kagari_bytecode::{
 use kagari_exec::abi::representation::SlotType;
 use kagari_runtime::{
     compact::{
-        CompactProviders, HostCtx, HostDeclaration, HostFn, HostOutput, HostPackage, HostRoot,
-        HostSchema, NativeFault, NativeRef, Program, RegisteredHost, SharedHost,
+        CompactProviders, Declared, HostCtx, HostDeclaration, HostFn, HostOutput, HostPackage,
+        HostRoot, HostSchema, NativeFault, NativeRef, Program, RegisteredHost, SharedHost,
     },
     error::RuntimeErrorKind,
 };
@@ -24,7 +24,7 @@ use std::{
     },
 };
 
-type Destination = Arc<Mutex<Option<Arc<RegisteredHost<Counter>>>>>;
+type Destination = Arc<Mutex<Option<Arc<RegisteredHost<Counter, Declared>>>>>;
 
 #[derive(Default)]
 struct CounterState {
@@ -83,9 +83,11 @@ fn interface_method_results_validate_nested_host_roots() {
     let edited = with_range_store(draft, limit, &cancel);
     let storing = engine.link(edited, &cancel).unwrap();
     check_range_store(&program, &storing, &schema);
-    let run = program.bind::<(HostRoot<Counter>,), i32>("run").unwrap();
+    let run = program
+        .bind::<(HostRoot<Counter, Declared>,), i32>("run")
+        .unwrap();
     let project = program
-        .bind::<(HostRoot<Counter>,), HostRoot<Counter>>("project")
+        .bind::<(HostRoot<Counter, Declared>,), HostRoot<Counter, Declared>>("project")
         .unwrap();
 
     let mut actor = program.runtime(Default::default());
@@ -94,7 +96,7 @@ fn interface_method_results_validate_nested_host_roots() {
     let original_calls = original.calls.clone();
     let original = Arc::new(
         actor
-            .register_host::<Counter, _>(&schema, original)
+            .register_host_as::<Counter, _>(&schema, original)
             .unwrap(),
     );
     let original_root = actor.root_host(&original).unwrap();
@@ -104,7 +106,7 @@ fn interface_method_results_validate_nested_host_roots() {
     let alternate_calls = alternate.calls.clone();
     let alternate = Arc::new(
         actor
-            .register_host::<Counter, _>(&schema, alternate)
+            .register_host_as::<Counter, _>(&schema, alternate)
             .unwrap(),
     );
     *original_target.lock().unwrap() = Some(alternate.clone());
@@ -129,7 +131,7 @@ fn interface_method_results_validate_nested_host_roots() {
     let mut foreign = program.runtime(Default::default());
     let foreign = Arc::new(
         foreign
-            .register_host::<Counter, _>(&schema, CounterState::default())
+            .register_host_as::<Counter, _>(&schema, CounterState::default())
             .unwrap(),
     );
     *original_target.lock().unwrap() = Some(foreign);
@@ -153,7 +155,7 @@ fn interface_method_results_validate_nested_host_roots() {
     );
     assert_eq!(original_calls.load(Ordering::SeqCst), 5);
 
-    actor.remove_host::<Counter>(&alternate).unwrap();
+    actor.remove_host(&alternate).unwrap();
     *original_target.lock().unwrap() = Some(alternate);
     let error = actor
         .call_with_cancel(project, (&original_root,), &cancel)
@@ -167,7 +169,7 @@ fn interface_method_results_validate_nested_host_roots() {
     assert_eq!(original_calls.load(Ordering::SeqCst), 6);
 
     let healthy = actor
-        .register_host::<Counter, _>(&schema, CounterState::default())
+        .register_host_as::<Counter, _>(&schema, CounterState::default())
         .unwrap();
     *original_target.lock().unwrap() = Some(Arc::new(healthy));
     assert_eq!(
@@ -243,7 +245,7 @@ fn check_range_store(original: &Program, storing: &Program, schema: &Arc<HostSch
         .bind_scoped::<CounterState, (), i32>("inspect_counter", schema)
         .unwrap();
     let durable = storing
-        .bind::<(HostRoot<Counter>,), i32>("inspect_counter")
+        .bind::<(HostRoot<Counter, Declared>,), i32>("inspect_counter")
         .unwrap();
     let mut actor = storing.runtime(Default::default());
     assert_eq!(
@@ -253,11 +255,11 @@ fn check_range_store(original: &Program, storing: &Program, schema: &Arc<HostSch
         42
     );
     let registered = actor
-        .register_host::<Counter, _>(schema, CounterState::default())
+        .register_host_as::<Counter, _>(schema, CounterState::default())
         .unwrap();
     let root = actor.root_host(&registered).unwrap();
     assert_eq!(actor.call(durable, (&root,)).unwrap(), 42);
-    actor.remove_host::<Counter>(&registered).unwrap();
+    actor.remove_host(&registered).unwrap();
     let stale = actor.call(durable, (&root,)).unwrap_err();
     assert_eq!(stale.kind(), RuntimeErrorKind::HostCallFailure);
     assert!(stale.to_string().contains("stale Host capability"));

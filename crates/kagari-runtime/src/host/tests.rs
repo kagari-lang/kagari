@@ -325,6 +325,10 @@ fn equal_slab_coordinates_do_not_grant_actor_registry_or_schema_authority() {
         Err(HostFault::RegistryMismatch)
     );
     assert_eq!(
+        access.check_retention(peer_handle),
+        Err(HostFault::ActorMismatch)
+    );
+    assert_eq!(
         access.validate_transfer(peer_handle, schema.ty()),
         Err(HostFault::ActorMismatch)
     );
@@ -345,9 +349,14 @@ fn equal_slab_coordinates_do_not_grant_actor_registry_or_schema_authority() {
     assert_eq!(local.slot, next.slot);
     assert_ne!(local.generation, next.generation);
     let access = actor.access();
+    assert_eq!(access.check_retention(local), Ok(()));
     assert_eq!(
         access.validate_transfer(local, schema.ty()),
         Err(HostFault::StaleHandle)
+    );
+    assert_eq!(
+        access.validate_transfer(next.readonly(), schema.ty()),
+        Ok(())
     );
     #[cfg(feature = "debugger")]
     {
@@ -378,6 +387,14 @@ fn operation_reservations_overlap_for_reads_and_unwind_without_leaking() {
         .unwrap();
     assert_eq!(access.get_scalar(handle.readonly(), &field), Ok(11));
     assert_eq!(
+        access.check_retention(handle),
+        Err(HostFault::BorrowConflict)
+    );
+    assert_eq!(
+        access.validate_transfer(handle, schema.ty()),
+        Err(HostFault::BorrowConflict)
+    );
+    assert_eq!(
         access.validate_transfer(handle, schema.ty()),
         Err(HostFault::BorrowConflict)
     );
@@ -389,6 +406,7 @@ fn operation_reservations_overlap_for_reads_and_unwind_without_leaking() {
         Err(HostFault::BorrowConflict)
     );
     outer.release(&access);
+    assert_eq!(access.check_retention(handle), Ok(()));
     assert_eq!(
         access.validate_transfer(handle.readonly(), schema.ty()),
         Ok(())
@@ -412,6 +430,7 @@ fn operation_reservations_overlap_for_reads_and_unwind_without_leaking() {
         }))
         .is_err()
     );
+    assert_eq!(access.check_retention(handle), Ok(()));
     assert_eq!(access.validate_transfer(handle, schema.ty()), Ok(()));
     access
         .method_receiver(handle, schema.ty())
@@ -435,9 +454,17 @@ fn scope_revokes_on_return_trap_and_unwind_without_undoing_a_commit() {
                     let handle = access.admit_scoped(&scoped, schema.ty()).unwrap();
                     issued = Some(handle);
                     assert_eq!(handle.kind(), HostKind::Scoped);
+                    assert_eq!(
+                        access.check_retention(handle),
+                        Err(HostFault::ScopedRetention)
+                    );
 
                     assert_eq!(
                         access.validate_transfer(handle, schema.ty()),
+                        Err(HostFault::ScopedRetention)
+                    );
+                    assert_eq!(
+                        access.validate_transfer(handle.readonly(), schema.ty()),
                         Err(HostFault::ScopedRetention)
                     );
                     assert_eq!(access.remove_host(handle), Err(HostFault::BorrowConflict));
@@ -483,6 +510,10 @@ fn scope_revokes_on_return_trap_and_unwind_without_undoing_a_commit() {
         );
 
         assert_eq!(
+            access.check_retention(handle),
+            Err(HostFault::ScopedRetention)
+        );
+        assert_eq!(
             access.validate_transfer(handle, schema.ty()),
             Err(HostFault::StaleHandle)
         );
@@ -514,6 +545,18 @@ fn inferred_batch_splits_live_entries_and_releases_all_reservations() {
     store
         .scope_host(&schema, &mut external, |mut access, scoped| {
             let c = access.admit_scoped(&scoped, ty).unwrap();
+            assert_eq!(
+                access
+                    .reserve_batch(&[read(c); 16])
+                    .unwrap()
+                    .views()
+                    .count(),
+                16
+            );
+            assert_eq!(
+                access.reserve_batch(&[read(c); 17]).err(),
+                Some(HostFault::BorrowConflict)
+            );
             for (requests, fault) in [
                 ([write(a), read(a.readonly())], HostFault::BorrowConflict),
                 ([write(alias), write(other)], HostFault::BorrowConflict),

@@ -119,7 +119,7 @@ fn scalar_folding_removes_dead_paths_and_rebuilds_verified_metadata() {
     let linked = standard::engine(&cancel).link(after, &cancel).unwrap();
     let value = linked
         .runtime(Default::default())
-        .run_entry(&cancel)
+        .run_entry_with_cancel(&cancel)
         .unwrap();
     assert_eq!(value.scalar::<i32>(), Some(42));
     for block in &function.blocks {
@@ -164,7 +164,13 @@ fn folded_branch_preserves_private_loop_promotion_and_capture_evidence() {
     let cancel = CancellationToken::default();
     let linked = standard::engine(&cancel).link(verified, &cancel).unwrap();
     let mut runtime = linked.runtime(Default::default());
-    assert_eq!(runtime.run_entry(&cancel).unwrap().scalar::<i32>(), Some(9));
+    assert_eq!(
+        runtime
+            .run_entry_with_cancel(&cancel)
+            .unwrap()
+            .scalar::<i32>(),
+        Some(9)
+    );
     for name in ["sum", "folded"] {
         let sum = linked.bind::<(i32,), i32>(name).unwrap();
         for (n, expected) in [(0, 0), (50_003, 1_250_225_009)] {
@@ -380,7 +386,13 @@ fn statement_stops_follow_build_policy_without_changing_values_or_trap_effects()
         }
         let program = standard::engine(&cancel).link(verified, &cancel).unwrap();
         let mut actor = program.runtime(Default::default());
-        assert_eq!(actor.run_entry(&cancel).unwrap().scalar::<i32>(), Some(4));
+        assert_eq!(
+            actor
+                .run_entry_with_cancel(&cancel)
+                .unwrap()
+                .scalar::<i32>(),
+            Some(4)
+        );
         let divide = program.bind::<(i32,), ()>("divide").unwrap();
         let effects = program.bind::<(), i32>("effects").unwrap();
         let trap = actor.call_with_cancel(divide, (0,), &cancel).unwrap_err();
@@ -412,7 +424,10 @@ fn checked_traps_calls_and_allocations_are_not_discarded() {
         let input = common::program_ok(&source);
         let (_, verified) = compile(&input, OptLevel::Release);
         let linked = standard::engine(&cancel).link(verified, &cancel).unwrap();
-        let Err(trap) = linked.runtime(Default::default()).run_entry(&cancel) else {
+        let Err(trap) = linked
+            .runtime(Default::default())
+            .run_entry_with_cancel(&cancel)
+        else {
             panic!("discarded result suppressed trap: {expression}");
         };
         assert_eq!(trap.kind(), RuntimeErrorKind::ScriptTrap, "{expression}");
@@ -819,7 +834,7 @@ fn live_float_arithmetic_and_potentially_trapping_casts_are_preserved() {
     let linked = standard::engine(&cancel).link(verified, &cancel).unwrap();
     let value = linked
         .runtime(Default::default())
-        .run_entry(&cancel)
+        .run_entry_with_cancel(&cancel)
         .unwrap();
     assert_eq!(value.scalar::<f64>(), Some(3.75));
 

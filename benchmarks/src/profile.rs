@@ -1,5 +1,4 @@
 //! Execution-only profiling windows and an independent opcode observation pass.
-use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::word::{CompactOp, Opcode};
 use kagari_runtime::compact::{DebugPoint, DriveStatus, Runtime};
 use mlua::{Function, HookTriggers, Lua, VmState};
@@ -49,7 +48,7 @@ pub(super) fn run(name: &str, expected: i32, mut run_entry: impl FnMut() -> i32)
 }
 
 pub(super) fn count_entry(actor: &mut Runtime, expected: i32) {
-    let task = actor.start_entry(&CancellationToken::default()).unwrap();
+    let task = actor.start_entry().unwrap();
     let mut counts = [None::<(Opcode, u64)>; 256];
     let mut observer = |point: &mut DebugPoint<'_, '_>| {
         let opcode = point.opcode();

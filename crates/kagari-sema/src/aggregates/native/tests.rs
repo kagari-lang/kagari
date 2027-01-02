@@ -103,10 +103,7 @@ fn native_receivers_require_declared_impls_and_satisfied_bounds() {
                     &interface,
                     &array,
                     &bounds,
-                    ImplementationSearchLimits {
-                        max_checks: 4096,
-                        max_depth: 64
-                    },
+                    ImplementationSearchLimits::PROOF,
                     &cancel,
                 )
                 .unwrap()
@@ -180,10 +177,7 @@ fn algorithm_trait_names_are_ordinary_user_contracts() {
                 interface,
                 &implementation.for_type,
                 &Default::default(),
-                ImplementationSearchLimits {
-                    max_checks: 4096,
-                    max_depth: 64
-                },
+                ImplementationSearchLimits::PROOF,
                 &Default::default()
             )
             .unwrap()
@@ -197,10 +191,7 @@ fn algorithm_trait_names_are_ordinary_user_contracts() {
                 &wrong,
                 &implementation.for_type,
                 &Default::default(),
-                ImplementationSearchLimits {
-                    max_checks: 4096,
-                    max_depth: 64
-                },
+                ImplementationSearchLimits::PROOF,
                 &Default::default()
             )
             .unwrap()
@@ -256,10 +247,7 @@ fn main() {}
                 &interface,
                 receiver,
                 &Default::default(),
-                ImplementationSearchLimits {
-                    max_checks: 4096,
-                    max_depth: 64
-                },
+                ImplementationSearchLimits::PROOF,
                 &Default::default()
             )
             .unwrap()

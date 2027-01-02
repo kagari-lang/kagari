@@ -1,0 +1,9 @@
+trait Accept<T> {}
+
+impl<T, C> Accept<Result<T, bool>> for C {}
+
+fn apply<T, C: Accept<T>>(value: T, target: C) {}
+
+fn forward<C: Accept<Result<i32, String>>>(target: C) {
+    apply(Ok(42), target);
+}
