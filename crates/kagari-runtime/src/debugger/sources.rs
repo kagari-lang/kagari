@@ -39,7 +39,7 @@ impl<'a> DebugSites<'a> {
             Ok(())
         };
         match self.0 {
-            Sites::Adopted(image) => image.debug_bodies().try_for_each(scan)?,
+            Sites::Adopted(image) => image.live_bodies().try_for_each(scan)?,
             Sites::Selected(body) => scan(body)?,
         }
         cancel.check()

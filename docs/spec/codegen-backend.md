@@ -379,6 +379,26 @@ then copies the outgoing snapshot to the parameter prefix. Success branches
 to an ordinary Core loop with the same logical depth. A refused restart
 uses ordinary call dispatch. No Wasm tail-call extension is required.
 
+### Browser Wasm-JIT
+
+The optional `kagari-web/wasm-backend` feature accepts source and
+artifact-only builds. Generated children import the owning wasm-bindgen
+memory and a private actor table. Compilation requires appropriate CSP
+permission (typically `'wasm-unsafe-eval'`). Children have no start,
+data or element sections. JavaScript borrows fresh buffer views for each
+transfer. Compilation, validation or table allocation failure leaves VM
+execution available before entry. A fatal engine trap requires a fresh Worker.
+
+Every table slot accepts three memory32 pointers (context, argument window,
+output) and returns i32 status. The interpreter trampoline returns 9 before
+execution. The host never retries a failed body. `BrowserSession.patch`
+accepts binary patches against the exact predecessor with write authority
+limited to the application root. A rejected patch leaves the publication
+unchanged. `fork_actor(false)` subscribes an isolated actor to that publication.
+A fixed fork keeps its initial bindings. Both share the browser output sink.
+[Call selection](module-activation.md#live-installations-and-call-selection)
+applies even inside retained compiled closures.
+
 ## Current Cranelift subset
 
 JIT and AOT handle eligible synchronous bodies with Compact control flow,

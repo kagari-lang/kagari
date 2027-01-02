@@ -329,6 +329,12 @@ impl<'image> Execution<'image> {
                     // ordinary path leaves no `Result` temporary to drop.
                     macro_rules! poll {
                         ($on_fault:expr) => {
+                            #[cfg(all(
+                                feature = "wasm-backend",
+                                feature = "cancellation",
+                                target_arch = "wasm32"
+                            ))]
+                            self.actor_data.1.sample(self.cancel);
                             if EXECUTION_CANCELLATION && self.cancel.check().is_err() {
                                 $on_fault;
                                 return Err(Fault::Cancelled);

@@ -1,0 +1,13 @@
+fn damage(n: i32) -> i32 {
+    n + 1
+}
+
+fn make(scale: i32) -> fn(i32) -> i32 {
+    |n| scale * damage(n)
+}
+
+static val SAVED: fn(i32) -> i32 = make(2);
+
+fn main() -> i32 {
+    SAVED(10)
+}

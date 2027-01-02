@@ -1312,6 +1312,7 @@ dependencies = [
  "kagari",
  "kagari-base",
  "kagari-bytecode",
+ "kagari-codegen-wasm",
  "kagari-runtime",
  "kagari-source",
  "kagari-stdlib",
@@ -1319,6 +1320,7 @@ dependencies = [
  "serde",
  "serde_json",
  "wasm-bindgen",
+ "wasmparser",
 ]
 
 [[package]]

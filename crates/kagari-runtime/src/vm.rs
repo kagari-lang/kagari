@@ -1216,6 +1216,12 @@ impl<'a> Execution<'a> {
 
     #[inline]
     fn check_cancel(&self) -> Result<(), Fault> {
+        #[cfg(all(
+            feature = "wasm-backend",
+            feature = "cancellation",
+            target_arch = "wasm32"
+        ))]
+        self.actor_data.1.sample(self.cancel);
         check_execution_cancel(self.cancel)
     }
 

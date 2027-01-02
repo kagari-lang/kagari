@@ -9,6 +9,8 @@ mod host;
 mod native;
 pub(crate) mod reflection;
 
+#[cfg(all(feature = "wasm-backend", target_arch = "wasm32"))]
+use std::sync::Weak;
 use std::{any::Any, marker::PhantomData, sync::Arc, task::Waker};
 
 #[cfg(feature = "gc-stress")]
@@ -59,6 +61,22 @@ impl Runtime {
         invoke: unsafe fn(u32, u32, u32, u32, u32) -> i32,
     ) -> u64 {
         self.vm.install_wasm(actor, limit, select, invoke)
+    }
+
+    /// Weak code leases in the defining image of this actor.
+    #[cfg(all(feature = "wasm-backend", target_arch = "wasm32"))]
+    pub fn wasm_units(&self) -> Vec<(u32, Weak<dyn Any>)> {
+        self.vm.wasm_units()
+    }
+
+    /// Non-reentrant signal reader sampled only at execution polls.
+    #[cfg(all(
+        feature = "wasm-backend",
+        feature = "cancellation",
+        target_arch = "wasm32"
+    ))]
+    pub fn wasm_signal(&mut self, sample: fn(u32) -> bool) {
+        self.vm.wasm_signal(sample);
     }
 
     /// Number of compiled and interpreted fresh entries since installation.

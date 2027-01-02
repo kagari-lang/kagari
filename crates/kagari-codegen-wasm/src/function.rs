@@ -14,7 +14,7 @@ use kagari_codegen::{
     },
     diagnostic::BackendCompileError as Error,
 };
-use kagari_exec::abi::wasm::DEPTH_EXHAUSTED;
+use kagari_exec::abi::wasm::{DEPTH_EXHAUSTED, SIGNAL};
 use kagari_exec::jit::{
     DirectCall, JitBody, JitInstruction as Op, JitSlot, JitTrap, JitTrapOrigin, PollSite,
 };
@@ -229,6 +229,15 @@ impl<'a> Lower<'a> {
             let pc = site
                 .word()
                 .ok_or_else(|| invalid("unrepresentable poll PC"))?;
+            if self.banked {
+                self.ops([
+                    I::LocalGet(0),
+                    I::I32Const(0),
+                    I::I32Const(SIGNAL as i32),
+                    I::Call(abi::LEAVES),
+                    I::Drop,
+                ]);
+            }
             self.ops([
                 I::LocalGet(0),
                 I::I32Load(mem(abi::CANCEL_FLAG)),

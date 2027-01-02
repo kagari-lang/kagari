@@ -363,6 +363,8 @@ def check_web_cancellation_boundaries(output: Path, *, jobs: int = 1) -> None:
         ("source-cancellation", ("--no-default-features", "--features", "source,cancellation"), True, True),
         ("artifact-only-cancellation", ("--no-default-features", "--features", "cancellation"), True, False),
         ("default", (), False, True),
+        ("wasm-jit", ("--features", "wasm-backend"), False, True),
+        ("wasm-artifact", ("--no-default-features", "--features", "wasm-backend,cancellation"), True, False),
     )
 
     def check_case(case):
@@ -380,10 +382,16 @@ def check_web_cancellation_boundaries(output: Path, *, jobs: int = 1) -> None:
             else:
                 assert not has_cancel, (label, package, "cancellation unexpectedly enabled")
         check_debugger_isolation(f"web-{label}", enabled, cancellation=expect_cancel)
+        jit = label.startswith("wasm-")
+        assert ("wasm-backend" in enabled["kagari-runtime"]) == jit, label
+        for package in ("kagari-codegen-wasm", "wasm-encoder", "wasmparser"):
+            assert (package in enabled) == jit, (label, package)
+        assert not {"wasmtime", "kagari-codegen-cranelift", "kagari-codegen-llvm"} & enabled.keys(), label
         if expect_source:
             assert {"kagari", "kagari-compiler", "kagari-source"} <= enabled.keys(), (label, "missing source graph")
         else:
-            assert not frontend & enabled.keys(), (label, "frontend dependencies", frontend & enabled.keys())
+            forbidden = frontend - {"kagari-codegen"} if jit else frontend
+            assert not forbidden & enabled.keys(), (label, "frontend dependencies", forbidden & enabled.keys())
 
     run_parallel([lambda c=c: check_case(c) for c in cases], jobs=jobs)
     print("Web source and frontend-free artifact graphs keep cancellation opt-in", flush=True)

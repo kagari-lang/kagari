@@ -4,12 +4,25 @@ use super::{
     Execution, Fault, FaultOrigin, Returned, Vm,
     call::{Reply, ScriptCall},
 };
+use crate::{
+    code::{Revision, patch::Binary},
+    compact::{
+        Update,
+        patch::{Error, PatchBase},
+    },
+};
+use kagari_base::{cancellation::CancellationToken, identity::ModuleIdentity};
 use kagari_exec::abi::{
     native_call::{JIT_STATUS_ENGINE_FAULT, JIT_STATUS_OK},
-    wasm::{CALL, Context, DEPTH_EXHAUSTED, EFFECT, REMEMBER, RESTART},
+    wasm::{CALL, Context, DEPTH_EXHAUSTED, EFFECT, REMEMBER, RESTART, SIGNAL},
 };
-use kagari_exec::ids::FunctionRef;
 use kagari_exec::protocol_exec::hashing::{self, Part};
+use kagari_exec::{ids::FunctionRef, jit::JitBody};
+use std::{
+    any::Any,
+    collections::HashSet,
+    sync::{Arc, Weak},
+};
 use std::{mem, ptr};
 
 type Select = fn(u32, u64, u32) -> u32;
@@ -26,11 +39,79 @@ struct Driver {
 #[derive(Default)]
 pub(super) struct State {
     driver: Option<Driver>,
+    signal: Option<fn(u32) -> bool>,
     compiled: u64,
     interpreted: u64,
 }
 
+// Type erasure lets the embedder observe retirement without keeping a
+// definition alive or accessing a Runtime object.
+fn units(revision: &Revision) -> Vec<(u32, Weak<dyn Any>)> {
+    revision
+        .code
+        .live_bodies()
+        .filter_map(|body| {
+            let id = body.id();
+            if id.image != revision.image_id() {
+                return None;
+            }
+            let lease: Weak<dyn Any> = Arc::downgrade(&body.unit) as Weak<dyn Any>;
+            Some((id.local, lease))
+        })
+        .collect()
+}
+
+impl PatchBase {
+    /// Inspect only independently verified supplied definitions. The resulting
+    /// executable directory stays private until publication succeeds.
+    pub fn prepare_wasm(
+        &self,
+        bytes: &[u8],
+        owner: ModuleIdentity,
+        compile: bool,
+        cancel: &CancellationToken,
+    ) -> Result<(Update, Vec<Option<JitBody>>), Error> {
+        let mut bodies = Vec::new();
+        let binary = Binary {
+            base: &self.0,
+            owners: &HashSet::from([owner]),
+        };
+        let draft = binary.prepare_with(bytes, cancel, |verified| {
+            if compile {
+                bodies = verified.bodies.project(cancel).unwrap_or_default();
+            }
+        })?;
+        Ok((Update(draft), bodies))
+    }
+}
+
+impl Update {
+    pub fn wasm_units(&self) -> (u64, Vec<(u32, Weak<dyn Any>)>) {
+        let revision = &self.0.next.revision;
+        (revision.image_id(), units(revision))
+    }
+}
+
+impl State {
+    pub(super) fn sample(&self, token: &CancellationToken) {
+        if let (Some(driver), Some(sample)) = (self.driver, self.signal)
+            && sample(driver.actor)
+        {
+            token.cancel();
+        }
+    }
+}
+
 impl Vm {
+    #[cfg(feature = "cancellation")]
+    pub(crate) fn wasm_signal(&mut self, sample: fn(u32) -> bool) {
+        self.actor_data.1.signal = Some(sample);
+    }
+
+    pub(crate) fn wasm_units(&self) -> Vec<(u32, Weak<dyn Any>)> {
+        units(&self.view.revision)
+    }
+
     pub(crate) fn install_wasm(
         &mut self,
         actor: u32,
@@ -137,6 +218,14 @@ unsafe extern "C" fn kagari_transfer(ctx: u32, arg: u32, kind: u32) -> i32 {
     if active.fault.is_some() {
         return JIT_STATUS_ENGINE_FAULT;
     }
+    if kind == SIGNAL {
+        active
+            .execution
+            .actor_data
+            .1
+            .sample(active.execution.cancel);
+        return JIT_STATUS_OK;
+    }
     if kind == RESTART {
         // A retained caller can target a replacement. Only a current,
         // unguarded self call may consume the staged parallel copy.
@@ -155,6 +244,15 @@ unsafe extern "C" fn kagari_transfer(ctx: u32, arg: u32, kind: u32) -> i32 {
             JIT_STATUS_ENGINE_FAULT
         }
     }
+}
+
+// A table entry can explicitly decline before executing any operation.
+// This trampoline touches neither the borrowed window nor the output.
+const INTERPRET: i32 = 9;
+
+#[unsafe(no_mangle)]
+extern "C" fn kagari_interpret(_: u32, _: u32, _: u32) -> i32 {
+    INTERPRET
 }
 
 impl Execution<'_> {
@@ -187,7 +285,11 @@ impl Execution<'_> {
         let lease = self.resolved(frame).capture();
         let body = lease.body.function();
         let id = lease.body.id();
-        let slot = if body.is_async || body.entry_pc != frame.pc || body.boundary.is_some() {
+        let slot = if body.is_async
+            || body.entry_pc != frame.pc
+            || body.boundary.is_some()
+            || body.values.is_some()
+        {
             0
         } else {
             (driver.select)(driver.actor, id.image, id.local)
@@ -198,7 +300,6 @@ impl Execution<'_> {
         }
         body.lease_literals(self.heap)?;
         self.enter_native_window(frame, body)?;
-        self.actor_data.1.compiled = self.actor_data.1.compiled.saturating_add(1);
         let mark = self.scratch.guard_mark();
         let previous = mem::replace(&mut self.scratch.guard_floor, mark);
         let mut out = [0u64; 4];
@@ -222,6 +323,12 @@ impl Execution<'_> {
             unsafe { (driver.invoke)(driver.actor, slot, ctx, args, out.as_mut_ptr() as u32) };
         active.execution.release_guards_to(mark);
         active.execution.scratch.guard_floor = previous;
+        let counters = &mut active.execution.actor_data.1;
+        if status == INTERPRET && active.fault.is_none() {
+            counters.interpreted = counters.interpreted.saturating_add(1);
+            return Ok(None);
+        }
+        counters.compiled = counters.compiled.saturating_add(1);
         if let Some((fault, at)) = active.fault {
             *origin = at;
             return Err(fault);

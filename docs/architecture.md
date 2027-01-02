@@ -812,9 +812,19 @@ binds logical rules for the selected body while preserving hit counts. See
 ### Browser hosting
 
 [`kagari-web`](../crates/kagari-web/README.md) runs the compiler and interpreter
-on WebAssembly; it does not compile scripts to WebAssembly. Its default `source`
+on WebAssembly. Its default `source`
 feature accepts virtual sources. The artifact-only build needs no frontend.
 A Worker owns the actor and rooted conversions. Messages carry bounded data,
 not heap handles. A busy Worker cannot process its own cancellation message.
 Playground Stop/Reset replaces the Worker without guaranteeing cleanup, rollback
 or delivery of queued output.
+
+The opt-in [browser producer](../crates/kagari-web/src/wasm.rs) compiles
+verified supplied bodies before their seals are consumed. A publication
+shares immutable modules and weak code-unit leases. Each actor owns a
+[separate dispatch table](../crates/kagari-web/src/dispatch.js) with a
+free list indexed independently of Rust's indirect table. The key is
+the defining image and local body. An added ordinary body at local 2 in
+a patch therefore cannot take an older closure's slot 2. Staging exposes
+an entire set of rows in one synchronous operation. Runtime selects only
+adopted definitions. Dead rows are cleared before reuse at turn boundaries.

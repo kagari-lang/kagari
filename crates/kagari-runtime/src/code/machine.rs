@@ -1,7 +1,10 @@
 //! The active root maps compact addresses to all reachable bodies.
 //! Only native-enabled images use them for machine code. A later root
 //! can reuse holes without disturbing exact selections in older roots.
-#[cfg(feature = "debugger")]
+#[cfg(any(
+    feature = "debugger",
+    all(feature = "wasm-backend", target_arch = "wasm32")
+))]
 use super::ProgramImage;
 use super::{
     BodyIndex, BodyRef, LinkError, PreparedFunc, StaticBinding, WireSlots, patch::ChangedFacts,
@@ -51,11 +54,14 @@ fn head(unit: &Unit) -> BodyIndex {
     unit.members()[0].1.active_index()
 }
 
-#[cfg(feature = "debugger")]
+#[cfg(any(
+    feature = "debugger",
+    all(feature = "wasm-backend", target_arch = "wasm32")
+))]
 impl ProgramImage {
     /// The active directory includes lexical children and static recipes.
     /// Addresses can be reused; report only the defining unit's identity.
-    pub(crate) fn debug_bodies(&self) -> impl Iterator<Item = &BodyRef> {
+    pub(crate) fn live_bodies(&self) -> impl Iterator<Item = &BodyRef> {
         let rows = &self.addresses.rows;
         (0..rows.len()).filter_map(|i| Some(&rows.get(i)?.as_ref()?.target))
     }

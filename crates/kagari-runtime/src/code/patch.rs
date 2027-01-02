@@ -72,6 +72,15 @@ impl Authority for Binary<'_> {
 
 impl Binary<'_> {
     pub(crate) fn prepare(&self, bytes: &[u8], cancel: &CancellationToken) -> Result<Draft, Error> {
+        self.prepare_with(bytes, cancel, |_| {})
+    }
+
+    pub(crate) fn prepare_with(
+        &self,
+        bytes: &[u8],
+        cancel: &CancellationToken,
+        inspect: impl FnOnce(&VerifiedPatch),
+    ) -> Result<Draft, Error> {
         poll(cancel)?;
         let (directory, code) = self.base.change_inputs()?;
         let verified = directory.verify_bytes(
@@ -80,6 +89,7 @@ impl Binary<'_> {
             self.base.revision.code.natives.has_buffer(),
             cancel,
         )?;
+        inspect(&verified);
         self.base.link_change(verified, directory, code, cancel)
     }
 }
