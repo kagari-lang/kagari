@@ -12,6 +12,7 @@ impl PlayerId {
     }
 }
 
+#[derive(Debug)]
 value struct Point {
     val x: i32,
     val y: i32,
@@ -144,7 +145,7 @@ pub fn reserve(extra: u64) -> u64 {
 
 pub fn saved() -> i32 {
     val p = SAVED[0];
-    if SAVED.len() == 1 && p.debug() == "Point {{ .. }}" {
+    if SAVED.len() == 1 && p.debug() == "Point {{ x: 40, y: 2 }}" {
         p.x + p.y
     } else {
         0

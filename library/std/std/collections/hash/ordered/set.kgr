@@ -2,9 +2,13 @@
 
 use super::OrderedTable;
 
+use alloc::string::{String, StringBuilder};
+
 use crate::collections::{FUSED_INDEX, Set, MutableSet};
 
 use core::cmp::Eq;
+
+use core::fmt::Debug;
 
 use core::hash::Hash;
 
@@ -225,5 +229,29 @@ impl<T> FromIterator<T> for OrderedSet<T> where T: Eq + Hash {
 impl<T> core::default::Default for OrderedSet<T> where T: Eq + Hash {
     fn default() -> Self {
         OrderedSet::new()
+    }
+}
+
+impl<T> Debug for OrderedSet<T> where T: Eq + Hash + Debug {
+    fn debug(self) -> String {
+        val table = self.table;
+        if table.len() == 0u64 {
+            return "OrderedSet()";
+        }
+        val revision = table.revision;
+        val output = StringBuilder::new();
+        var index = 0u64;
+        while index < table.checked_length(revision) {
+            val text = table.row(index).key.debug();
+            if index == 0u64 {
+                output.push_str("OrderedSet(");
+            } else {
+                output.push_str(", ");
+            }
+            output.push_str(text);
+            index += 1u64;
+        }
+        output.push_str(")");
+        output.to_string()
     }
 }

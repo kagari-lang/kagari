@@ -249,14 +249,7 @@ pub(crate) fn lower_protocol<'a>(
         Protocol::PartialOrd | Protocol::Ord => {
             Some(lowerer.lower_builtin_order(&args, protocol == Protocol::PartialOrd)?)
         }
-        Protocol::Debug | Protocol::Display => Some(lowerer.emit_intrinsic(
-            if protocol == Protocol::Debug {
-                RuntimePrimitive::ValueDebug
-            } else {
-                RuntimePrimitive::ValueDisplay
-            },
-            &args,
-        )?),
+        Protocol::Display => Some(lowerer.emit_intrinsic(RuntimePrimitive::ValueDisplay, &args)?),
         _ => Some(lowerer.lower_protocol_body(protocol, &receiver, &args, 0)?),
     };
     lowerer.set_terminator(Terminator::Return(value));

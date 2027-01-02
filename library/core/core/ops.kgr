@@ -9,6 +9,8 @@
 
 use core::cmp::{Ord, Less, Equal, Greater};
 
+use core::fmt::Debug;
+
 use core::iter::{Iterable, Iterator};
 
 use core::option::{Option, Some, None};
@@ -261,24 +263,29 @@ pub trait RangeBounds<T> {
 
 /// The half-open range `start..end`: includes `start` and excludes `end`.
 /// For example, `2..5` describes the integers `2`, `3`, and `4`.
+#[derive(Debug)]
 pub value struct Range<T> {
     /// The included lower endpoint.
     pub val start: T,
+
     /// The excluded upper endpoint.
     pub val end: T,
 }
 
 /// The closed range `start..=end`: includes both endpoints. Use `2..=5`
 /// rather than `2..5` when `5` itself belongs in the interval.
+#[derive(Debug)]
 pub value struct RangeInclusive<T> {
     /// The included lower endpoint.
     pub val start: T,
+
     /// The included upper endpoint.
     pub val end: T,
 }
 
 /// The range `start..` includes `start` and has no upper bound. For example,
 /// `2..` describes an interval starting at `2` without specifying its end.
+#[derive(Debug)]
 pub value struct RangeFrom<T> {
     /// The included lower endpoint.
     pub val start: T,
@@ -286,6 +293,7 @@ pub value struct RangeFrom<T> {
 
 /// The range `..end` has no lower bound and excludes `end`. It describes
 /// a prefix, not an iterator starting at zero.
+#[derive(Debug)]
 pub value struct RangeTo<T> {
     /// The excluded upper endpoint.
     pub val end: T,
@@ -293,6 +301,7 @@ pub value struct RangeTo<T> {
 
 /// The range `..=end` has no lower bound and includes `end`. Use `..=4`
 /// rather than `..4` when the prefix should include `4`.
+#[derive(Debug)]
 pub value struct RangeToInclusive<T> {
     /// The included upper endpoint.
     pub val end: T,
@@ -300,6 +309,7 @@ pub value struct RangeToInclusive<T> {
 
 /// The range `..` leaves both endpoints unbounded. It stores no endpoint
 /// value and can be used as `RangeBounds<T>` for any endpoint type `T`.
+#[derive(Debug)]
 pub value struct RangeFull {}
 
 impl<T> RangeBounds<T> for Range<T> {

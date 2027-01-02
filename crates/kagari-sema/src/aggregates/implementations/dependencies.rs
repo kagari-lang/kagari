@@ -8,7 +8,7 @@ use crate::aggregates::CatalogView;
 use kagari_hir::collections::HashSet;
 use kagari_types::{
     language::Protocol,
-    ty::{NominalTy, Ty, TyKind},
+    ty::{NominalTy, Ty},
 };
 
 impl DeriveDependencies {
@@ -46,16 +46,6 @@ impl CatalogView<'_> {
             return Ok(DeriveDependencies::default());
         }
         let protocol = Protocol::from_definition(&required.declaration);
-        // Only a direct nominal Debug call can select another generated
-        // body. Automatic tuple formatting never dispatches on its elements.
-        if protocol == Some(Protocol::Debug)
-            && !matches!(
-                receiver.kind(),
-                TyKind::Struct(_) | TyKind::ValueStruct(_) | TyKind::Enum(_)
-            )
-        {
-            return Ok(DeriveDependencies::default());
-        }
         let mut visiting = HashSet::default();
         let mut dependencies = DeriveDependencies::default();
         for candidate in self.implementation_candidates(required, receiver, budget.cancel) {
@@ -67,14 +57,7 @@ impl CatalogView<'_> {
                 receiver,
                 &mut visiting,
                 budget,
-                |required, actual, _, budget| {
-                    if protocol == Some(Protocol::Debug) {
-                        // A manual method with unsatisfied bounds falls back.
-                        Ok(true)
-                    } else {
-                        pending.record(actual, required, budget)
-                    }
-                },
+                |required, actual, _, budget| pending.record(actual, required, budget),
             )? {
                 if dependencies.implementation.is_some() {
                     return Ok(DeriveDependencies::default());
@@ -85,11 +68,11 @@ impl CatalogView<'_> {
         }
         if dependencies.implementation.is_none()
             && let Some(protocol) = protocol
-            && protocol.equality_protocol()
+            && protocol.structural_protocol()
             && required.arguments.is_empty()
             && required.associated_types.is_empty()
         {
-            self.comparison_default(
+            self.structural_default(
                 protocol,
                 receiver,
                 &mut visiting,

@@ -247,14 +247,14 @@ fn builtin_interpolation_keeps_exact_format_modes() {
             unreachable!()
         };
         let mode = BuiltinFormat::decode(c).unwrap();
-        assert!(matches!(mode, BuiltinFormat::Builtin { ty: actual, .. } if actual == ty));
+        assert_eq!(mode.ty, ty);
         assert_eq!(mode.protocol(), protocol);
         assert_eq!(source(&verified, render, op.start_pc), text);
     }
     let Operands::Abc { a, b, .. } = display.operands else {
         unreachable!()
     };
-    let unsigned = BuiltinFormat::Builtin {
+    let unsigned = BuiltinFormat {
         ty: BuiltinType::U32,
         debug: false,
     }
@@ -262,6 +262,7 @@ fn builtin_interpolation_keeps_exact_format_modes() {
     .unwrap();
     for (c, reason) in [
         (unsigned, "local operand exact type"),
+        (0x8e, "invalid builtin formatting mode"),
         (u32::from(u8::MAX), "invalid builtin formatting mode"),
     ] {
         let mut forged = product.clone();
@@ -275,34 +276,16 @@ fn builtin_interpolation_keeps_exact_format_modes() {
             VerifyError::InvalidProduct { reason: actual, .. } if actual == reason
         );
     }
-    // Both parameters occupy a reference slot. The second requires the
-    // explicit Debug implementation and cannot use the tuple operation.
+    // Tuple Debug composes member formatting through a generated helper
+    // rather than an opaque FormatBuiltin aggregate mode.
     let tuple = FunctionRef::new(function_index(&product.functions, "render_tuple"));
-    let op = instruction(verified.instructions(tuple).unwrap(), Opcode::FormatBuiltin);
-    let Operands::Abc { a, b, c } = op.operands else {
-        unreachable!()
-    };
-    let body = &product.functions[tuple.index()];
-    assert_eq!(
-        body.refs[b as usize],
-        SlotType::Value(body.signature.params[0].clone())
+    assert!(
+        verified
+            .instructions(tuple)
+            .unwrap()
+            .iter()
+            .all(|op| op.opcode != Opcode::FormatBuiltin)
     );
-    assert_eq!(
-        body.refs[1],
-        SlotType::Value(body.signature.params[1].clone())
-    );
-    assert!(matches!(
-        BuiltinFormat::decode(c),
-        Some(BuiltinFormat::StructuralDebug)
-    ));
-    let mut forged = product.clone();
-    replace(
-        &mut forged.functions[tuple.index()],
-        op,
-        Operands::Abc { a, b: 1, c },
-    );
-    // A transformation can explicitly request structural data formatting.
-    VerifiedCompactProgram::new(forged, &cancel).unwrap();
     let program = CompactProviders::core(&cancel)
         .unwrap()
         .into_engine()

@@ -36,7 +36,6 @@ use kagari_sema::{
 };
 use kagari_source::identity::{FileId, FileSpan};
 use kagari_types::{
-    language::Protocol,
     names::NameNamespace,
     ty::{Ty, TyKind},
 };
@@ -227,9 +226,7 @@ impl<'a> SnapshotQueries<'a> {
             if let Some((declaration, dispatch)) = query.definition_with_receiver(offset) {
                 cancel.check()?;
                 if let Some(dispatch) = dispatch {
-                    if let Some(target) =
-                        self.derived_method(query, declaration, &dispatch, cancel)?
-                    {
+                    if let Some(target) = self.derived_method(declaration, &dispatch, cancel)? {
                         return Ok(Some(target));
                     }
                     if matches!(method, MethodTarget::Definition)
@@ -362,7 +359,6 @@ impl<'a> SnapshotQueries<'a> {
 
     fn derived_method(
         &self,
-        query: &FileQueries<'_>,
         method: &Declaration,
         dispatch: &TraitDispatch,
         cancel: &CancellationToken,
@@ -390,13 +386,6 @@ impl<'a> SnapshotQueries<'a> {
             let Some(placement) = header.methods.get(method_id) else {
                 continue;
             };
-            // Other derived protocols have no fallback for a Script nominal.
-            if request.protocol == Protocol::Debug
-                && header.bounds.values().any(|bounds| !bounds.is_empty())
-                && !query.selects_debug(header, receiver, dispatch.owner, cancel)?
-            {
-                return Ok(None);
-            }
             if let Some(origin) = owner.source().span(request.site)
                 && let Some(supplier) = catalog.trait_method(method_id)
             {

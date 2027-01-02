@@ -2,9 +2,13 @@
 
 use super::{Tree, Cursor};
 
+use alloc::string::{String, StringBuilder};
+
 use crate::collections::{Map, MutableMap};
 
 use core::cmp::Ord;
+
+use core::fmt::Debug;
 
 use core::iter::{FromIterator, Iterable, Iterator};
 
@@ -235,5 +239,28 @@ impl<K, V> FromIterator<(K, V)> for BTreeMap<K, V> where K: Ord {
 impl<K, V> core::default::Default for BTreeMap<K, V> where K: Ord {
     fn default() -> Self {
         BTreeMap::new()
+    }
+}
+
+impl<K, V> Debug for BTreeMap<K, V> where K: Ord + Debug, V: Debug {
+    fn debug(self) -> String {
+        val cursor = self.iter();
+        val output = StringBuilder::new();
+        output.push_str("BTreeMap(");
+        var first = true;
+        while val Some(entry) = cursor.next() {
+            val (key, value) = entry;
+            val key_text = key.debug();
+            val value_text = value.debug();
+            if !first {
+                output.push_str(", ");
+            }
+            first = false;
+            output.push_str(key_text);
+            output.push_str(": ");
+            output.push_str(value_text);
+        }
+        output.push_str(")");
+        output.to_string()
     }
 }

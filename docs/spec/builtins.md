@@ -618,11 +618,16 @@ occurrence reads then formats its value before the next name is read, including
 repeated names and statics with lazy initialization. Primitive formatting is
 language-supplied: explicit `Debug` and `Display` impls for primitive types are
 rejected during checking. Callbacks preserve normal effects and failure behavior.
-For a value with automatic Debug, tuple fields and the active enum payload
-are inspected as data. Formatting a nested member never invokes its custom
-method. An explicit implementation on the outer value takes precedence.
-Object internals, callable state and host addresses remain opaque. Diagnostic
-text for aggregates is unsuitable as a persistent encoding.
+`Debug` is explicit and contagious, matching `PartialEq`: primitive values use
+language-supplied formatting; tuples and the five Core enums (`Option`,
+`Result`, `Ordering`, `Bound`, `ControlFlow`) compose member `Debug`
+implementations conditionally when all members implement `Debug`; fixed arrays
+`[T]` and standard collections implement `Debug` conditionally on their element
+and key/value types; user structs and enums, `host` handles, `native` objects,
+closures and interface values have no automatic opaque fallback and require an
+explicit or derived `Debug` implementation. An explicit implementation on a
+Core enum takes precedence over member composition. Diagnostic text for
+aggregates is unsuitable as a persistent encoding.
 Raw strings never interpolate; both cooked and raw strings support the
 [multiline literal rules](syntax.md#string-literals).
 `String + String` uses `Add<String>`. Both operands evaluate once in source
@@ -663,10 +668,11 @@ call-target error.
 ### Derived Debug
 
 **[Built-in derive](syntax.md#built-in-derive).**
-An applicable [derived implementation](traits.md#derived-implementations)
-takes the same precedence over automatic Debug as a handwritten one. If its
-bounds fail for an application, ordinary automatic Debug remains available
-where supported. A trap in a selected method never retries with another method.
+`#[derive(Debug)]` generates an implementation in the declaring module under
+the same [coherence and obligation rules](traits.md#derived-implementations) as
+`PartialEq`, `Eq` and `Hash`. Every declared field and variant payload must
+satisfy `Debug`; unsatisfied bounds fail at compile time with no automatic
+opaque fallback. A trap in a selected method never retries with another method.
 Display is unchanged.
 
 The result uses the declared type name, variant name where present and
@@ -675,13 +681,14 @@ labels for named fields. Examples include `Empty {}`,
 `Event::Hit { id: 7 }`. This exposes private fields too. Use a handwritten
 method to redact them.
 
-Read and format each direct member of the struct or active variant once in
-declaration order, using its selected Debug text verbatim. A tuple formatted
-by automatic Debug still inspects nested values as data. A trap preserves
-earlier effects and skips later members. Each formatting operation retains
-its [own limits](bytecode/instructions.md). Joining the parts uses the usual
+Read and format each direct member of the struct, tuple or active variant once
+in declaration order, using its selected `Debug` implementation verbatim.
+Recursive or cyclic values follow ordinary call depth and cancellation rules
+without cycle detection. A trap preserves earlier effects and skips later
+members. Each primitive formatting operation retains its
+[own limits](bytecode/instructions.md). Joining the parts uses the usual
 checked `u32` string length and cancellation rules, so the total may exceed
-the 1 MiB limit on an individual automatic formatting operation.
+the 1 MiB limit on an individual primitive formatting operation.
 
 ### Explicit String traversal
 

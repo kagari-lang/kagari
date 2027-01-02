@@ -76,22 +76,18 @@ fn main() -> i32 {
     }
     val token = Token { calls: 0 };
     val label = Label { direct: token, nested: (token, 7), text: "a\nb" };
-    val expected = "Label {{ direct: custom, nested: (Token {{ .. }}, 7), text: \"a\\nb\" }}";
+    val expected = "Label {{ direct: custom, nested: (custom, 7), text: \"a\\nb\" }}";
     val view: Debug = label;
-    if format(label) != expected || token.calls != 1 || view.debug() != expected || token.calls != 2 {
+    if format(label) != expected || token.calls != 2 || view.debug() != expected || token.calls != 4 {
         return 3;
     }
-    if "{label}:{label:?}" != "label:{expected}" || token.calls != 3 {
+    if "{label}:{label:?}" != "label:{expected}" || token.calls != 6 {
         return 4;
     }
     val erased: Debug = token;
     val forwarded = Label { direct: erased, nested: label.nested, text: label.text };
-    if forwarded.debug() != expected || token.calls != 4 {
+    if forwarded.debug() != expected || token.calls != 8 {
         return 5;
-    }
-    val fallback = Label { direct: || 7, nested: label.nested, text: label.text };
-    if format(fallback) != r"Label { .. }" || token.calls != 4 {
-        return 6;
     }
     42
 }

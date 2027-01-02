@@ -86,7 +86,7 @@ impl Checker<'_, '_> {
                 effect = self.format_builtin(
                     a,
                     b,
-                    BuiltinFormat::Builtin {
+                    BuiltinFormat {
                         ty: BuiltinType::String,
                         debug: false,
                     },

@@ -275,16 +275,14 @@ All sizing, UTF-8 operations, polling and allocation limits follow the
 [string contract](../builtins.md#primitive-operations-and-formatting).
 
 Mode low seven bits select a primitive tag 00–0d. For FormatBuiltin
-bit 7 selects Debug, otherwise Display. Reject 0d for 62. String Display
-uses 51 and String Debug uses 62 mode 8d. For 51 and 62 more than 1 MiB
-of UTF-8 output raises StringFormatLimit. For 44 and 52 check the joined
-byte length including separators against u32 before allocating.
-Mode 8e is structural Debug on a struct, enum, tuple, array, Native
-object or Host value. Traverse tuples and active payloads only, limit
-depth to 64 and output to 1 MiB. Expose no addresses. A custom method
-requires an explicit call. HashValue admits integer, Bool, Char, Unit
-or String codes with bit 7 clear. Mode 0e instead accepts a closed
-tuple of these leaves and nested tuples (subject to F7 type expansion limits). Use the [hash contract](../value-semantics.md#member-composition)
+bit 7 selects Debug, otherwise Display. Reject 0d and any mode outside
+00–0c and 80–8d for 62. String Display uses 51 and String Debug uses 62
+mode 8d. For 51 and 62 more than 1 MiB of UTF-8 output raises
+StringFormatLimit. For 44 and 52 check the joined byte length including
+separators against u32 before allocating. HashValue admits integer, Bool,
+Char, Unit or String codes with bit 7 clear. Mode 0e instead accepts a
+closed tuple of these leaves and nested tuples (subject to F7 type
+expansion limits). Use the [hash contract](../value-semantics.md#member-composition)
 in member order. The digest is an execution value, never a file ID.
 
 ## Ranges

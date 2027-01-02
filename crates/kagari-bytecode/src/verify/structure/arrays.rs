@@ -114,27 +114,16 @@ impl Checker<'_, '_> {
         format: BuiltinFormat,
     ) -> Result<Effect, VerifyError> {
         let output = Ty::builtin(BuiltinType::String);
-        let local = match format {
-            BuiltinFormat::Builtin { ty, .. } => {
-                let input = Ty::builtin(ty);
-                self.layout
-                    .value(SlotBank::for_value(&input), source, &input)?
-            }
-            BuiltinFormat::StructuralDebug => {
-                let (local, slot) = self.layout.local(SlotBank::Ref, source)?;
-                let SlotType::Value(ty) = slot else {
-                    return Err(Rule::Word.invalid("structural Debug value"));
-                };
-                Rule::Word.require(
-                    BuiltinFormat::of(ty, true) == Some(format),
-                    "structural Debug application",
-                )?;
-                local
-            }
-        };
+        let input = Ty::builtin(format.ty);
+        let local = self
+            .layout
+            .value(SlotBank::for_value(&input), source, &input)?;
         Ok(Effect {
             reads: [Some(local), None, None],
-            write: Some(self.layout.value(SlotBank::Ref, dst, &output)?),
+            write: Some(
+                self.layout
+                    .value(SlotBank::for_value(&output), dst, &output)?,
+            ),
             ..Effect::default()
         })
     }

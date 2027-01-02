@@ -108,25 +108,6 @@ impl FileQueries<'_> {
         }
     }
 
-    // Debug may be satisfied by automatic formatting even when a conditional
-    // implementation does not apply. Only the trait is recorded on the call.
-    pub(crate) fn selects_debug(
-        &self,
-        header: &ImplementationSignature,
-        receiver: &Ty,
-        owner: BodyOwner,
-        cancel: &CancellationToken,
-    ) -> Result<bool, Cancelled> {
-        let catalog = self.facts().aggregates.scope(cancel)?;
-        let Some(bounds) = self.body_assumptions(owner, &catalog, cancel)? else {
-            return Ok(false);
-        };
-        Ok(
-            explicit_implementation(&catalog, &header.trait_type, receiver, &bounds, cancel)?
-                .is_some_and(|selected| selected.id == header.id),
-        )
-    }
-
     // Keep claimed names even when a bound or a competing specialization
     // prevents showing an item. A trait method must not take its place.
     fn inherent_items<'a>(

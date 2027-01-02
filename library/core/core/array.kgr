@@ -6,7 +6,11 @@
 //! fn length(values: [i32]) -> u64 { values.len() }
 //! ```
 
+use alloc::string::{String, StringBuilder};
+
 use core::cmp::PartialEq;
+
+use core::fmt::Debug;
 
 use core::iter::{Iterable, Iterator};
 
@@ -177,5 +181,27 @@ impl<T> PartialEq for [T] where T: PartialEq {
             index += 1u64;
         }
         true
+    }
+}
+
+impl<T> Debug for [T] where T: Debug {
+    /// Format elements in index order using their selected Debug implementation.
+    fn debug(self) -> String {
+        val len = self.len();
+        if len == 0u64 {
+            return "[]";
+        }
+        val output = StringBuilder::new();
+        output.push_str("[");
+        var index = 0u64;
+        while index < len {
+            if index != 0u64 {
+                output.push_str(", ");
+            }
+            output.push_str(self[index].debug());
+            index += 1u64;
+        }
+        output.push_str("]");
+        output.to_string()
     }
 }

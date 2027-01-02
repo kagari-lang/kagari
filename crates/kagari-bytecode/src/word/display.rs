@@ -17,15 +17,12 @@ impl fmt::Display for DecodedInstruction {
                 let Some(format) = BuiltinFormat::decode(c) else {
                     return write!(f, " dst=ref[{a}], src={b}, invalid_format={c}");
                 };
-                let BuiltinFormat::Builtin { ty, .. } = format else {
-                    return write!(f, " dst=ref[{a}], src=ref[{b}], Debug(aggregate)");
-                };
                 let bank = if format.scalar() { "scalar" } else { "ref" };
                 write!(
                     f,
                     " dst=ref[{a}], src={bank}[{b}], {:?}({:?})",
                     format.protocol(),
-                    ty,
+                    format.ty,
                 )
             }
             Operands::Abc { a, b, c }

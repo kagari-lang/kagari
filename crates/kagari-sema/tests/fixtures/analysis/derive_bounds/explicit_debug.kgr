@@ -1,0 +1,71 @@
+use alloc::string::String;
+use core::fmt::Debug;
+use core::ops::Range;
+use core::option::Option;
+use core::result::Result;
+
+struct Plain {
+    val x: i32,
+}
+
+value struct PlainVal {
+    val x: i32,
+}
+
+enum PlainEnum {
+    One(i32),
+}
+
+host struct PlainHost;
+
+host struct DebugHost;
+
+impl Debug for DebugHost {
+    fn debug(self) -> String {
+        "item"
+    }
+}
+
+#[derive(Debug)]
+struct Good {
+    val x: i32,
+}
+
+#[derive(Debug)]
+struct Wrap<T, Phantom> {
+    val item: T,
+}
+
+#[derive(Debug)]
+struct BadMember {
+    val plain: Plain,
+}
+
+struct Samples {
+    val prim: f64,
+    val arr_good: [Good],
+    val arr_plain: [Plain],
+    val opt_good: Option<Good>,
+    val opt_plain: Option<Plain>,
+    val res_good: Result<Good, String>,
+    val res_plain: Result<i32, Plain>,
+    val tuple_good: (i32, [Good]),
+    val tuple_plain: (i32, Plain),
+    val range_good: Range<i32>,
+    val range_plain: Range<Plain>,
+    val wrap_good: Wrap<Good, fn() -> i32>,
+    val wrap_plain: Wrap<Plain, i32>,
+    val wrap_fn: Wrap<fn() -> i32, i32>,
+    val plain: Plain,
+    val plain_val: PlainVal,
+    val plain_enum: PlainEnum,
+    val closure: fn() -> i32,
+    val host: DebugHost,
+    val plain_host: PlainHost,
+    val tuple_host: (DebugHost,),
+    val tuple_plain_host: (PlainHost,),
+    val opt_host: Option<DebugHost>,
+    val opt_plain_host: Option<PlainHost>,
+    val arr_host: [DebugHost],
+    val arr_plain_host: [PlainHost],
+}

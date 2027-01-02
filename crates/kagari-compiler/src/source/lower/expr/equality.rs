@@ -21,13 +21,13 @@ use kagari_types::{
 use kagari_mir::instruction::{
     CallTarget, Constant, Instruction, MirValue, OperationResult, Terminator, ValueBuffer,
 };
-use std::collections::HashSet;
+use std::{collections::HashSet, mem};
 
 fn protocol_result(protocol: Protocol) -> BuiltinType {
-    if protocol == Protocol::PartialEq {
-        BuiltinType::Bool
-    } else {
-        BuiltinType::I64
+    match protocol {
+        Protocol::PartialEq => BuiltinType::Bool,
+        Protocol::Debug => BuiltinType::String,
+        _ => BuiltinType::I64,
     }
 }
 
@@ -82,10 +82,12 @@ impl FunctionLowerer<'_, '_> {
         depth: usize,
         plan: ProtocolPlan,
     ) -> Result<MirValue, MirLoweringError> {
-        // Structural equality is an operation in the current body, not a
-        // call to a generated target. Any selected member method is still an
+        // Structural protocols lower inline for equality or into a reusable
+        // helper for hashing and Debug. Any selected member method is still an
         // ordinary call that resolves to its current implementation.
-        if protocol == Protocol::Hash && matches!(plan, ProtocolPlan::Members) {
+        if matches!(protocol, Protocol::Hash | Protocol::Debug)
+            && matches!(plan, ProtocolPlan::Members)
+        {
             let function = self.planner.enqueue_protocol(
                 &self.instance,
                 protocol,
@@ -133,17 +135,20 @@ impl FunctionLowerer<'_, '_> {
         }
 
         if matches!(plan, ProtocolPlan::Primitive) {
-            if protocol == Protocol::PartialEq {
-                let dst = self.alloc_builtin(BuiltinType::Bool)?;
-                self.emit(Instruction::Binary {
-                    dst,
-                    op: BinaryOp::Eq,
-                    lhs: args[0],
-                    rhs: args[1],
-                });
-                return Ok(dst);
-            }
-            return self.emit_intrinsic(RuntimePrimitive::ValueHash, args);
+            return match protocol {
+                Protocol::PartialEq => {
+                    let dst = self.alloc_builtin(BuiltinType::Bool)?;
+                    self.emit(Instruction::Binary {
+                        dst,
+                        op: BinaryOp::Eq,
+                        lhs: args[0],
+                        rhs: args[1],
+                    });
+                    Ok(dst)
+                }
+                Protocol::Debug => self.emit_intrinsic(RuntimePrimitive::ValueDebug, args),
+                _ => self.emit_intrinsic(RuntimePrimitive::ValueHash, args),
+            };
         }
         match plan {
             ProtocolPlan::Method { interface, method } => self
@@ -197,9 +202,19 @@ impl FunctionLowerer<'_, '_> {
                             )
                         })
                         .collect::<Vec<_>>();
-                    let prefix = (protocol == Protocol::Hash)
-                        .then(|| self.enum_hash_prefix(&self.planner.encode_nominal(nominal)))
-                        .transpose()?;
+                    let prefix = match protocol {
+                        Protocol::Hash => {
+                            Some(self.enum_hash_prefix(&self.planner.encode_nominal(nominal))?)
+                        }
+                        Protocol::Debug => Some(
+                            nominal
+                                .declaration
+                                .name()
+                                .ok_or(MirLoweringError::MissingBinding("enum protocol name"))?
+                                .to_owned(),
+                        ),
+                        _ => None,
+                    };
                     self.enum_protocol(protocol, ty, args, &variants, prefix.as_deref(), depth)
                 }
                 _ => unreachable!(),
@@ -214,6 +229,9 @@ impl FunctionLowerer<'_, '_> {
         variant: Option<(&str, &str)>,
         depth: usize,
     ) -> Result<MirValue, MirLoweringError> {
+        if protocol == Protocol::Debug {
+            return self.debug_protocol_parts(inputs, variant, depth);
+        }
         if protocol == Protocol::Hash {
             let mut hashes = self.hash_inputs(inputs.len(), variant)?;
             for (ty, args) in inputs {
@@ -297,14 +315,62 @@ impl FunctionLowerer<'_, '_> {
         }
         self.set_terminator(Terminator::Jump(fail));
         self.switch_to_block(fail);
-        let zero = if protocol == Protocol::PartialEq {
-            self.lower_constant(Constant::Bool(false), BuiltinType::Bool)?
-        } else {
-            self.lower_constant(Constant::I64(0), BuiltinType::I64)?
+        let zero = match protocol {
+            Protocol::PartialEq => self.lower_constant(Constant::Bool(false), BuiltinType::Bool)?,
+            Protocol::Debug => {
+                self.lower_constant(Constant::Str(String::new()), BuiltinType::String)?
+            }
+            _ => self.lower_constant(Constant::I64(0), BuiltinType::I64)?,
         };
         self.jump_with_arguments(join, &[(dst, zero)]);
         self.switch_to_block(join);
         Ok(dst)
+    }
+
+    fn debug_protocol_parts(
+        &mut self,
+        inputs: &[(Ty, Vec<MirValue>)],
+        variant: Option<(&str, &str)>,
+        depth: usize,
+    ) -> Result<MirValue, MirLoweringError> {
+        if let Some((enum_name, variant_name)) = variant
+            && inputs.is_empty()
+        {
+            return self.lower_constant(
+                Constant::Str(format!("{enum_name}::{variant_name}")),
+                BuiltinType::String,
+            );
+        }
+        let count = inputs
+            .len()
+            .checked_mul(2)
+            .and_then(|n| n.checked_add(1))
+            .ok_or(DefinitionReferenceError::LimitExceeded)?;
+        let mut parts = ValueBuffer::new();
+        parts
+            .try_reserve_exact(count)
+            .map_err(|_| DefinitionReferenceError::LimitExceeded)?;
+        let mut literal = match variant {
+            Some((enum_name, variant_name)) => format!("{enum_name}::{variant_name}("),
+            None => "(".into(),
+        };
+        for (ty, args) in inputs {
+            let text = self.lower_protocol(Protocol::Debug, ty, args, depth + 1)?;
+            if !parts.is_empty() {
+                literal.push_str(", ");
+            }
+            parts.push(
+                self.lower_constant(Constant::Str(mem::take(&mut literal)), BuiltinType::String)?,
+            );
+            parts.push(text);
+        }
+        let closing = if variant.is_none() && inputs.len() == 1 {
+            ",)"
+        } else {
+            ")"
+        };
+        parts.push(self.lower_constant(Constant::Str(closing.into()), BuiltinType::String)?);
+        self.join_string_parts(parts)
     }
 
     pub(in crate::source::lower) fn hash_inputs(

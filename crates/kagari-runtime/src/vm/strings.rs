@@ -1,5 +1,3 @@
-mod aggregate;
-
 use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::word::formatting::BuiltinFormat;
 use kagari_exec::{abi::representation::SlotBank, heap::TEXT_BATCH_BYTES};
@@ -88,25 +86,15 @@ impl Execution<'_> {
             since_poll: 0,
             failed: None,
         };
-        let rendered = match format {
-            BuiltinFormat::Builtin {
-                ty: BuiltinType::String,
-                ..
-            } => {
-                let input = self.string_input(self.scratch.refs[base + source as usize])?;
-                if input.len() > MAX_DISPLAY_BYTES {
-                    return Err(Fault::StringFormatLimit);
-                }
-                write_debug_string(&mut output, input)
+        let rendered = if format.ty == BuiltinType::String {
+            let input = self.string_input(self.scratch.refs[base + source as usize])?;
+            if input.len() > MAX_DISPLAY_BYTES {
+                return Err(Fault::StringFormatLimit);
             }
-            BuiltinFormat::Builtin { ty, debug } => {
-                let bits = self.scratch.scalars[frame.scalar_base as usize + source as usize];
-                write_scalar(&mut output, ty, bits, debug)
-            }
-            BuiltinFormat::StructuralDebug => {
-                self.write_aggregate(&mut output, frame, source)?;
-                Ok(())
-            }
+            write_debug_string(&mut output, input)
+        } else {
+            let bits = self.scratch.scalars[frame.scalar_base as usize + source as usize];
+            write_scalar(&mut output, format.ty, bits, format.debug)
         };
         if let Some(failure) = output.failed {
             return Err(failure);
