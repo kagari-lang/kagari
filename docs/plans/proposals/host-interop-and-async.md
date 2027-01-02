@@ -237,7 +237,34 @@ remains the sole authority for registry, actor, slot, generation, schema,
 `readonly` and borrow state; fault, cancellation and panic paths must preserve
 once-only no-replay semantics.
 
-### 5. Rejected directions and mature runtime precedents
+### 5. First-class composable script callbacks (follow-up to plugin ergonomics)
+
+Initial retained script callbacks (`CallbackRoot<A, R>`) intentionally admit
+only direct parameters of synchronous free functions (`TypeUse::SyncFreeParameter`
+in `kagari/src/module/resolve.rs`) so declaration contracts match implemented
+adapters and recursive Host-policy checks. When real plugin workloads need
+richer shapes, expand in two ordered steps:
+
+1. **Priority 1 — Synchronous Host/Native methods accepting `CallbackRoot<A, R>`:**
+   allow object-oriented registration APIs (`button.on_click(|| ...)`,
+   `buffer.on_change(|buf| ...)`) on `Method` / `HostMethod` adapters while
+   keeping receiver borrows released before reentry, preserving `check_parkable`
+   retention checks, and enforcing conservative Host effects.
+2. **Priority 2 — First-class bidirectional composable `CallbackRoot<A, R>` carrier:**
+   promote `CallbackRoot<A, R>` into the general bidirectional value/container
+   conversion pipeline (alongside `ArrayRoot` and `HostRoot`) so
+   `Option<CallbackRoot<...>>`, `Vec<CallbackRoot<...>>`, returning an existing
+   `CallbackRoot` to script, and nested callback parameters work uniformly
+   without top-level parameter special cases. Preserve recursive
+   `requires_host_policy` inspection across containers/results, `check_parkable`,
+   GC rooting, and actor ownership (`StaleHandle`).
+
+**Explicitly excluded:** direct script callback execution from detached
+`async_func` / `pending_func` threads (route progress/events back to the owning
+actor thread and invoke `Runtime::call_callback`), and synthesizing Kagari
+function values from arbitrary Rust closures (separate design if ever needed).
+
+### 6. Rejected directions and mature runtime precedents
 
 - **Rejected:** flat raw-pointer `HostSlotMeta` table and universal
   signature-derived Tier F; blanket `impl<C: SharedMapSource> Projection/Element`
@@ -260,3 +287,4 @@ once-only no-replay semantics.
 | **P1 · Perf & SDK (`P1b -> P1c`)** | Layout-independent Sema concrete `Host` storage diagnostics; Proof A ordinary-storage reuse across VM stores (x64 + AArch64, 12-byte instruction), `DirectRef`/`NestedEnum` & JIT `ArrayRepeatRef`; Proof B transitive `DefinitelyHostFree` for `MakeClosure` SROA & split GC-root/retention `check_parkable` (with safe `no_host_handles()` shortcut); record `Route` consolidation & `Box<T>` parity; **P1b** `ImplKind` + `SharedList` `Iterable`/`Iterator`; **P1c** on-demand `SharedMap`/`SharedSet` traversal (no O(n^2) `nth`; amend `docs/spec/builtins.md` L1114-1118 first if budgeted hash-key index is chosen) + projected-pair encoder; explicit `HostFn` 1-loan inline trial; post-P0 C25 cleanup. | Direct concrete invalid Host storage rejected in Sema while generic instantiations and source-free products keep `vm/tests/host.rs` effect-before-trap parity; Host issuance no longer disables proven VM stores/JIT repeat/pure-closure SROA while unknown captures/mutable aliases still DFS and all parked GC roots survive; coherence/compile-fail, pointer-identity/cross-thread retention, direct & `.iter()`/`.keys()`/`.values()` & alias-progress loops, `Option<(String, Shared<Skill>)>` combined-budget/GC/failed-output conversion, deterministic contract/stripped-Core round-trips, and 100k-entry early-break/cancel/OOM tests pass; `check_features.py` green. |
 | **P2 · Root hygiene** | Strictly lexical sync temp roots on `GcHeap::scoped`; Actor/Heap Continuation Root Registry across all GC entrypoints with hard gate before removing `_refs` (keeping `_awaited` initially). | Zero temporary-root bookkeeping `Mutex` locks on eligible sync Host calls; explicit forced-GC injection passes in all 5 continuation windows (`poll_tail`, `SliceOutcome`, `resume_await`, `watch_parked`, `Dispatch::drop`) covering transfer/cancel/rollback/retirement/capacity accounting + 256-wide-chain Minor scan/pause/peak parity (retain `_refs` if unproved). |
 | **P3 · Sealed leaf** | (Gated on Topic 1's verified semantic transition contract & recovery — `UserStackMap` or winning shadow-root fallback — plus fresh profile) Narrow Runtime-linked sealed Host leaf on `PreparedNativeCall` for scalar / `&str` / read-only BX01 / single durable Host receiver. | Measured end-to-end win on Host-heavy workloads with full `HostStore` authority, `readonly`, alias, revocation, panic and no-replay parity against general `HostFn`/SDK paths. |
+| **P4 · Composable callbacks** | (Deferred until real plugin demand) **Priority 1:** synchronous Host/Native methods accepting `CallbackRoot<A, R>`. **Priority 2:** first-class bidirectional composable `CallbackRoot<A, R>` carrier (`Option`, `Vec`, return-to-script, nested callbacks). | Method receiver + callback borrow/reentry/GC-stress parity; container/return recursive `requires_host_policy`, `check_parkable`, `StaleHandle` cross-actor rejection, source-free `.kbc` delivery, and detached `async_func`/`pending_func` rejection preserved. |
