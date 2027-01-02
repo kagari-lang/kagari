@@ -120,6 +120,41 @@ The test provider holds an exclusive loan while reentering Script.
   Never restart after effects. Synchronous reentry gets its own admission
   and contributes roots without borrowing stale bank pointers.
 
+## Reloadable native images
+
+The [AOT contract](../spec/aot.md#native-successors) separates update
+permission from bytecode fallback and required entry coverage.
+`SlotPlan` assigns ordinary slots independently of sparse machine entries.
+A reloadable installation captures a `Directory` even with a required
+entry. It owns the package boundary and records module contracts with
+function operands resolved by identity. Sealed implementation evidence
+includes word boundaries for private faults. No predecessor DLL is needed
+to compare this evidence.
+
+Full replacement verifies the new product independently, resolves its
+ordinary wires to installed slots and feeds the same `link_change` path
+as patches. Exact generated bodies keep local indices. Native root maps
+and entries belong to the candidate wire order. Publication swaps a
+complete revision after checking the pinned base. The actor's adopted
+revision and each retained selection keep their code alive over Runtime
+calls. `MachineCode` pins the batch and `JitImage` owns the library.
+The final lease releases the library by ordinary RAII. Static suppliers,
+queued work and rooted objects can extend that lifetime.
+
+LLVM's general call graph exposes only sealed private cores. Its guarded
+scalar graph can also use current cores. The same exported adapter checks
+`JitVmCtx.capacity` before any effects. Runtime grants current permission
+only for an adopted frame in the exact mounted batch with no exclusions
+or pending reentry failure. Raw patches lose that permission. A private
+fault translates its wire through the emitting batch's stable slot to
+the adopted address. The general path calls mutable targets at the original
+word PC. A self-tail restart still requires the adopted frame.
+
+Keep [reentry controls](../../crates/kagari/tests/support/llvm_reentry.rs)
+in both host and DLL tests. Check collection during reentry, bank growth,
+alias effects, terminal failures and actor reuse. The [frame controls](../../scripts/check_llvm_frames.py)
+exercise linked probe bytes around page boundaries.
+
 ## Selection and scheduling
 
 [Publication](../spec/jit.md#code-lifetime-and-reload) installs a complete compatible

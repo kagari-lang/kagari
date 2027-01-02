@@ -32,7 +32,7 @@ suspends nor replays in another backend.
   proceed to linking. Coverage includes synchronous functions,
   closures and managed operations supported by [JIT](jit.md).
 - `AotBackend::Llvm` builds a Static image using the pinned
-  [LLVM 23.x tools](../plans/llvm-aot.md#toolchain-and-target). Set
+  LLVM 23.x tools. Set
   `KAGARI_LLVM_BIN` to the directory containing opt, llc, llvm-remarkutil and
   llvm-mc. The scalar slice includes arithmetic, comparisons, branching,
   loops, selection and acyclic direct calls among local scalar bodies.
@@ -88,7 +88,7 @@ and prepares an object or LLVM IR for the selected bodies. It returns `None`
 if none are eligible. Libraries can omit `main`. `has_normal_entry()`
 reports emission only. Use `AotPolicy::RequireEntry` at link to require an
 admitted compiled entry for this installation. `AotBuild::publish` links in a
-sibling staging directory and publishes only after all three bundle files are
+sibling staging directory and publishes only after all bundle files are
 complete. The destination must not exist. Failure or observed cancellation
 cleans up staging without replacing an existing bundle.
 
@@ -115,6 +115,35 @@ an entry requirement.
   the mounted execution route. Already admitted frames and retained closures
   keep their exact leases. Their ordinary inner calls still select the current
   implementation under the [reload contract](module-activation.md#live-installations-and-call-selection).
+
+### Native successors
+
+For an installation with reload evidence, capture `program.patch_predecessor()`
+and call `program.prepare_aot(expected, bundle, &cancel)` with a separately
+loaded, complete Reloadable bundle. Use `publish` or `publish_with_cancel` on
+the returned draft. Staging checks the expected digest. Publication checks
+the exact installation and revision again. Each full replacement derives
+a new predecessor with BLAKE3 context `kagari compact native publication step`
+over the old predecessor followed by the canonical bytecode publication
+digest, even if the bytecode is unchanged. Competing drafts cannot both
+commit. Admission failure, cancellation before commit and stale publication
+leave the installed program untouched.
+
+The full-image path supports implementation changes with the same package
+scope, arithmetic policy, entry, ordinary function identities, signatures,
+visibility and ordered module contracts. Function wires may move. The
+deployed declarations, layouts, providers, exports, vtables, lexical grants
+and lazy initialization recipes must still match. Sealed bodies keep the
+same resolved code and instruction boundaries. Existing static slots retain
+their first supplier, including for actors created after publication.
+A body-only bytecode patch can precede a full remount. Structural patch
+extensions outside the image contract preclude this form of replacement.
+`RequireEntry` checks the new normal entry after installed adapter filtering.
+
+Guarded scalar entries may use private mutable callees only for an exact
+current image. A retained closure computing `2 * damage(10)` still uses
+its saved multiplier when `damage` changes from adding one to adding three.
+It returns 22 on a pinned v1 actor and 26 after adoption.
 
 The immutable image and its library owner live with the exact code lease.
 Retained executions keep the library alive; the last owner releases it. No
@@ -174,7 +203,12 @@ outside the format.
 
 ## Bundle and trust contract
 
-A bundle contains `program.kbc`, `program.dll` and `native.kgm`. The manifest has
+A bundle contains `program.kbc`, `program.dll` and `native.kgm`. External
+project packages accompany the root in identity order as `dependency-0.kbc`,
+`dependency-1.kbc` and so on. When present, ASCII `kbcfiles` precedes the
+optional package allowlist and body table, followed by a nonzero little-endian
+u64 count and the exact 32-byte BLAKE3 digest of each companion. The loader
+verifies all packages together before loading machine code. The manifest has
 format/build and runtime/helper ABI identifiers, the fixed target, BLAKE3
 digests, the update mode, a `cancellation: bool` and a strictly ordered sparse
 body table. Hash the exact bytecode unchanged. Hash the ASCII mode name
@@ -215,8 +249,8 @@ Static LLVM images export `kagari_compact_<function>` or
 `kagari_compact_<function>_core` for an installed dependency. The latter
 requirement propagates from callee to caller over emitted private calls
 before optimization, including calls subsequently inlined. Runtime-selected
-calls check the selected body independently. Static images require every selected symbol. Their machine reconciliation uses
-the linked exports and remains subject to the PE export count.
+calls check the selected body independently. Static images require every selected
+symbol. Their machine reconciliation uses the linked exports and remains subject to the PE export count.
 
 The loader bounds reads
 and preflights the fixed-width body count against the remaining manifest

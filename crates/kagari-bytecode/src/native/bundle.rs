@@ -21,6 +21,7 @@ use thiserror::Error;
 const PREFIX_BYTES: usize = 4 + 2;
 const TRAILER_BYTES: usize = 1 + 4 + 2 * 32;
 const LENGTH_BYTES: usize = size_of::<u64>();
+const COMPANIONS: &[u8; 8] = b"kbcfiles";
 const PACKAGES: &[u8; 8] = b"packages";
 const BODY_BYTES: usize = 5 * size_of::<u32>();
 
@@ -94,6 +95,19 @@ fn encode_raw(manifest: &NativeBundleManifest) -> Result<Vec<u8>, BundleError> {
         BODY_BYTES,
         0,
     )?;
+    let files = &manifest.deployment.companions;
+    if !files.is_empty() {
+        bytes
+            .try_reserve(
+                16usize
+                    .checked_add(size_of_val(files.as_slice()))
+                    .ok_or(BundleError::Size)?,
+            )
+            .map_err(|_| BundleError::Size)?;
+        bytes.extend_from_slice(COMPANIONS);
+        bytes.extend_from_slice(&(files.len() as u64).to_le_bytes());
+        bytes.extend_from_slice(files.as_flattened());
+    }
     if let Some(ids) = &manifest.deployment.scope.0 {
         // An impossible row count introduces the optional package list.
         bytes.try_reserve(16).map_err(|_| BundleError::Size)?;
@@ -107,10 +121,10 @@ fn encode_raw(manifest: &NativeBundleManifest) -> Result<Vec<u8>, BundleError> {
             bytes.extend_from_slice(&(name.len() as u64).to_le_bytes());
             bytes.extend_from_slice(name);
         }
-        bytes
-            .try_reserve(8 + BODY_BYTES * manifest_id.bodies.len())
-            .map_err(|_| BundleError::Size)?;
     }
+    bytes
+        .try_reserve(8 + BODY_BYTES * manifest_id.bodies.len())
+        .map_err(|_| BundleError::Size)?;
     bytes.extend_from_slice(&(manifest_id.bodies.len() as u64).to_le_bytes());
     for body in &manifest_id.bodies {
         for field in [
@@ -196,6 +210,21 @@ pub struct VerifiedBody {
 pub fn decode_manifest(bytes: &[u8], build_contract: &str) -> Result<DecodedManifest, BundleError> {
     let mut input = Input(bytes);
     let (mut identity, target, image_digest) = input.header()?;
+    let mut companions = Vec::new();
+    if input.0.starts_with(COMPANIONS) {
+        input.take::<8>()?;
+        let count =
+            usize::try_from(u64::from_le_bytes(input.take()?)).map_err(|_| BundleError::Size)?;
+        if count == 0 || count > input.0.len() / 32 {
+            return Err(BundleError::Encoding("invalid companion count"));
+        }
+        companions
+            .try_reserve_exact(count)
+            .map_err(|_| BundleError::Size)?;
+        for _ in 0..count {
+            companions.push(input.take()?);
+        }
+    }
     let mut scope = ReloadScope::default();
     if input.0.starts_with(PACKAGES) {
         input.take::<8>()?;
@@ -221,6 +250,7 @@ pub fn decode_manifest(bytes: &[u8], build_contract: &str) -> Result<DecodedMani
     let manifest = NativeBundleManifest {
         identity,
         deployment: WindowsDeployment {
+            companions,
             scope,
             target,
             image_digest,

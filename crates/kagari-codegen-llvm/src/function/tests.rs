@@ -51,6 +51,7 @@ fn selection_conditional_tag_and_two_addresses_at_one_pc() {
         bank_uses: 0,
         lengths: BTreeMap::new(),
         recovering: false,
+        entry: Entry::Public,
         requires_core: false,
         fresh: 0,
     };

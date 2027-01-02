@@ -2,7 +2,7 @@
 mod function;
 pub mod win64;
 
-use function::Function;
+use function::{Entry, Function};
 use kagari_base::cancellation::CancellationToken;
 use kagari_codegen::{
     compact::{
@@ -100,16 +100,25 @@ target triple = "{TARGET}"
     let mut floats = false;
     let plan = Schedule::derive(&graph, cancel)?;
     let mut cores = vec![None; bodies.len()];
+    // The current-only graph is reachable solely through a capacity guard.
+    // A general caller may never name one of these specialized cores.
+    let mut current = sealed.map(|_| vec![None; bodies.len()]);
     for index in plan.order {
         check_cancel(cancel)?;
         if let Some(body) = &bodies[index] {
             let prepared = &plan.functions[index];
             let selection = prepared.offline(body, &cores);
+            let fast = current
+                .as_ref()
+                .filter(|_| selection.physical)
+                .map(|available| prepared.offline(body, available))
+                .filter(|plan| !plan.physical);
             let core = selection.core;
+            let current_core = fast.as_ref().and_then(|p| p.core).or(core);
             // Reserved callees precede their callers. A framed LLVM body
             // uses Runtime for every edge, including to an installed leaf.
             let mut dependent = prepared.installed;
-            if !selection.physical {
+            if !selection.physical || fast.is_some() {
                 for edge in &prepared.calls {
                     check_cancel(cancel)?;
                     dependent |= requires_core[edge.target];
@@ -117,11 +126,47 @@ target triple = "{TARGET}"
             }
             let wire = u32::try_from(index).map_err(|_| invalid("function index exceeds u32"))?;
             let start = ir.len();
-            match Function::emit(&mut ir, wire, &graph, selection, dependent, cancel) {
+            let result = if let Some(fast) = fast {
+                Function::emit(
+                    &mut ir,
+                    wire,
+                    &graph,
+                    selection,
+                    Entry::General,
+                    dependent,
+                    cancel,
+                )
+                .and_then(|fp| {
+                    Function::emit(
+                        &mut ir,
+                        wire,
+                        &graph,
+                        fast,
+                        Entry::Current,
+                        dependent,
+                        cancel,
+                    )
+                    .map(|other| fp || other)
+                })
+            } else {
+                Function::emit(
+                    &mut ir,
+                    wire,
+                    &graph,
+                    selection,
+                    Entry::Public,
+                    dependent,
+                    cancel,
+                )
+            };
+            match result {
                 Ok(uses_fp) => {
                     floats |= uses_fp;
                     selected[index] = true;
                     requires_core[index] = dependent;
+                    if let Some(available) = &mut current {
+                        available[index] = current_core;
+                    }
                     if sealed.is_none_or(|fixed| fixed[index]) {
                         cores[index] = core;
                     }

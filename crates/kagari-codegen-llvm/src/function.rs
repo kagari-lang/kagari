@@ -38,6 +38,13 @@ use std::{
     mem::offset_of,
 };
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Entry {
+    Public,
+    General,
+    Current,
+}
+
 pub(crate) struct Function<'a> {
     pub(crate) ir: &'a mut String,
     pub(crate) body: &'a JitBody,
@@ -51,9 +58,10 @@ pub(crate) struct Function<'a> {
     frame: Frame<'a>,
     bank_uses: usize,
     lengths: BTreeMap<u32, ScalarOperand>,
+    entry: Entry,
+    requires_core: bool,
     // A recoverable field load gives its fast definition a private name.
     // The continuation joins it with the refreshed Runtime bank value.
-    requires_core: bool,
     recovering: bool,
     fresh: usize,
 }
@@ -64,6 +72,7 @@ impl<'a> Function<'a> {
         index: u32,
         graph: &'a Graph<'_>,
         placement: Offline<'a>,
+        entry: Entry,
         requires_core: bool,
         cancel: &CancellationToken,
     ) -> Result<bool, BackendCompileError> {
@@ -83,6 +92,7 @@ impl<'a> Function<'a> {
             frame: Frame::default(),
             bank_uses: 0,
             lengths: BTreeMap::new(),
+            entry,
             requires_core,
             recovering: false,
             fresh: 0,
@@ -147,7 +157,10 @@ impl<'a> Function<'a> {
             }
             f.ir.push_str(&body);
         }
-        f.ir.push_str(&f.data);
+        // General and current forms share the same immutable selection data.
+        if entry != Entry::Current {
+            f.ir.push_str(&f.data);
+        }
         if f.placement.core.is_some() {
             f.adapter(index, cancel)?;
         }

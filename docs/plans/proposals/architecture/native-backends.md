@@ -164,7 +164,7 @@ independent evidence.
   publication and Core requirements. Before expanding coverage require an
   object-to-linked-range check including table relocations, code and constants.
   Do not borrow LLVM's unwind assumptions or infer local binding from co-location.
-- **Static AOT:** keep the pinned [LLVM toolchain](../../llvm-aot.md#toolchain-and-target),
+- **Static AOT:** keep the pinned [LLVM toolchain](../../../spec/aot.md#supported-deployment),
   exact output consumption and linked DAG walk. Preserve callback identification
   in lowering; no new indirect private edge, unchecked cycle, dynamic frame or
   unaudited helper. A changed linked call requires new site *and* stack evidence.

@@ -3,6 +3,8 @@
 mod patch;
 
 use super::Program;
+#[cfg(all(feature = "aot-load", not(target_family = "wasm")))]
+use crate::aot::AotBundle;
 #[cfg(feature = "source")]
 use crate::engine::source::replay::{Edit, Replay, SourceState};
 use crate::{Error, Result, RuntimeErrorKind};
@@ -29,6 +31,23 @@ pub struct PreparedUpdate {
 }
 
 impl Program {
+    /// Stage a trusted complete Reloadable bundle for this exact predecessor.
+    /// The installation keeps its provider authority, update scope and entry policy.
+    #[cfg(all(feature = "aot-load", not(target_family = "wasm")))]
+    pub fn prepare_aot(
+        &self,
+        expected: [u8; 32],
+        bundle: AotBundle,
+        cancel: &CancellationToken,
+    ) -> Result<PreparedUpdate> {
+        cancel.check()?;
+        Ok(PreparedUpdate {
+            update: bundle.prepare(self.inner.patch_base(), expected, cancel)?,
+            #[cfg(feature = "source")]
+            replay: None,
+        })
+    }
+
     /// Verify and link independent patch bytes against the current revision.
     /// The host supplies the modules this producer may change. The draft
     /// owns its inputs. Publishing it discards any source replay context.

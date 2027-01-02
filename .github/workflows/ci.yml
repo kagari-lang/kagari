@@ -387,7 +387,7 @@ jobs:
         run: |
           cargo test --locked -p kagari-codegen-llvm -- --include-ignored
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo test --locked -p kagari --features aot-build,cancellation --lib -- --ignored static_llvm_package_nested
+          cargo test --locked -p kagari --features aot-build,cancellation --lib -- --ignored static_llvm_package_nested native_successor reloadable_general
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo test --locked -p kagari --features aot-build --lib aot:: -- --include-ignored
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

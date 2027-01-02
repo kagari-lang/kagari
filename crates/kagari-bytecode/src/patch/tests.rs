@@ -632,7 +632,7 @@ fn only_admitted_evidence_enables_changes_and_competing_drafts_cannot_both_commi
         .unwrap();
     let (parts, vm) = left
         .bodies
-        .prepare_for_link(None, &HashSet::new(), &cancel)
+        .prepare_for_link(None, None, &HashSet::new(), &cancel)
         .unwrap();
     assert!(vm.projected.is_empty());
     assert_eq!(parts.decoded.len(), 1);
@@ -909,7 +909,12 @@ fn references_resolve_without_body_rows_and_errors_use_input_ordinals() {
     assert_eq!(linked.slots, [Some(FunctionRef::new(0)), Some(leaf_slot)]);
     let (parts, jit) = linked
         .bodies
-        .prepare_for_link(Some(ProjectionRequest::default()), &HashSet::new(), &cancel)
+        .prepare_for_link(
+            Some(ProjectionRequest::default()),
+            None,
+            &HashSet::new(),
+            &cancel,
+        )
         .unwrap();
     assert_eq!(parts.program.functions.len(), 1);
     let debug = &parts.program.functions[0].debug;

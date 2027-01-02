@@ -44,6 +44,7 @@ fn build() -> AotBuild {
             bodies: vec![body(2), None, body(3)],
         }),
         bytecode: vec![3, 4],
+        companions: Vec::new(),
         exports: [0, 2]
             .map(|function| Export {
                 function,
@@ -233,8 +234,36 @@ fn reloadable_general_calls_obey_the_deployment_boundary() {
             .lines()
             .filter(|line| line.starts_with("  %call") && line.contains(&call))
             .count();
-        assert_eq!(edges, if i == 2 { 2 } else { 0 }, "{}", module.ir);
+        if i == 2 {
+            assert_eq!(edges, 2);
+        } else {
+            let general = module
+                .ir
+                .split("define internal i32 @general_")
+                .skip(1)
+                .map(|s| s.split_once("\n}").unwrap().0)
+                .collect::<Vec<_>>();
+            assert!(!general.is_empty(), "{}", module.ir);
+            assert!(general.iter().all(|body| !body.contains(&call)));
+            assert_eq!(
+                module
+                    .ir
+                    .matches("br i1 %current, label %entry, label %general")
+                    .count(),
+                general.len()
+            );
+            assert_eq!(edges, general.len());
+        }
         let path = dir.0.join(i.to_string());
         build.publish(&path, &cancel).unwrap();
+    }
+}
+
+impl AotBuild {
+    pub(crate) fn test_ir(&self) -> &str {
+        let Product::Llvm(module, _) = &self.product else {
+            unreachable!()
+        };
+        &module.ir
     }
 }

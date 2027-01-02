@@ -225,6 +225,22 @@ impl Directory {
     ) -> Result<VerifiedPatch, Error> {
         check(cancel)?;
         codec::check_source(&mut patch, cancel)?;
+        // A body-only bytecode change can be followed by a full image.
+        // Structural additions create demands outside the original schema.
+        let preserve_image = self.image.is_some()
+            && patch.grants.is_empty()
+            && patch.extra_layouts.is_empty()
+            && patch.recipes.is_empty()
+            && patch.modules.iter().all(|p| {
+                let m = &p.module;
+                m.layouts.is_empty()
+                    && m.interfaces.is_empty()
+                    && m.statics.is_empty()
+                    && m.vtables.is_empty()
+                    && m.native_imports.is_empty()
+                    && m.host_fields.is_empty()
+                    && m.exports.is_empty()
+            });
         let mut records = self.installed.clone();
         let mut facts = Operands::default();
         let mut owners = scope::owners(self, &patch, authority, &mut facts, cancel)?;
@@ -317,6 +333,7 @@ impl Directory {
             },
             slots: functions.slots,
             extension: Extension {
+                preserve_image,
                 base: self.predecessor,
                 next,
                 records,

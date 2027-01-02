@@ -36,7 +36,10 @@ use kagari_runtime::{
     error::RuntimeErrorKind,
 };
 use kagari_sema::db::SemanticDb;
-use kagari_source::source_database::{SourceDatabase, SourceLayer};
+use kagari_source::{
+    package::{PackageEnvironment, PackageScope},
+    source_database::{SourceDatabase, SourceLayer},
+};
 use std::{
     fs,
     num::NonZeroU64,
@@ -54,6 +57,15 @@ fn compile(cancel: &CancellationToken) -> CompactArtifact {
 }
 
 fn compile_pair(root: &str, math: &str, cancel: &CancellationToken) -> CompactArtifact {
+    compile_modules(root, math, false, cancel)
+}
+
+fn compile_modules(
+    root: &str,
+    math: &str,
+    dependency: bool,
+    cancel: &CancellationToken,
+) -> CompactArtifact {
     let mut sources = SourceDatabase::default();
     sources
         .bind_module("root.kgr", ModuleIdentity::root("aot_fixture"))
@@ -61,7 +73,11 @@ fn compile_pair(root: &str, math: &str, cancel: &CancellationToken) -> CompactAr
     sources
         .bind_module(
             "math.kgr",
-            ModuleIdentity::new("aot_fixture", ["math"]).unwrap(),
+            if dependency {
+                ModuleIdentity::root("utility")
+            } else {
+                ModuleIdentity::new("aot_fixture", ["math"]).unwrap()
+            },
         )
         .unwrap();
     let root = sources
@@ -70,9 +86,26 @@ fn compile_pair(root: &str, math: &str, cancel: &CancellationToken) -> CompactAr
     sources
         .set("math.kgr", math.into(), SourceLayer::Base)
         .unwrap();
-    let snapshot = SemanticDb::default()
-        .snapshot(sources.snapshot(), cancel)
-        .unwrap();
+    let mut snapshot = sources.snapshot();
+    if dependency {
+        snapshot = snapshot.with_packages(
+            PackageEnvironment::new(
+                [
+                    (
+                        "aot_fixture".into(),
+                        PackageScope {
+                            dependency_aliases: [("math".into(), "utility".into())].into(),
+                            ..Default::default()
+                        },
+                    ),
+                    ("utility".into(), PackageScope::default()),
+                ]
+                .into(),
+            )
+            .unwrap(),
+        );
+    }
+    let snapshot = SemanticDb::default().snapshot(snapshot, cancel).unwrap();
     let checked = snapshot.check_program(root, cancel).unwrap();
     let input = CheckedCompilation::from_program(&checked, cancel).unwrap();
     let mir = lower_program(&input, &MirLoweringOptions::default()).unwrap();
@@ -680,5 +713,57 @@ fn reloadable_llvm_package_binds_scope_before_loading() {
             .unwrap()
             .to_string()
             .contains("digest differs")
+    );
+}
+
+#[cfg(all(
+    feature = "aot-build",
+    any(
+        target_os = "macos",
+        all(target_arch = "x86_64", target_os = "windows", target_env = "msvc")
+    )
+))]
+mod versions;
+
+#[cfg(feature = "aot-build")]
+#[test]
+#[ignore = "requires LLVM 23.x and lld-link"]
+fn reloadable_root_can_inline_a_sealed_dependency() {
+    let cancel = CancellationToken::default();
+    let directory = TestDirectory::new();
+    let root =
+        include_str!("../../../tests/fixtures/aot/generic.kgr").replace("crate::math", "math");
+    let math = include_str!("../../../tests/fixtures/aot/generic-math.kgr");
+    let input = compile_modules(&root, math, true, &cancel);
+    let draft = input.program().program();
+    let dependency = draft
+        .functions
+        .iter()
+        .position(|f| f.identity.module().package() == "utility")
+        .unwrap();
+    let build = AotBuild::prepare(
+        input,
+        AotBackend::LlvmReloadable {
+            packages: Some(vec!["aot_fixture".into()]),
+        },
+        &cancel,
+    )
+    .unwrap()
+    .unwrap();
+    assert!(build.test_ir().contains(&format!(
+        " = notail call fastcc {{i64, i64}} @kagari_core_{dependency}("
+    )));
+    assert!(!build.test_ir().contains("@general_"));
+    let path = directory.0.join("root");
+    build.publish(&path, &cancel).unwrap();
+    let deployment = verify_deployment(&path, &cancel).unwrap();
+    assert!(deployment.scope.writable(&"aot_fixture".into()));
+    assert!(!deployment.scope.writable(&"utility".into()));
+    fs::write(path.join("dependency-0.kbc"), b"changed").unwrap();
+    assert!(
+        verify_deployment(&path, &cancel)
+            .unwrap_err()
+            .0
+            .contains("companion digest mismatch")
     );
 }

@@ -20,6 +20,11 @@ pub const MANIFEST_FILE: &str = "native.kgm";
 pub const BYTECODE_FILE: &str = "program.kbc";
 pub const IMAGE_FILE: &str = "program.dll";
 
+/// Ordinals avoid resolving a package ID as a filesystem path.
+pub fn companion_file(index: usize) -> String {
+    format!("dependency-{index}.kbc")
+}
+
 /// One exact body of the digest-bound Compact program, not a dispatch slot.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct NativeBody {
@@ -112,6 +117,7 @@ impl NativeBody {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WindowsDeployment {
+    pub companions: Vec<[u8; 32]>,
     pub scope: ReloadScope,
     pub target: String,
     pub image_digest: [u8; 32],
@@ -134,6 +140,7 @@ impl NativeBundleManifest {
         Self {
             identity: BundleIdentity::new(build_contract, updates, bytecode_digest, bodies),
             deployment: WindowsDeployment {
+                companions: Vec::new(),
                 scope: ReloadScope::default(),
                 target: TARGET.into(),
                 image_digest: [0; 32],

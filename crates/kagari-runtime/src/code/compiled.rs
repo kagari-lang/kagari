@@ -81,6 +81,14 @@ impl CompiledCode {
         matches!(self, Self::Jit(_))
     }
 
+    pub(crate) fn current_aot(&self, code: &MachineCode) -> bool {
+        matches!(
+            self,
+            Self::Aot(Some(mount))
+                if mount.updates == UpdateMode::Reloadable && Arc::ptr_eq(&mount.batch, &code.batch)
+        )
+    }
+
     pub(crate) fn requires_aot_entry(&self) -> bool {
         matches!(self, Self::Aot(Some(mount)) if mount.require_entry)
     }
@@ -219,7 +227,7 @@ impl CodePreparation<'_> {
     }
 
     fn patchable(&self) -> bool {
-        !matches!(self, Self::Aot(Some(code)) if code.require_entry || code.updates == UpdateMode::Static)
+        !matches!(self, Self::Aot(Some(code)) if code.updates == UpdateMode::Static)
     }
 
     pub(super) fn native(&self) -> bool {

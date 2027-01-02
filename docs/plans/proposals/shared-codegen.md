@@ -13,7 +13,7 @@ Both Cranelift and LLVM implement [shared physical lowering](../../architecture/
 through `Emit` and `Memory`. Codegen owns [typed graph rewrites](../../../crates/kagari-codegen/src/compact/graph.rs),
 [guards](../../../crates/kagari-codegen/src/compact/guards.rs) and the physical call
 schedule. Cranelift still chooses root homes using its own [placement costs](../../../crates/kagari-codegen-cranelift/src/jit/compact/lower/roots/placement.rs).
-LLVM already lowers an [admitted subset](../llvm-aot.md#implementation-and-evidence).
+LLVM already lowers an [admitted subset](../../spec/aot.md#supported-deployment).
 This is not a common builder, uniform pass pipeline or shared GC placement.
 The [backend contract](../../spec/codegen-backend.md) and [NA06](../native-execution.md#na06-llvm-integration)
 continue to protect existing consumers, including source-free input.
@@ -52,7 +52,7 @@ linking, including inlining and tail decisions.
   `UserStackMap` + FP segments behind the shared semantic contract (with
   fixed-cursor shadow slots as fallback).
 - **LLVM.** Keep [banked operations](../../../crates/kagari-codegen-llvm/src/function/banks.rs)
-  and its verified fixed-frame path under the [existing root plan](../llvm-aot.md#roots-and-managed-objects)
+  and its verified fixed-frame path under the [root contract](../../architecture/native.md#admission-and-publication)
   independently of Cranelift JIT's physical stack walker. Make banks visible
   through the invocation, reject unsound memory attributes and verify the
   optimized path.
@@ -93,7 +93,7 @@ Review the actual [numeric](../../../crates/kagari-codegen-cranelift/src/jit/com
 [bulk](../../../crates/kagari-codegen-cranelift/src/jit/compact/lower/managed/bulk.rs),
 short equality and [allocation](../../../crates/kagari-codegen-cranelift/src/jit/compact/lower/allocation.rs)
 paths against [LLVM selection and lowering](../../../crates/kagari-codegen-llvm/src/function.rs)
-when extending NI or LA04–05. Inventory each supported operation, exact
+when extending NI or LLVM coverage. Inventory each supported operation, exact
 provider, general entry and rejection before adding primitives. A missing
 LLVM selection is not evidence of two implementations. A process leaf is
 not portable even when its signature is trivial.

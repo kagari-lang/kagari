@@ -25,21 +25,23 @@ impl SlotPlan {
         cancel: &CancellationToken,
     ) -> Result<Self, LinkError> {
         let directory = if patchable {
-            Directory::for_installation(product, libraries, cancel).map_err(
-                |error| match error {
+            Directory::for_installation(product, libraries, cancel)
+                .and_then(|directory| match (directory, scope) {
+                    (Some(directory), Some(scope)) => {
+                        directory.mount(product, scope.clone(), cancel).map(Some)
+                    }
+                    (directory, _) => Ok(directory),
+                })
+                .map_err(|error| match error {
                     Error::Codec(CompactCodecError::Cancelled)
                     | Error::Verify(VerifyError::Cancelled) => LinkError::Cancelled,
                     error => LinkError::PatchDirectory(Box::new(error)),
-                },
-            )?
+                })?
         } else {
             None
         };
         let mut catalog = match directory {
-            Some(directory) => Catalog::Installed(Box::new(match scope {
-                Some(scope) => directory.with_scope(scope.clone()),
-                None => directory,
-            })),
+            Some(directory) => Catalog::Installed(Box::new(directory)),
             None => Catalog::fixed(product, cancel)?,
         };
         let program = product.program();

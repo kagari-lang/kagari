@@ -20,7 +20,7 @@ use kagari_exec::{
     ids::FunctionRef,
     native_bundle::{
         BYTECODE_FILE, IMAGE_FILE, MANIFEST_FILE, NativeBody, NativeBundleManifest,
-        RELOADABLE_TABLE, ReloadScope, UpdateMode, static_symbol,
+        RELOADABLE_TABLE, ReloadScope, UpdateMode, companion_file, static_symbol,
     },
 };
 use kagari_runtime::native::bundled::CompactProviders;
@@ -63,6 +63,7 @@ struct Export {
 pub struct AotBuild {
     product: Product,
     bytecode: Vec<u8>,
+    companions: Vec<Vec<u8>>,
     exports: Vec<Export>,
     has_normal_entry: bool,
 }
@@ -185,12 +186,16 @@ impl AotBuild {
         if exports.is_empty() {
             return Ok(None);
         }
-        let bytecode = artifact
-            .to_bytes(cancel)
-            .map_err(|error| AotError(error.to_string()))?;
+        let mut files = artifact
+            .to_packages(cancel)
+            .map_err(|error| AotError(error.to_string()))?
+            .into_iter();
+        let bytecode = files.next().expect("root package").bytes;
+        let companions = files.map(|file| file.bytes).collect();
         Ok(Some(Self {
             product,
             bytecode,
+            companions,
             exports,
             has_normal_entry,
         }))
@@ -279,6 +284,14 @@ impl AotBuild {
                 *hash(&self.bytecode).as_bytes(),
                 bodies,
             );
+            for (index, bytes) in self.companions.into_iter().enumerate() {
+                check_cancel(cancel)?;
+                manifest
+                    .deployment
+                    .companions
+                    .push(*hash(&bytes).as_bytes());
+                fs::write(staging.join(companion_file(index)), bytes)?;
+            }
             manifest.deployment.scope = linked.scope;
             manifest.deployment.image_digest = linked.digest;
             fs::write(staging.join(BYTECODE_FILE), &self.bytecode)?;

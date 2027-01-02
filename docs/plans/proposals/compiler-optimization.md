@@ -44,8 +44,7 @@ cancellation/trap origins, GC root/stress invariants, or hot-reload recovery.
 ### Explicitly rejected or deferred out of Topic 3
 
 - **Static LLVM bounded cross-function inlining:** returned to
-  [LLVM AOT](../llvm-aot.md) (blocked on LA02 Windows deployment and Win64 stack
-  reconciliation).
+  [LLVM AOT](../llvm-aot.md) (pending Windows execution acceptance).
 - **Full `kagari-exec` optimizer-IR relocation:** decoupled from the performance
   chain; keep `ProjectionFacts::prepare` shared with VM and `aot-load`, and only
   split `PollSite` scope resolution (`working.rs`) when independently justified.

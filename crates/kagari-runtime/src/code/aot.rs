@@ -10,10 +10,10 @@ use kagari_exec::{
 };
 use thiserror::Error;
 
-use crate::compact::jit::tier::CompileResult;
+use crate::compact::{jit::tier::CompileResult, patch::Error as PatchError};
 
 use super::{
-    Bindings, CompiledCode, LinkError, Published, compiled::CodePreparation,
+    Bindings, CompiledCode, Draft, LinkError, Published, compiled::CodePreparation,
     host::HostInstallation, poll,
 };
 
@@ -40,13 +40,19 @@ pub(crate) struct AotMount {
 }
 
 impl Published {
-    /// Check policy before acquiring or decoding a bytecode candidate. A
-    /// reloadable mount keeps its general entries on the exact old bodies.
+    /// Both full replacements and bytecode patches need a mutable installation.
+    pub(super) fn check_updates(&self) -> Result<(), LinkError> {
+        if let CompiledCode::Aot(Some(mount)) = &self.revision.compiled
+            && mount.updates == UpdateMode::Static
+        {
+            return Err(LinkError::StaticAotUpdate);
+        }
+        Ok(())
+    }
+
     pub(super) fn update_code(&self) -> Result<CodePreparation<'_>, LinkError> {
+        self.check_updates()?;
         match &self.revision.compiled {
-            CompiledCode::Aot(Some(mount)) if mount.updates == UpdateMode::Static => {
-                Err(LinkError::StaticAotUpdate)
-            }
             CompiledCode::Aot(Some(mount)) if mount.require_entry => {
                 Err(LinkError::RequiredAotUpdate)
             }
@@ -82,17 +88,72 @@ impl Published {
             })),
             cancel,
         )?;
-        let image = &linked.revision;
-        if require_entry
-            && image
-                .entry()
-                .and_then(|slot| image.function(slot))
-                .filter(|body| !body.is_async)
-                .and_then(|body| body.aot.get())
-                .is_none()
-        {
+        if require_entry && !linked.has_aot_entry() {
             return Err(AotAdmissionError::WrongEntry);
         }
         Ok(linked)
+    }
+
+    pub(crate) fn has_bundled_core(&self) -> bool {
+        self.reload
+            .native_bindings
+            .as_ref()
+            .is_some_and(|b| b.official_core.is_some())
+    }
+
+    pub(crate) fn native_change(
+        &self,
+        expected: [u8; 32],
+        product: VerifiedCompactProgram,
+        image: JitImage,
+        updates: UpdateMode,
+        scope: ReloadScope,
+        cancel: &CancellationToken,
+    ) -> Result<Draft, PatchError> {
+        poll(cancel)?;
+        let directory = self.directory()?;
+        if !matches!(self.revision.compiled, CompiledCode::Aot(_))
+            || updates != UpdateMode::Reloadable
+        {
+            return Err(LinkError::InvalidAotSuccessor("reloadable images required").into());
+        }
+        if directory.predecessor() != expected {
+            return Err(LinkError::InvalidAotSuccessor("wrong predecessor").into());
+        }
+        if image.body_count() != product.program().functions.len() {
+            return Err(LinkError::InvalidAotSuccessor("body table length").into());
+        }
+        let entry = product.program().entry;
+        let require_entry = self.revision.compiled.requires_aot_entry();
+        let verified = directory.successor(
+            product,
+            &scope,
+            self.revision.code.natives.has_buffer(),
+            cancel,
+        )?;
+        if entry.and_then(|id| verified.slots[id.index()]) != self.revision.entry() {
+            return Err(LinkError::InvalidAotSuccessor("entry identity changed").into());
+        }
+        let code = CodePreparation::Aot(Some(AotMount {
+            batch: CompileResult::mounted(image),
+            updates,
+            scope,
+            require_entry,
+        }));
+        let draft = self.link_change(verified, directory, code, cancel)?;
+        if require_entry && !draft.next.has_aot_entry() {
+            return Err(LinkError::InvalidAotSuccessor("missing required entry").into());
+        }
+        poll(cancel)?;
+        Ok(draft)
+    }
+
+    fn has_aot_entry(&self) -> bool {
+        self.revision
+            .entry()
+            .and_then(|slot| self.revision.function(slot))
+            .filter(|body| !body.is_async)
+            .and_then(|body| body.aot.get())
+            .is_some()
     }
 }
