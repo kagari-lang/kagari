@@ -73,6 +73,10 @@ impl KagariError {
         }
     }
 
+    pub(crate) fn into_message(self) -> String {
+        self.message
+    }
+
     pub(crate) fn invalid(message: impl Into<String>) -> Self {
         Self::new(KAGARI_ERR_INVALID_ARGUMENT, message)
     }

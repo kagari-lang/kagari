@@ -1,6 +1,8 @@
 //! Retain script function values in actor data and invoke them from the host.
 #![cfg(feature = "source")]
 
+#[path = "callbacks/dynamic.rs"]
+mod dynamic;
 #[path = "callbacks/host.rs"]
 mod host;
 #[path = "callbacks/reentry.rs"]

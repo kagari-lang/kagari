@@ -132,6 +132,22 @@ cooperative interruption during execution requires `cancellation`.
 Run `uv run --locked python scripts/check_capi.py` with cbindgen 0.29.4 and a C11 compiler
 for header, export, static-link and dynamic host checks.
 
+### Dynamic providers
+
+`ModuleBuilder::dynamic_func` accepts exact `ValType` descriptors for unit,
+scalars and strings. It uses the same conservative effects as `func_with_ctx`
+and requires no source parser. String arguments are actor-local leases. Rust
+callbacks may return a lease from this actor or an owned string.
+
+Use `kagari_module_add_fn` with `KAGARI_EFFECT_CONTEXT`. Success transfers
+thread-safe userdata to the provider. Its destructor runs once on final release,
+not necessarily when the engine handle is freed. `kagari_engine_builder_add_module`
+consumes the module. Callback context IDs and argument roots are valid only on
+the invoking thread during that call. Use context helpers, not the active runtime
+handle, to inspect actor data, create or copy strings, or observe cancellation.
+`kagari_ctx_set_error` records a Host failure. Returning success cannot override
+observed cancellation, stack exhaustion, allocation failure or resource limits.
+
 ## Build features and installation
 
 Core and Alloc are included. Defaults enable `source` and `native`. A host

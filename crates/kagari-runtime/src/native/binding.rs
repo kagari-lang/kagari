@@ -114,6 +114,11 @@ impl From<Fault> for NativeFault {
 }
 
 impl NativeFault {
+    /// Report an owned provider error without treating it as an execution trap.
+    pub fn dynamic_host(message: String) -> Self {
+        Self::Host(HostError::new(message))
+    }
+
     pub(crate) fn into_fault(self) -> Fault {
         match self {
             Self::Execution(error) if error.location.is_none() => match Arc::try_unwrap(error) {

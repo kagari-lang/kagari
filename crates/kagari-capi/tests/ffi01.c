@@ -568,6 +568,151 @@ static void actor_data(KagariSharedProgram *p) {
     kagari_func_free(fn);
 }
 
+typedef struct {
+    KagariRuntime *saved;
+    KagariNativeCtx *ctx;
+    KagariRoot borrowed, created;
+    KagariCancel *cancel;
+    enum { DECORATE, FAIL_HOST, CANCEL_CALL, EXHAUST_HEAP } action;
+} ProviderActor;
+
+typedef struct {
+    KagariFunc *greet;
+    ProviderActor *active;
+    int drops;
+} Provider;
+
+static void drop_provider(void *data) {
+    Provider *provider = data;
+    CHECK(++provider->drops == 1);
+}
+
+static KagariStatus decorate(void *data, KagariNativeCtx *ctx, const KagariVal *args,
+                             size_t argc, KagariVal *out_ret, KagariError **out_err) {
+    (void)out_err;
+    Provider *provider = data;
+    CHECK(provider && !provider->drops && ctx && out_ret);
+    ProviderActor *a = kagari_ctx_actor_data(ctx);
+    CHECK(a && a == provider->active && !a->ctx);
+    a->ctx = ctx;
+    CHECK(argc == 1 && args && args[0].tag == KAGARI_VAL_ROOT && !args[0].reserved);
+    a->borrowed = args[0].as.root;
+    rejected(a->saved, provider->greet, NULL, 0, NULL, KAGARI_ERR_INVALID_STATE);
+    CHECK(!kagari_ctx_is_cancelled(ctx));
+
+    KagariBytes *copy = NULL;
+    OK(kagari_ctx_string_copy(ctx, a->borrowed, &copy, &err));
+    CHECK(copy);
+    KagariSlice input = kagari_bytes_slice(copy);
+    CHECK(equal(input, text("hello")));
+    uint8_t result[sizeof "hello"];
+    memcpy(result, input.ptr, input.len);
+    result[input.len] = '!';
+    kagari_bytes_free(copy);
+    KagariSlice reply = {result, sizeof result};
+    OK(kagari_ctx_string_new(ctx, reply, &a->created, &err));
+    *out_ret = (KagariVal){.tag = KAGARI_VAL_ROOT, .as.root = a->created};
+
+    /* Even a valid return and KAGARI_OK must not hide a terminal failure. */
+    if (a->action == FAIL_HOST) {
+        CHECK(kagari_ctx_set_error(ctx, text("decoration failed")) == KAGARI_OK);
+        return KAGARI_ERR_HOST_CALLBACK;
+    }
+    if (a->action == CANCEL_CALL) {
+        kagari_cancel_trigger(a->cancel);
+        CHECK(kagari_ctx_is_cancelled(ctx));
+    } else if (a->action == EXHAUST_HEAP) {
+        uint8_t large[16 * 1024];
+        memset(large, 'x', sizeof large);
+        KagariSlice oversized = {large, sizeof large};
+        KagariRoot root;
+        EXPECT(KAGARI_ERR_RUNTIME_FAULT, kagari_ctx_string_new(ctx, oversized, &root, &err));
+        CHECK(!root.actor_id);
+    }
+    return KAGARI_OK;
+}
+
+static void expired_callback(ProviderActor *a) {
+    CHECK(a->ctx);
+    KagariRoot root;
+    KagariBytes *copy = NULL;
+    STATE(kagari_ctx_string_new(a->ctx, text("late"), &root, &err));
+    STATE(kagari_ctx_string_copy(a->ctx, a->borrowed, &copy, &err));
+    CHECK(!root.actor_id && !copy);
+    CHECK(kagari_ctx_set_error(a->ctx, text("late")) == KAGARI_ERR_INVALID_STATE);
+    STATE(kagari_string_copy(a->saved, a->borrowed, &copy, &err));
+    STATE(kagari_string_copy(a->saved, a->created, &copy, &err));
+    a->ctx = NULL;
+}
+
+static void providers(bool source) {
+    CHECK(kagari_ctx_set_error(NULL, text("invalid")) == KAGARI_ERR_INVALID_STATE);
+    Provider provider = {0};
+    KagariEngineBuilder *b = kagari_engine_builder_new();
+    KagariModuleBuilder *module = kagari_module_builder_new(text("game"));
+    CHECK(b && module);
+    uint32_t string_type = KAGARI_TYPE_STRING;
+    KagariFnDesc desc = {text("decorate"), {&string_type, 1, string_type}, KAGARI_EFFECT_CONTEXT};
+    desc.effects = UINT32_MAX;
+    INVALID(kagari_module_add_fn(module, &desc, decorate, &provider, drop_provider, &err));
+    desc.effects = KAGARI_EFFECT_CONTEXT;
+    OK(kagari_module_add_fn(module, &desc, decorate, &provider, drop_provider, &err));
+    EXPECT(KAGARI_ERR_CONFIG, kagari_module_add_fn(module, &desc, decorate, &provider, drop_provider, &err));
+    CHECK(!provider.drops);
+    OK(kagari_engine_builder_add_module(b, module, &err));
+    KagariEngine *engine = NULL;
+    OK(kagari_engine_build(b, &engine, &err));
+    CHECK(engine);
+    KagariSharedProgram *p = NULL;
+    if (source) {
+        KagariSlice src = read_file(FIX "provider.kgr");
+        OK(kagari_engine_compile_source(engine, src, NULL, &p, &err));
+        release_file(src);
+    } else {
+        p = load(engine, ARTIFACT "provider.kbc");
+    }
+    kagari_engine_free(engine);
+    CHECK(p && !provider.drops);
+    provider.greet = bind_checked(p, "greet", NULL, 0, string_type);
+    ProviderActor tight = {.action = EXHAUST_HEAP}, normal = {0};
+    KagariRuntimeLimits small = limits;
+    small.max_heap_bytes = 12 * 1024;
+    tight.saved = kagari_program_create_runtime(p, &small, false, &tight, NULL);
+    normal.saved = kagari_program_create_runtime(p, NULL, true, &normal, NULL);
+    CHECK(tight.saved && normal.saved);
+    kagari_program_free(p);
+    CHECK(!provider.drops);
+
+    provider.active = &tight;
+    rejected(tight.saved, provider.greet, NULL, 0, NULL, KAGARI_ERR_RUNTIME_FAULT);
+    expired_callback(&tight);
+    kagari_runtime_free(tight.saved);
+    CHECK(!provider.drops);
+
+    provider.active = &normal;
+    normal.action = FAIL_HOST;
+    rejected(normal.saved, provider.greet, NULL, 0, NULL, KAGARI_ERR_HOST_CALLBACK);
+    expired_callback(&normal);
+    normal.action = CANCEL_CALL;
+    normal.cancel = kagari_cancel_new();
+    CHECK(normal.cancel && !kagari_cancel_is_cancelled(normal.cancel));
+    rejected(normal.saved, provider.greet, NULL, 0, normal.cancel, KAGARI_ERR_CANCELLED);
+    CHECK(kagari_cancel_is_cancelled(normal.cancel));
+    kagari_cancel_free(normal.cancel);
+    expired_callback(&normal);
+
+    normal.action = DECORATE;
+    KagariVal ret = invoke(normal.saved, provider.greet, NULL, 0);
+    CHECK(ret.tag == KAGARI_VAL_ROOT);
+    expired_callback(&normal);
+    check_string(normal.saved, ret.as.root, text("hello!"));
+    CHECK(kagari_root_drop(normal.saved, ret.as.root) == KAGARI_OK);
+    kagari_func_free(provider.greet);
+    CHECK(!provider.drops);
+    kagari_runtime_free(normal.saved);
+    CHECK(provider.drops == 1);
+}
+
 static KagariPreparedUpdate *prepare(KagariSharedProgram *p, KagariSlice patch,
                                      const KagariModuleIdentity *owner) {
     KagariPreparedUpdate *draft = NULL;
@@ -739,6 +884,8 @@ int main(void) {
     CHECK(caps == KAGARI_EXPECT_CAPS);
 #endif
     std_selection(caps);
+    providers(false);
+    if (caps & KAGARI_CAP_SOURCE) providers(true);
     KagariEngine *configured = build(caps);
     packages(configured);
     kagari_engine_free(configured);

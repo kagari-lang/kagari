@@ -1,0 +1,23 @@
+use app::{attempt, retain};
+
+use core::cmp::PartialOrd;
+
+static var COMPLETED: i32 = 0;
+
+fn descend(n: i32) -> i32 {
+    if n <= 0 {
+        return 42;
+    }
+    descend(n - 1) + 1
+}
+
+pub fn run(depth: i32) -> i32 {
+    retain(descend);
+    val result = attempt(depth);
+    COMPLETED += 1;
+    result
+}
+
+pub fn completed() -> i32 {
+    COMPLETED
+}

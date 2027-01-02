@@ -9,6 +9,7 @@ use crate::{
         guard, owned, read, required, run, slice, token,
     },
     program::KagariSharedProgram,
+    provider::KagariModuleBuilder,
 };
 #[cfg(all(feature = "jit", not(target_family = "wasm")))]
 use kagari::JitMode;
@@ -208,6 +209,25 @@ pub unsafe extern "C" fn kagari_engine_builder_require_patch_support(
     run(unsafe { abi::errors(out_err) }, || {
         // SAFETY: The builder is exclusively borrowed for this setter.
         unsafe { builder_mut(b)? }.require_patch_support = required;
+        Ok(())
+    })
+}
+
+/// Consumes the module even on error. Its providers live until the last installation user drops.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn kagari_engine_builder_add_module(
+    b: *mut KagariEngineBuilder,
+    module: *mut KagariModuleBuilder,
+    out_err: *mut *mut KagariError,
+) -> KagariStatus {
+    run(unsafe { abi::errors(out_err) }, || {
+        if module.is_null() {
+            return Err(Failure::invalid("null module"));
+        }
+        // SAFETY: caller transfers a unique module and lends a separate live builder.
+        let module = unsafe { Box::from_raw(module) }.0.build()?;
+        let builder = unsafe { builder_mut(b)? };
+        builder.inner = Some(builder.take()?.add_module(module)?);
         Ok(())
     })
 }

@@ -19,7 +19,7 @@ use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::verify::layout::EnumStorage;
 use kagari_bytecode::word::{ResultSlot, read::PreparedInstruction};
 use kagari_exec::abi::representation::SlotBank;
-use kagari_types::ty::Ty;
+use kagari_types::{callable::Signature, ty::Ty};
 
 #[cfg(test)]
 use crate::{
@@ -33,7 +33,7 @@ use crate::{
             completion::{Completion, PendingValue},
             conversion::{CallParameters, CallResult, invoke_callback},
         },
-        value::{CallbackRoot, NativeRoot},
+        value::{CallbackRoot, NativeRoot, StringRoot},
     },
     code::{Descriptors, NativeMemberEntry, PreparedFunc, aggregate::NativeOptionLayout},
     heap::{
@@ -67,7 +67,7 @@ use super::{
     call::{CallHandoff, Reply},
     conversion::{
         element::Types,
-        types::{Conversion, Converted, ValueDecode, ValueEncode, ValueReference},
+        types::{Conversion, Converted, ValueDecode, ValueEncode, ValueReference, reference},
     },
     driver::TaskOrigin,
     text::compare_utf8,
@@ -233,6 +233,17 @@ impl<'call, 'vm> NativeCtx<'call, 'vm> {
         self.execution.check_cancel().map_err(Into::into)
     }
 
+    /// Explicitly observe the active token even without automatic execution polls.
+    /// Observed cancellation ends the enclosing call even if the provider recovers.
+    pub fn dynamic_check_cancel(&mut self) -> Result<(), NativeFault> {
+        self.execution.with_reentry_result(|execution| {
+            execution
+                .cancel
+                .check()
+                .map_err(|_| Fault::Cancelled.into())
+        })
+    }
+
     /// Invoke a retained callback synchronously on this actor's active publication.
     /// End payload and actor-data borrows first. Ordinary traps can be handled;
     /// cancellation and terminal resource failures also end the enclosing call.
@@ -296,8 +307,26 @@ impl<'call, 'vm> NativeCtx<'call, 'vm> {
         Ok(PendingNative::new(unsafe { heap.root(slot) }?))
     }
 
+    pub(crate) fn signature(&self) -> &'call Signature {
+        &self.linked.signature
+    }
+
     pub(crate) fn scalar_at(&self, index: usize) -> u64 {
         self.execution.scratch.scalars[index]
+    }
+
+    /// Copy UTF-8 text into an actor-local lease under the active conversion limits.
+    pub fn dynamic_string_new(&mut self, text: &str) -> Result<StringRoot, NativeFault> {
+        self.execution.with_reentry_result(|execution| {
+            let mut scope = Conversion::new(execution, execution.conversion_limits);
+            Ok(StringRoot(reference(scope.encode_str(text, 0)?)?))
+        })
+    }
+
+    /// Borrow a live string from this actor until the next mutable context access.
+    pub fn dynamic_string(&self, root: &StringRoot) -> Result<&str, NativeFault> {
+        self.execution.check_reentry_failure()?;
+        Ok(root.borrow_on(self.execution.heap)?)
     }
 
     /// Read a checked String argument; the view borrows this context.

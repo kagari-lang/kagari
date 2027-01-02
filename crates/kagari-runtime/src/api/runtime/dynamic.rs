@@ -98,7 +98,7 @@ macro_rules! dynamic_values {
         }
 
         /// Owned dynamic data or an opaque lease on an actor's string or struct.
-        #[derive(Debug)]
+        #[derive(Clone, Debug)]
         pub enum Value {
             Unit,
             $($tag($rust),)+
@@ -109,7 +109,17 @@ macro_rules! dynamic_values {
         }
 
         impl ValType {
-            pub(super) fn builtin(kind: BuiltinType) -> Result<Self, BindError> {
+            pub(crate) fn provider_type(&self) -> Option<Ty> {
+                let kind = match self {
+                    Self::Unit => BuiltinType::Unit,
+                    $(Self::$tag => BuiltinType::$tag,)+
+                    Self::String => BuiltinType::String,
+                    Self::Struct(_) => return None,
+                };
+                Some(Ty::builtin(kind))
+            }
+
+            pub(crate) fn builtin(kind: BuiltinType) -> Result<Self, BindError> {
                 match kind {
                     BuiltinType::Unit => Ok(Self::Unit),
                     $(BuiltinType::$tag => Ok(Self::$tag),)+
@@ -118,7 +128,7 @@ macro_rules! dynamic_values {
                 }
             }
 
-            fn decode_scalar(&self, bits: u64) -> Result<Value, Fault> {
+            pub(crate) fn decode_scalar(&self, bits: u64) -> Result<Value, Fault> {
                 match self {
                     $(Self::$tag => <$rust as Scalar>::decode(bits).map(Value::$tag),)+
                     _ => None,
@@ -134,6 +144,14 @@ macro_rules! dynamic_values {
                     $(Self::$tag(_) => ValType::$tag,)+
                     Self::String(_) | Self::StringRoot(_) => ValType::String,
                     Self::Struct(root) => ValType::Struct(root.ty().clone()),
+                }
+            }
+
+            pub(crate) fn scalar_bits(&self) -> Option<u64> {
+                match self {
+                    Self::Unit => Some(0),
+                    $(Self::$tag(value) => Some(value.encode()),)+
+                    _ => None,
                 }
             }
 

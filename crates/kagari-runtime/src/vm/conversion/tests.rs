@@ -135,12 +135,17 @@ fn terminal_collection_reentry_preserves_the_conversion_path_and_original_failur
 fn successful_or_substituted_conversion_cannot_override_an_inner_terminal_error() {
     let cancel = CancellationToken::default();
     let (mut vm, _) = fixture(&cancel);
-    for substitute in [false, true] {
+    for (fault, substitute) in [
+        (Fault::StackOverflow, false),
+        (Fault::StackOverflow, true),
+        (Fault::AllocationFailure, false),
+        (Fault::Heap(GcError::AllocationFailure), true),
+    ] {
         vm.with_execution([0, 0], &cancel, |execution| {
             let mut first = None;
             let result = execution.with_reentry_result(|execution| {
                 let Err(NativeFault::Execution(error)) =
-                    execution.with_reentry_result::<()>(|_| Err(Fault::StackOverflow.into()))
+                    execution.with_reentry_result::<()>(|_| Err(fault.into()))
                 else {
                     panic!("missing inner failure");
                 };

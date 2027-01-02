@@ -4,9 +4,18 @@
 #[path = "support/patch.rs"]
 mod patch;
 
-use kagari::{ArtifactInput, Engine, advanced::CancellationToken};
+use kagari::{
+    ArtifactInput, Engine, NativeCtx, NativeFault, NativeRef, advanced::CancellationToken,
+};
 use kagari_bytecode::artifact::CompactArtifact;
 use std::{fs, path::Path};
+
+fn decorate<'call>(
+    ctx: &mut NativeCtx<'call, '_>,
+    value: NativeRef<'call, str>,
+) -> Result<String, NativeFault> {
+    Ok(format!("{}!", ctx.string(&value)?))
+}
 
 #[test]
 #[ignore = "writes target/ffi01 for the C11 harness"]
@@ -20,6 +29,17 @@ fn produce() -> kagari::Result<()> {
     let values = engine.export_bytes(&fixture("values.kgr")?)?;
     engine.load_bytes(&values)?;
     fs::write(out.join("values.kbc"), values)?;
+
+    // Match the C descriptor's context effects without depending on dynamic registration.
+    let provider = Engine::builder()
+        .module("game", |m| m.func_with_ctx("decorate", decorate))?
+        .build()?;
+    let bytes = provider.export_bytes(&fixture("provider.kgr")?)?;
+    let program = provider.load_bytes(&bytes)?;
+    let greet = program.bind::<(), String>("greet")?;
+    assert_eq!(program.actor().call(greet, ())?, "hello!");
+    fs::write(out.join("provider.kbc"), bytes)?;
+
     let entry = engine.export_bytes(include_str!("fixtures/embedding/entry-result.kgr"))?;
     fs::write(out.join("entry.kbc"), entry)?;
 

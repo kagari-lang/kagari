@@ -30,8 +30,8 @@ use kagari_exec::declarations::{
 };
 use kagari_runtime::{
     compact::{
-        self, CompactProviders, HostFn, HostPackage, HostType, InstallError, NativeData,
-        RecordDefinition, SnapshotFields,
+        self, CompactProviders, HostFn, HostPackage, HostType, InstallError, NativeCtx, NativeData,
+        NativeFault, RecordDefinition, SnapshotFields, ValType, Value,
     },
     native::{
         managed::{NativeIdentity, native_type},
@@ -186,6 +186,31 @@ impl ModuleBuilder {
         self.callback(CallbackMode::Direct, None, name, callback)
     }
 
+    /// Register a synchronous context callback from exact descriptors, without a parser.
+    /// Unit, scalars and String are supported. Strings arrive as `Value::StringRoot`;
+    /// return a lease from this actor or an owned `Value::String`. The callback has
+    /// the same effects as [`Self::func_with_ctx`], independent of its signature.
+    pub fn dynamic_func(
+        &mut self,
+        name: &str,
+        params: &[ValType],
+        result: ValType,
+        callback: impl Fn(&mut NativeCtx<'_, '_>, &[Value]) -> result::Result<Value, NativeFault>
+        + Send
+        + Sync
+        + 'static,
+    ) -> Result<()> {
+        let operation = Callback::dynamic(params, result, callback).ok_or_else(|| {
+            Error::Configuration(format!("unsupported dynamic provider signature for {name}"))
+        })?;
+        self.register_callback(
+            CallbackMode::Direct,
+            None,
+            name,
+            Box::new(move |_| Some(operation)),
+        )
+    }
+
     /// Register a cold Future backed by a Rust future. The callback accepts an
     /// optional leading cancellation token and owned arguments. Engine build
     /// requires [`EngineBuilder::with_async_spawner`](crate::EngineBuilder::with_async_spawner)
@@ -258,6 +283,21 @@ impl ModuleBuilder {
         name: &str,
         callback: impl IntoCallback<M, A>,
     ) -> Result<()> {
+        self.register_callback(
+            mode,
+            receiver,
+            name,
+            Box::new(move |index| callback.prepare(index)),
+        )
+    }
+
+    fn register_callback(
+        &mut self,
+        mode: CallbackMode,
+        receiver: Option<&str>,
+        name: &str,
+        prepare: Prepare,
+    ) -> Result<()> {
         if let Some(receiver) = receiver {
             check_name(receiver)?;
             check_name(name)?;
@@ -272,10 +312,7 @@ impl ModuleBuilder {
         self.callbacks.push(Callable {
             name: name.into(),
             receiver: receiver.map(str::to_owned),
-            implementation: Implementation::Closure {
-                mode,
-                prepare: Box::new(move |index| callback.prepare(index)),
-            },
+            implementation: Implementation::Closure { mode, prepare },
         });
         Ok(())
     }

@@ -43,6 +43,11 @@
 
 #define KAGARI_CAP_STDLIB 4
 
+/**
+ * Full context effects. A foreign provider cannot opt out of the runtime checks.
+ */
+#define KAGARI_EFFECT_CONTEXT 0
+
 #define KAGARI_ERR_BIND 7
 
 #define KAGARI_ERR_CANCELLED 10
@@ -142,6 +147,10 @@ typedef struct KagariError KagariError;
 
 typedef struct KagariFunc KagariFunc;
 
+typedef struct KagariModuleBuilder KagariModuleBuilder;
+
+typedef struct KagariNativeCtx KagariNativeCtx;
+
 typedef struct KagariPreparedUpdate KagariPreparedUpdate;
 
 typedef struct KagariRuntime KagariRuntime;
@@ -154,6 +163,12 @@ typedef struct KagariSlice {
 } KagariSlice;
 
 typedef uint32_t KagariStatus;
+
+typedef struct KagariRoot {
+  uint64_t actor_id;
+  uint32_t slot;
+  uint32_t generation;
+} KagariRoot;
 
 typedef struct KagariRuntimeLimits {
   size_t max_stack_bytes;
@@ -170,22 +185,11 @@ typedef struct KagariSignatureDesc {
   uint32_t return_type;
 } KagariSignatureDesc;
 
-typedef void (*KagariDropFn)(void*);
-
-/**
- * Package ID is opaque, not a path. Zero segments denotes its root module.
- */
-typedef struct KagariModuleIdentity {
-  struct KagariSlice package_id;
-  const struct KagariSlice *segments;
-  size_t segment_count;
-} KagariModuleIdentity;
-
-typedef struct KagariRoot {
-  uint64_t actor_id;
-  uint32_t slot;
-  uint32_t generation;
-} KagariRoot;
+typedef struct KagariFnDesc {
+  struct KagariSlice name;
+  struct KagariSignatureDesc signature;
+  uint32_t effects;
+} KagariFnDesc;
 
 typedef uint32_t KagariValTag;
 
@@ -206,6 +210,29 @@ typedef struct KagariVal {
   uint32_t reserved;
   union KagariPayload as;
 } KagariVal;
+
+/**
+ * Arguments, temporary roots and ctx are borrowed only during this callback on
+ * this thread. Initialize the tagged result on success. A non-null error must
+ * transfer an owned KagariError. Never unwind or longjmp across the callback.
+ */
+typedef KagariStatus (*KagariHostFn)(void*,
+                                     struct KagariNativeCtx*,
+                                     const struct KagariVal*,
+                                     size_t,
+                                     struct KagariVal*,
+                                     struct KagariError**);
+
+typedef void (*KagariDropFn)(void*);
+
+/**
+ * Package ID is opaque, not a path. Zero segments denotes its root module.
+ */
+typedef struct KagariModuleIdentity {
+  struct KagariSlice package_id;
+  const struct KagariSlice *segments;
+  size_t segment_count;
+} KagariModuleIdentity;
 
 #ifdef __cplusplus
 extern "C" {
@@ -229,12 +256,35 @@ void kagari_cancel_trigger(const struct KagariCancel *cancel);
 
 uint32_t kagari_capabilities(void);
 
+void *kagari_ctx_actor_data(struct KagariNativeCtx *ctx);
+
+bool kagari_ctx_is_cancelled(struct KagariNativeCtx *ctx);
+
+KagariStatus kagari_ctx_set_error(struct KagariNativeCtx *ctx, struct KagariSlice message);
+
+KagariStatus kagari_ctx_string_copy(struct KagariNativeCtx *ctx,
+                                    struct KagariRoot root,
+                                    struct KagariBytes **out_bytes,
+                                    struct KagariError **out_err);
+
+KagariStatus kagari_ctx_string_new(struct KagariNativeCtx *ctx,
+                                   struct KagariSlice string,
+                                   struct KagariRoot *out_root,
+                                   struct KagariError **out_err);
+
 /**
  * Consumes `b` even if the required `out_engine` is null or installation fails.
  */
 KagariStatus kagari_engine_build(struct KagariEngineBuilder *b,
                                  struct KagariEngine **out_engine,
                                  struct KagariError **out_err);
+
+/**
+ * Consumes the module even on error. Its providers live until the last installation user drops.
+ */
+KagariStatus kagari_engine_builder_add_module(struct KagariEngineBuilder *b,
+                                              struct KagariModuleBuilder *module,
+                                              struct KagariError **out_err);
 
 /**
  * Replace the selected Std groups. Zero clears any previous selection.
@@ -323,6 +373,21 @@ uint32_t kagari_func_param_type(const struct KagariFunc *func, size_t index);
  * Returns UINT32_MAX for a null function.
  */
 uint32_t kagari_func_return_type(const struct KagariFunc *func);
+
+/**
+ * On success the provider owns userdata until its last user drops. The host
+ * guarantees concurrent use and destruction on any thread. Descriptors are copied.
+ */
+KagariStatus kagari_module_add_fn(struct KagariModuleBuilder *module,
+                                  const struct KagariFnDesc *desc,
+                                  KagariHostFn callback,
+                                  void *userdata,
+                                  KagariDropFn drop_userdata,
+                                  struct KagariError **out_err);
+
+void kagari_module_builder_free(struct KagariModuleBuilder *module);
+
+struct KagariModuleBuilder *kagari_module_builder_new(struct KagariSlice path);
 
 void kagari_prepared_update_free(struct KagariPreparedUpdate *draft);
 

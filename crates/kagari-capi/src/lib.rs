@@ -4,6 +4,7 @@
 mod abi;
 mod engine;
 mod program;
+mod provider;
 mod runtime;
 mod value;
 

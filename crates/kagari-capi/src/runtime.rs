@@ -31,8 +31,8 @@ pub struct KagariRuntime {
 
 pub type KagariDropFn = Option<unsafe extern "C" fn(*mut c_void)>;
 
-struct ForeignActorData {
-    data: *mut c_void,
+pub(crate) struct ForeignActorData {
+    pub(crate) data: *mut c_void,
     release: KagariDropFn,
 }
 
@@ -57,6 +57,12 @@ struct Actor {
 type Actors = HashMap<usize, Arc<Mutex<Actor>>>;
 static ACTORS: LazyLock<RwLock<Actors>> = LazyLock::new(RwLock::default);
 static NEXT: AtomicUsize = AtomicUsize::new(1);
+
+// Runtime and temporary callback tables must never accept one another's roots.
+pub(crate) fn next_id() -> Option<usize> {
+    NEXT.try_update(Ordering::Relaxed, Ordering::Relaxed, |v| v.checked_add(1))
+        .ok()
+}
 
 fn with_actor<T>(rt: *mut KagariRuntime, f: impl FnOnce(&mut Actor) -> Result<T>) -> Result<T> {
     // Retain under the directory lock, then release it BEFORE execution or drops.
@@ -94,8 +100,7 @@ pub unsafe extern "C" fn kagari_program_create_runtime(
         }) else {
             return ptr::null_mut();
         };
-        let Ok(id) = NEXT.try_update(Ordering::Relaxed, Ordering::Relaxed, |v| v.checked_add(1))
-        else {
+        let Some(id) = next_id() else {
             return ptr::null_mut();
         };
         let data = ForeignActorData {

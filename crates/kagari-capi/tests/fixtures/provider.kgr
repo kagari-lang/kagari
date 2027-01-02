@@ -1,0 +1,7 @@
+use alloc::string::String;
+
+use game::decorate;
+
+pub fn greet() -> String {
+    decorate("hello")
+}

@@ -28,10 +28,14 @@ impl ArgumentCursor {
         index
     }
 
-    pub(super) fn scalar<T: Scalar>(&mut self, cx: &NativeCtx<'_, '_>) -> Result<T, NativeFault> {
+    pub(super) fn scalar_bits(&mut self, cx: &NativeCtx<'_, '_>) -> u64 {
         let index = self.next[1];
         self.next[1] += 1;
-        T::decode(cx.scalar_at(index)).ok_or(NativeFault::InvalidScalar)
+        cx.scalar_at(index)
+    }
+
+    pub(super) fn scalar<T: Scalar>(&mut self, cx: &NativeCtx<'_, '_>) -> Result<T, NativeFault> {
+        T::decode(self.scalar_bits(cx)).ok_or(NativeFault::InvalidScalar)
     }
 
     pub(super) fn reference<'call, T: ?Sized>(

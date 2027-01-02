@@ -2,6 +2,7 @@
 //! Decode owned values before lending strings or arrays. All loans end
 //! before output conversion can allocate or reenter.
 mod asynchronous;
+mod dynamic;
 mod plain;
 mod projection;
 mod slices;

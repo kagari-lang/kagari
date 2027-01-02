@@ -65,6 +65,32 @@ pub struct KagariVal {
 
 const _: () = assert!(size_of::<KagariRoot>() == 16 && size_of::<KagariVal>() == 24);
 
+pub(crate) fn provider_type(code: u32) -> Result<ValType> {
+    Ok(match code {
+        KAGARI_VAL_UNIT => ValType::Unit,
+        KAGARI_VAL_BOOL => ValType::Bool,
+        KAGARI_VAL_I8 => ValType::I8,
+        KAGARI_VAL_I16 => ValType::I16,
+        KAGARI_VAL_I32 => ValType::I32,
+        KAGARI_VAL_I64 => ValType::I64,
+        KAGARI_VAL_U8 => ValType::U8,
+        KAGARI_VAL_U16 => ValType::U16,
+        KAGARI_VAL_U32 => ValType::U32,
+        KAGARI_VAL_U64 => ValType::U64,
+        KAGARI_VAL_F32 => ValType::F32,
+        KAGARI_VAL_F64 => ValType::F64,
+        KAGARI_VAL_CHAR => ValType::Char,
+        KAGARI_TYPE_STRING => ValType::String,
+        KAGARI_TYPE_STRUCT | KAGARI_VAL_HOST_OBJ | KAGARI_VAL_CALLBACK => {
+            return Err(Failure::new(
+                KAGARI_ERR_UNSUPPORTED,
+                "unsupported provider carrier",
+            ));
+        }
+        _ => return Err(Failure::invalid("unknown provider type")),
+    })
+}
+
 pub(crate) fn type_code(ty: &ValType) -> u32 {
     match ty {
         ValType::Unit => KAGARI_VAL_UNIT,

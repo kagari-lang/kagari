@@ -17,6 +17,7 @@ use crate::{
         TaskScopeRoot, ValueRoot, ValueType, sealed,
     },
     code::Revision,
+    heap::GcHeap,
     host::HostType,
     native::{
         binding::host::HostDeclaration,
@@ -696,12 +697,17 @@ impl BorrowRoot for StringRoot {
     type View = str;
 }
 
+impl StringRoot {
+    pub(crate) fn borrow_on<'a>(&self, heap: &'a GcHeap) -> Result<&'a str, Fault> {
+        let slot = heap.root_slot(self.0.root())?;
+        // SAFETY: the live string belongs to this actor. Its borrow excludes GC.
+        Ok(unsafe { heap.string(slot) }?)
+    }
+}
+
 impl View<str> for StringRoot {
     fn view<'a>(&self, actor: &'a Runtime) -> Result<&'a str, ExecutionError> {
-        let heap = &actor.vm.heap;
-        let slot = heap.root_slot(self.0.root()).map_err(Fault::from)?;
-        // SAFETY: the live string belongs to this actor. Its borrow excludes GC.
-        unsafe { heap.string(slot) }.map_err(|error| Fault::from(error).into())
+        Ok(self.borrow_on(&actor.vm.heap)?)
     }
 }
 

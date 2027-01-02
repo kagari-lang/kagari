@@ -1,0 +1,23 @@
+use alloc::string::String;
+
+use app::{inspect, transform};
+
+pub fn run(mode: i32, text: String) -> String {
+    inspect(
+        -8i8,
+        -16i16,
+        (),
+        -32i32,
+        -64i64,
+        8u8,
+        16u16,
+        text,
+        32u32,
+        18446744073709551615u64,
+        true,
+        '猫',
+        1.25f32,
+        -2.5f64,
+    );
+    transform(mode, text)
+}
