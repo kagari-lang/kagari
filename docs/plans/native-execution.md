@@ -21,7 +21,7 @@ acceptance, not new LLVM delivery or a collector rewrite.
 
 Synchronous projection covers verified Compact operations including rooted
 Runtime effects for formatting and cold Future creation (with original PCs,
-staged windows, parkability and lease checks, without entering resume bodies).
+staged windows, rooted captures and body leases, without entering resume bodies).
 Distinguish missing entries, projection rejection (PC, carrier and workspace
 limits), backend omission, compilation failure and Runtime bridges inside an
 admitted body. Test optional fallback and required rejection at link and patch

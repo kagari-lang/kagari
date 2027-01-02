@@ -62,8 +62,8 @@ while preserving [native boundaries](../architecture/native.md),
   per caller (reusing target choices per receiver SSA ID during projection);
   always resolve the rooted receiver on every call, check directory/signature/
   bank/stack bounds, keep terminal capture borrows safe across adoption and
-  fall back to Runtime before effects on mismatch. Preserve transitive Host
-  handle retention checks on captures.
+  fall back to Runtime before effects on mismatch. Preserve capture roots
+  and [callback export checks](../spec/embedding-api.md#retained-script-callbacks).
 - **JI3 (array construction vs recursion):** preserve `u64`→`u32` bounds,
   authority, inclusive charge and initialization; keep the
   [delayed-initialization ABI gate](native-execution.md#delayed-initialization-abi-gate)
@@ -130,8 +130,7 @@ speculative growth, keeping `StaticRoot` barriers and ordinary ABI).
 ### JI4. Closure construction at the first use
 
 Sinking a deferred, unpublished closure into its residual arm requires the same
-alias, motion and activation proofs (verifying Host retention before the call
-poll on misses). [First-use controls](../performance/native-workloads.md#closure-first-use)
+alias, motion and activation proofs. Preserve the call poll on misses. [First-use controls](../performance/native-workloads.md#closure-first-use)
 saved allocations without a suite speedup; keep residual calls framed unless the
 [non-leaf expansion gate](native-execution.md#design-required-before-general-non-leaf-expansion)
 is met.

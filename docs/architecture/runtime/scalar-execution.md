@@ -34,10 +34,9 @@ active suffixes to `Registers`. Lane zero is the frame base. Both loans
 include the outgoing area. Arithmetic, moves, branches, non-allocating
 field accesses and [array reads and scalar writes](../../../crates/kagari-runtime/src/vm/arrays.rs)
 share the loans. The portable arms use checked slice indexing. The dynamic
-array index still has to fit u32 and be below the current extent. With
-Host access, reference stores pass through Execution for retention checks.
-Only the two numeric
-bases survive reentry. Reborrow after observation, a Native or other
+array index still has to fit u32 and be below the current extent. Reference
+stores preserve GC barriers regardless of Host registration. Only the two
+numeric bases survive reentry. Reborrow after observation, a Native or other
 effect, or self-tail restart. Frame switches replace both bases and slices.
 
 The selected body owns the mapping back to word PCs for debugger locations,
@@ -196,8 +195,7 @@ One execution loop owns frames and effects. On macOS AArch64 its
 can consume consecutive operations from the same borrowed records and
 register slices. It is a fixed part of the interpreter executable.
 Linking a new script emits no machine code. Stepping, instruction
-observers, Miri, other platforms and executions with Host access use the
-ordinary arms. Backend entry accounting still runs on each frame.
+observers, Miri and other platforms use the ordinary arms. Backend entry accounting still runs on each frame.
 
 For example, consider an array store, an integer addition and a call.
 A successful store is immediately visible through aliases. If the addition
@@ -243,7 +241,7 @@ address is serialized, stored in a frame or trusted from a script.
   reject tuples and immutable headers. Arrays
   check the entire unsigned index against the u32 length, physical
   kind and stored carrier. A vacant reference cannot complete a read.
-  Direct reference stores require both Host clearance and unchanged
+  Direct reference stores require unchanged
   [collector metadata](../gc.md#arrays-and-generated-stores).
   Return to Rust **before** the store for the first registration of
   an old parent or the first write to a clean card. A later store

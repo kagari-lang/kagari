@@ -936,7 +936,8 @@ slot. Existing aliases retain the original object and length.
 Evaluate `value`, then the `u64` count, exactly once, including at length zero.
 Each position receives the same value. References preserve identity, including
 inside tuples, enums and generic values. Repetition neither clones objects nor
-wraps them in `Option`. Ordinary storage checks still reject Host capabilities.
+wraps them in `Option`. Repeating a [Host proxy](host-interop.md#external-host-access-and-scope)
+shares the proxy, not a Rust loan or a new registration.
 
 `core::array::from_fn(count, make)` constructs a fresh `[T]`. Evaluate both
 arguments once, then call `make(i)` in ascending `u64` index order, once for

@@ -125,11 +125,10 @@ entry 98 vs 37 ns (2.63×), Host callback workload 218.2 vs 180.7 µs
 entry lookup and actor adoption separately. For setters count allocation
 requests in typed commit creation and again at payload erasure; preserve
 fallible preparation before mutation, scoped access and exactly-once commit.
-Measure parking permission separately from rejection of durable Host storage.
-A closure can capture an empty mutable cell and gain a Host edge later;
-absence of an inline tail does not prove the absence of traced edges or
-proxies. Test alias mutation, reentry, cancellation and stale generations
-before crediting a removed scan. These are hypotheses, not priced savings.
+Measure GC root capture separately from [callback delivery](../spec/embedding-api.md#retained-script-callbacks).
+A closure can capture an empty mutable cell and gain a scoped proxy before
+export. Include that alias mutation in controls for the delivery check;
+ordinary parking does not traverse the capture graph for Host authority.
 
 ### Return framing and other negative controls
 

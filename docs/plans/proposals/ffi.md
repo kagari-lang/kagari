@@ -497,9 +497,13 @@ typedef struct KagariVal {
     creates an independent handle entry.
   - Double-dropping a root or using a handle after `kagari_runtime_free` fails
     cleanly (never UB).
-  - Callback arguments inside `KagariHostFn` are borrowed for the callback
-    window only; retaining a root past return requires an explicit retain call
-    that enforces parkability (rejecting scoped Host capabilities).
+  - `KagariHostFn` borrows argument roots only for the call. Use
+    `kagari_ctx_root_retain` to keep one. The [callback capture check](../../spec/embedding-api.md#retained-script-callbacks)
+    runs **before first delivery** to Rust or C, not on retain or clone. For a
+    `CallbackRoot` or `DynamicCallbackRoot` passed to a synchronous provider or
+    returned by a dynamic Script call, reject any scoped proxy reachable from
+    the captures, even if the host never retains the callback. Revoked durable
+    proxies may remain captured but cannot be used.
 - **Callback-scoped array loans (`FFI02b`):** Prefer a callback-scoped API
   `kagari_array_with_slice(rt, root, kind, writable, visitor_fn, userdata, &out_err)`
   so Rust's borrow guard bounds the slice strictly inside the visitor. If a
@@ -577,11 +581,15 @@ The dynamic Host registration contract must enforce all six invariants from
 3. **Durable registration lifecycle:** Expose explicit `kagari_runtime_register_host`,
    `kagari_runtime_root_host`, and `kagari_runtime_remove_host` operations.
    Dropping a `KagariRoot` proxy never revokes the underlying registration;
-   removing the registration immediately invalidates all existing proxies.
+   removal revokes access through every alias. Before [direct export](../../spec/host-interop.md#external-host-access-and-scope)
+   to C, check the owning actor, exact schema, live durable generation and absence
+   of reservations in constant time. Preserve readonly restrictions. Exporting an
+   opaque container does not validate its descendants.
 4. **Scoped borrow lifecycle:** `kagari_runtime_call_scoped` lends a temporary
-   foreign pointer for one synchronous call only. Scoped entries never run a
-   durable owning destructor and are rejected if they attempt to escape into GC
-   fields, closures, or async tasks.
+   foreign pointer for one synchronous call only, without an owning destructor.
+   Script may store the proxy in fields, closures or Futures. Storage, capture,
+   parking and resumption do not walk the graph for Host authority. The loan
+   cannot suspend; after scope exit the proxy remains traceable but unusable.
 5. **Two-phase field writes:** Follow
    [host field reads and writes](../../spec/host-interop.md#host-field-reads-and-writes):
    field write callbacks split into a fallible/cancellable `prepare` phase
@@ -686,6 +694,10 @@ KagariStatus kagari_completer_cancel(KagariCompleter* completer, uint32_t* out_o
   watchdog can race on `resolve_*` vs `cancel` safely: the underlying atomic
   one-shot state arbitrates who wins (`ACCEPTED` vs `ALREADY_COMPLETED` /
   `RETIRED`) without either thread freeing the handle underneath the other.
+- **Host result readback:** `kagari_task_take_result` consumes a terminal
+  outcome through the owning actor. [Dynamic reads](../../spec/embedding-api.md#dynamic-async-embedding)
+  revalidate Host transfer authority on every `read_dynamic_task`, just as
+  `read_outcome` does for SDK `HostRoot<T>`. Completion alone grants no access.
 - **No actor-local roots across threads:** `kagari_completer_resolve_*` accepts
   only thread-safe detached payloads (scalars or copied byte/UTF-8 slices),
   never `KagariRoot`.
@@ -964,7 +976,7 @@ const reply: Uint8Array = await actor.callAsync(buyItem, [protoBytes], { signal 
 | **FFI00** | Public Dynamic SDK Prep (`crates/kagari` & `kagari-runtime`) | Borrowed dynamic call path (or cloneable `StructRoot` lease) supporting `f(player, player)`, fixed-actor `ActorData` support if absent, `EntryValue` dynamic inspection, `try_bind` signature inspection helpers | Focused Rust SDK tests in `crates/kagari` covering repeated root args, optional/checked binding, and `EntryValue` script-`Err` vs trap distinction |
 | **FFI01** | Core `crates/kagari-capi` + `cbindgen` | Engine/Program/Runtime lifecycle, `load_bytes`/`load_package`, `compile_source`/`compile_file`/`reload_source`, `export_declarations`, `prepare_patch`/`publish`/`patch_predecessor`, `kagari_capabilities`, full `KagariVal` (Unit + 10 numeric widths + Bool + Char + String + StructRoot), actor-tagged `KagariRoot`, checked/`try_bind` + signature queries, `ActorData`, `run_entry`, `KagariCancel`, `KagariError`, `include/kagari.h` | Pure C11 test binary compiled with host CC/MSVC covering positive flows + mandatory negative suite (cross-actor slot collision, `f(p, p)`, invalid tags/char/bool, `(NULL, 0)` vs `(NULL, n)`, stale/double-dropped roots, poisoned runtime, stale/foreign drafts, runtime-only `UNSUPPORTED` checks) + `scripts/check_features.py` |
 | **FFI02a** | Dynamic Provider Registration in Public SDK + CAPI | Descriptor-based dynamic provider registration (works without `source`), optional `source`-gated decl helper, provider-lifetime `drop_userdata`, `KagariNativeCtx*` reentry + sticky terminal failure preservation | C11 + Rust tests: provider survives `Engine` handle drop while `Program`/`Runtime` lives; reentrant `Runtime*` call rejected without UB; cancellation/stack exhaustion cannot be swallowed by callback `KAGARI_OK` |
-| **FFI02b** | `CHostObject`, `CallbackRoot` & Callback-Scoped Array Loans | Installation-bound `KagariHostTypeId`, durable `register`/`root`/`remove`, `ScopedFunc` calls, two-phase field prepare/commit, `CallbackRoot` retention/reentry, callback-scoped `BX01` numeric array loans | C11 tests matching `durable_host.rs`, `callbacks/reentry.rs`, and `array_loans.rs` (scoped escape rejection, revoked proxy rejection, zero-length array alias checks, GC-during-callback stress, ASan/LSan leak check) |
+| **FFI02b** | `CHostObject`, `CallbackRoot` & Callback-Scoped Array Loans | Installation-bound `KagariHostTypeId`, durable `register`/`root`/`remove`, `ScopedFunc` calls, two-phase field prepare/commit, `CallbackRoot` retention/reentry, callback-scoped `BX01` numeric array loans | C11 tests matching `durable_host.rs`, `callbacks/reentry.rs`, and `array_loans.rs` (scoped storage followed by expired access, scoped capture rejection before callback delivery, revoked direct export rejection, zero-length array alias checks, GC-during-callback stress, ASan/LSan leak check) |
 | **FFI02c** | Async Driver & Race-Safe `KagariCompleter` | `KagariDriveStatus` (`Idle`/`Runnable`/`Waiting`), one-shot waker re-arming, `submit` + `Task` (`poll`/`take_result`/`cancel`/`free`), ref-counted `KagariCompleter` (`retain`/`release`/`resolve_*`/`reject`/`cancel`) | Multi-threaded C11 async stress: worker completion racing with cancellation and actor shutdown (zero UAF), multi-task partial completion, late completion `RETIRED`, waker lifetime safety |
 | **FFI03** | C++20 Binding (**T1**) | Header-only `bindings/cpp/include/kagari.hpp` + CMake package (C++20 `Result<T>`, lambda deduction + escape hatch, scoped array visitor, coroutine `TaskAwaiter`) | C++20 test suite under ASan/UBSan: RAII cleanup, deduced + explicit callbacks, custom `HostType`, reload, coroutine awaiter |
 | **FFI04** | C# / .NET / Unity Binding (**T1**) | `csbindgen` + `bindings/dotnet/Kagari.Net` + Roslyn Source Generator (`Kagari.Generators`) + deferred root-drop queue + NuGet/UPM layout | .NET 8 test suite with generated static trampolines, `GCHandle` leak check, `Task<T>` async RPC, scoped `Span<float>`, NativeAOT + Unity IL2CPP verification |

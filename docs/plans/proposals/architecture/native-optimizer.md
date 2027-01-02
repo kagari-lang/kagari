@@ -8,8 +8,7 @@ compile-cost attribution, AOT `Arc<Guards>` peak-RAM check and
 `ArrayRepeatScalar` design/baseline (merging new allocation fast paths serially
 after Topic 2 Stage 0 H1/H2/M5–M7), then P1 wasted-emission elimination (doomed
 public `current` wrappers / private-only adapters), full-inventory Cranelift
-0.139.1 dynamic `AliasRegion`, non-collecting `ReadRoot` forwarding and
-final-value/version-bound `DefinitelyHostFree` closure proofs, before P2
+0.139.1 dynamic `AliasRegion` and non-collecting `ReadRoot` forwarding, before P2
 unified private-candidate commit (pulling earlier if an earlier rewrite needs
 it) and P3 Topic 1-gated residual-call inlining (independent of `UserStackMap`
 vs winning shadow-root storage). Neither incremental SSA nor a new universal IR
@@ -200,7 +199,9 @@ revisits indirect users too. Neither worklist certifies leased patch assumptions
   original residual call and a demonstrated bypass or sink. Preserve [empty traversal](../../../../crates/kagari/tests/compact_jit/materialization.rs):
   no capture allocation is not permission to skip consumer admission. Retry independent producers
   when their consumer stays physical. Keep residual frame restrictions until [12's ABI](../native-call-abi.md)
-  handles every exit. Unknown interface payloads retain [capture checks](../../../../crates/kagari-bytecode/src/native/jit/managed.rs).
+  handles every exit. Capturing an interface needs no Host graph walk. Preserve GC
+  edges and the captures Runtime must inspect on first
+  [callback delivery](../../../spec/embedding-api.md#retained-script-callbacks) to Rust or C.
 - **Freeze call and write behavior before forwarding.** [Effects::derive](../../../../crates/kagari-codegen/src/compact/graph/memory/effects.rs)
   already propagates field masks backwards; offsets ≥63 collide conservatively. Derive local may-write,
   collect, inspect and reenter facts separately from surviving operations and slow paths. For exact

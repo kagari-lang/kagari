@@ -152,7 +152,7 @@ observed cancellation, stack exhaustion, allocation failure or resource limits.
 
 `KagariFnDesc.callbacks` supplies one exact signature per callback parameter,
 in order. `kagari_ctx_call_callback` reenters on the active publication using
-callback-local roots. `kagari_ctx_root_retain` promotes a parkable argument to
+callback-local roots. `kagari_ctx_root_retain` promotes a callback-local root to
 an independently owned actor handle. `kagari_runtime_call_callback` adopts the
 current publication: the retained body stays pinned but ordinary inner calls
 use current implementations. The [capture check](#retained-script-callbacks)
