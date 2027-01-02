@@ -13,7 +13,12 @@
 
 use crate::collections::Vec;
 
+use core::array as _;
+
+use core::option::{Option, Some, None};
+
 native fn range_span(min: i64, max: i64) -> u64;
+
 // SplitMix64 at the given one-based step: https://prng.di.unimi.it/splitmix64.c
 fn seed_word(seed: u64, step: u64) -> u64 {
     val a = seed.wrapping_add(step.wrapping_mul(0x9e3779b97f4a7c15u64));
@@ -65,6 +70,16 @@ impl Rng {
         self.draw(0u64)
     }
 
+    /// Draw the high 32 bits of one word.
+    pub fn next_u32(self) -> u32 {
+        (self.next_u64() >> 32) as u32
+    }
+
+    /// Draw a value in `[0.0, 1.0)` using the high 24 bits of one word.
+    pub fn next_f32(self) -> f32 {
+        (self.next_u64() >> 40) as f32 * (1.0f32 / 16777216.0f32)
+    }
+
     /// Draw a value in `[0.0, 1.0)` using the high 53 bits of one word.
     pub fn next_f64(self) -> f64 {
         (self.next_u64() >> 11) as f64 * (1.0 / 9007199254740992.0)
@@ -99,8 +114,25 @@ impl Rng {
         ((start + self.sample_below(span)) ^ sign) as i64
     }
 
+    /// Draw uniformly from `[min, max)`. Invalid bounds fail without drawing.
+    pub fn range_u64(self, min: u64, max: u64) -> u64 {
+        // Flipping the sign bit preserves order and distance in the signed domain.
+        val sign = 0x8000000000000000u64;
+        val span = range_span((min ^ sign) as i64, (max ^ sign) as i64);
+        min + self.sample_below(span)
+    }
+
+    /// Sample one index uniformly, or return `None` without drawing for an empty vector.
+    pub fn choose<T>(self, values: Vec<T>) -> Option<T> {
+        val length = values.len();
+        if length == 0u64 {
+            return None;
+        }
+        values.get(self.sample_below(length))
+    }
+
     fn sample_below(self, bound: u64) -> u64 {
-        // Both callers supply a positive bound. The accepted suffix is a multiple of it.
+        // For a positive bound, the accepted suffix is a multiple of it.
         val threshold = 0u64.wrapping_sub(bound) % bound;
         self.draw(threshold) % bound
     }
@@ -129,6 +161,45 @@ impl Rng {
                 return word;
             }
         }
+    }
+}
+
+/// Sample one item in proportion to its integer weight, without editing `entries`.
+/// Empty or all-zero inputs return `None`; a sum exceeding `u64` traps before drawing.
+///
+/// ```kgr
+/// use std::random::{Rng, choose_weighted};
+///
+/// fn main() {
+///     val choices = [("closed", 0u64), ("open", 2u64)];
+///     assert_eq(choose_weighted(Rng::from_seed(7), choices), Some("open"));
+/// }
+/// ```
+pub fn choose_weighted<T>(rng: Rng, entries: [(T, u64)]) -> Option<T> {
+    val count = entries.len();
+    var index = 0u64;
+    var total = 0u64;
+    while index < count {
+        val (_, weight) = entries[index];
+        if weight > !0u64 - total {
+            core::panic::panic("weight sum overflow");
+        }
+        total += weight;
+        index += 1u64;
+    }
+    if total == 0u64 {
+        return None;
+    }
+    // A single accepted draw chooses a point in the concatenated intervals.
+    var ticket = rng.sample_below(total);
+    index = 0u64;
+    loop {
+        val (item, weight) = entries[index];
+        if ticket < weight {
+            return Some(item);
+        }
+        ticket -= weight;
+        index += 1u64;
     }
 }
 

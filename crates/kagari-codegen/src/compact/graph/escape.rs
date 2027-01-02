@@ -39,8 +39,7 @@ fn construction(op: &Op) -> Option<Constructor> {
 
 pub(super) fn constructor(op: &Op) -> Option<Constructor> {
     let site = construction(op)?;
-    (!site.requires_host_check
-        && (site.args.roots == 0 || site.args.deferred)
+    ((site.args.roots == 0 || site.args.deferred)
         && matches!(
             site.kind,
             ConstructorKind::Struct | ConstructorKind::Tuple | ConstructorKind::Closure(_)
@@ -48,14 +47,13 @@ pub(super) fn constructor(op: &Op) -> Option<Constructor> {
     .then_some(site)
 }
 
-// Inspect the committed graph, not speculative retries. A body containing
-// only checked closures may never enter replace; a residual is a successful
-// sink, not a failed attempt to promote the original allocation.
+// Inspect the committed graph, not speculative retries. A residual is a
+// successful sink, not a failed attempt to promote the original allocation.
 #[cfg(any(feature = "jit-dump", test))]
 pub(super) fn retained_closures(body: &JitBody, mut emit: impl FnMut(usize, usize, &'static str)) {
     let working = &body.ssa.working;
     for (b, block) in body.blocks.iter().enumerate() {
-        for (i, op) in block.instructions.iter().enumerate() {
+        for op in &block.instructions {
             let Some(site) = construction(op) else {
                 continue;
             };
@@ -67,8 +65,6 @@ pub(super) fn retained_closures(body: &JitBody, mut emit: impl FnMut(usize, usiz
             }
             let reason = if site.args.roots != 0 && !site.args.deferred {
                 "staged-captures"
-            } else if site.requires_host_check && Source::of(&block.instructions, i).is_none() {
-                "host-check-without-admission"
             } else {
                 "retained"
             };
@@ -80,7 +76,7 @@ pub(super) fn retained_closures(body: &JitBody, mut emit: impl FnMut(usize, usiz
 pub(super) fn has_candidates(body: &JitBody) -> bool {
     body.blocks
         .iter()
-        .any(|b| (0..b.instructions.len()).any(|i| Source::of(&b.instructions, i).is_some()))
+        .any(|b| b.instructions.iter().any(|op| Source::of(op).is_some()))
 }
 
 #[derive(Clone, Copy)]
@@ -90,17 +86,7 @@ enum Source {
 }
 
 impl Source {
-    fn of(ops: &[Op], i: usize) -> Option<Self> {
-        let op = &ops[i];
-        // Only a physical closure immediately before a partial call
-        // can move its retention test to the same admission branch.
-        if let [Op::Allocate(plan), Op::FrameFits { .. }, ..] = &ops[i..]
-            && plan.site.requires_host_check
-            && plan.site.args.deferred
-            && matches!(plan.site.kind, ConstructorKind::Closure(_))
-        {
-            return Some(Self::Constructor(plan.site));
-        }
+    fn of(op: &Op) -> Option<Self> {
         if let Op::ProductArray {
             layout,
             transfer: ProductTransfer::ReadRoot(dst),
@@ -304,12 +290,8 @@ impl Object {
                 self.fields.entry(b).or_default().push((i, start, transfer));
             }
         }
-        // Borrowing and capture checks both need the original producer
-        // on the residual arm. Never promote the object unconditionally.
-        if self.escapes.is_empty()
-            && (self.view.is_some()
-                || matches!(self.site, Source::Constructor(site) if site.requires_host_check))
-        {
+        // A borrowed view needs the original producer on the residual arm.
+        if self.escapes.is_empty() && self.view.is_some() {
             return Ok(false);
         }
         Ok(self.stores.is_empty() || self.writes.is_empty())
@@ -517,7 +499,7 @@ pub(super) fn replace(
             if active {
                 continue;
             }
-            let Some(site) = Source::of(&block.instructions, i) else {
+            let Some(site) = Source::of(op) else {
                 continue;
             };
             let mut object = Object {

@@ -3,7 +3,7 @@
 //! cross the wire.
 use kagari_base::cancellation::{CancellationToken, Cancelled};
 use kagari_exec::{
-    abi::representation::{SlotBank, opaque_storage_reference},
+    abi::representation::SlotBank,
     declarations::native::is_buffer_declaration,
     layout::{
         logical::{Applications, Case, Kind},
@@ -84,8 +84,6 @@ impl EnumStorage {
                 {
                     storage = Some(Self::Nested { tag, child });
                 }
-                // Exec's opaque_storage_reference relies on every direct
-                // payload excluding both Host proxies and transparent tuples.
                 (Some(ty), None)
                     if storage.is_none()
                         && matches!(ty.kind(), TyKind::Struct(_) | TyKind::Array(_))
@@ -263,39 +261,25 @@ impl StructStorage {
 #[derive(Debug)]
 pub struct TailPlan {
     pub counts: [usize; 2],
-    /// A struct or variant with these fields can store every incoming
-    /// edge without inspecting Host handles. This says nothing about
-    /// transitive edges, parking or closure capture.
-    pub(crate) opaque_inputs: bool,
     pub storage: Option<Arc<StructStorage>>,
     fields: Vec<(SlotBank, u32)>,
 }
 
 impl TailPlan {
-    /// Whether this exact tail needs no ordinary Host storage check.
-    pub fn opaque_inputs(&self) -> bool {
-        self.opaque_inputs
-    }
-
     pub fn new<'a>(
         types: impl ExactSizeIterator<Item = &'a Ty>,
         cancel: &CancellationToken,
     ) -> Result<Self, Cancelled> {
         let mut counts = [0; 2];
-        let mut opaque_inputs = true;
         let mut fields = Vec::with_capacity(types.len());
         for ty in types {
             cancel.check()?;
             let (bank, index) = field_position(&mut counts, ty);
-            if bank == SlotBank::Ref {
-                opaque_inputs &= opaque_storage_reference(ty);
-            }
             fields.push((bank, u32::try_from(index).expect("admitted field count")));
         }
         Ok(Self {
             counts,
             fields,
-            opaque_inputs,
             storage: None,
         })
     }
@@ -318,14 +302,9 @@ impl TailPlan {
         }
         let mut counts = [0; 2];
         let mut fields = Vec::with_capacity(types.len());
-        let mut opaque_inputs = true;
         for ty in types {
             cancel.check()?;
-            let field = stored_field(&mut counts, ty, packed);
-            if matches!(field, StoredField::Bank(SlotBank::Ref, _)) {
-                opaque_inputs &= opaque_storage_reference(ty);
-            }
-            fields.push(field);
+            fields.push(stored_field(&mut counts, ty, packed));
         }
         let storage = Arc::new(StructStorage {
             counts,
@@ -333,7 +312,6 @@ impl TailPlan {
         });
         Ok(Self {
             counts,
-            opaque_inputs,
             fields: Vec::new(),
             storage: Some(storage),
         })

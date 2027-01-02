@@ -32,8 +32,47 @@ mod map_entry_record;
 mod language;
 
 #[cfg(feature = "stdlib")]
+#[path = "compact_composition/compaction.rs"]
+mod compaction;
+
+#[cfg(feature = "stdlib")]
+#[path = "compact_composition/ordering.rs"]
+mod ordering;
+
+#[cfg(feature = "stdlib")]
+#[path = "compact_composition/hash_layout.rs"]
+mod hash_layout;
+
+#[cfg(feature = "stdlib")]
+#[path = "compact_composition/domains.rs"]
+mod domains;
+
+#[cfg(feature = "stdlib")]
+#[path = "compact_composition/ergonomics.rs"]
+mod ergonomics;
+
+#[cfg(feature = "stdlib")]
 #[path = "compact_composition/enum_storage.rs"]
 mod enum_storage;
+
+#[cfg(all(
+    feature = "stdlib",
+    any(feature = "std-time", feature = "std-bytes", feature = "std-digest")
+))]
+#[path = "compact_composition/utilities.rs"]
+mod utilities;
+
+#[cfg(feature = "stdlib")]
+#[path = "compact_composition/btree.rs"]
+mod btree;
+
+#[cfg(feature = "stdlib")]
+#[path = "compact_composition/ordered.rs"]
+mod ordered;
+
+#[cfg(feature = "stdlib")]
+#[path = "compact_composition/priority.rs"]
+mod priority;
 
 #[cfg(feature = "stdlib")]
 #[path = "compact_composition/products.rs"]

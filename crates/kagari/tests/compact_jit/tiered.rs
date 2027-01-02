@@ -80,7 +80,7 @@ unsafe impl JitPreparation for Gate {
     }
 }
 
-fn until(mut ready: impl FnMut() -> bool) {
+pub(super) fn until(mut ready: impl FnMut() -> bool) {
     let start = Instant::now();
     while !ready() {
         assert!(

@@ -1,0 +1,226 @@
+//! Disjoint sets and directed graphs with vertices in `0..count`.
+
+use core::array::from_fn;
+use core::cmp::Ordering;
+use std::collections::{BinaryHeap, Vec};
+
+/// Disjoint sets with path halving and union by size.
+pub struct UnionFind {
+    val parents: [u64],
+    val sizes: [u64],
+}
+
+impl UnionFind {
+    pub fn new(count: u64) -> Self {
+        UnionFind { parents: from_fn(count, |i| i), sizes: [1u64; count] }
+    }
+
+    pub fn find(self, vertex: u64) -> u64 {
+        val parents = self.parents;
+        var root = vertex;
+        while parents[root] != root {
+            val grandparent = parents[parents[root]];
+            parents[root] = grandparent;
+            root = grandparent;
+        }
+        root
+    }
+
+    pub fn component_size(self, vertex: u64) -> u64 {
+        self.sizes[self.find(vertex)]
+    }
+
+    /// Returns false if both vertices already have the same root.
+    pub fn union(self, left: u64, right: u64) -> bool {
+        var a = self.find(left);
+        var b = self.find(right);
+        if a == b {
+            return false;
+        }
+        val sizes = self.sizes;
+        if sizes[a] < sizes[b] {
+            val smaller = a;
+            a = b;
+            b = smaller;
+        }
+        // Both roots are in bounds and their disjoint sizes sum to at most count.
+        // Commit with direct array stores: no call or back edge between them.
+        val combined = sizes[a] + sizes[b];
+        self.parents[b] = a;
+        sizes[a] = combined;
+        true
+    }
+}
+
+/// A shortest path, including both endpoints in traversal order.
+pub struct Path {
+    pub val vertices: [u64],
+    pub val cost: u64,
+}
+
+value struct Edge {
+    val to: u64,
+    val cost: u64,
+}
+
+#[derive(PartialEq, Eq)]
+value struct Candidate {
+    val vertex: u64,
+    val cost: u64,
+    val priority: u64,
+}
+
+impl PartialOrd for Candidate {
+    fn partial_cmp(self, other: Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for Candidate {
+    fn cmp(self, other: Self) -> Ordering {
+        // BinaryHeap pops the greatest item first.
+        if self.priority != other.priority {
+            other.priority.cmp(self.priority)
+        } else if self.vertex != other.vertex {
+            other.vertex.cmp(self.vertex)
+        } else {
+            other.cost.cmp(self.cost)
+        }
+    }
+}
+
+/// Directed multigraph with nonnegative edge costs.
+pub struct Graph {
+    val outgoing: [Vec<Edge>],
+}
+
+impl Graph {
+    pub fn new(count: u64) -> Self {
+        val outgoing: [Vec<Edge>] = from_fn(count, |_| Vec::new());
+        Graph { outgoing }
+    }
+
+    pub fn add_edge(self, from: u64, to: u64, cost: u64) {
+        val count = self.outgoing.len();
+        if from >= count || to >= count {
+            panic("graph vertex out of bounds");
+        }
+        self.outgoing[from].push(Edge { to, cost });
+    }
+
+    /// Returns None when no directed path reaches the goal.
+    pub fn dijkstra(self, start: u64, goal: u64) -> Option<Path> {
+        self.search(start, goal, None)
+    }
+
+    /// Supply one lower bound per vertex, zero at the goal. The bounds need
+    /// not be consistent. Reading a fixed array invokes no caller callbacks.
+    pub fn astar(self, start: u64, goal: u64, heuristic: [u64]) -> Option<Path> {
+        self.search(start, goal, Some(heuristic))
+    }
+
+    fn search(self, start: u64, goal: u64, heuristic: Option<[u64]>) -> Option<Path> {
+        val count = self.outgoing.len();
+        if start >= count || goal >= count {
+            panic("graph vertex out of bounds");
+        }
+        if val Some(bounds) = heuristic {
+            if bounds.len() != count || bounds[goal] != 0u64 {
+                panic("invalid graph heuristic");
+            }
+        }
+        if start == goal {
+            return Some(Path { vertices: [start], cost: 0u64 });
+        }
+        val best: [Option<u64>] = [None; count];
+        val previous = [start; count];
+        val queue: BinaryHeap<Candidate> = BinaryHeap::new();
+        best[start] = Some(0u64);
+        val initial = match heuristic {
+            Some(bounds) => bounds[start],
+            None => 0u64,
+        };
+        queue.push(Candidate { vertex: start, cost: 0u64, priority: initial });
+        while val Some(current) = queue.pop() {
+            val vertex = current.vertex;
+            if best[vertex] != Some(current.cost) {
+                continue;
+            }
+            if vertex == goal {
+                return Some(reconstruct(previous, start, goal, current.cost));
+            }
+            for edge in self.outgoing[vertex] {
+                val Some(cost) =
+                    current.cost.checked_add(edge.cost) else {
+                        panic("graph path cost overflow");
+                    };
+                if val Some(known) = best[edge.to] {
+                    if cost >= known {
+                        continue;
+                    }
+                }
+                var priority = cost;
+                if val Some(bounds) = heuristic {
+                    val Some(total) =
+                        cost.checked_add(bounds[edge.to]) else {
+                            panic("graph priority overflow");
+                        };
+                    priority = total;
+                }
+                // A better path reopens even a previously expanded vertex.
+                best[edge.to] = Some(cost);
+                previous[edge.to] = vertex;
+                queue.push(Candidate { vertex: edge.to, cost, priority });
+            }
+        }
+        None
+    }
+
+    /// Kahn's topological order, or None if any component contains a cycle.
+    pub fn topological_sort(self) -> Option<[u64]> {
+        val count = self.outgoing.len();
+        val indegree = [0u64; count];
+        for edges in self.outgoing {
+            for edge in edges {
+                indegree[edge.to] += 1u64;
+            }
+        }
+        // Each vertex becomes ready at most once, so the output doubles as a FIFO.
+        val order = [0u64; count];
+        var ready = 0u64;
+        for vertex in 0u64..count {
+            if indegree[vertex] == 0u64 {
+                order[ready] = vertex;
+                ready += 1u64;
+            }
+        }
+        var head = 0u64;
+        while head < ready {
+            for edge in self.outgoing[order[head]] {
+                indegree[edge.to] -= 1u64;
+                if indegree[edge.to] == 0u64 {
+                    order[ready] = edge.to;
+                    ready += 1u64;
+                }
+            }
+            head += 1u64;
+        }
+        if ready == count {
+            Some(order)
+        } else {
+            None
+        }
+    }
+}
+
+fn reconstruct(previous: [u64], start: u64, goal: u64, cost: u64) -> Path {
+    val vertices: Vec<u64> = Vec::new();
+    var vertex = goal;
+    vertices.push(vertex);
+    while vertex != start {
+        vertex = previous[vertex];
+        vertices.push(vertex);
+    }
+    vertices.reverse();
+    Path { vertices: vertices.to_array(), cost }
+}

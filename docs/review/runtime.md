@@ -120,14 +120,6 @@ lock bottleneck or a live-object leak from idle capacity.
 
 ### Suspension
 
-**Host traversal.** [Capture](../../crates/kagari-runtime/src/vm/parking.rs)
-checks mandatory roots including the awaited slot together, then checks
-Watch-only roots individually. [Parkability](../../crates/kagari-runtime/src/vm/host.rs)
-skips an absent Host, but unlike storage checks does not use `no_host_handles`.
-Count graph visits with no issued handles, repeated aliases and overlapping
-graphs with different borrow eligibility. Only a completed decision for the same root
-in this capture could be reused. Preserve every saved index and distinguish
-unavailable Watch data from a forbidden mandatory edge.
 
 **Root handoff.** Compare cold preparation with immediate restore of a deep
 chain, before and after adoption. Count root resolution and `requirements`

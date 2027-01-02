@@ -10,6 +10,8 @@
 //! cursor, account for the item that stopped the operation. For example,
 //! `take_while` consumes the first item that fails its predicate.
 
+use alloc::string::{String, StringBuilder};
+
 use core::cmp::{Ord, Ordering, Less, Greater};
 
 use core::option::{Option, Some, None};
@@ -389,6 +391,19 @@ pub trait IteratorExt: Iterator {
     /// ```
     fn collect<D: FromIterator<Self::Item>>(self) -> D {
         <D as FromIterator<Self::Item>>::from_iter(Current<Self> { cursor: self })
+    }
+
+    /// Concatenates remaining strings with a separator between adjacent items.
+    fn join(self, separator: String) -> String where Self: Iterator<Item = String> {
+        val out = StringBuilder::new();
+        if val Some(first) = self.next() {
+            out.push_str(first);
+            while val Some(item) = self.next() {
+                out.push_str(separator);
+                out.push_str(item);
+            }
+        }
+        out.to_string()
     }
 
     /// Replaces the accumulator with `step(accumulator, item)` for each item

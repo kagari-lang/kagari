@@ -59,10 +59,24 @@ pub const LIBRARY: LibrarySource = LibrarySource {
         alias: Some("std"),
         ordinary_modules: &[
             module!("std", "array"),
+            #[cfg(feature = "bytes")]
+            module!("std", "base64"),
+            #[cfg(feature = "bytes")]
+            module!("std", "binary"),
+            #[cfg(feature = "bytes")]
+            module!("std", "bytes"),
             module!("std", "char"),
             module!("std", "cmp"),
             #[cfg(feature = "collections")]
             module!("std", "collections"),
+            #[cfg(feature = "collections")]
+            module!("std", "collections", "bit_set"),
+            #[cfg(feature = "collections")]
+            module!("std", "collections", "btree"),
+            #[cfg(feature = "collections")]
+            module!("std", "collections", "btree", "map"),
+            #[cfg(feature = "collections")]
+            module!("std", "collections", "btree", "set"),
             #[cfg(feature = "collections")]
             module!("std", "collections", "comparison"),
             #[cfg(feature = "collections")]
@@ -72,7 +86,15 @@ pub const LIBRARY: LibrarySource = LibrarySource {
             #[cfg(feature = "collections")]
             module!("std", "collections", "hash", "map"),
             #[cfg(feature = "collections")]
+            module!("std", "collections", "hash", "ordered"),
+            #[cfg(feature = "collections")]
+            module!("std", "collections", "hash", "ordered", "map"),
+            #[cfg(feature = "collections")]
+            module!("std", "collections", "hash", "ordered", "set"),
+            #[cfg(feature = "collections")]
             module!("std", "collections", "hash", "set"),
+            #[cfg(feature = "collections")]
+            module!("std", "collections", "heap"),
             #[cfg(feature = "collections")]
             module!("std", "collections", "sequence"),
             #[cfg(feature = "collections")]
@@ -83,9 +105,13 @@ pub const LIBRARY: LibrarySource = LibrarySource {
             #[cfg(feature = "debug")]
             module!("std", "debug"),
             module!("std", "default"),
+            #[cfg(feature = "digest")]
+            module!("std", "digest"),
             module!("std", "fmt"),
             module!("std", "future"),
             module!("std", "hash"),
+            #[cfg(feature = "bytes")]
+            module!("std", "hex"),
             module!("std", "iter"),
             #[cfg(feature = "json")]
             module!("std", "json"),
@@ -106,6 +132,8 @@ pub const LIBRARY: LibrarySource = LibrarySource {
             module!("std", "str"),
             module!("std", "string"),
             module!("std", "task"),
+            #[cfg(feature = "time")]
+            module!("std", "time"),
         ],
         offered_prelude: Some(ModuleSource {
             text: prelude(cfg!(feature = "collections"), cfg!(feature = "math")),

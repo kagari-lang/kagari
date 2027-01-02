@@ -1,0 +1,94 @@
+//! Unpremultiplied RGBA8 colors and normalized easing curves.
+
+use core::num as _;
+
+use core::panic::panic;
+
+fn normalized(time: f32) -> f32 {
+    if time.is_nan() {
+        panic("visual time must not be NaN");
+    }
+    time.clamp(0.0f32, 1.0f32)
+}
+
+/// A single packed word in 0xRRGGBBAA order, independent of byte order.
+pub value struct Color {
+    val bits: u32,
+}
+
+impl Color {
+    pub fn rgba(r: u8, g: u8, b: u8, a: u8) -> Self {
+        Color::from_packed((r as u32) << 24 | (g as u32) << 16 | (b as u32) << 8 | a as u32)
+    }
+
+    pub fn from_packed(bits: u32) -> Self {
+        Color { bits }
+    }
+
+    pub fn to_packed(self) -> u32 {
+        self.bits
+    }
+
+    pub fn red(self) -> u8 {
+        (self.bits >> 24) as u8
+    }
+
+    pub fn green(self) -> u8 {
+        (self.bits >> 16) as u8
+    }
+
+    pub fn blue(self) -> u8 {
+        (self.bits >> 8) as u8
+    }
+
+    pub fn alpha(self) -> u8 {
+        self.bits as u8
+    }
+
+    /// Mix encoded channels independently, rounding ties toward the larger byte.
+    /// Time is clamped to [0, 1]; NaN panics.
+    pub fn mix(self, other: Self, time: f32) -> Self {
+        val t = normalized(time) as f64;
+        Color::rgba(
+            mix_channel(self.red(), other.red(), t),
+            mix_channel(self.green(), other.green(), t),
+            mix_channel(self.blue(), other.blue(), t),
+            mix_channel(self.alpha(), other.alpha(), t),
+        )
+    }
+}
+
+fn mix_channel(start: u8, end: u8, t: f64) -> u8 {
+    // Widen before interpolation so adjacent f32 times stay distinct at half-byte thresholds.
+    val base = start as f64;
+    (base + (end as f64 - base) * t).round() as u8
+}
+
+pub enum Easing {
+    Linear,
+    QuadIn,
+    QuadOut,
+    QuadInOut,
+    SmoothStep,
+}
+
+impl Easing {
+    /// Sample the curve at time clamped to [0, 1]. NaN panics.
+    pub fn sample(self, time: f32) -> f32 {
+        val t = normalized(time) as f64;
+        val value = match self {
+            Easing::Linear => t,
+            Easing::QuadIn => t * t,
+            Easing::QuadOut => t * (2.0 - t),
+            Easing::QuadInOut => {
+                if t < 0.5 {
+                    2.0 * t * t
+                } else {
+                    1.0 - 2.0 * (1.0 - t) * (1.0 - t)
+                }
+            },
+            Easing::SmoothStep => t * t * (3.0 - 2.0 * t),
+        };
+        value as f32
+    }
+}

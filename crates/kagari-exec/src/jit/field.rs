@@ -48,8 +48,10 @@ impl FieldLayout {
             (self.refs, self.scalars)
         };
         let write = matches!(transfer, Transfer::WriteScalar(_) | Transfer::WriteRoot(_));
-        let writable = matches!(self.shape, FieldShape::Struct { mutable: true })
-            || (self.shape == FieldShape::Cell && !reference);
+        let writable = matches!(
+            self.shape,
+            FieldShape::Struct { mutable: true } | FieldShape::Cell
+        );
         (self.ordinal < count && (!write || writable))
             .then(|| i32::from(start) + i32::from(self.ordinal))
     }

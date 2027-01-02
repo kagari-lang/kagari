@@ -1,6 +1,26 @@
+use alloc::buffer::Buffer;
+use core::array::from_fn;
+
 pub host struct Ticket;
 
-pub fn append(ticket: Ticket) {
+static var saved: [Ticket] = [];
+
+pub fn append(ticket: Ticket) -> i32 {
     val entries: Vec<((Ticket, i32), bool)> = Vec::new();
     entries.push(((ticket, 42), true));
+    val ((item, answer), active) = entries[0];
+    val slots: Buffer<Ticket> = Buffer::new(2);
+    slots.write(0, item);
+    slots.shift_right(0, 1, item);
+    saved = from_fn(65, |i| slots.read(i % 2u64));
+    saved.fill(saved[64]);
+    if active {
+        answer
+    } else {
+        0
+    }
+}
+
+pub fn extract() -> Ticket {
+    saved[0]
 }

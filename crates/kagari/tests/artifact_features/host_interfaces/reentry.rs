@@ -4,6 +4,8 @@ use crate::patch::replacement;
 use kagari::{JitMode, engine::with_jit};
 use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::artifact::PackageBytes;
+#[cfg(all(feature = "jit", not(target_family = "wasm")))]
+use kagari_exec::declarations::host::HostPassingStyle;
 use kagari_runtime::{
     compact::{
         CompactProviders, Declared, Engine, HostCtx, HostDeclaration, HostFn, HostPackage,
@@ -12,6 +14,10 @@ use kagari_runtime::{
     },
     error::RuntimeErrorKind,
 };
+#[cfg(all(feature = "jit", not(target_family = "wasm")))]
+use kagari_types::scalar::BuiltinType;
+#[cfg(all(feature = "jit", not(target_family = "wasm")))]
+use std::time::{Duration, Instant};
 use std::{
     slice,
     sync::{Arc, Mutex},
@@ -103,6 +109,71 @@ impl HostFn for Touch {
             state.writes += 1;
             state.writes
         })
+    }
+}
+
+#[cfg(all(feature = "jit", not(target_family = "wasm")))]
+#[test]
+fn mapped_scoped_receiver_takes_one_unique_loan_per_call() {
+    struct Add;
+
+    impl HostFn for Add {
+        type Args = (UniqueHost<Counter, i32>, i32);
+        type Output = i32;
+
+        fn call<'call>(
+            ctx: &mut HostCtx<'_, 'call, '_>,
+            (receiver, amount): (NativeRef<'call, UniqueHost<Counter, i32>>, i32),
+        ) -> Result<i32, NativeFault> {
+            ctx.write(&receiver, |sum| *sum += amount)?;
+            Ok(amount)
+        }
+    }
+
+    let cancel = CancellationToken::default();
+    let mut evidence = compact::counter_evidence(BuiltinType::I32, false);
+    let method = &mut evidence.native_declarations[0];
+    let policy = method.function.host_policy.as_mut().unwrap();
+    policy.passing[0] = HostPassingStyle::UniqueBorrow;
+    policy.effects.may_mutate_host_state = true;
+    let bytes = compact::emit(
+        &[],
+        READER,
+        include_str!("../../fixtures/host_interfaces/counter-child.kgr"),
+        include_str!("../../fixtures/host_interfaces/client-child.kgr"),
+        evidence.clone(),
+        &cancel,
+    );
+    for mode in [JitMode::Eager, JitMode::Tiered] {
+        let (engine, schema) = HostPackage::install_with_providers(
+            CompactProviders::core(&cancel).unwrap(),
+            slice::from_ref(&evidence),
+            &cancel,
+            |package| {
+                let schema = package.bind_type::<i32>(&Counter::declaration())?;
+                package.bind_host_native::<Add>(&evidence.native_declarations[0].declaration)?;
+                Ok(schema)
+            },
+        )
+        .unwrap();
+        let program = with_jit(engine, mode)
+            .unwrap()
+            .link(compact::decode(&bytes, &cancel), &cancel)
+            .unwrap();
+        let run = program.bind_scoped::<i32, (), i32>("run", &schema).unwrap();
+        let mut actor = program.runtime(Default::default());
+        let start = Instant::now();
+        loop {
+            let mut sum = 0;
+            actor.start_backend_observation();
+            assert_eq!(actor.scope_host(&run, &mut sum, ()).unwrap(), 42);
+            assert_eq!(sum, 42);
+            let counts = actor.take_backend_observation().unwrap();
+            if counts.jit > 0 && counts.interpreted == 0 {
+                break;
+            }
+            assert!(start.elapsed() < Duration::from_secs(20));
+        }
     }
 }
 

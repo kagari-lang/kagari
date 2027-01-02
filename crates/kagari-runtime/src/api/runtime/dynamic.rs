@@ -307,7 +307,7 @@ impl Value {
                 DynamicArrayRoot::new(vm, ty, root).map(Self::Array)
             }
             (ValType::Callback(ty), Returned::Ref(root)) => {
-                vm.heap.root_slot(root.root())?;
+                vm.check_callback_export(&root, cancel)?;
                 DynamicCallbackRoot::new(ty, root).map(Self::Callback)
             }
             (ValType::Struct(_), Returned::Ref(root)) => {

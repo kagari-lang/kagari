@@ -1,0 +1,239 @@
+//! Use `BTreeMap` for key lookup and range traversal in ascending key order.
+
+use super::{Tree, Cursor};
+
+use crate::collections::{Map, MutableMap};
+
+use core::cmp::Ord;
+
+use core::iter::{FromIterator, Iterable, Iterator};
+
+use core::ops::{Bound, Index, IndexSet, RangeBounds, Unbounded};
+
+use core::option::{Option, Some, None};
+
+/// A shared map ordered by `Ord`. Keys that compare equal share one entry.
+/// Keep key order stable through aliases and reload. Reading a missing key
+/// by subscript traps; use `get` when the key might be absent.
+///
+/// # Examples
+///
+/// ```kgr
+/// use std::collections::BTreeMap;
+///
+/// fn main() {
+///     val prices = BTreeMap<i32, i32>::from_iter([(30, 3), (10, 1), (20, 2)]);
+///     prices[20] = 5;
+///     assert_eq(prices.first(), Some((10, 1)));
+///     assert_eq(prices.range(15..30).next(), Some((20, 5)));
+///     assert_eq(prices.pop_last(), Some((30, 3)));
+/// }
+/// ```
+pub struct BTreeMap<K, V> where K: Ord {
+    val tree: Tree<K, V>,
+}
+
+/// A live cursor over pairs in ascending key order. Structural edits invalidate
+/// it, but replacements remain visible for unread keys. After `None` it stays exhausted.
+pub struct BTreeMapIter<K, V> where K: Ord {
+    val cursor: Cursor<K, V>,
+}
+
+impl<K, V> BTreeMap<K, V> where K: Ord {
+    /// Creates an empty map.
+    pub fn new() -> Self {
+        val tree: Tree<K, V> = Tree::new();
+        BTreeMap<K, V> { tree }
+    }
+
+    /// Counts distinct keys.
+    pub fn len(self) -> u64 {
+        self.tree.len()
+    }
+
+    /// Returns whether the map contains no entries.
+    pub fn is_empty(self) -> bool {
+        self.tree.len() == 0u64
+    }
+
+    /// Tests whether an equal key is present.
+    pub fn contains_key(self, key: K) -> bool {
+        self.tree.get(key).is_some()
+    }
+
+    /// Returns the value for an equal key, or `None` on a miss.
+    pub fn get(self, key: K) -> Option<V> {
+        self.tree.get(key)
+    }
+
+    /// Inserts a new pair or replaces the value and returns the previous one.
+    /// An equal key leaves the original stored key in place.
+    pub fn insert(self, key: K, value: V) -> Option<V> {
+        self.tree.insert(key, value)
+    }
+
+    /// Removes an equal key and returns its value, or `None` on a miss.
+    pub fn remove(self, key: K) -> Option<V> {
+        self.tree.remove(key)
+    }
+
+    /// Removes all pairs and invalidates live cursors.
+    pub fn clear(self) {
+        self.tree.clear();
+    }
+
+    /// Returns the pair with the least key, or `None` if empty.
+    pub fn first(self) -> Option<(K, V)> {
+        self.lower_bound(Unbounded)
+    }
+
+    /// Returns the pair with the greatest key, or `None` if empty.
+    pub fn last(self) -> Option<(K, V)> {
+        self.upper_bound(Unbounded)
+    }
+
+    /// Removes and returns the pair with the least key, or `None` if empty.
+    pub fn pop_first(self) -> Option<(K, V)> {
+        self.pop_edge(false)
+    }
+
+    /// Removes and returns the pair with the greatest key, or `None` if empty.
+    pub fn pop_last(self) -> Option<(K, V)> {
+        self.pop_edge(true)
+    }
+
+    fn pop_edge(self, last: bool) -> Option<(K, V)> {
+        val path = self.tree.pop_path(last)?;
+        val node = path.item();
+        val result = Some((node.key, node.value.unwrap()));
+        self.tree.erase(path);
+        result
+    }
+
+    /// Opens a live cursor over pairs whose keys meet both bounds, in ascending
+    /// key order. Reversed bounds yield no pairs.
+    pub fn range<R: RangeBounds<K>>(self, bounds: R) -> BTreeMapIter<K, V> {
+        BTreeMapIter<K, V> { cursor: self.tree.range(bounds) }
+    }
+
+    /// Returns the first pair whose key meets the lower bound, or `None` if none do.
+    pub fn lower_bound(self, bound: Bound<K>) -> Option<(K, V)> {
+        val node = self.tree.bound(bound, false)?;
+        Some((node.key, node.value.unwrap()))
+    }
+
+    /// Returns the last pair whose key meets the upper bound, or `None` if none do.
+    pub fn upper_bound(self, bound: Bound<K>) -> Option<(K, V)> {
+        val node = self.tree.bound(bound, true)?;
+        Some((node.key, node.value.unwrap()))
+    }
+}
+
+impl<K, V> Iterator for BTreeMapIter<K, V> where K: Ord {
+    type Item = (K, V);
+
+    fn next(self) -> Option<(K, V)> {
+        match self.cursor.current() {
+            Some(node) => {
+                val item = Some((node.key, node.value.unwrap()));
+                self.cursor.advance();
+                item
+            },
+            None => {
+                val end: Option<(K, V)> = None;
+                self.cursor.finish();
+                end
+            },
+        }
+    }
+}
+
+impl<K, V> Iterable for BTreeMapIter<K, V> where K: Ord {
+    type Item = (K, V);
+    type Iter = Self;
+
+    fn iter(self) -> Self {
+        self
+    }
+}
+
+impl<K, V> Iterable for BTreeMap<K, V> where K: Ord {
+    type Item = (K, V);
+    type Iter = BTreeMapIter<K, V>;
+
+    /// Opens a new live cursor in ascending key order.
+    fn iter(self) -> BTreeMapIter<K, V> {
+        BTreeMapIter<K, V> { cursor: self.tree.open() }
+    }
+}
+
+impl<K, V> Index<K> for BTreeMap<K, V> where K: Ord {
+    type Output = V;
+
+    /// Looks up a key and traps if it is absent.
+    fn index(self, key: K) -> V {
+        match self.tree.get(key) {
+            Some(value) => value,
+            None => core::panic::panic("map key not found"),
+        }
+    }
+}
+
+impl<K, V> IndexSet<K, V> for BTreeMap<K, V> where K: Ord {
+    fn index_set(self, key: K, value: V) {
+        self.tree.insert(key, value);
+    }
+}
+
+impl<K, V> Map<K, V> for BTreeMap<K, V> where K: Ord {
+    fn dyn_iter(self) -> Iterator<Item = (K, V)> {
+        self.iter()
+    }
+
+    fn len(self) -> u64 {
+        self.tree.len()
+    }
+
+    fn is_empty(self) -> bool {
+        self.tree.len() == 0u64
+    }
+
+    fn get(self, key: K) -> Option<V> {
+        self.tree.get(key)
+    }
+
+    fn contains_key(self, key: K) -> bool {
+        self.tree.get(key).is_some()
+    }
+}
+
+impl<K, V> MutableMap<K, V> for BTreeMap<K, V> where K: Ord {
+    fn insert(self, key: K, value: V) -> Option<V> {
+        self.tree.insert(key, value)
+    }
+
+    fn remove(self, key: K) -> Option<V> {
+        self.tree.remove(key)
+    }
+
+    fn clear(self) {
+        self.tree.clear();
+    }
+}
+
+impl<K, V> FromIterator<(K, V)> for BTreeMap<K, V> where K: Ord {
+    /// Keeps the first key and last value for each group of equal keys.
+    fn from_iter<I: Iterable<Item = (K, V)>>(source: I) -> Self {
+        val values: BTreeMap<K, V> = BTreeMap::new();
+        for (key, value) in source {
+            values.insert(key, value);
+        }
+        values
+    }
+}
+
+impl<K, V> core::default::Default for BTreeMap<K, V> where K: Ord {
+    fn default() -> Self {
+        BTreeMap::new()
+    }
+}

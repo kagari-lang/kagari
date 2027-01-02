@@ -305,7 +305,7 @@ impl Runtime {
     ) -> Result<Task<R>, ExecutionError> {
         let future = self.create_future(function, inputs, cancel)?;
         cancel.check().map_err(|_| Fault::Cancelled)?;
-        Ok(Task::new(self.vm.start_task(&future.root)?))
+        Task::admit(&mut self.vm, &future, None)
     }
 
     /// Evaluate the factory once in the current image, without claiming or
@@ -456,7 +456,7 @@ impl TaskScope {
         actor: &mut Runtime,
         future: &FutureRoot<R>,
     ) -> Result<Task<R>, ExecutionError> {
-        Ok(Task::new(actor.vm.start_scoped_task(self, &future.root)?))
+        Task::admit(&mut actor.vm, future, Some(self))
     }
 
     /// Close this scope and retire its active tasks on the owning actor.
@@ -466,20 +466,26 @@ impl TaskScope {
 }
 
 /// The driver owns the queued/parked state. This typed handle can only request
-/// cancellation and read the detached terminal result.
+/// cancellation and obtain a lease on the terminal result.
 pub struct Task<R> {
     handle: TaskHandle,
     result: PhantomData<fn() -> R>,
 }
 
-impl<R> Task<R> {
-    fn new(handle: TaskHandle) -> Self {
-        Self {
-            handle,
+impl<R: CallResult> Task<R> {
+    fn admit(
+        vm: &mut Vm,
+        future: &FutureRoot<R>,
+        scope: Option<&TaskScope>,
+    ) -> Result<Self, ExecutionError> {
+        Ok(Self {
+            handle: vm.admit_task(&future.root, scope, R::TASK_OUTPUT)?,
             result: PhantomData,
-        }
+        })
     }
+}
 
+impl<R> Task<R> {
     /// Return the detached identity of the callable selected at admission.
     pub fn origin(&self) -> &TaskOrigin {
         self.handle.admission_origin()

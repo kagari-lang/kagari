@@ -34,7 +34,7 @@ use crate::{
             element::{Read, Types, Write},
             types::{CallContext, ValueReference, reference},
         },
-        driver::future_output,
+        driver::{TaskOutput, future_output},
     },
 };
 
@@ -92,6 +92,9 @@ pub(in crate::api) trait Input {
 
 // Results use the same provider type and storage obligations as inputs.
 pub(in crate::api) trait Output: Input + Sized {
+    // Actor conversions (notably SDK Host roots) check authority at each read.
+    const TASK_OUTPUT: TaskOutput = TaskOutput::Actor;
+
     fn accepts_result(ty: &Ty, image: &Revision) -> bool;
 
     fn finish(
@@ -243,6 +246,9 @@ macro_rules! direct {
         impl $(<$param: $bound>)? CallResult for $ty {}
 
         impl $(<$param: $bound>)? Output for $ty {
+            // Outcome::result can read this lease without borrowing the actor.
+            const TASK_OUTPUT: TaskOutput = TaskOutput::Detached;
+
             fn accepts_result(ty: &Ty, _: &Revision) -> bool {
                 *ty == <Self as Parameter>::ty()
             }

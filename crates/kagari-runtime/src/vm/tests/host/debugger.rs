@@ -11,27 +11,45 @@ use kagari_types::{scalar::BuiltinType, ty::Ty};
 
 use crate::{
     debugger::{
-        DebugCommand, DebugEndpoint, DebugEvent, InspectPolicy, InspectQuery, InspectReply, Page,
-        StopReason, ThreadState,
+        DebugCommand, DebugEvent, InspectPolicy, InspectQuery, InspectReply, Page, StopReason,
+        ThreadState,
     },
     host::{HostBorrow, HostFault, store::loans::HostLoans},
     vm::{
         Argument, Execution, Fault, RuntimeLimits, TypedRoot, Value, Vm, driver::DriveStatus,
-        parking::ParkedChain, scratch::Scratch,
+        scratch::Scratch,
     },
 };
 
 use super::{AuthoredHost, link_fixture, retention_fixture, run_ref};
 
-pub(super) fn inspect_restored(
-    exec: &mut Execution<'_>,
-    chain: &ParkedChain,
-    endpoint: DebugEndpoint,
-) {
-    exec.scratch.clear();
-    chain.restore(exec).unwrap();
+#[test]
+fn restored_watch_only_proxy_and_component_report_expiry_without_getters() {
+    let cancel = CancellationToken::default();
+    let (mut vm, [factory], schema) = retention_fixture(&cancel).link(["watch_only"], &cancel);
+    let (pending, completion) = vm.pending_future(Ty::builtin(BuiltinType::I32)).unwrap();
+    let Value::Ref(future) = vm
+        .run_scoped_host(
+            &schema,
+            &mut 17_i32,
+            &factory,
+            &[Argument::Scalar(37), Argument::Ref(&pending)],
+            &cancel,
+        )
+        .unwrap()
+    else {
+        panic!("expected a cold Future");
+    };
+    let task = vm.start_task(&future).unwrap();
+    drop((pending, future));
+    assert_eq!(vm.drive_watched(None).unwrap(), DriveStatus::Waiting);
+    let endpoint = vm.listen_debugger(InspectPolicy {
+        host_getters: true,
+        ..Default::default()
+    });
     endpoint.send(DebugCommand::Attach).unwrap();
-    endpoint.send(DebugCommand::SetBreakOnTrap(true)).unwrap();
+    endpoint.send(DebugCommand::Pause).unwrap();
+    assert!(completion.complete(Value::Scalar(7)).unwrap());
     let client = thread::spawn(move || {
         let DebugEvent::Stopped { id, .. } = endpoint.recv().unwrap() else {
             panic!()
@@ -49,7 +67,7 @@ pub(super) fn inspect_restored(
         assert_eq!(total, variables.len());
         let local = |name: &str| variables.iter().find(|var| var.name == name).unwrap();
         let player = local("player");
-        assert_eq!(player.value, "<unavailable>");
+        assert_eq!(player.value, "<unavailable: revoked>");
         assert!(!player.writable && player.children == 0);
         assert_eq!(local("marker").value, "37");
         let InspectReply::Variables { variables, .. } = endpoint
@@ -67,11 +85,15 @@ pub(super) fn inspect_restored(
         };
         assert_eq!(variables.len(), 2);
         assert_eq!(variables[0].children, 2);
-        assert_eq!(variables[1].value, "<unavailable>");
+        assert_eq!(variables[1].value, "<unavailable: revoked>");
         endpoint.send(DebugCommand::Continue(id)).unwrap();
     });
-    exec.debug_trap(&Fault::InvalidCompletion, 0);
+    assert_eq!(vm.drive_watched(None).unwrap(), DriveStatus::Idle);
     client.join().unwrap();
+    assert!(matches!(
+        task.outcome().unwrap().as_ref(),
+        Ok(Value::Scalar(37))
+    ));
 }
 
 #[test]

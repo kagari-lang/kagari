@@ -1,0 +1,114 @@
+use std::collections::{BitSet, BitSetIter};
+
+const MAX_INDEX: u64 = !0u64;
+const FIRST_INVALID: u64 = 0xffff_ffffu64 * 64u64;
+
+fn check_empty(bits: BitSet) {
+    assert(bits.is_empty() && bits.len() == 0u64);
+    assert(bits.first().is_none() && bits.last().is_none());
+    assert(bits.iter().next().is_none());
+}
+
+pub fn check() -> bool {
+    val bits = BitSet::default();
+    val alias = bits;
+    check_empty(bits);
+    val empty = bits.iter();
+    assert(empty.next().is_none());
+    for index in [128u64, 63u64, 65u64, 0u64, 127u64, 64u64] {
+        assert(alias.insert(index) && bits.contains(index));
+    }
+    assert(empty.next().is_none());
+    assert(!bits.is_empty() && bits.len() == 6u64);
+    assert(bits.first() == Some(0u64) && bits.last() == Some(128u64));
+    val cursor = bits.iter();
+    val shared = cursor.iter();
+    assert(cursor.next() == Some(0u64));
+    assert(!alias.insert(64) && !alias.remove(66));
+    assert(!bits.contains(MAX_INDEX) && !alias.remove(MAX_INDEX));
+    assert(!bits.contains(FIRST_INVALID) && !alias.remove(FIRST_INVALID));
+    assert(shared.next() == Some(63u64));
+    assert(cursor.next() == Some(64u64));
+    assert(shared.next() == Some(65u64));
+    assert(cursor.next() == Some(127u64));
+    assert(shared.next() == Some(128u64));
+    assert(cursor.next().is_none());
+
+    for index in [64u64, 65u64, 127u64, 0u64] {
+        assert(alias.remove(index) && !bits.contains(index));
+        assert(!bits.remove(index));
+    }
+    assert(bits.len() == 2u64 && bits.first() == Some(63u64));
+    val remaining: Vec<u64> = Vec::new();
+    for index in bits {
+        remaining.push(index);
+    }
+    assert_eq(remaining.to_array(), [63u64, 128u64]);
+    assert(bits.remove(128) && alias.last() == Some(63u64));
+    assert(bits.remove(63));
+    check_empty(alias);
+    assert(alias.insert(128) && bits.first() == Some(128u64));
+    alias.clear();
+    check_empty(bits);
+    assert(bits.insert(65) && alias.len() == 1u64 && !alias.contains(128));
+    assert(shared.next().is_none() && cursor.next().is_none());
+    assert(bits.insert(4096));
+    alias.clear();
+    assert(bits.insert(8192) && !bits.contains(4096));
+    // Reuse the same capacity and expose the old high word again.
+    assert(bits.insert(4096));
+    bits.clear();
+    assert(alias.insert(8193) && !bits.insert(8193));
+    assert(!bits.contains(4096) && !bits.contains(8192));
+    assert_eq(bits.len(), 1u64);
+    assert_eq(bits.first(), Some(8193u64));
+    true
+}
+
+static var BITS: BitSet = BitSet::new();
+static var CURSOR: BitSetIter = BITS.iter();
+
+pub fn trap(mode: i32) {
+    BITS = BitSet::new();
+    val alias = BITS;
+    if mode != 3 {
+        BITS.insert(64);
+    }
+    CURSOR = BITS.iter();
+    if mode == 0 {
+        alias.insert(65);
+    } else if mode == 1 {
+        alias.remove(64);
+    } else if mode == 2 {
+        assert(CURSOR.next() == Some(64u64));
+        alias.clear();
+    } else if mode == 3 {
+        alias.clear();
+    } else if mode == 4 {
+        alias.insert(FIRST_INVALID);
+        return;
+    } else if mode == 5 {
+        alias.insert(MAX_INDEX);
+        return;
+    } else if mode == 6 {
+        alias.insert(1u64 << 24);
+        return;
+    } else {
+        unreachable();
+    }
+    CURSOR.next();
+}
+
+pub fn recovered(mode: i32) -> bool {
+    if mode == 0 {
+        assert(BITS.len() == 2u64 && BITS.contains(64) && BITS.contains(65));
+    } else if mode >= 1 && mode <= 3 {
+        check_empty(BITS);
+    } else if mode >= 4 && mode <= 6 {
+        assert(BITS.len() == 1u64 && BITS.contains(64));
+        assert(CURSOR.next() == Some(64u64) && CURSOR.next().is_none());
+    } else {
+        unreachable();
+    }
+    BITS.insert(128) && BITS.last() == Some(128u64) && BITS.remove(128)
+}

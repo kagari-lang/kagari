@@ -48,11 +48,10 @@ This isolates avoidable emission, not general application throughput.
 
 Inspect Eager graph decisions at link time, not execution time. In Havlak,
 `chase_predecessors` needs at least 504 growth units with 218 remaining.
-In CD, four of six sites already sink their allocation. One remaining path
-has a `Write(Ref)` runtime transfer and the other needs at least 169 units
-with 153 remaining. Neither a larger growth allowance nor inlining across
-that transfer follows from a static Host-free capture. Keep dynamic capture
-checks on paths without a proven admission; do not cache parkability.
+In the measured CD image, four of six sites sank their allocation. One
+remaining path needed at least 169 units with 153 remaining. Remeasure the
+other path before changing the growth allowance: its reference write is now
+an [installed store](../spec/jit.md#managed-operations), not a Runtime transfer.
 
 ## Cranelift alias regions
 

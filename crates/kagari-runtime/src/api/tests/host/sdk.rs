@@ -1,4 +1,4 @@
-use std::sync::Arc;
+use std::{slice, sync::Arc};
 
 use kagari_base::{
     cancellation::CancellationToken,
@@ -11,13 +11,13 @@ use crate::{
     api::{
         engine::registration::{HostPackage, InstallError},
         program::BindError,
-        runtime::conversion::Output,
+        runtime::{conversion::Output, dynamic::Value as DynamicValue},
         value::{Declared, HostRoot},
     },
     heap::GcError,
     host::{HostFault, HostType},
-    native::binding::host::HostDeclaration,
-    vm::{Fault, RuntimeLimits, Value, Vm},
+    native::{binding::host::HostDeclaration, bundled::CompactProviders},
+    vm::{Fault, RuntimeLimits, Value, Vm, driver::DriveStatus},
 };
 
 use super::{SOURCE, URI, compile_fixture, player_provider, stripped};
@@ -120,6 +120,68 @@ fn sdk_identity_is_independent_of_declared_and_low_level_payload_bindings() {
         HostRoot::<Player>::finish(value, &mut vm, &cancel),
         Err(Fault::Host(HostFault::StaleHandle))
     ));
+}
+
+#[test]
+fn revoked_task_results_stay_actor_owned_until_sdk_or_dynamic_read() {
+    let cancel = CancellationToken::default();
+    let file = SourceFile::new(
+        "compact-kernel-host-retention.kgr",
+        include_str!("../../../../tests/fixtures/compact-kernel-host-retention.kgr"),
+    );
+    let (provider, field) = player_provider(file.module_identity());
+    let (engine, _) = HostPackage::install_with_providers(
+        CompactProviders::core(&cancel).unwrap(),
+        slice::from_ref(&provider),
+        &cancel,
+        |package| package.bind_sdk_host_fields(field.owner(), Player::host_fields()),
+    )
+    .unwrap();
+    let draft = compile_fixture(file, Some(&provider), &[], &cancel);
+    let program = engine
+        .link(stripped(draft, &cancel), &cancel)
+        .unwrap()
+        .into_shared();
+    let mut actor = program.runtime(RuntimeLimits::default());
+    let factory = program
+        .bind_async::<(HostRoot<Player>,), HostRoot<Player>>("return_player")
+        .unwrap();
+    let registration = actor.register_host(Player { hp: 11 }).unwrap();
+    let root = actor.root_host(&registration).unwrap();
+    let future = actor.create_future(factory, (&root,), &cancel).unwrap();
+    let scope = actor.task_scope();
+    let scoped = scope.spawn(&mut actor, &future).unwrap();
+    actor.remove_host(&registration).unwrap();
+
+    let id = program.dynamic_host_type::<Player>(field.owner()).unwrap();
+    let registration = actor.register_dynamic_host(&id, Player { hp: 12 }).unwrap();
+    let args = [DynamicValue::Host(
+        actor.root_dynamic_host(&registration).unwrap(),
+    )];
+    let dynamic = actor
+        .submit_dynamic_with_cancel(
+            &program.async_function("return_player").unwrap(),
+            &args,
+            &cancel,
+        )
+        .unwrap();
+    actor.remove_dynamic_host(&registration).unwrap();
+    drop(args);
+    drop(root);
+    assert_eq!(actor.drive_ready().unwrap(), DriveStatus::Idle);
+    scope.close(&mut actor).unwrap();
+    actor.collect_idle().unwrap();
+
+    // A cached execution failure would retain its return site and bypass the
+    // reader's actor check. Only decoding the rooted result should fail.
+    let outcome = scoped.outcome().unwrap();
+    let mut sibling = program.runtime(RuntimeLimits::default());
+    assert!(matches!(sibling.read_outcome(&outcome), Err(error)
+        if matches!(error.fault, Fault::Heap(GcError::InvalidSlot))));
+    assert!(matches!(actor.read_outcome(&outcome), Err(error)
+        if matches!(error.fault, Fault::Host(HostFault::StaleHandle)) && error.location.is_none()));
+    assert!(matches!(actor.read_dynamic_task(&dynamic), Err(error)
+        if matches!(error.fault, Fault::Host(HostFault::StaleHandle)) && error.location.is_none()));
 }
 
 #[test]

@@ -130,8 +130,7 @@ impl Conversion<'_, '_> {
                 index,
                 execution.heap.root_slot(root.root()).map_err(Fault::from),
             )?;
-            element(index, execution.check_parkable(&[slot], false))?;
-            element(index, execution.reject_host_storage(&[slot]))?;
+
             slots.push(slot);
         }
         // SAFETY: every exact input is rooted in this actor through the poll.
@@ -169,7 +168,7 @@ impl Conversion<'_, '_> {
         // SAFETY: the typed array root belongs to this actor.
         let len = unsafe { self.execution.heap.array_len(slot) }?;
         self.check_count(len, depth + 1)?;
-        self.execution.check_parkable(&[slot], false)?;
+
         let mut output = reserve(len)?;
         let storage = self.descriptors.storage_layouts.array(&item);
         if storage.physical() == ArrayKind::Ref {

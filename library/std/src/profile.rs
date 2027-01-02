@@ -2,7 +2,7 @@
 
 use crate::{output_modules, packaged_modules, prelude};
 use kagari_source::{library_source::packaged_text, source::SourceFile};
-use kagari_std_profile::{closures, std_groups};
+use kagari_std_profile::{closures, group_name, std_groups};
 use std::sync::{Arc, OnceLock};
 
 macro_rules! groups {
@@ -64,7 +64,7 @@ impl Profile {
                     return None;
                 }
                 let name = file.module_identity().segment(0)?;
-                if let Some(i) = index(name) {
+                if let Some(i) = index(group_name(name)) {
                     return self.0[i].then(|| Arc::clone(file));
                 }
                 if name == "prelude" {
@@ -94,6 +94,27 @@ fn prelude_file(file: &Arc<SourceFile>, collections: bool, math: bool) -> Arc<So
             )
         }),
     )
+}
+
+#[cfg(all(test, feature = "time", feature = "bytes", feature = "math"))]
+#[test]
+fn byte_codecs_follow_the_group_not_the_common_prelude() {
+    let roots = |group| {
+        Profile::from_names([group])
+            .unwrap()
+            .documents()
+            .filter_map(|file| match file.module_identity().segment(0)? {
+                root @ ("hex" | "binary" | "base64" | "bytes" | "time") => Some(root.to_owned()),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    assert!(roots("math").is_empty());
+    assert_eq!(roots("time"), ["time"]);
+    assert_eq!(roots("bytes"), ["base64", "binary", "bytes", "hex"]);
+    for name in ["base64", "binary", "hex"] {
+        assert!(Profile::from_names([name]).is_err());
+    }
 }
 
 /// List every embedded file identity for reverse navigation, including the

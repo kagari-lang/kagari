@@ -1,9 +1,10 @@
+use super::analyze_entry;
 use crate::{
     debug::{MirFunctionDebugMetadata, MirLexicalScope, MirLocalDebugInfo},
     function::{BasicBlock, MirFunction, MirLocal, MirModule, MirParameter, MirTemp},
     ids::{BlockId, InstanceId, LocalId, TempId},
     instruction::{Instruction as I, MirValue, OperationResult, Terminator},
-    verify::{Context, layout, verify_function},
+    verify::MirVerificationErrorKind as Error,
 };
 use kagari_base::identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId};
 use kagari_exec::{
@@ -29,9 +30,8 @@ fn block(instructions: Vec<I>, terminator: Terminator) -> BasicBlock {
     }
 }
 
-#[test]
-fn only_the_edge_source_is_live_before_await() {
-    let identity = ModuleIdentity::single_file("retention");
+fn host_across_await() -> MirModule {
+    let identity = ModuleIdentity::single_file("suspension");
     let root = DefinitionId::root(identity.clone()).unwrap();
     let declaration = root.child(DefinitionKind::Function, "wait", 0).unwrap();
     let host = Ty::host(root.child(DefinitionKind::HostType, "Player", 0).unwrap());
@@ -175,7 +175,7 @@ fn only_the_edge_source_is_live_before_await() {
         ),
     };
     cold_body.blocks = vec![block(vec![], Terminator::Return(None))];
-    let module = MirModule {
+    MirModule {
         identity,
         functions: vec![function, cold_body],
         source_name: String::new(),
@@ -187,34 +187,58 @@ fn only_the_edge_source_is_live_before_await() {
         native_targets: vec![],
         external_types: vec![],
         interface_instances: vec![],
-    };
-    let function = &module.functions[0];
-    let context = Context {
-        function: Some(function.id),
-        block: None,
-        instruction: None,
-        span: None,
-        cancel: &Default::default(),
-    };
-    // This local liveness witness supplies no Host declaration inventory.
-    let checked = layout::ModuleIndex {
-        module: &module,
-        named: Default::default(),
-        methods: Default::default(),
-        structures: Default::default(),
-        enumerations: Default::default(),
-    };
-    let analysis = verify_function(&checked, function, true, context).unwrap();
-    let await_point = analysis.block(entry).unwrap().instruction(3).unwrap();
-    assert!(await_point.live().contains_temp(value(0).temp));
-    assert!(!await_point.live().contains_temp(value(4).temp));
+    }
+}
+
+#[test]
+fn only_the_edge_source_is_live_before_await() {
+    let module = host_across_await();
+    let analysis = analyze_entry(&module).unwrap();
+    let entry = analysis.block(BlockId::new(0)).unwrap();
+    let await_point = entry.instruction(3).unwrap();
+    let player = LocalId::new(0);
+    let source = TempId::new(0);
+    let parameter = TempId::new(4);
+    let (locals, temps) = module.functions[0].root_slots();
+    assert!(locals.contains(&player));
+    assert!(temps.contains(&source));
+    assert!(entry.instruction(0).unwrap().roots().contains_local(player));
+    assert!(!await_point.live().contains_temp(parameter));
     // The edge target overwrites the parameter before any script read. Its
     // lexical visibility must not create demand at either kind of point.
-    for point in [await_point, analysis.block(entry).unwrap().terminator()] {
+    for point in [await_point, entry.terminator()] {
         assert!(point.debug_available().contains_local(player));
         assert!(!point.live().contains_local(player));
-        assert!(point.live().contains_temp(value(0).temp));
+        assert!(point.live().contains_temp(source));
+        assert!(point.roots().contains_temp(source));
+        assert!(!point.roots().contains_local(player));
     }
-    let target_point = analysis.block(target).unwrap().instruction(0).unwrap();
-    assert!(target_point.live().contains_temp(value(4).temp));
+    let target_point = analysis
+        .block(BlockId::new(1))
+        .unwrap()
+        .instruction(0)
+        .unwrap();
+    assert!(target_point.live().contains_temp(parameter));
+    assert!(target_point.roots().contains_temp(parameter));
+}
+
+#[test]
+fn future_capture_requires_the_exact_host_type_even_with_the_same_carrier() {
+    let mut module = host_across_await();
+    let root = DefinitionId::root(module.identity.clone()).unwrap();
+    let team = Ty::host(root.child(DefinitionKind::HostType, "Team", 0).unwrap());
+    let callee = &mut module.functions[1];
+    callee.semantic.params.insert(0, team.clone());
+    callee.semantic.locals.insert(0, team);
+    let error = analyze_entry(&module).unwrap_err();
+    assert_eq!(error.instruction, Some(2));
+    assert_eq!(error.kind, Error::InvalidCall(InstanceId::new(1)));
+}
+
+#[test]
+fn a_host_value_cannot_use_the_heap_carrier_of_a_capture_cell() {
+    let mut module = host_across_await();
+    module.functions[0].temps[0].ty = ValueType::HeapObject;
+    let error = analyze_entry(&module).unwrap_err();
+    assert_eq!(error.kind, Error::InvalidTemp(TempId::new(0)));
 }

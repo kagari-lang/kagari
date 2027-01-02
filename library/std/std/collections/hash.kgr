@@ -2,9 +2,13 @@
 
 mod map;
 
+mod ordered;
+
 mod set;
 
 pub use self::map::{HashMap, HashMapIter};
+
+pub use self::ordered::{IndexMap, IndexMapIter, OrderedSet, OrderedSetIter};
 
 pub use self::set::{HashSet, HashSetIter};
 
@@ -44,16 +48,34 @@ fn hash_bucket(hash: i64, mask: u64) -> u64 {
     (bits ^ (bits >> 32)) & mask
 }
 
-// Buckets use u32 indices. Leave at least a quarter free for terminating probes.
+// Largest power of two whose length fits both arrays and Buffer.
+const MAX_BUCKETS: u64 = 2147483648u64;
+
+// Leave at least a quarter free for terminating probes.
 fn bucket_count(current: u64, needed: u64) -> u64 {
     var size = current;
     while needed > size - size / 4u64 {
-        if size >= 4294967296u64 {
+        if size >= MAX_BUCKETS {
             alloc::buffer::fail_bounds();
         }
         size *= 2u64;
     }
     size
+}
+
+// Prefer growth above half load, but at the limit reclaim tombstones
+// whenever the live rows (including the pending one) still fit.
+fn rebuild_size(size: u64, length: u64) -> u64 {
+    if length <= size / 2u64 {
+        return size;
+    }
+    if size >= MAX_BUCKETS {
+        if length > size - size / 4u64 {
+            alloc::buffer::fail_bounds();
+        }
+        return size;
+    }
+    size * 2u64
 }
 
 impl<K, V> HashTable<K, V> where K: Eq + Hash {
@@ -170,28 +192,34 @@ impl<K, V> HashTable<K, V> where K: Eq + Hash {
         Some(self.rows.read(slot).value)
     }
 
+    fn get_key_value(self, key: K) -> Option<(K, V)> {
+        val slot = self.lookup(key);
+        if slot == NO_BUCKET {
+            return None;
+        }
+        val row = self.rows.read(slot);
+        Some((row.key, row.value))
+    }
+
     fn contains(self, key: K) -> bool {
         self.lookup(key) != NO_BUCKET
     }
 
+    // No read consults positions while empty. Interrupted resets can be retried.
+    fn reset_positions(self) {
+        if self.used == 1u64 {
+            // Last erase and clear both leave the sole slot in place.
+            self.positions[self.slots[0u64] as u64] = 0u32;
+        } else {
+            self.positions.fill(0u32);
+        }
+        self.used = 0u64;
+    }
+
     fn insert(self, key: K, value: V, replace_existing: bool) -> Option<V> {
         self.guard.check_write();
-        // Clear retains storage. While empty no read consults positions, so
-        // even an interrupted reset is safe to repeat before the first write.
         if self.length == 0u64 && self.used != 0u64 {
-            if self.used == 1u64 {
-                // Last erase copies the sole slot to itself and clear leaves
-                // slots intact. Only this bucket can hold a stale index.
-                self.positions[self.slots[0u64] as u64] = 0u32;
-            } else {
-                val size = self.positions.len();
-                var i = 0u64;
-                while i < size {
-                    self.positions[i] = 0u32;
-                    i += 1u64;
-                }
-            }
-            self.used = 0u64;
+            self.reset_positions();
         }
         self.guard.probe();
         val hash = key.hash();
@@ -208,6 +236,46 @@ impl<K, V> HashTable<K, V> where K: Eq + Hash {
         val previous: Option<V> = None;
         self.append(slot, HashRow<K, V> { hash, key, value });
         previous
+    }
+
+    fn prepare_callback_write(self) {
+        self.guard.check_write();
+        if self.length == 0u64 && self.used != 0u64 {
+            self.reset_positions();
+        }
+    }
+
+    fn get_or_insert_with(self, key: K, make: fn() -> V) -> V {
+        self.prepare_callback_write();
+        self.guard.probe();
+        val hash = key.hash();
+        val slot = self.find_slot(key, hash);
+        if self.positions[slot] > 1u32 {
+            self.guard.leave();
+            return self.rows.read(slot).value;
+        }
+        val value = make();
+        self.guard.leave();
+        self.append(slot, HashRow<K, V> { hash, key, value });
+        value
+    }
+
+    fn update(self, key: K, change: fn(Option<V>) -> V) -> V {
+        self.prepare_callback_write();
+        self.guard.probe();
+        val hash = key.hash();
+        val slot = self.find_slot(key, hash);
+        if self.positions[slot] > 1u32 {
+            val row = self.rows.read(slot);
+            val value = change(Some(row.value));
+            self.guard.leave();
+            self.rows.write(slot, HashRow<K, V> { hash: row.hash, key: row.key, value });
+            return value;
+        }
+        val value = change(None);
+        self.guard.leave();
+        self.append(slot, HashRow<K, V> { hash, key, value });
+        value
     }
 
     fn append(self, vacant: u64, row: HashRow<K, V>) {
@@ -231,11 +299,7 @@ impl<K, V> HashTable<K, V> where K: Eq + Hash {
             self.used = used;
         } else {
             // Rebuild privately from cached hashes, including the pending row.
-            // Compact in place of growing if that leaves half the buckets free.
-            var size = self.positions.len();
-            if length > size / 2u64 {
-                size *= 2u64;
-            }
+            val size = rebuild_size(self.positions.len(), length);
             self.rebuild(size, Some(row), revision);
             return;
         }

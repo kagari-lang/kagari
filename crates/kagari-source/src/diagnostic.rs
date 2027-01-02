@@ -233,9 +233,6 @@ pub enum DiagnosticKind {
         reason: String,
     },
     CompoundAssignmentToHostField,
-    InvalidHostStorage {
-        type_name: String,
-    },
     AssignmentTypeMismatch {
         expected: String,
         found: String,
@@ -683,10 +680,6 @@ impl Display for DiagnosticKind {
                 "compound assignment is not supported on Host fields; for a writable field, \
                  use explicit read-compute-write (for example, `world.tick = world.tick + 1`), \
                  which performs two independent accesses. Use a Host method for an atomic update",
-            ),
-            Self::InvalidHostStorage { type_name } => write!(
-                f,
-                "cannot store Host handle `{type_name}` in Script storage, even inside a tuple"
             ),
             Self::AssignmentTypeMismatch { expected, found } => write!(
                 f,

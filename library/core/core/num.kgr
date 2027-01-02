@@ -200,6 +200,15 @@ impl i8 {
     /// ```
     pub native fn rotate_right(self, count: u32) -> i8;
 
+    /// Counts set bits in the 8-bit pattern, including the sign bit.
+    pub native fn count_ones(self) -> u32;
+
+    /// Counts zero bits from the most significant end. Returns 8 for zero.
+    pub native fn leading_zeros(self) -> u32;
+
+    /// Counts zero bits from the least significant end. Returns 8 for zero.
+    pub native fn trailing_zeros(self) -> u32;
+
     /// Return the sum saturated to the receiver's minimum or maximum when its mathematical value is out of range. Arithmetic overflow does not trap.
     ///
     /// # Examples
@@ -378,6 +387,15 @@ impl i16 {
     /// fn example(value: i16) { val result = value.rotate_right(1u32); }
     /// ```
     pub native fn rotate_right(self, count: u32) -> i16;
+
+    /// Counts set bits in the 16-bit pattern, including the sign bit.
+    pub native fn count_ones(self) -> u32;
+
+    /// Counts zero bits from the most significant end. Returns 16 for zero.
+    pub native fn leading_zeros(self) -> u32;
+
+    /// Counts zero bits from the least significant end. Returns 16 for zero.
+    pub native fn trailing_zeros(self) -> u32;
 
     /// Return the sum saturated to the receiver's minimum or maximum when its mathematical value is out of range. Arithmetic overflow does not trap.
     ///
@@ -558,6 +576,15 @@ impl i32 {
     /// ```
     pub native fn rotate_right(self, count: u32) -> i32;
 
+    /// Counts set bits in the 32-bit pattern, including the sign bit.
+    pub native fn count_ones(self) -> u32;
+
+    /// Counts zero bits from the most significant end. Returns 32 for zero.
+    pub native fn leading_zeros(self) -> u32;
+
+    /// Counts zero bits from the least significant end. Returns 32 for zero.
+    pub native fn trailing_zeros(self) -> u32;
+
     /// Return the sum saturated to the receiver's minimum or maximum when its mathematical value is out of range. Arithmetic overflow does not trap.
     ///
     /// # Examples
@@ -737,6 +764,15 @@ impl i64 {
     /// ```
     pub native fn rotate_right(self, count: u32) -> i64;
 
+    /// Counts set bits in the 64-bit pattern, including the sign bit.
+    pub native fn count_ones(self) -> u32;
+
+    /// Counts zero bits from the most significant end. Returns 64 for zero.
+    pub native fn leading_zeros(self) -> u32;
+
+    /// Counts zero bits from the least significant end. Returns 64 for zero.
+    pub native fn trailing_zeros(self) -> u32;
+
     /// Return the sum saturated to the receiver's minimum or maximum when its mathematical value is out of range. Arithmetic overflow does not trap.
     ///
     /// # Examples
@@ -903,6 +939,15 @@ impl u8 {
     /// fn example(value: u8) { val result = value.rotate_right(1u32); }
     /// ```
     pub native fn rotate_right(self, count: u32) -> u8;
+
+    /// Counts set bits in the 8-bit pattern.
+    pub native fn count_ones(self) -> u32;
+
+    /// Counts zero bits from the most significant end. Returns 8 for zero.
+    pub native fn leading_zeros(self) -> u32;
+
+    /// Counts zero bits from the least significant end. Returns 8 for zero.
+    pub native fn trailing_zeros(self) -> u32;
 
     /// Return the sum saturated to the receiver's minimum or maximum when its mathematical value is out of range. Arithmetic overflow does not trap.
     ///
@@ -1080,6 +1125,15 @@ impl u16 {
     /// ```
     pub native fn rotate_right(self, count: u32) -> u16;
 
+    /// Counts set bits in the 16-bit pattern.
+    pub native fn count_ones(self) -> u32;
+
+    /// Counts zero bits from the most significant end. Returns 16 for zero.
+    pub native fn leading_zeros(self) -> u32;
+
+    /// Counts zero bits from the least significant end. Returns 16 for zero.
+    pub native fn trailing_zeros(self) -> u32;
+
     /// Return the sum saturated to the receiver's minimum or maximum when its mathematical value is out of range. Arithmetic overflow does not trap.
     ///
     /// # Examples
@@ -1256,6 +1310,15 @@ impl u32 {
     /// ```
     pub native fn rotate_right(self, count: u32) -> u32;
 
+    /// Counts set bits in the 32-bit pattern.
+    pub native fn count_ones(self) -> u32;
+
+    /// Counts zero bits from the most significant end. Returns 32 for zero.
+    pub native fn leading_zeros(self) -> u32;
+
+    /// Counts zero bits from the least significant end. Returns 32 for zero.
+    pub native fn trailing_zeros(self) -> u32;
+
     /// Return the sum saturated to the receiver's minimum or maximum when its mathematical value is out of range. Arithmetic overflow does not trap.
     ///
     /// # Examples
@@ -1431,6 +1494,15 @@ impl u64 {
     /// fn example(value: u64) { val result = value.rotate_right(1u32); }
     /// ```
     pub native fn rotate_right(self, count: u32) -> u64;
+
+    /// Counts set bits in the 64-bit pattern.
+    pub native fn count_ones(self) -> u32;
+
+    /// Counts zero bits from the most significant end. Returns 64 for zero.
+    pub native fn leading_zeros(self) -> u32;
+
+    /// Counts zero bits from the least significant end. Returns 64 for zero.
+    pub native fn trailing_zeros(self) -> u32;
 
     /// Return the sum saturated to the receiver's minimum or maximum when its mathematical value is out of range. Arithmetic overflow does not trap.
     ///

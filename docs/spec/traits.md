@@ -959,7 +959,7 @@ A host object may:
 
 - implement script-visible traits
 - be viewed through a trait/interface value
-- retain a durable, checked handle through that interface, never an escaping scoped borrow
+- retain a scoped or durable proxy through that interface, never a Rust borrow
 
 Host borrowing rules do not leak into the script trait model.
 If a host-backed value is exposed through an interface, method calls must still respect host registration, declared access and call-boundary rules.
@@ -969,7 +969,7 @@ trait bounds. Ordered arguments distinguish `Readable<i32>` from
 mapped host method by declaration identity and uses the normal host call
 contract. Native declaration arguments and associated outputs use the common `Ty`
 model and explicit nominal identities.
-Durable host root handles can also be converted to concrete interface values.
+A concrete interface value retains the proxy, not the registration.
 
 ## Implemented Feature Set
 
@@ -1144,10 +1144,12 @@ no separate runtime dispatcher or runtime generic specialization. Loading checks
 the mapping and forwarding code before execution. Host effects, installed bindings,
 cancellation and call-scoped receiver borrowing remain enforced.
 
-The interface payload may retain a registered durable `HostRoot`, whose registry
-ownership, concrete type and schema are checked. Borrow tokens cannot be
-retained in an interface. Boxing does not transfer ownership of the
-underlying host object to the script GC. An embedding must explicitly root the
+Boxing and upcasting do not check transfer authority. Dispatch validates a
+Host receiver's registry, actor, generation, scope and exact schema before
+entering even a Script implementation that ignores `self`. A mapped Host
+method acquires its receiver loan once. An expired proxy cannot regain
+access through a parent view. Boxing never transfers a Rust borrow or
+ownership of the host object to the script GC. An embedding must explicitly root the
 interface while retaining it. Interface objects retain checked implementation/type
 evidence; ordinary method calls select current bodies. Admitted frames retain exact
 code, and synchronous host reentry prevents publication until that scope ends.

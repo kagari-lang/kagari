@@ -1,7 +1,6 @@
 mod access;
 mod async_cases;
 mod control;
-mod host_free;
 mod lazy;
 mod numeric_cases;
 mod park_cases;

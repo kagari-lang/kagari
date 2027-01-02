@@ -79,14 +79,13 @@ pub trait Emit {
         self.scalar(id)
     }
 
-    /// Bind an integer bit pattern to a scalar after loading or unpacking.
-    fn define_bits(
+    /// Decode register-width bits without publishing a scalar definition.
+    fn decode_bits(
         &mut self,
-        id: u32,
-        ty: ValueType,
+        _ty: ValueType,
         bits: Self::V,
-    ) -> Result<(), BackendCompileError> {
-        self.define(id, ty, bits)
+    ) -> Result<Self::V, BackendCompileError> {
+        Ok(bits)
     }
 
     fn int(&mut self, bits: u32, n: i64) -> Self::V;

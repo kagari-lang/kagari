@@ -17,12 +17,12 @@ The everyday APIs (`64e855c21`) and [application foundations](stdlib/essentials.
 
 ### Remaining API decisions
 
-Keep [conversions, approximate assertions and Host usability](stdlib/essentials.md#follow-ups-outside-the-gate)
+Keep [conversions, fixtures and Host usability](stdlib/essentials.md#follow-ups-outside-the-gate)
 separate from [collection drafts](../standard-library-inventory.md#5-collection-interfaces).
 Capacity and conditional Eq already exist. Content Hash, set algebra,
-`get_or_insert_with`, general list `dedup`/`reverse`/`retain` and Vec
-`reverse`/`distinct` need their own decisions. Do not infer interface methods
-from concrete Vec `dedup` and `retain`.
+general list `dedup`/`reverse`/`retain` and `Vec.distinct` remain open.
+[Concrete Vec and HashMap methods](../spec/collection-access.md#concrete-std-surface)
+do not add requirements to the shared interfaces.
 
 **Compiler follow-up.** During image generation a separate constrained
 `impl<T: Default> Option<T>` and corresponding Result impl beside the
@@ -99,7 +99,8 @@ meet the embedding goal.
 `source` and `native`. Neither activates Std. The [provider](../../crates/kagari-stdlib/Cargo.toml)
 and [authored sources](../../library/std/Cargo.toml) also default to no groups.
 Use `default-features = false` for a source-free host. The six-group
-`stdlib` profile includes JSON and its dependencies. `std-log` is independent.
+`stdlib` profile includes JSON and its dependencies. Log, Time, Bytes and Digest are
+[independent groups](../spec/embedding-api.md#build-features-and-installation).
 
 #### Rules for library owners
 
@@ -154,7 +155,7 @@ Direct consumers explicitly request the groups they use. The SDK's
 compiled group. A compile-time pass computes dependency closures in
 topological order, including shared prerequisites such as Collections
 for Random and JSON. A group can depend on several earlier groups.
-The ordinal is local to the build. Exercise a ninth group when it exists.
+The ordinal is local to the build.
 
 [Engine construction](../../crates/kagari/src/engine/builder.rs) unions
 explicit choices. `with_stdlib()` preserves earlier selections. Inventory
@@ -163,7 +164,7 @@ the installed bindings. Explicit services such as logging require their
 own provider even when Cargo enabled the code through another dependency.
 
 The [CLI](../../crates/kagari-cli/Cargo.toml) includes the six groups and
-selects a stderr sink under `full-stdlib`. Extend that aggregate with each
+adds Time, Bytes, Digest and a stderr log sink under `full-stdlib`. Extend that aggregate with each
 delivered group and the official adapters for the release target.
 
 ```text

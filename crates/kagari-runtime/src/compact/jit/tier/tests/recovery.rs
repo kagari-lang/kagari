@@ -48,7 +48,6 @@ fn construct(target: usize, allocated: bool) -> JitInstruction {
         pc: 0,
         dst: 0,
         kind: ConstructorKind::Closure(FunctionRef::new(target)),
-        requires_host_check: false,
         args: Default::default(),
     };
     if allocated {

@@ -1,5 +1,6 @@
 use crate::{
     heap::{GcError, GcHeap, GcSlot},
+    host::{HostBindings, HostFault, HostStore},
     scalar::ArrayElement,
     vm::{Fault, poll_heap},
 };
@@ -8,6 +9,10 @@ use kagari_base::{
     identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId},
 };
 use kagari_exec::{
+    declarations::{
+        TypeDeclaration, TypeDef, TypeDefKind,
+        host::{HostReflectionPolicy, HostTypeOwnership, HostTypePolicy},
+    },
     heap::HEADER,
     layout::{StructFieldLayout, StructLayout, logical::Applications, storage::StorageLayouts},
 };
@@ -19,6 +24,8 @@ use kagari_types::{
 
 use std::collections::HashMap;
 
+#[cfg(target_pointer_width = "64")]
+use super::PackedEnum;
 use super::{ArrayInit, ArrayKind, ArrayValue};
 
 fn admit(heap: &mut GcHeap, bytes: usize) -> Result<(), GcError> {
@@ -314,6 +321,74 @@ fn product_bitmap_follows_overlapping_payloads_and_keeps_boundary_neighbors() {
 }
 
 #[test]
+fn product_range_fill_preserves_boundary_bits_even_without_payload_bytes() {
+    let records = [
+        record("Pair", [U8, U32].map(Ty::builtin)),
+        record("UnitField", [Ty::builtin(Unit)]),
+        record("Empty", []),
+    ];
+    let storage = products(&records);
+    let [pair, unit, empty] = records
+        .each_ref()
+        .map(|row| storage.product_for(&row.application()).unwrap());
+    assert_eq!((unit.stride(), empty.stride()), (0, 0));
+    let cases: [(_, &[u64], &[u64]); 3] = [
+        (pair, &[7, 0x1234_5678], &[9, 0xabcd_ef01]),
+        (unit, &[0], &[0]),
+        (empty, &[], &[]),
+    ];
+    for (plan, first, second) in cases {
+        let mut heap = GcHeap::new();
+        let slot = heap.alloc_product_array(plan, 27, true, admit).unwrap();
+        let mut expected = [None; 27];
+        // SAFETY: the private Buffer stays live. Invalid spans must be
+        // rejected before encoding or changing any occupancy bits.
+        unsafe {
+            let wrong = [0; 3];
+            assert_eq!(
+                heap.array_fill_product_range(slot, 26, 2, plan, &wrong),
+                Err(GcError::InvalidIndex)
+            );
+            assert_eq!(
+                heap.array_fill_product_range(slot, 1, 2, plan, &wrong),
+                Err(GcError::InvalidSlot)
+            );
+            if plan.stride() != 0 {
+                assert_eq!(
+                    heap.array_fill_product_range(slot, 1, 2, empty, &[]),
+                    Err(GcError::InvalidSlot)
+                );
+            }
+            heap.array_fill_product_range(slot, 27, 0, plan, &wrong)
+                .unwrap();
+            for (start, count, words) in [
+                (0, 1, first),
+                (7, 2, first),
+                (26, 1, first),
+                (8, 16, second),
+                (6, 13, first),
+                (24, 3, second),
+            ] {
+                heap.array_fill_product_range(slot, start, count, plan, words)
+                    .unwrap();
+                expected[start..start + count].fill(Some(words));
+                let mut actual = vec![u64::MAX; plan.words()];
+                for (index, item) in expected.iter().enumerate() {
+                    let result = heap.array_product(slot, index, plan, &mut actual);
+                    assert_eq!(result, heap.array_occupied(slot, index));
+                    if let Some(value) = item {
+                        result.unwrap();
+                        assert_eq!(actual.as_slice(), *value, "index {index}");
+                    } else {
+                        assert_eq!(result, Err(GcError::InvalidSlot), "index {index}");
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn packed_widths_charge_the_actual_page_or_individual_layout() {
     for (kind, width, bits) in [
         (ArrayKind::I8, 1, -128_i64 as u64),
@@ -392,6 +467,29 @@ fn packed_widths_charge_the_actual_page_or_individual_layout() {
     }
 }
 
+#[cfg(target_pointer_width = "64")]
+#[test]
+fn packed_range_fill_keeps_zero_reserved_for_vacancies() {
+    let mut heap = GcHeap::new();
+    let layout = PackedEnum::new(2, None).unwrap();
+    let buffer = heap.alloc_array(layout.kind(), 4, admit).unwrap();
+    let first = GcSlot::inline_enum(0, None).unwrap();
+    let value = ArrayValue::element_ref(first, Some(layout)).unwrap();
+    assert!(matches!(
+        ArrayValue::element_ref(GcSlot::NULL, Some(layout)),
+        Err(GcError::InvalidSlot)
+    ));
+    // SAFETY: this is the linked scalar storage for the packed immediate.
+    unsafe {
+        heap.array_fill_range(buffer, 1, 2, value).unwrap();
+        let codes = [0, 1, 2, 3].map(|i| heap.array_scalar(buffer, i).unwrap());
+        assert_eq!(codes, [0, 1, 1, 0]);
+        let hole = Err(GcError::InvalidSlot);
+        let values = [0, 1, 2, 3].map(|i| heap.array_element_ref(buffer, i, Some(layout)));
+        assert_eq!(values, [hole, Ok(first), Ok(first), hole]);
+    }
+}
+
 #[test]
 fn wide_boundary_preserves_vacancy_and_unaligned_payloads_through_moves() {
     // 56 nine-byte slots and the header exactly fill the last page class.
@@ -445,6 +543,17 @@ fn wide_boundary_preserves_vacancy_and_unaligned_payloads_through_moves() {
         heap.array_release(dst, 1, 1, false).unwrap();
         heap.array_set_wide(dst, 3, [254, 0]).unwrap();
         assert_eq!(read(&heap), [Ok(alternate), hole, Ok(empty), Ok([254, 0])]);
+        assert_eq!(
+            heap.array_fill_range(dst, 1, 2, ArrayValue::Wide(255, 0)),
+            Err(GcError::InvalidSlot)
+        );
+        assert_eq!(read(&heap), [Ok(alternate), hole, Ok(empty), Ok([254, 0])]);
+        heap.array_fill_range(dst, 1, 2, ArrayValue::wide(full).unwrap())
+            .unwrap();
+        assert_eq!(
+            read(&heap),
+            [Ok(alternate), Ok(full), Ok(full), Ok([254, 0])]
+        );
     }
 }
 
@@ -462,6 +571,26 @@ fn zero_width_is_not_an_uninhabited_value() {
     unsafe {
         assert_eq!(heap.array_scalar(empty, 0), Err(GcError::InvalidIndex));
         let last = u32::MAX as usize - 1;
+        heap.array_fill_range(empty, 0, 0, ArrayValue::Scalar(1))
+            .unwrap();
+        heap.array_fill_range(units, 0, last + 1, ArrayValue::Scalar(0))
+            .unwrap();
+        assert_eq!(
+            heap.array_fill_range(units, last, 1, ArrayValue::Scalar(1)),
+            Err(GcError::InvalidSlot)
+        );
+        assert_eq!(heap.array_range(units, last + 1, 0), Ok(()));
+        assert_eq!(
+            heap.array_range(units, last + 1, 1),
+            Err(GcError::InvalidIndex)
+        );
+        #[cfg(target_pointer_width = "64")]
+        for (start, count) in [(1 << 32, 0), (0, 1 << 32)] {
+            assert_eq!(
+                heap.array_fill_range(units, start, count, ArrayValue::Scalar(0)),
+                Err(GcError::InvalidIndex)
+            );
+        }
         heap.array_set_scalar(units, last, 0).unwrap();
         assert_eq!(heap.array_scalar(units, last), Ok(0));
         assert_eq!(
@@ -537,6 +666,40 @@ fn numeric_array_loans_preserve_the_live_tail_and_exact_bits() {
 }
 
 #[test]
+fn range_fill_checks_bounds_before_the_seed_and_needs_no_spare_slot() {
+    let mut heap = GcHeap::new();
+    let slot = heap.alloc_array(ArrayKind::I16, 4, admit).unwrap();
+    // SAFETY: this live scalar tail is exclusive. Noncanonical seeds must
+    // never be truncated into elements, even at the last slot.
+    unsafe {
+        heap.array_fill(slot, ArrayValue::Scalar(17)).unwrap();
+        let read = |heap: &GcHeap| [0, 1, 2, 3].map(|i| heap.array_scalar(slot, i).unwrap() as i64);
+        for (start, count) in [(4, 1), (5, 0), (3, 2), (usize::MAX, 0), (1, usize::MAX)] {
+            assert_eq!(
+                heap.array_range(slot, start, count),
+                Err(GcError::InvalidIndex)
+            );
+            assert_eq!(
+                heap.array_fill_range(slot, start, count, ArrayValue::Scalar(0xfffe)),
+                Err(GcError::InvalidIndex)
+            );
+        }
+        assert_eq!(heap.array_range(slot, 4, 0), Ok(()));
+        heap.array_fill_range(slot, 4, 0, ArrayValue::Scalar(0xfffe))
+            .unwrap();
+        assert_eq!(heap.array_range(slot, 1, 3), Ok(()));
+        assert_eq!(
+            heap.array_fill_range(slot, 1, 3, ArrayValue::Scalar(0xfffe)),
+            Err(GcError::InvalidSlot)
+        );
+        assert_eq!(read(&heap), [17; 4]);
+        heap.array_fill_range(slot, 1, 3, ArrayValue::Scalar(-2_i64 as u64))
+            .unwrap();
+        assert_eq!(read(&heap), [17, -2, -2, -2]);
+    }
+}
+
+#[test]
 fn checked_scalar_stores_and_physical_moves_preserve_canonical_bits() {
     let mut heap = GcHeap::new();
     // SAFETY: no collection or reentry occurs while these local slots are live.
@@ -603,6 +766,10 @@ fn checked_scalar_stores_and_physical_moves_preserve_canonical_bits() {
             heap.array_set_scalar(slot, 0, good).unwrap();
             assert_eq!(
                 heap.array_set_scalar(slot, 0, bad),
+                Err(GcError::InvalidSlot)
+            );
+            assert_eq!(
+                heap.array_fill_range(slot, 0, 1, ArrayValue::Scalar(bad)),
                 Err(GcError::InvalidSlot)
             );
             assert_eq!(heap.array_scalar(slot, 0), Ok(good));
@@ -687,6 +854,121 @@ fn repeated_edges_and_scoped_buffer_holes_survive_only_until_release() {
         heap.scoped_truncate(base);
         heap.collect(&[]).unwrap();
         assert_eq!(heap.live_bytes(), 0);
+    }
+}
+
+#[test]
+fn copying_an_expired_proxy_remembers_the_edge_without_reviving_the_slot() {
+    let declaration = DefinitionId::root(ModuleIdentity::single_file("array-host"))
+        .unwrap()
+        .child(DefinitionKind::HostType, "Counter", 0)
+        .unwrap();
+    let mut bindings = HostBindings::default();
+    let schema = bindings
+        .install_type::<i32>(TypeDeclaration {
+            declaration,
+            definition: TypeDef {
+                name: "Counter".to_owned(),
+                kind: TypeDefKind::Host(HostTypePolicy {
+                    ownership: HostTypeOwnership::HostRoot,
+                    reflection: HostReflectionPolicy::Metadata,
+                }),
+                generic_params: Vec::new(),
+                bounds: Vec::new(),
+                fields: Vec::new(),
+                variants: Vec::new(),
+            },
+        })
+        .unwrap();
+    let mut store = HostStore::new(&bindings);
+    let mut heap = GcHeap::new();
+    let buffer = heap.alloc_array(ArrayKind::Ref, 65, admit).unwrap();
+    // SAFETY: promote the sole live object before allocating the proxy.
+    unsafe { heap.collect(&[buffer]) }.unwrap();
+    let baseline = heap.live_bytes();
+    let (array, handle) = store
+        .scope_host(&schema, &mut 13, |access, scoped| {
+            let handle = access
+                .admit_scoped(&scoped, schema.ty())
+                .unwrap()
+                .readonly();
+            let proxy = heap.alloc_host_handle(handle).unwrap();
+            // SAFETY: the allocation check cannot collect the fresh proxy.
+            let array = unsafe { heap.init_array(ArrayInit::Refs(&[proxy]), admit) }.unwrap();
+            (array, handle)
+        })
+        .unwrap();
+    let replacement = store.insert_host(&schema, 42).unwrap();
+    // SAFETY: both tails are live and have the same exact element type.
+    // Only the old Buffer retains the young proxy across the minor collection.
+    unsafe {
+        heap.array_copy(array, 0, buffer, 64, 1).unwrap();
+        assert_eq!(buffer.ptr().unwrap().card_bytes(), Some(&[0, 1][..]));
+        heap.minor(&[buffer]).unwrap();
+        let edge = heap.array_ref(buffer, 64).unwrap();
+        assert_eq!(heap.host_handle(edge), Some(handle));
+        assert_eq!(
+            store.access().validate_ingress(handle, schema.ty()),
+            Err(HostFault::StaleHandle)
+        );
+        store
+            .access()
+            .validate_ingress(replacement, schema.ty())
+            .unwrap();
+        heap.array_release(buffer, 64, 1, false).unwrap();
+        heap.collect(&[buffer]).unwrap();
+        assert_eq!(heap.array_ref(buffer, 64), Err(GcError::InvalidSlot));
+        assert_eq!(heap.live_bytes(), baseline);
+    }
+}
+
+#[test]
+fn reference_range_fill_dirties_only_written_cards_and_survives_log_failure() {
+    let mut heap = GcHeap::new();
+    let buffer = heap.alloc_array(ArrayKind::Ref, 193, admit).unwrap();
+    let ptr = buffer.ptr().unwrap();
+    // SAFETY: the Buffer is rooted across each stop and its committed
+    // edges are the only roots for the two young leaves.
+    unsafe {
+        heap.collect(&[buffer]).unwrap();
+        let child = heap.alloc_leaf(0, &[11]).unwrap();
+        heap.array_fill_range(buffer, 193, 0, ArrayValue::Ref(GcSlot::NULL))
+            .unwrap();
+        assert_eq!(
+            heap.array_fill_range(buffer, 192, 2, ArrayValue::Ref(child)),
+            Err(GcError::InvalidIndex)
+        );
+        assert_eq!(
+            heap.array_fill_range(buffer, 127, 2, ArrayValue::Ref(GcSlot::NULL)),
+            Err(GcError::InvalidSlot)
+        );
+        assert_eq!(heap.array_ref(buffer, 192), Err(GcError::InvalidSlot));
+        assert_eq!(ptr.card_bytes().unwrap(), [0; 4]);
+        assert!(heap.dirty.parents.is_empty());
+        heap.array_fill_range(buffer, 127, 2, ArrayValue::Ref(child))
+            .unwrap();
+        assert_eq!(ptr.card_bytes().unwrap(), [0, 1, 1, 0]);
+        assert_eq!(heap.dirty.parents, [ptr]);
+        heap.minor(&[buffer]).unwrap();
+        assert_eq!(heap.scalars(child).unwrap(), &[11]);
+        let hole = Err(GcError::InvalidSlot);
+        let neighbors = [126, 127, 128, 129].map(|i| heap.array_ref(buffer, i));
+        assert_eq!(neighbors, [hole, Ok(child), Ok(child), hole]);
+
+        let next = heap.alloc_leaf(0, &[29]).unwrap();
+        heap.fail_next_dirty_append();
+        heap.array_fill_range(buffer, 191, 2, ArrayValue::Ref(next))
+            .unwrap();
+        assert!(heap.dirty.full_required);
+        assert!(heap.dirty.parents.is_empty());
+        assert_eq!(ptr.card_bytes().unwrap(), [0, 0, 1, 1]);
+        poll_heap(&mut heap, &[buffer], 0).unwrap();
+        assert!(!heap.dirty.full_required);
+        assert_eq!(ptr.card_bytes().unwrap(), [0; 4]);
+        assert_eq!(heap.array_ref(buffer, 190), hole);
+        assert_eq!(heap.array_ref(buffer, 191), Ok(next));
+        assert_eq!(heap.array_ref(buffer, 192), Ok(next));
+        assert_eq!(heap.scalars(next).unwrap(), &[29]);
     }
 }
 

@@ -1,0 +1,241 @@
+use core::cmp::Ordering;
+
+use std::collections::BinaryHeap;
+
+use std::io::print;
+
+#[derive(PartialEq, Eq)]
+struct Job {
+    val key: i32,
+}
+
+static var HEAP: BinaryHeap<Job> = BinaryHeap::new();
+static var SAVED: Iterator<Item = Job> = HEAP.iter();
+static var FUSED: Iterator<Item = Job> = HEAP.iter();
+static var COMPARISONS: i32 = 0;
+static var FAULT: i32 = 0;
+static val HIGH: Job = Job { key: 100 };
+static val KEYS: [i32] = [7, -3, 4, 7, 0, 6, 1, 8, 5, -3, 4, 9, 2, 8, 3];
+
+impl PartialOrd for Job {
+    fn partial_cmp(self, other: Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for Job {
+    fn cmp(self, other: Self) -> Ordering {
+        COMPARISONS += 1;
+        if COMPARISONS == 2 {
+            val fault = FAULT;
+            FAULT = 0;
+            if fault == 1 {
+                panic("heap comparison");
+            } else if fault == 2 {
+                HEAP.len();
+            } else if fault == 3 {
+                HEAP.clear();
+            } else if fault == 4 {
+                SAVED.next();
+            } else if fault == 5 {
+                print("cancel");
+            } else if fault == 7 {
+                assert(FUSED.next().is_none());
+            }
+        }
+        self.key.cmp(other.key)
+    }
+}
+
+pub fn check() {
+    val empty = BinaryHeap<i32>::default();
+    assert(empty.is_empty() && empty.len() == 0u64);
+    assert(empty.peek().is_none() && empty.pop().is_none());
+    assert(HEAP.is_empty());
+
+    // Ascending input distinguishes bottom-up construction from repeated push.
+    var pulls = 0;
+    val source =
+        (0..255)
+            .iter()
+            .map(|n| {
+                pulls += 1;
+                Job { key: n }
+            });
+    COMPARISONS = 0;
+    val heap = BinaryHeap<Job>::from_iter(source);
+    assert(pulls == 255 && heap.len() == 255u64 && source.next().is_none());
+    assert(COMPARISONS > 0 && COMPARISONS <= 2 * pulls);
+    COMPARISONS = 0;
+    heap.push(Job { key: 255 });
+    assert(COMPARISONS <= 8 && heap.peek().unwrap().key == 255);
+    COMPARISONS = 0;
+    assert(heap.pop().unwrap().key == 255 && COMPARISONS <= 16);
+    while pulls > 0 {
+        pulls -= 1;
+        assert(heap.pop().unwrap().key == pulls);
+    }
+    assert(heap.is_empty());
+
+    HEAP.push(HIGH);
+    SAVED = HEAP.iter();
+    val fused = HEAP.iter();
+    assert(SAVED.next().unwrap() === HIGH && fused.next().unwrap() === HIGH);
+    assert(fused.next().is_none());
+    FUSED = fused;
+    HEAP.push(Job { key: 1 });
+    COMPARISONS = 0;
+    FAULT = 7;
+    HEAP.push(Job { key: 2 });
+    HEAP.push(Job { key: 3 });
+    assert(FAULT == 0);
+    HEAP.clear();
+    assert(fused.next().is_none());
+}
+
+struct Payload {
+    val key: i32,
+    val bytes: [u8],
+}
+
+impl PartialEq for Payload {
+    fn eq(self, other: Self) -> bool {
+        self.key == other.key
+    }
+}
+
+impl Eq for Payload {}
+
+impl PartialOrd for Payload {
+    fn partial_cmp(self, other: Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for Payload {
+    fn cmp(self, other: Self) -> Ordering {
+        self.key.cmp(other.key)
+    }
+}
+
+static val LARGE: BinaryHeap<Payload> = BinaryHeap::new();
+
+pub fn release(clear: bool) {
+    if clear {
+        LARGE.clear();
+    } else {
+        for key in 0..8 {
+            LARGE.push(Payload { key, bytes: [key as u8; 4096] });
+        }
+        for i in 0..6 {
+            assert_eq(LARGE.pop().unwrap().bytes[4095], (7 - i) as u8);
+        }
+    }
+}
+
+pub fn pressure(size: u64, expected: u64) {
+    val bytes = [42u8; size];
+    assert_eq(LARGE.len(), expected);
+    if expected > 0u64 {
+        assert_eq(LARGE.peek().unwrap().bytes[4095], 1u8);
+    }
+    assert_eq(bytes[size - 1u64], 42u8);
+}
+
+pub fn full_heap() {
+    HEAP = BinaryHeap::new();
+    for _ in 0..512 {
+        HEAP.push(HIGH);
+    }
+    SAVED = HEAP.iter();
+    COMPARISONS = 0;
+}
+
+pub fn grow_heap() {
+    HEAP.push(HIGH);
+}
+
+pub async fn interrupt_growth() {
+    grow_heap();
+}
+
+pub fn clean_heap() -> i32 {
+    assert_eq(HEAP.len(), 512u64);
+    assert(HEAP.peek().unwrap() === HIGH);
+    assert(SAVED.next().unwrap() === HIGH);
+    COMPARISONS
+}
+
+pub fn stale() {
+    SAVED.next();
+}
+
+pub fn attempt(push: bool, fault: i32) {
+    HEAP = BinaryHeap<Job>::from_iter(KEYS.iter().map(|key| Job { key: key }));
+    if !push {
+        HEAP.push(HIGH);
+    }
+    SAVED = HEAP.iter();
+    COMPARISONS = 0;
+    FAULT = fault;
+    if push {
+        HEAP.push(HIGH);
+    } else {
+        assert(HEAP.pop().unwrap() === HIGH);
+        if fault == 6 {
+            print("cancel");
+            assert(HEAP.len() == KEYS.len());
+        }
+    }
+}
+
+// A second failure during repair must precede the new append.
+pub fn retry() {
+    COMPARISONS = 0;
+    FAULT = 1;
+    HEAP.push(Job { key: -99 });
+}
+
+pub fn recover(fault: i32, removed: bool) {
+    assert(FAULT == 0);
+    val expected = Vec::from(KEYS);
+    if !removed {
+        expected.push(HIGH.key);
+    }
+    expected.sort();
+    COMPARISONS = 0;
+    assert(!HEAP.is_empty() && HEAP.len() == expected.len());
+    val seen: Vec<i32> = Vec::new();
+    for job in HEAP {
+        if job.key == HIGH.key {
+            assert(job === HIGH);
+        }
+        seen.push(job.key);
+    }
+    seen.sort();
+    assert(seen == expected && COMPARISONS == 0);
+
+    if fault == 4 {
+        HEAP.clear();
+        assert(HEAP.is_empty() && COMPARISONS == 0);
+        HEAP.push(HIGH);
+        assert(HEAP.pop().unwrap() === HIGH);
+        return;
+    }
+    if fault == 2 {
+        HEAP.push(Job { key: -10 });
+        expected.push(-10);
+        expected.sort();
+    } else if fault == 3 {
+        assert(HEAP.pop().unwrap() === HIGH);
+        expected.pop();
+    } else {
+        assert(HEAP.peek().unwrap().key == expected.last().unwrap());
+        assert(COMPARISONS <= 2 * (expected.len() as i32));
+    }
+    while val Some(key) = expected.pop() {
+        assert(HEAP.peek().unwrap().key == key);
+        assert(HEAP.pop().unwrap().key == key);
+    }
+    assert(HEAP.is_empty() && HEAP.peek().is_none() && HEAP.pop().is_none());
+}

@@ -33,8 +33,8 @@ use self::{
     script::ScriptOwner,
 };
 use super::{
-    CallFrame, Execution, ExecutionError, Fault, FaultOrigin, Location, PendingAwait, RunOutcome,
-    TypedRoot, Value, Vm,
+    CallFrame, Execution, ExecutionError, Fault, FaultOrigin, Location, PendingAwait, ResultOwner,
+    RunOutcome, TypedRoot, Value, Vm,
     debug::{DebugDispatch, Observer, WatchValue},
     parking::{ParkedChain, ParkedWatch},
     poll_heap,
@@ -81,9 +81,17 @@ pub(super) struct TaskRuntime {
     events: TaskEvents,
 }
 
+/// The result carrier, not the cancellation handle, determines when a direct
+/// Host proxy crosses the Rust boundary.
+pub(crate) enum TaskOutput {
+    Detached,
+    Actor,
+}
+
 struct Task {
     phase: Option<Phase>,
     owner: TaskOwner,
+    result_owner: ResultOwner,
     ticket: Arc<Ticket>,
 }
 
@@ -349,14 +357,16 @@ impl TaskRuntime {
         phase: Phase,
         origin: TaskOrigin,
         scope: Option<&TaskScope>,
+        output: TaskOutput,
     ) -> Result<TaskHandle, Fault> {
-        self.admit_with(origin, scope, |_, _, _| Ok(phase))
+        self.admit_with(origin, scope, output, |_, _, _| Ok(phase))
     }
 
     fn admit_with(
         &mut self,
         origin: TaskOrigin,
         scope: Option<&TaskScope>,
+        output: TaskOutput,
         prepare_phase: impl FnOnce(&mut Self, &Arc<Ticket>, &CancellationToken) -> Result<Phase, Fault>,
     ) -> Result<TaskHandle, Fault> {
         let ([id], [ticket]) = self.admit_batch::<1>()?;
@@ -381,6 +391,10 @@ impl TaskRuntime {
                     handle: handle.clone(),
                     scope,
                     returned_at: None,
+                },
+                result_owner: match output {
+                    TaskOutput::Detached => ResultOwner::Rust,
+                    TaskOutput::Actor => ResultOwner::Script,
                 },
                 ticket,
             },
@@ -540,32 +554,13 @@ impl Vm {
         let handle = self
             .tasks
             .get_or_insert_with(Box::default)
-            .admit(Phase::Entry(entry), origin, None)
+            .admit(Phase::Entry(entry), origin, None, TaskOutput::Detached)
             .map_err(|fault| ExecutionError::at(fault, Some(Location::entry(resolved))))?;
         Ok((handle, ty))
     }
 
-    /// Reserve a same-actor cold Future for this task without executing script.
-    /// Other aliases cannot claim it while it is queued.
-    pub(crate) fn start_task(&mut self, future: &TypedRoot) -> Result<TaskHandle, Fault> {
-        self.admit_task(future, None)
-    }
-
     pub(crate) fn open_task_scope(&mut self) -> TaskScope {
         self.tasks.get_or_insert_with(Box::default).open_scope()
-    }
-
-    pub(crate) fn start_scoped_task(
-        &mut self,
-        scope: &TaskScope,
-        future: &TypedRoot,
-    ) -> Result<TaskHandle, Fault> {
-        self.tasks
-            .as_ref()
-            .ok_or(Fault::InvalidEntry)?
-            .validate_scope(scope)?;
-        scope.closed.check().map_err(|_| Fault::Cancelled)?;
-        self.admit_task(future, Some(scope))
     }
 
     /// Cancel only the scope's active tasks, releasing parked state without a
@@ -604,11 +599,21 @@ impl Vm {
         parked_chain(self.tasks.as_deref(), handle)?.location(depth)
     }
 
-    fn admit_task(
+    /// Reserve a same-actor cold Future without executing script. Check scope
+    /// authority before claiming the Future from any other alias.
+    pub(crate) fn admit_task(
         &mut self,
         future: &TypedRoot,
         scope: Option<&TaskScope>,
+        output: TaskOutput,
     ) -> Result<TaskHandle, Fault> {
+        if let Some(scope) = scope {
+            self.tasks
+                .as_ref()
+                .ok_or(Fault::InvalidEntry)?
+                .validate_scope(scope)?;
+            scope.closed.check().map_err(|_| Fault::Cancelled)?;
+        }
         let slot = self.heap.root_slot(future.root())?;
         if let Some((plan, origin)) = self.heap.pair_future(slot) {
             if future_output(future.ty()) != Some(&plan.output) {
@@ -618,6 +623,7 @@ impl Vm {
             return self.tasks.get_or_insert_with(Box::default).admit_with(
                 origin.clone(),
                 scope,
+                output,
                 |runtime, ticket, cancel| {
                     pair.start_queued(
                         &mut self.heap,
@@ -638,6 +644,7 @@ impl Vm {
             Phase::Cold(future),
             origin,
             scope,
+            output,
         )?;
         // SAFETY: the scheduler now owns the prepared root, and the actor ran
         // no intervening operation that could change the Future's admission.
@@ -851,7 +858,7 @@ impl Task {
             }),
             _ => None,
         };
-        let next = match execution.drive_task(&mut origin, debug, fresh_frame) {
+        let next = match execution.drive_task(&mut origin, debug, fresh_frame, self.result_owner) {
             Ok(RunOutcome::Complete(value)) => {
                 if matches!(self.owner, TaskOwner::Host { .. }) {
                     let frame = *execution.scratch.frames.last().expect("returning frame");

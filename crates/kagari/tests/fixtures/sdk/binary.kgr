@@ -1,0 +1,366 @@
+use core::array as _;
+
+use core::future::Future;
+
+use core::num as _;
+
+use core::panic::{assert, assert_eq};
+
+use core::result::{Err, Ok, Result};
+
+use std::binary::{BinaryError, Endian, Reader, Writer};
+
+use std::bytes::{BoundsError, Buffer};
+
+fn out_of_bounds(result: Result<[u8], BoundsError>) {
+    match result {
+        Err(_) => (),
+        Ok(_) => assert(false),
+    }
+}
+
+fn check_buffer() {
+    val buffer = Buffer::with_capacity(3u64);
+    val alias = buffer;
+    assert_eq(buffer.len(), 0u64);
+    assert(buffer.to_array() !== buffer.copy_range(0u64, 0u64).unwrap());
+    out_of_bounds(buffer.copy_range(0u64, 1u64));
+
+    val input = b"\0\xff";
+    alias.push(b'A');
+    buffer.extend(input);
+    input[0] = b'X';
+    val before = alias.to_array();
+    assert_eq(before, b"A\0\xff");
+    alias.push(b'B');
+    buffer.extend(b"");
+    val part = buffer.copy_range(1u64, 4u64).unwrap();
+    assert_eq(part, b"\0\xffB");
+    part[1] = 0u8;
+    assert_eq(alias.to_array(), b"A\0\xffB");
+    assert_eq(buffer.copy_range(4u64, 4u64).unwrap(), b"");
+    out_of_bounds(buffer.copy_range(3u64, 2u64));
+    out_of_bounds(buffer.copy_range(0u64, 5u64));
+    out_of_bounds(buffer.copy_range(!0u64, !0u64));
+    assert_eq(buffer.len(), 4u64);
+
+    alias.clear();
+    assert_eq(buffer.len(), 0u64);
+    out_of_bounds(buffer.copy_range(0u64, 1u64));
+    buffer.extend(b"new");
+    assert_eq(alias.to_array(), b"new");
+    assert_eq(before, b"A\0\xff");
+
+    val growing = Buffer::new();
+    var i = 0u64;
+    while i < 513u64 {
+        growing.push(i as u8);
+        i += 1u64;
+    }
+    val block = [0xabu8; 2048u64];
+    growing.extend(block);
+    block[0] = 0u8;
+    val all = growing.to_array();
+    assert_eq(growing.len(), 2561u64);
+    assert_eq(all.len(), growing.len());
+    i = 0u64;
+    while i < 513u64 {
+        assert_eq(all[i], i as u8);
+        i += 1u64;
+    }
+    assert_eq(growing.copy_range(513u64, 2561u64).unwrap(), [0xabu8; 2048u64]);
+    all[0] = 9u8;
+    assert_eq(growing.copy_range(0u64, 1u64).unwrap(), b"\0");
+}
+
+fn truncated<T>(result: Result<T, BinaryError>) {
+    match result {
+        Err(BinaryError::Truncated) => (),
+        _ => assert(false),
+    }
+}
+
+fn check_aliases() {
+    val writer = Writer::new(Endian::Big);
+    val output = writer;
+    assert_eq(output.finish(), b"");
+    val input = b"ABC";
+    writer.write_bytes(input);
+    input[0] = b'X';
+    val saved = output.finish();
+    assert_eq(saved, b"ABC");
+    assert(saved !== writer.finish());
+    output.write_bytes(b"");
+    output.write_u8(b'D');
+    assert_eq(saved, b"ABC");
+    saved[0] = b'Y';
+    assert_eq(writer.finish(), b"ABCD");
+
+    val bytes = writer.finish();
+    val reader = Reader::new(bytes, Endian::Big);
+    val cursor = reader;
+    assert_eq(reader.position(), 0u64);
+    assert_eq(cursor.remaining(), 4u64);
+    bytes[0] = b'Z';
+    assert_eq(cursor.read_u8().unwrap(), b'Z');
+    truncated(reader.read_bytes(!0u64));
+    truncated(reader.read_bytes(4u64));
+    truncated(reader.read_u32());
+    truncated(reader.read_i32());
+    truncated(reader.read_f32());
+    truncated(reader.read_u64());
+    truncated(reader.read_i64());
+    truncated(reader.read_f64());
+    assert_eq(cursor.position(), 1u64);
+    assert_eq(cursor.remaining(), 3u64);
+    val copy = cursor.read_bytes(2u64).unwrap();
+    assert_eq(copy, b"BC");
+    copy[0] = b'X';
+    assert_eq(bytes[1], b'B');
+    bytes[2] = b'Y';
+    assert_eq(copy[1], b'C');
+    truncated(reader.read_u16());
+    truncated(reader.read_i16());
+    assert_eq(reader.position(), 3u64);
+    assert_eq(reader.read_bytes(1u64).unwrap(), b"D");
+    truncated(cursor.read_u8());
+    truncated(cursor.read_i8());
+    truncated(cursor.read_var_u64());
+    val empty = reader.read_bytes(0u64).unwrap();
+    assert_eq(empty, b"");
+    assert(empty !== reader.read_bytes(0u64).unwrap());
+    assert_eq(cursor.position(), 4u64);
+    assert_eq(cursor.remaining(), 0u64);
+    val prefix = output.finish();
+    writer.write_u16(0x1234u16);
+    output.write_var_u64(128u64);
+    assert_eq(prefix, b"ABCD");
+    assert_eq(writer.finish(), b"ABCD\x12\x34\x80\x01");
+}
+
+fn unsigned(order: Endian, wire: [u8]) {
+    val writer = Writer::new(order);
+    writer.write_u8(0xffu8);
+    writer.write_u16(0x8123u16);
+    writer.write_u32(0x89abcdefu32);
+    writer.write_u64(0xfedcba9876543210u64);
+    assert_eq(writer.finish(), wire);
+    val reader = Reader::new(wire, order);
+    assert_eq(reader.read_u8().unwrap(), 0xffu8);
+    assert_eq(reader.read_u16().unwrap(), 0x8123u16);
+    assert_eq(reader.read_u32().unwrap(), 0x89abcdefu32);
+    assert_eq(reader.read_u64().unwrap(), 0xfedcba9876543210u64);
+    assert_eq(reader.position(), 15u64);
+    assert_eq(reader.remaining(), 0u64);
+}
+
+fn signed(order: Endian, a: i8, b: i16, c: i32, d: i64, wire: [u8]) {
+    val writer = Writer::new(order);
+    writer.write_i8(a);
+    writer.write_i16(b);
+    writer.write_i32(c);
+    writer.write_i64(d);
+    assert_eq(writer.finish(), wire);
+    val reader = Reader::new(wire, order);
+    assert_eq(reader.read_i8().unwrap(), a);
+    assert_eq(reader.read_i16().unwrap(), b);
+    assert_eq(reader.read_i32().unwrap(), c);
+    assert_eq(reader.read_i64().unwrap(), d);
+    assert_eq(reader.remaining(), 0u64);
+}
+
+fn check_integers() {
+    unsigned(Endian::Little, b"\xff\x23\x81\xef\xcd\xab\x89\x10\x32\x54\x76\x98\xba\xdc\xfe");
+    unsigned(Endian::Big, b"\xff\x81\x23\x89\xab\xcd\xef\xfe\xdc\xba\x98\x76\x54\x32\x10");
+    signed(
+        Endian::Little,
+        -128i8,
+        -32768i16,
+        -2147483648i32,
+        -9223372036854775808i64,
+        b"\x80\0\x80\0\0\0\x80\0\0\0\0\0\0\0\x80",
+    );
+    signed(
+        Endian::Big,
+        -128i8,
+        -32768i16,
+        -2147483648i32,
+        -9223372036854775808i64,
+        b"\x80\x80\0\x80\0\0\0\x80\0\0\0\0\0\0\0",
+    );
+    signed(
+        Endian::Little,
+        127i8,
+        32767i16,
+        2147483647i32,
+        9223372036854775807i64,
+        b"\x7f\xff\x7f\xff\xff\xff\x7f\xff\xff\xff\xff\xff\xff\xff\x7f",
+    );
+    signed(
+        Endian::Big,
+        127i8,
+        32767i16,
+        2147483647i32,
+        9223372036854775807i64,
+        b"\x7f\x7f\xff\x7f\xff\xff\xff\x7f\xff\xff\xff\xff\xff\xff\xff",
+    );
+    signed(Endian::Little, -1i8, -1i16, -1i32, -1i64, [0xffu8; 15u64]);
+}
+
+fn floats(order: Endian, single: u32, double: u64, wire: [u8]) {
+    val writer = Writer::new(order);
+    writer.write_f32(f32::from_bits(single));
+    writer.write_f64(f64::from_bits(double));
+    assert_eq(writer.finish(), wire);
+    val reader = Reader::new(wire, order);
+    assert_eq(reader.read_f32().unwrap().to_bits(), single);
+    assert_eq(reader.read_f64().unwrap().to_bits(), double);
+    assert_eq(reader.remaining(), 0u64);
+}
+
+fn check_floats() {
+    floats(Endian::Little, 0x80000000u32, 0x8000000000000000u64, b"\0\0\0\x80\0\0\0\0\0\0\0\x80");
+    floats(Endian::Big, 1u32, 1u64, b"\0\0\0\x01\0\0\0\0\0\0\0\x01");
+    floats(
+        Endian::Little,
+        0x7f7fffffu32,
+        0x7fefffffffffffffu64,
+        b"\xff\xff\x7f\x7f\xff\xff\xff\xff\xff\xff\xef\x7f",
+    );
+    floats(Endian::Big, 0x7f800000u32, 0xfff0000000000000u64, b"\x7f\x80\0\0\xff\xf0\0\0\0\0\0\0");
+    floats(
+        Endian::Little,
+        0xffc12345u32,
+        0x7ff0123456789abcu64,
+        b"\x45\x23\xc1\xff\xbc\x9a\x78\x56\x34\x12\xf0\x7f",
+    );
+    floats(
+        Endian::Big,
+        0x7f812345u32,
+        0xfff8123456789abcu64,
+        b"\x7f\x81\x23\x45\xff\xf8\x12\x34\x56\x78\x9a\xbc",
+    );
+}
+
+fn varint(value: u64, wire: [u8]) {
+    val little = Writer::new(Endian::Little);
+    val big = Writer::new(Endian::Big);
+    little.write_var_u64(value);
+    big.write_var_u64(value);
+    assert_eq(little.finish(), wire);
+    assert_eq(big.finish(), wire);
+    val first = Reader::new(wire, Endian::Little);
+    assert_eq(first.read_var_u64().unwrap(), value);
+    assert_eq(first.position(), wire.len());
+    big.write_u8(0x55u8);
+    val second = Reader::new(big.finish(), Endian::Big);
+    assert_eq(second.read_var_u64().unwrap(), value);
+    assert_eq(second.remaining(), 1u64);
+    assert_eq(second.read_u8().unwrap(), 0x55u8);
+}
+
+fn rejected(bytes: [u8], expected: BinaryError) {
+    val reader = Reader::new(bytes, Endian::Big);
+    assert_eq(reader.read_u8().unwrap(), b'!');
+    match (reader.read_var_u64(), expected) {
+        (Err(BinaryError::Truncated), BinaryError::Truncated) => (),
+        (Err(BinaryError::NonCanonical), BinaryError::NonCanonical) => (),
+        (Err(BinaryError::Overlong), BinaryError::Overlong) => (),
+        (Err(BinaryError::Overflow), BinaryError::Overflow) => (),
+        _ => assert(false),
+    }
+    assert_eq(reader.position(), 1u64);
+    assert_eq(reader.remaining(), bytes.len() - 1u64);
+    bytes[1] = 42u8;
+    assert_eq(reader.read_var_u64().unwrap(), 42u64);
+    assert_eq(reader.position(), 2u64);
+}
+
+fn check_varints() {
+    varint(0u64, b"\0");
+    varint(127u64, b"\x7f");
+    varint(128u64, b"\x80\x01");
+    varint(16383u64, b"\xff\x7f");
+    varint(16384u64, b"\x80\x80\x01");
+    varint(624485u64, b"\xe5\x8e\x26");
+    varint(0x7fffffffffffffffu64, b"\xff\xff\xff\xff\xff\xff\xff\xff\x7f");
+    varint(0x8000000000000000u64, b"\x80\x80\x80\x80\x80\x80\x80\x80\x80\x01");
+    varint(!0u64, b"\xff\xff\xff\xff\xff\xff\xff\xff\xff\x01");
+    rejected(b"!\x80", BinaryError::Truncated);
+    rejected(b"!\xff\xff\xff\xff\xff\xff\xff\xff\xff", BinaryError::Truncated);
+    rejected(b"!\x80\0", BinaryError::NonCanonical);
+    rejected(b"!\x81\0", BinaryError::NonCanonical);
+    rejected(b"!\xff\xff\xff\xff\xff\xff\xff\xff\xff\0", BinaryError::NonCanonical);
+    rejected(b"!\x80\x80\x80\x80\x80\x80\x80\x80\x80\x02", BinaryError::Overflow);
+    rejected(b"!\xff\xff\xff\xff\xff\xff\xff\xff\xff\x7f", BinaryError::Overflow);
+    rejected(b"!\x80\x80\x80\x80\x80\x80\x80\x80\x80\x80", BinaryError::Overlong);
+    rejected(b"!\xff\xff\xff\xff\xff\xff\xff\xff\xff\x81\x01", BinaryError::Overlong);
+}
+
+static val INPUT: [u8] = [42u8; 4096];
+static val SOURCE: Reader = Reader::new(INPUT, Endian::Big);
+static val SINK: Writer = Writer::new(Endian::Big);
+
+pub fn prepare() {
+    assert_eq(SOURCE.read_u8().unwrap(), 42u8);
+    SINK.write_u8(17u8);
+}
+
+pub fn transfer(write: bool) {
+    if write {
+        SINK.write_bytes(INPUT);
+    } else {
+        SOURCE.read_bytes(4095).unwrap();
+    }
+}
+
+pub async fn interrupt(write: bool) {
+    transfer(write);
+}
+
+pub fn unchanged() {
+    assert_eq(SOURCE.position(), 1u64);
+    assert_eq(SOURCE.remaining(), 4095u64);
+    assert_eq(SINK.finish(), [17u8]);
+}
+
+static val NUMBERS: Writer = Writer::new(Endian::Little);
+
+pub fn prepare_numbers(spare: bool) {
+    NUMBERS.write_bytes([42u8; 1024]);
+    if spare {
+        NUMBERS.write_u8(17u8);
+    }
+}
+
+pub fn number(variable: bool) {
+    if variable {
+        NUMBERS.write_var_u64(!0u64);
+    } else {
+        NUMBERS.write_u64(!0u64);
+    }
+}
+
+pub async fn interrupt_number(variable: bool) {
+    number(variable);
+}
+
+pub fn prefix(spare: bool) {
+    val snapshot = NUMBERS.finish();
+    if spare {
+        assert_eq(snapshot.len(), 1025u64);
+        assert_eq(snapshot[1024], 17u8);
+    } else {
+        assert_eq(snapshot.len(), 1024u64);
+    }
+    assert_eq(snapshot[0], 42u8);
+    assert_eq(snapshot[1023], 42u8);
+}
+
+pub fn check() {
+    check_buffer();
+    check_aliases();
+    check_integers();
+    check_floats();
+    check_varints();
+}

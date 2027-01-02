@@ -1,5 +1,6 @@
 //! One installation writes to the current serial invocation only.
 
+use crate::compact::script_groups;
 use kagari::{Engine, Result};
 use kagari_base::cancellation::CancellationToken;
 #[cfg(feature = "full-stdlib")]
@@ -37,7 +38,7 @@ impl Capture {
         let sink = self.clone();
         let builder = Engine::builder()
             .with_overflow_checks(true)
-            .with_stdlib()
+            .with_std_modules(script_groups().iter())
             .with_output(move |text, suffix| {
                 let mut output = sink.0.lock().unwrap();
                 output.append(text);

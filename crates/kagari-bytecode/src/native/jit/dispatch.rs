@@ -24,7 +24,7 @@ const DISPATCH_LIMIT: usize = 8;
 type Signature<'a> = (&'a [Ty], &'a Ty);
 
 // Lexicographic priority, best first. Value carriers say nothing about
-// mutability of the objects they reference or the need for Host checks.
+// mutability of the objects they reference.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 struct Candidate {
     opaque: bool,

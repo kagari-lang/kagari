@@ -1,6 +1,6 @@
 //! Physical storage shared by fixed arrays and opaque foundation buffers.
-//! The verified caller owns exact element identity, access rights and Host
-//! containment. A physical kind alone cannot distinguish two managed types.
+//! The caller proves exact element identity, access rights and edge liveness.
+//! A Host proxy is an ordinary managed edge; moving it grants no payload access.
 //! No operation lends a tail or roots a returned slot across a safepoint.
 
 use std::alloc::Layout;
@@ -44,7 +44,7 @@ pub(super) fn admits_wide([tag, _]: [u64; 2]) -> bool {
     tag < u64::from(u8::MAX)
 }
 
-/// One incoming value, not a root. Managed inputs must pass retention checks.
+/// One incoming value, not a root. The caller keeps managed inputs live.
 pub(crate) enum ArrayValue {
     Scalar(u64),
     /// Keep the ordinal beside the discriminant so scalar and reference
@@ -120,8 +120,8 @@ impl GcHeap {
     }
 
     /// # Safety
-    /// The input must be a live, storable reference or immediate of the
-    /// verified element type. Root the fresh result before any safepoint.
+    /// The input must be an exact element: an immediate, a live reference
+    /// in this actor or a leased literal. Root the result before any safepoint.
     #[inline]
     pub(crate) unsafe fn try_repeat_ref(
         &mut self,
@@ -186,9 +186,9 @@ impl GcHeap {
     }
 
     /// # Safety
-    /// Inputs must be exact, storable values. All edges must be live in this
-    /// actor or leased literals and stay rooted across `poll`. Publish the
-    /// returned slot before any further safepoint.
+    /// Inputs must match the exact element type. All edges must be live in
+    /// this actor or leased literals and stay rooted across `poll`. Publish
+    /// the returned slot before any further safepoint.
     pub(crate) unsafe fn init_array<E: From<GcError>>(
         &mut self,
         init: ArrayInit<'_>,
@@ -223,8 +223,8 @@ impl GcHeap {
         unsafe { self.allocate_array(ArrayLayout::new(kind, count), Some(init), poll) }
     }
 
-    /// A reference window must be polled before borrowing its elements for
-    /// Host checks and initialization. Account for the actual physical tail.
+    /// Account for the physical tail before borrowing the reference window
+    /// for noncollecting initialization.
     pub(crate) fn upcoming_array_bytes(
         &self,
         kind: ArrayKind,
@@ -270,6 +270,18 @@ impl GcHeap {
         Ok(unsafe { slot.array() }?.len)
     }
 
+    /// Check a half-open range before decoding a staged element.
+    /// # Safety
+    /// `slot` must be live in this actor for the duration of the access.
+    pub(crate) unsafe fn array_range(
+        &self,
+        slot: GcSlot,
+        start: usize,
+        count: usize,
+    ) -> Result<(), GcError> {
+        unsafe { slot.array()? }.range(start, count)
+    }
+
     /// Check an element before polling for a managed result or prefix copy.
     /// # Safety
     /// The verified product array or Buffer must be live in this actor.
@@ -313,7 +325,27 @@ impl GcHeap {
         plan: &Product,
         words: &[u64],
     ) -> Result<(), GcError> {
-        unsafe { slot.array()?.fill_product(plan, words) }
+        let array = unsafe { slot.array()? };
+        unsafe { array.fill_product(0, array.len, plan, words) }
+    }
+
+    /// # Safety
+    /// The live target must be writable. For a nonempty range the plan and
+    /// disjoint input must meet the requirements of `array_insert_product`.
+    pub(crate) unsafe fn array_fill_product_range(
+        &mut self,
+        slot: GcSlot,
+        start: usize,
+        count: usize,
+        plan: &Product,
+        words: &[u64],
+    ) -> Result<(), GcError> {
+        let array = unsafe { slot.array()? };
+        array.range(start, count)?;
+        if count == 0 {
+            return Ok(());
+        }
+        unsafe { array.fill_product(start, count, plan, words) }
     }
 
     /// # Safety
@@ -406,8 +438,8 @@ impl GcHeap {
     }
 
     /// # Safety
-    /// The receiver must be live and writable. The child must be an admitted
-    /// exact element with the same edge and lifetime contract as `alloc`.
+    /// The receiver must be live and writable. The exact child must be an
+    /// immediate, a live reference in this actor or a leased literal.
     #[inline]
     pub(crate) unsafe fn array_set_ref(
         &mut self,
@@ -423,7 +455,7 @@ impl GcHeap {
 
     /// # Safety
     /// The live receiver must be writable with this exact layout. The child
-    /// has passed the same retention checks as an ordinary reference store.
+    /// must match the packed codec or satisfy the edge contract of `array_set_ref`.
     #[inline]
     pub(crate) unsafe fn array_set_element_ref(
         &mut self,
@@ -442,7 +474,8 @@ impl GcHeap {
     }
 
     /// # Safety
-    /// The exact receiver and admitted input must remain live through the store.
+    /// The writable receiver and exact input must stay live through the store.
+    /// Reference inputs follow the edge contract of `array_set_ref`.
     #[inline]
     pub(crate) unsafe fn array_set_value(
         &mut self,
@@ -454,14 +487,33 @@ impl GcHeap {
     }
 
     /// # Safety
-    /// The array must be live and writable. The exact element must satisfy
-    /// the same admission and liveness requirements as a single store.
+    /// The array and element must meet the same layout, access and liveness
+    /// requirements as `array_set_value`.
     pub(crate) unsafe fn array_fill(
         &mut self,
         slot: GcSlot,
         value: ArrayValue,
     ) -> Result<(), GcError> {
-        unsafe { slot.array()?.fill(value, &mut self.dirty) }
+        let array = unsafe { slot.array()? };
+        unsafe { array.fill(0, array.len, value, &mut self.dirty) }
+    }
+
+    /// # Safety
+    /// The live target must be writable. For a nonempty range the input
+    /// must meet the layout and liveness requirements of `array_set_value`.
+    pub(crate) unsafe fn array_fill_range(
+        &mut self,
+        slot: GcSlot,
+        start: usize,
+        count: usize,
+        value: ArrayValue,
+    ) -> Result<(), GcError> {
+        let array = unsafe { slot.array()? };
+        array.range(start, count)?;
+        if count == 0 {
+            return Ok(());
+        }
+        unsafe { array.fill(start, count, value, &mut self.dirty) }
     }
 
     /// Copy physical slots, including holes. Both ranges are checked before mutation.
@@ -497,8 +549,8 @@ impl GcHeap {
 
     /// Shift `count` slots right and replace `start` in a single commit.
     /// # Safety
-    /// `slot` must be a live, writable Buffer. The exact incoming value must
-    /// satisfy the same admission and liveness contract as `array_set_ref`.
+    /// The receiver and input must meet the requirements of `array_set_value`.
+    /// Only a private Buffer may shift successors (`count != 0`).
     pub(crate) unsafe fn array_shift_right(
         &mut self,
         slot: GcSlot,

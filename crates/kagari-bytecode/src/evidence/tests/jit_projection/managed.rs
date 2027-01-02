@@ -163,7 +163,6 @@ fn jit_projection_preserves_scalar_inputs_and_exact_root_returns() {
             },
             JitInstruction::Construct(Constructor {
                 pc: 3,
-                requires_host_check: true,
                 dst: array,
                 kind: ConstructorKind::ScalarArray,
                 args: CallArgs {
@@ -193,7 +192,6 @@ fn jit_projection_preserves_scalar_inputs_and_exact_root_returns() {
             },
             JitInstruction::ArrayRepeat {
                 storage: ArrayStorage::plain(ArrayKind::I32),
-                requires_host_check: false,
                 pc: 7,
                 dst: replacement,
                 value: JitSlot::Scalar(loaded),
@@ -201,7 +199,6 @@ fn jit_projection_preserves_scalar_inputs_and_exact_root_returns() {
             },
             JitInstruction::ArrayRepeat {
                 storage: ArrayStorage::plain(ArrayKind::Ref),
-                requires_host_check: false,
                 pc: 8,
                 dst: texts,
                 value: JitSlot::Root(copied),
@@ -298,7 +295,6 @@ fn jit_projection_preserves_scalar_inputs_and_exact_root_returns() {
         base.instructions,
         [JitInstruction::Construct(Constructor {
             pc: 23,
-            requires_host_check: false,
             dst: tuple,
             kind: ConstructorKind::Tuple,
             args: CallArgs {

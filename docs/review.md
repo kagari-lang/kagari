@@ -13,7 +13,7 @@ witnesses before changing code; an unmeasured proposal is not a speedup.
 | [MIR liveness](review/compiler.md#mir-analysis-lifetimes) → [GC roots](review/gc.md) | A call-only argument and a Watch-only local need different retention. |
 | [Verification scratch](review/compiler.md#verification-work-and-storage) → [retained memory](performance/scale/verification.md) | A bounded work queue can still produce many distinct dense sets. |
 | [Body selection](review/runtime.md#synchronous-entry-and-return) → [reload](performance/scale/runtime-memory.md#revision-lifetimes) | An old frame can make a current call; stack headroom can change without reload. |
-| [Host reachability](review/runtime.md#suspension) → suspension | Overlapping graphs can hold different loans; one capture check does not cover the next. |
+
 | [Native batch](review/codegen.md#native-preparation-and-publication) → [JIT publication](review/jit.md) | Recycling a slot can invalidate a candidate even when the batch index fits. |
 | [Resource bounds](review/compiler.md#resource-diagnostics-and-boundary-inputs) → [storage](review/runtime.md#indexed-reads-and-writes) | Source width does not bound physical slots; capacity does not prove occupancy. |
 
@@ -156,11 +156,6 @@ bounds and once-only RHS/setter behavior on arrays, `Vec`, `VecDeque` and
   compare `fn(T) -> U` vs `F: Fn(T) -> U` across named functions, capturing
   closures and callable objects (construction, `next`, folds, code size and
   compile time).
-- **Collection reserve cost:** [`Vec::reserve`](../library/std/std/collections/sequence/vec.kgr)
-  grows to exact `length + additional` (whereas `push` grows geometrically);
-  looping `reserve(1)` before every push can trigger quadratic prefix copies
-  (~2 GB copied for 32k `i32`s). Any shared growth policy must preserve atomic
-  failure, cursor revisions and exact-fit quota success.
 
 ### JSON attribution controls
 

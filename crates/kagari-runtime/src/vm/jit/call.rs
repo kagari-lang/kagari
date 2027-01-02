@@ -57,12 +57,15 @@ impl Execution<'_> {
         let caller = self.publish_site(caller_body.exec_pc(pc), RootSite::Suspended);
         let (instruction, site) = caller_body.native_site(caller.pc);
         #[cfg(feature = "jit-dump")]
-        jit_metrics::helper(
-            caller_lease.descriptors.image_id(),
-            caller.body.index(),
-            pc,
-            instruction.opcode(),
-        );
+        {
+            jit_metrics::record(|c| c.call_replays += 1);
+            jit_metrics::helper(
+                caller_lease.descriptors.image_id(),
+                caller.body.index(),
+                pc,
+                instruction.opcode(),
+            );
+        }
         if instruction.opcode() == Opcode::CallNative {
             let ext = instruction.extension();
             let linked = self.image.native_call(ext.function_target());

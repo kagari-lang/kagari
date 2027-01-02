@@ -80,10 +80,22 @@ pub fn type_owner(name: &str) -> ModuleIdentity {
         | "SkipIterator" | "EnumerateIterator" | "ZipIterator" | "ChainIterator" => {
             module("core", "iter")
         }
+        "Sha256" => module("std", "digest"),
+        "Duration" | "TimeError" => module("std", "time"),
+        "Buffer" | "BoundsError" => module("std", "bytes"),
+        "Reader" | "Writer" | "Endian" | "BinaryError" => module("std", "binary"),
+        "DecodeError" => module("std", "hex"),
+        "Alphabet" | "Padding" => module("std", "base64"),
+        "BinaryHeap" | "BinaryHeapIter" => module("std", "collections::heap"),
+        "BitSet" | "BitSetIter" => module("std", "collections::bit_set"),
+        "BTreeMap" | "BTreeMapIter" => module("std", "collections::btree::map"),
+        "BTreeSet" | "BTreeSetIter" => module("std", "collections::btree::set"),
         "Vec" | "VecIter" => module("std", "collections::sequence::vec"),
         "VecDeque" | "DequeIter" => module("std", "collections::sequence::deque"),
         "HashMap" | "HashMapIter" => module("std", "collections::hash::map"),
         "HashSet" | "HashSetIter" => module("std", "collections::hash::set"),
+        "IndexMap" | "IndexMapIter" => module("std", "collections::hash::ordered::map"),
+        "OrderedSet" | "OrderedSetIter" => module("std", "collections::hash::ordered::set"),
         _ => panic!("unknown bundled type {name}"),
     }
     .expect("bundled type module path fits")

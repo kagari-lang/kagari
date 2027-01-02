@@ -1,0 +1,23 @@
+static var INPUT: [i32] = [];
+static var SLOTS: [Vec<i32>] = [];
+
+pub fn seed(input: [i32], count: u64) {
+    INPUT = input;
+    SLOTS = [Vec::new(); count];
+}
+
+pub fn build(slot: u64) {
+    SLOTS[slot] = Vec::from(INPUT);
+}
+
+pub fn retain(slot: u64) {
+    SLOTS[slot].retain(|item| item >= 0);
+}
+
+pub fn dedup(slot: u64) {
+    SLOTS[slot].dedup();
+}
+
+pub fn snapshot(slot: u64) -> [i32] {
+    SLOTS[slot].to_array()
+}

@@ -1,7 +1,6 @@
 use std::{collections::VecDeque, mem, sync::Arc};
 
 use kagari_base::observe;
-use kagari_exec::abi::representation::ValueType;
 
 use crate::{
     analysis::{BlockAnalysis, FunctionAnalysis, PointAnalysis, SafepointKind, SlotSet},
@@ -81,17 +80,17 @@ pub(super) fn build(
     function: &MirFunction,
     inspect_locals: bool,
     context: Context<'_>,
-    budget: &mut Budget,
 ) -> Result<FunctionAnalysis, MirVerificationError> {
     let _stage = observe::span("mir.analysis");
-    let initialized = flow::initialize(function, context, budget)?;
-    let mut blocks = build_points(function, &initialized, inspect_locals, context, budget)?;
+    let mut budget = Budget::default();
+    let initialized = flow::initialize(function, context, &mut budget)?;
+    let mut blocks = build_points(function, &initialized, inspect_locals, context, &mut budget)?;
     let (control, mut entries) = initialized.finish();
     // Forward initialization will not be read again. Reuse its allocation for
     // the backward liveness fixed point, which has the same row dimensions.
     entries.clear();
-    live_entries(function, control, &mut entries, context, budget)?;
-    record_liveness(function, &mut blocks, entries, context, budget)?;
+    live_entries(function, control, &mut entries, context, &mut budget)?;
+    record_liveness(function, &mut blocks, entries, context, &mut budget)?;
     observe::count("mir.retained_bytes", budget.retained_bytes);
     observe::count("mir.analysis_work", budget.work);
     Ok(FunctionAnalysis { blocks })
@@ -272,12 +271,12 @@ fn record_liveness(
     let mut heap = scratch_row(words, context)?;
     let mut state = scratch_row(words, context)?;
     for (index, temp) in function.temps.iter().enumerate() {
-        if temp.ty == ValueType::HeapObject {
+        if temp.ty.may_contain_gc_reference() {
             flow::insert(&mut heap, index);
         }
     }
     for (index, local) in function.locals.iter().enumerate() {
-        if local.ty == ValueType::HeapObject {
+        if local.ty.may_contain_gc_reference() {
             flow::insert(&mut heap, function.temps.len() + index);
         }
     }

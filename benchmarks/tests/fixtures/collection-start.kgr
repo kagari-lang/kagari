@@ -1,0 +1,153 @@
+use std::collections::{HashMap, HashSet, VecDeque};
+
+use std::hash::Hash;
+
+struct Key {
+    val id: u64,
+}
+
+impl PartialEq for Key {
+    fn eq(self, other: Self) -> bool {
+        self.id == other.id
+    }
+}
+
+impl Eq for Key {}
+
+impl Hash for Key {
+    fn hash(self) -> i64 {
+        self.id as i64
+    }
+}
+
+static var KEYS: [Key] = [];
+static var ENTRIES: [(Key, u64)] = [];
+static var MAPS: [HashMap<Key, u64>] = [];
+static var SETS: [HashSet<Key>] = [];
+
+fn prepare_keys(n: u64, distinct: u64) {
+    KEYS = [Key { id: 0 }; n];
+    // Equal keys are distinct objects. The first occurrence of id is at index id.
+    for i in 0u64..n {
+        KEYS[i] = Key { id: i % distinct };
+    }
+}
+
+pub fn prepare_map(count: u64, n: u64, distinct: u64) {
+    prepare_keys(n, distinct);
+    ENTRIES = [(Key { id: 0 }, 0u64); n];
+    for i in 0u64..n {
+        ENTRIES[i] = (KEYS[i], i + 1u64);
+    }
+    MAPS = [HashMap::new(); count];
+}
+
+pub fn map_from_entries(slot: u64, _n: u64) -> u64 {
+    val map = HashMap::from_entries(ENTRIES);
+    MAPS[slot] = map;
+    map.len()
+}
+
+pub fn map_snapshot(slot: u64) -> [u64] {
+    val map = MAPS[slot];
+    val result = [0u64; map.len()];
+    for (key, value) in map {
+        assert(key === KEYS[key.id]);
+        assert_eq(map[key], value);
+        result[key.id] = value;
+    }
+    result
+}
+
+pub fn prepare_set(count: u64, n: u64, distinct: u64) {
+    prepare_keys(n, distinct);
+    SETS = [HashSet::new(); count];
+}
+
+pub fn set_from(slot: u64, _n: u64) -> u64 {
+    val set = HashSet::from(KEYS);
+    SETS[slot] = set;
+    set.len()
+}
+
+pub fn set_snapshot(slot: u64) -> [u64] {
+    val set = SETS[slot];
+    val result = [0u64; set.len()];
+    for key in set {
+        assert(key === KEYS[key.id]);
+        assert(set.contains(key));
+        result[key.id] = key.id + 1u64;
+    }
+    result
+}
+
+static var INPUT: [u64] = [];
+static var VECS: [Vec<u64>] = [];
+static var DEQUES: [VecDeque<u64>] = [];
+
+fn prepare_input(n: u64) {
+    INPUT = [0u64; n];
+    for i in 0u64..n {
+        INPUT[i] = i + 1u64;
+    }
+}
+
+pub fn prepare_vec(count: u64, n: u64, capacity: u64) {
+    prepare_input(n);
+    VECS = [Vec::new(); count];
+    for slot in 0u64..count {
+        val values: Vec<u64> = Vec::with_capacity(capacity);
+        assert_eq(values.capacity(), capacity);
+        VECS[slot] = values;
+    }
+}
+
+pub fn vec_push(slot: u64, n: u64) -> u64 {
+    val values = VECS[slot];
+    val input = INPUT;
+    for i in 0u64..n {
+        values.push(input[i]);
+    }
+    values.len()
+}
+
+pub fn vec_snapshot(slot: u64) -> [u64] {
+    VECS[slot].to_array()
+}
+
+pub fn prepare_deque(count: u64, n: u64, capacity: u64) {
+    prepare_input(n);
+    DEQUES = [VecDeque::new(); count];
+    for slot in 0u64..count {
+        val queue: VecDeque<u64> = VecDeque::with_capacity(capacity);
+        assert_eq(queue.capacity(), capacity);
+        DEQUES[slot] = queue;
+    }
+}
+
+pub fn deque_push_front(slot: u64, n: u64) -> u64 {
+    val queue = DEQUES[slot];
+    val input = INPUT;
+    for i in 0u64..n {
+        queue.push_front(input[i]);
+    }
+    queue.len()
+}
+
+pub fn deque_push_back(slot: u64, n: u64) -> u64 {
+    val queue = DEQUES[slot];
+    val input = INPUT;
+    for i in 0u64..n {
+        queue.push_back(input[i]);
+    }
+    queue.len()
+}
+
+pub fn deque_snapshot(slot: u64) -> [u64] {
+    val queue = DEQUES[slot];
+    val result = [0u64; queue.len()];
+    for i in 0u64..queue.len() {
+        result[i] = queue[i];
+    }
+    result
+}

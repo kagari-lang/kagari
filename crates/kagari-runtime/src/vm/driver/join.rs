@@ -18,7 +18,7 @@ use crate::{
         pair::{PairMode, PairPlan},
         ready::{TaskId, Ticket},
     },
-    vm::{ExecutionError, Fault, TypedRoot, Value, Vm, watchdog::Watch},
+    vm::{ExecutionError, Fault, ResultOwner, TypedRoot, Value, Vm, watchdog::Watch},
 };
 
 #[cfg(test)]
@@ -339,6 +339,7 @@ impl TaskRuntime {
                 ids[index],
                 Task {
                     phase: Some(phase),
+                    result_owner: ResultOwner::Script,
                     owner: TaskOwner::Branch(Branch {
                         address: BranchAddress { group, index },
                         cancel: control.cancel.clone(),

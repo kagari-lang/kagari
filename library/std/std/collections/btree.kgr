@@ -1,0 +1,463 @@
+//! Sorted maps and sets share one path-copying B+ tree.
+
+mod map;
+
+mod set;
+
+pub use self::map::{BTreeMap, BTreeMapIter};
+
+pub use self::set::{BTreeSet, BTreeSetIter};
+
+use alloc::buffer::{Buffer, Guard};
+
+use core::cmp::{Ord, Less, Equal, Greater};
+
+use core::ops::{Bound, Included, Excluded, Unbounded, RangeBounds};
+
+use core::option::{Option, Some, None};
+
+// Non-root pages have B..=2B children. The root can be a single-record leaf.
+const B: u64 = 24u64;
+
+// A record owns its value. A page instead owns a full Buffer of children and
+// uses its last child's maximum key as the separator in the parent.
+struct Node<K, V> {
+    val key: K,
+    var value: Option<V>,
+    val children: Option<Buffer<Node<K, V>>>,
+}
+
+impl<K, V> Node<K, V> {
+    fn page(slots: Buffer<Node<K, V>>) -> Self {
+        val key = slots.read(slots.capacity() - 1u64).key;
+        Node<K, V> { key, value: None, children: Some(slots) }
+    }
+
+    fn slice(slots: Buffer<Node<K, V>>, offset: u64, count: u64) -> Self {
+        val part: Buffer<Node<K, V>> = Buffer::new(count);
+        slots.copy(offset, part, 0u64, count);
+        Node::page(part)
+    }
+
+    fn split(slots: Buffer<Node<K, V>>) -> (Self, Option<Self>) {
+        val size = slots.capacity();
+        if size <= 2u64 * B {
+            return (Node::page(slots), None);
+        }
+        val middle = size / 2u64;
+        val left = Node::slice(slots, 0u64, middle);
+        val right = Node::slice(slots, middle, size - middle);
+        (left, Some(right))
+    }
+
+    // Replace a run of zero, one or two slots in a private copy. Never edit
+    // a published page, even when the target is a sibling of the search path.
+    fn splice(self, index: u64, remove: u64, left: Self, right: Option<Self>) -> Buffer<Self> {
+        val old = self.children.unwrap();
+        val width = if right.is_some() {
+            2u64
+        } else {
+            1u64
+        };
+        val fresh: Buffer<Node<K, V>> = Buffer::new(old.capacity() - remove + width);
+        old.copy(0u64, fresh, 0u64, index);
+        fresh.write(index, left);
+        if val Some(second) = right {
+            fresh.write(index + 1u64, second);
+        }
+        val tail = index + remove;
+        old.copy(tail, fresh, index + width, old.capacity() - tail);
+        fresh
+    }
+
+    fn combine(self, other: Self) -> (Self, Option<Self>) {
+        val left = self.children.unwrap();
+        val right = other.children.unwrap();
+        val joined: Buffer<Node<K, V>> = Buffer::new(left.capacity() + right.capacity());
+        left.copy(0u64, joined, 0u64, left.capacity());
+        right.copy(0u64, joined, left.capacity(), right.capacity());
+        Node::split(joined)
+    }
+}
+
+// The bottom path slot can be one past the last record during a search.
+// Cursor paths always denote a live record and are immutable until replaced.
+struct Path<K, V> {
+    val page: Node<K, V>,
+    val slot: u64,
+    val parent: Option<Path<K, V>>,
+}
+
+impl<K, V> Path<K, V> {
+    fn item(self) -> Node<K, V> {
+        self.page.children.unwrap().read(self.slot)
+    }
+
+    fn neighbor(self, forward: bool) -> Option<Self> {
+        var path = self;
+        loop {
+            val width = path.page.children.unwrap().capacity();
+            if (forward && path.slot + 1u64 < width) || (!forward && path.slot > 0u64) {
+                break;
+            }
+            path = path.parent?;
+        }
+        val slot = if forward {
+            path.slot + 1u64
+        } else {
+            path.slot - 1u64
+        };
+        path = Path<K, V> { page: path.page, slot, parent: path.parent };
+        var child = path.item();
+        while val Some(slots) = child.children {
+            val edge = if forward {
+                0u64
+            } else {
+                slots.capacity() - 1u64
+            };
+            path = Path<K, V> { page: child, slot: edge, parent: Some(path) };
+            child = slots.read(edge);
+        }
+        Some(path)
+    }
+
+    fn grow(self, record: Node<K, V>) -> Node<K, V> {
+        var path = self;
+        var fresh = path.page.splice(path.slot, 0u64, record, None);
+        loop {
+            val (left, right) = Node::split(fresh);
+            if val Some(parent) = path.parent {
+                fresh = parent.page.splice(parent.slot, 1u64, left, right);
+                path = parent;
+            } else {
+                if val Some(second) = right {
+                    val root: Buffer<Node<K, V>> = Buffer::new(2u64);
+                    root.write(0u64, left);
+                    root.write(1u64, second);
+                    return Node::page(root);
+                }
+                return left;
+            }
+        }
+    }
+
+    fn shrink(self) -> Option<Node<K, V>> {
+        val old = self.page.children.unwrap();
+        if old.capacity() == 1u64 {
+            return None;
+        }
+        val fresh: Buffer<Node<K, V>> = Buffer::new(old.capacity() - 1u64);
+        old.copy(0u64, fresh, 0u64, self.slot);
+        val tail = self.slot + 1u64;
+        old.copy(tail, fresh, self.slot, old.capacity() - tail);
+        var child = Node::page(fresh);
+        var up = self.parent;
+        while val Some(parent) = up {
+            child = parent.repair(child);
+            up = parent.parent;
+        }
+        val root = child.children.unwrap();
+        if root.capacity() == 1u64 && root.read(0u64).children.is_some() {
+            return Some(root.read(0u64));
+        }
+        Some(child)
+    }
+
+    fn repair(self, child: Node<K, V>) -> Node<K, V> {
+        if child.children.unwrap().capacity() >= B {
+            return Node::page(self.page.splice(self.slot, 1u64, child, None));
+        }
+        // Underflow: coalesce with one neighbor, redistributing evenly if
+        // the combined children cannot fit in a single page.
+        val siblings = self.page.children.unwrap();
+        val index = if self.slot == 0u64 {
+            0u64
+        } else {
+            self.slot - 1u64
+        };
+        val (left, right) = if self.slot == 0u64 {
+            child.combine(siblings.read(1u64))
+        } else {
+            siblings.read(index).combine(child)
+        };
+        Node::page(self.page.splice(index, 2u64, left, right))
+    }
+}
+
+struct Tree<K, V> where K: Ord {
+    val guard: Guard,
+    var root: Option<Node<K, V>>,
+    var length: u64,
+    var revision: u64,
+}
+
+impl<K, V> Tree<K, V> where K: Ord {
+    fn new() -> Self {
+        Tree<K, V> { guard: Guard::new(), root: None, length: 0u64, revision: 0u64 }
+    }
+
+    fn len(self) -> u64 {
+        self.guard.check_read();
+        self.length
+    }
+
+    fn publish(self, root: Option<Node<K, V>>, length: u64) {
+        if self.revision == !0u64 {
+            core::iter::fail_overflow();
+        }
+        val revision = self.revision + 1u64;
+        self.root = root;
+        self.length = length;
+        self.revision = revision;
+    }
+
+    // Locate a gap before (or, for strict searches, after) an equal key.
+    fn partition(slots: Buffer<Node<K, V>>, key: K, strict: bool) -> u64 {
+        var lo = 0u64;
+        var hi = slots.capacity();
+        while lo < hi {
+            val mid = lo + (hi - lo) / 2u64;
+            val skip = match slots.read(mid).key.cmp(key) {
+                Less => true,
+                Equal => strict,
+                Greater => false,
+            };
+            if skip {
+                lo = mid + 1u64;
+            } else {
+                hi = mid;
+            }
+        }
+        lo
+    }
+
+    fn boundary(slots: Buffer<Node<K, V>>, bound: Bound<K>, upper: bool) -> u64 {
+        match bound {
+            Included(key) => Tree::partition(slots, key, upper),
+            Excluded(key) => Tree::partition(slots, key, !upper),
+            Unbounded => if upper {
+                slots.capacity()
+            } else {
+                0u64
+            },
+        }
+    }
+
+    // Separators are subtree maxima. A gap at the start of a leaf can
+    // still have a predecessor in the nearest skipped subtree.
+    fn search(self, bound: Bound<K>, upper: bool) -> Option<Node<K, V>> {
+        var page = self.root?;
+        var prior: Option<Node<K, V>> = None;
+        loop {
+            val slots = page.children.unwrap();
+            val n = slots.capacity();
+            val slot = Tree::boundary(slots, bound, upper);
+            if slots.read(0u64).children.is_none() {
+                if !upper {
+                    if slot == n {
+                        return None;
+                    }
+                    return Some(slots.read(slot));
+                }
+                if slot > 0u64 {
+                    return Some(slots.read(slot - 1u64));
+                }
+                var previous = prior?;
+                while val Some(children) = previous.children {
+                    previous = children.read(children.capacity() - 1u64);
+                }
+                return Some(previous);
+            }
+            val next = if slot == n {
+                n - 1u64
+            } else {
+                slot
+            };
+            if upper && next > 0u64 {
+                prior = Some(slots.read(next - 1u64));
+            }
+            page = slots.read(next);
+        }
+    }
+
+    fn gap(self, bound: Bound<K>, upper: bool) -> Option<Path<K, V>> {
+        var page = self.root?;
+        var parent: Option<Path<K, V>> = None;
+        loop {
+            val slots = page.children.unwrap();
+            val n = slots.capacity();
+            var slot = Tree::boundary(slots, bound, upper);
+            if slots.read(0u64).children.is_none() {
+                return Some(Path<K, V> { page, slot, parent });
+            }
+            if slot == n {
+                slot -= 1u64;
+            }
+            parent = Some(Path<K, V> { page, slot, parent });
+            page = slots.read(slot);
+        }
+    }
+
+    fn position(self, bound: Bound<K>, upper: bool) -> Option<Path<K, V>> {
+        val path = self.gap(bound, upper)?;
+        if upper {
+            return path.neighbor(false);
+        }
+        if path.slot == path.page.children.unwrap().capacity() {
+            return None;
+        }
+        Some(path)
+    }
+
+    fn locate(self, key: K) -> (Option<Path<K, V>>, Option<Node<K, V>>) {
+        self.guard.probe();
+        val gap = self.gap(Included(key), false);
+        var found: Option<Node<K, V>> = None;
+        if val Some(path) = gap {
+            if path.slot < path.page.children.unwrap().capacity() {
+                val item = path.item();
+                if val Equal = item.key.cmp(key) {
+                    found = Some(item);
+                }
+            }
+        }
+        self.guard.leave();
+        (gap, found)
+    }
+
+    fn get(self, key: K) -> Option<V> {
+        self.guard.probe();
+        var result: Option<V> = None;
+        if val Some(item) = self.search(Included(key), false) {
+            if val Equal = item.key.cmp(key) {
+                result = item.value;
+            }
+        }
+        self.guard.leave();
+        result
+    }
+
+    fn insert(self, key: K, value: V) -> Option<V> {
+        self.guard.check_write();
+        val (gap, found) = self.locate(key);
+        if val Some(item) = found {
+            val previous = item.value;
+            item.value = Some(value);
+            return previous;
+        }
+        if self.length == !0u64 {
+            core::iter::fail_overflow();
+        }
+        val result: Option<V> = None;
+        val record = Node<K, V> { key, value: Some(value), children: None };
+        val root = match gap {
+            Some(path) => path.grow(record),
+            None => {
+                val slots: Buffer<Node<K, V>> = Buffer::new(1u64);
+                slots.write(0u64, record);
+                Node::page(slots)
+            },
+        };
+        self.publish(Some(root), self.length + 1u64);
+        result
+    }
+
+    fn erase(self, path: Path<K, V>) {
+        self.publish(path.shrink(), self.length - 1u64);
+    }
+
+    fn remove(self, key: K) -> Option<V> {
+        self.guard.check_write();
+        val (gap, found) = self.locate(key);
+        val previous = found?.value;
+        self.erase(gap.unwrap());
+        previous
+    }
+
+    fn clear(self) {
+        self.guard.check_write();
+        self.publish(None, 0u64);
+    }
+
+    fn pop_path(self, last: bool) -> Option<Path<K, V>> {
+        self.guard.check_write();
+        self.position(Unbounded, last)
+    }
+
+    fn bound(self, bound: Bound<K>, upper: bool) -> Option<Node<K, V>> {
+        self.guard.probe();
+        val item = self.search(bound, upper);
+        self.guard.leave();
+        item
+    }
+
+    fn open(self) -> Cursor<K, V> {
+        self.guard.check_read();
+        val path = self.position(Unbounded, false);
+        Cursor<K, V> { tree: self, revision: self.revision, path, last: None, fused: false }
+    }
+
+    fn range<R: RangeBounds<K>>(self, bounds: R) -> Cursor<K, V> {
+        self.guard.probe();
+        val lower = bounds.start_bound();
+        val upper = bounds.end_bound();
+        var path = self.position(lower, false);
+        var last: Option<Node<K, V>> = None;
+        if val Some(start) = path {
+            match upper {
+                Unbounded => (),
+                _ => {
+                    if val Some(item) = self.search(upper, true) {
+                        if val Greater = start.item().key.cmp(item.key) {
+                            path = None;
+                        } else {
+                            last = Some(item);
+                        }
+                    } else {
+                        path = None;
+                    }
+                },
+            };
+        }
+        self.guard.leave();
+        Cursor<K, V> { tree: self, revision: self.revision, path, last, fused: false }
+    }
+}
+
+struct Cursor<K, V> where K: Ord {
+    val tree: Tree<K, V>,
+    val revision: u64,
+    var path: Option<Path<K, V>>,
+    var last: Option<Node<K, V>>,
+    var fused: bool,
+}
+
+impl<K, V> Cursor<K, V> where K: Ord {
+    fn current(self) -> Option<Node<K, V>> {
+        if self.fused {
+            return None;
+        }
+        self.tree.guard.check_read();
+        if self.tree.revision != self.revision {
+            alloc::buffer::fail_revision();
+        }
+        Some(self.path?.item())
+    }
+
+    fn advance(self) {
+        val path = self.path.unwrap();
+        if val Some(last) = self.last {
+            if path.item() === last {
+                self.path = None;
+                self.last = None;
+                return;
+            }
+        }
+        self.path = path.neighbor(true);
+    }
+
+    fn finish(self) {
+        self.last = None;
+        self.fused = true;
+    }
+}

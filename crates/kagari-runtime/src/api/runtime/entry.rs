@@ -4,7 +4,6 @@ use std::sync::Arc;
 
 use kagari_base::cancellation::{CancellationSubscription, CancellationToken};
 use kagari_exec::abi::representation::SlotBank;
-
 use kagari_types::{
     scalar::BuiltinType,
     ty::{Ty, TyKind},
@@ -15,7 +14,7 @@ use crate::{
     code::reflection::{EntryType, core_result},
     scalar::Scalar,
     vm::{
-        ExecutionError, Fault, TypedRoot, Value as Returned, Vm,
+        ExecutionError, Fault, Value as Returned, Vm,
         driver::{TaskHandle, TaskOutcome},
     },
 };
@@ -191,11 +190,7 @@ impl EntryValue {
                 let field = *field;
                 // SAFETY: the enclosing root still owns this exact Result field
                 // and there is no collection before the separate lease is made.
-                let root = unsafe { heap.root(field) }?;
-                Returned::Ref(TypedRoot {
-                    ty: ty.clone(),
-                    root,
-                })
+                Returned::Ref(unsafe { vm.root_export(field, ty, None) }?)
             }
             _ => return Err(Fault::InvalidAggregateLayout),
         };

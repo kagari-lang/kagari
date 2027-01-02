@@ -33,6 +33,11 @@ impl<T> Buffer<T> {
     /// Initialize or replace an in-bounds slot.
     pub native fn write(self, index: u64, value: T);
 
+    /// Initialize or replace count slots starting at start with one value.
+    /// References stay shared. An empty range may start at capacity.
+    /// Trap before mutation if the range exceeds capacity.
+    pub native fn fill(self, start: u64, count: u64, value: T);
+
     /// Copy the first count elements into a fresh fixed-length array.
     /// Trap if count exceeds capacity or the prefix contains a vacancy.
     ///
@@ -90,7 +95,7 @@ impl<T> Buffer<T> {
 /// Attach one guard to a shared owner, independently of its backing storage.
 /// Acquisition lasts until leave or the acquiring synchronous frame exits.
 pub struct Guard {
-    var state: u64
+    var state: u64,
 }
 
 impl Guard {

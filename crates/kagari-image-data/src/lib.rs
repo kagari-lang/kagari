@@ -27,4 +27,10 @@ pub static IMAGES: &[(&str, &[u8])] = &[
     ("log", include_bytes!("../image/log.kbc")),
     #[cfg(feature = "io")]
     ("io", include_bytes!("../image/io.kbc")),
+    #[cfg(feature = "time")]
+    ("time", include_bytes!("../image/time.kbc")),
+    #[cfg(feature = "bytes")]
+    ("bytes", include_bytes!("../image/bytes.kbc")),
+    #[cfg(feature = "digest")]
+    ("digest", include_bytes!("../image/digest.kbc")),
 ];

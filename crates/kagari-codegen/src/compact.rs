@@ -40,7 +40,7 @@ pub fn check_cancel(cancel: &CancellationToken) -> Result<(), BackendCompileErro
 /// cards of a large reference array and call the context's `remember`
 /// leaf for a clean old parent before any exit or transfer. This also
 /// applies inside private and retained calls. Never replay the store.
-/// Reservations require the enabled callback and any Host proof. Pass
+/// Reservations require the active installation and enabled callback. Pass
 /// the exact linked request or consume the linked bitmap between helpers.
 /// For a bitmap, check the full charge against overflow and the current
 /// ceiling. Take the lowest free bit only if another remains. Commit

@@ -1,8 +1,9 @@
 # Collection Interfaces and Storage
 
 [std::collections](../../library/std/std/collections.kgr) defines six collection
-interfaces and re-exports `Vec<T>`, `VecDeque<T>`, `HashMap<K, V>`, `HashSet<T>`
-and their cursors. The containers are shared Script structs with private fields. They use
+interfaces and re-exports `Vec<T>`, `VecDeque<T>`, `HashMap<K, V>`, `HashSet<T>`,
+`IndexMap<K, V>`, `OrderedSet<T>`, `BTreeMap<K, V>`, `BTreeSet<T>`,
+`BinaryHeap<T>`, `BitSet` and their cursors. The containers are shared Script structs with private fields. They use
 [Alloc storage and guards](builtins.md#backing-storage-and-guards), not a Rust
 layout selected by an interface. Custom Script collections can implement Core's
 `Index`, `IndexSet`, `Iterable`, `Iterator` and `FromIterator` without Std. See also
@@ -47,7 +48,8 @@ requires `K: Eq + Hash`; `HashSet` requires `T: Eq + Hash`. These concrete types
 promise neither insertion order nor sorted traversal. Equal map keys keep the
 original key and the last inserted value; sets keep the original member on
 duplicate insertion. Stored key equality and hashes must remain stable, including
-changes through aliases. Ordered hash and tree containers are not installed by Std.
+changes through aliases. The same key obligations apply to insertion-ordered
+hash containers.
 
 Probing uses the selected Kagari `Hash` and `PartialEq` implementations under
 `Eq`. The [key contract](value-semantics.md#hash-containers-and-user-obligations)
@@ -64,12 +66,12 @@ construction can finish without allocation. A later failure materializing the
 returned value for the host preserves the completed advance. See
 [heap accounting](runtime.md#collection-pressure-and-failure).
 Adding a new entry, removing an existing entry or clearing
-the table invalidates existing cursors; the next read traps. Duplicate set
+the table invalidates live cursors; their next read traps. Duplicate set
 insertion and missed removal do not invalidate cursors.
 
 ## Stored key protocols across reload
 
-HashMap and HashSet carry the key type and checked Hash/Eq selection
+HashMap, HashSet, IndexMap and OrderedSet carry the key type and checked Hash/Eq selection
 relationships, not construction-time callback bodies. Lookup, insertion
 and removal select the current callback implementations through ordinary call
 routes, even when the table predates publication. Existing signatures, key types
@@ -116,9 +118,9 @@ fn main() -> u64 {
 Replacing `readable[0]` or calling `readable.push(...)` is rejected. Updating its
 referenced Cell is permitted and requires no container writeback. Read-only views
 provide neither deep freezing nor snapshots. Structural edits through any writable alias
-invalidate existing Std cursors, which check revisions on subsequent reads.
+invalidate live Std cursors, which check revisions on subsequent reads.
 A structural revision must never wrap back to a value held by an old
-cursor. Exhaustion traps before the edit commits in either
+cursor. Revision exhaustion traps before the edit commits in either
 [integer profile](value-semantics.md#explicit-integer-arithmetic).
 
 ## Conversion and dispatch
@@ -244,9 +246,9 @@ The linked Script declarations define the signatures. Import these types from
 
 | Type | Construction | Cursor from `Iterable::iter` | Inherent operations |
 | --- | --- | --- | --- |
-| [`Vec<T>`](../../library/std/std/collections/sequence/vec.kgr) | `new`, `from([T])`, `from_fn(length, make)` | `VecIter<T>` | `first`, `last`, `truncate(length)`, `swap(left, right)`, `sort`, `sort_by_key`, `retain`, `dedup` |
-| [`VecDeque<T>`](../../library/std/std/collections/sequence/deque.kgr) | `new` | `DequeIter<T>` | `len`, `is_empty`, `get`, `front`, `back`, `push_front`, `push_back`, `pop_front`, `pop_back`, `clear` |
-| [`HashMap<K, V>`](../../library/std/std/collections/hash/map.kgr) | `new`, `from_entries([(K, V)])` | `HashMapIter<K, V>` | `to_entries()` |
+| [`Vec<T>`](../../library/std/std/collections/sequence/vec.kgr) | `new`, `from([T])`, `from_fn(length, make)` | `VecIter<T>` | `first`, `last`, `truncate(length)`, `swap(left, right)`, `sort`, `sort_by_key`, `retain`, `dedup`, `to_array`, `extend`, `reverse`, `swap_remove`, `contains`, `binary_search`, `binary_search_by`, `binary_search_by_key`, `partition_point` |
+| [`VecDeque<T>`](../../library/std/std/collections/sequence/deque.kgr) | `new` | `DequeIter<T>` | `len`, `is_empty`, `get`, `front`, `back`, `push_front`, `push_back`, `pop_front`, `pop_back`, `clear`, `extend`, `rotate_left`, `rotate_right` |
+| [`HashMap<K, V>`](../../library/std/std/collections/hash/map.kgr) | `new`, `from_entries([(K, V)])` | `HashMapIter<K, V>` | `to_entries()`, `keys`, `values`, `get_key_value`, `get_or_insert_with`, `update` |
 | [`HashSet<T>`](../../library/std/std/collections/hash/set.kgr) | `new`, `from([T])` | `HashSetIter<T>` | — |
 
 All four implement `FromIterator`, `Iterable`, and conditional `PartialEq`
@@ -254,6 +256,15 @@ and `Debug`. Concrete `Debug` renders contents when the element types (both
 key and value for a map) implement `Debug`. Each concrete cursor implements
 `Iterator` and `Iterable`; starting another traversal of a container creates an
 independent cursor, while iterating an existing cursor shares its progress.
+
+`VecIter`, `DequeIter`, `HashMapIter` and `HashSetIter` are fused. Once their
+own `next()` successfully produces `None`, all aliases keep returning `None`
+without consulting the collection, even after a structural edit. This includes
+interface views of that cursor. Returning the last `Some`, failing to construct
+a result, leaving a loop with `break` or exhausting a `take(0)` adapter does
+not fuse the underlying cursor. Until the first successful `None`, even an
+empty cursor must check access and revision. This is not a requirement on
+custom iterators or adapters.
 
 [`HashMap::from_entries`](../../library/std/std/collections/hash/map.kgr)
 inserts pairs in array order. Repeated equal keys keep the first stored key
@@ -271,6 +282,16 @@ the original collection intact. Capacity changes preserve logical order,
 cursor progress and revision. The same read and write guards apply as for
 length and insertion.
 
+For `Vec` and `VecDeque`, `reserve` grows geometrically. When growth is
+needed, choose the larger of `len() + additional` and twice the old capacity,
+clamping only the doubled capacity to the `u32` Buffer extent. A request
+beyond that extent still fails. Thus `reserve(1)` before each push copies
+only a linear number of elements in total. `reserve_exact(additional: u64)`
+uses exactly `len() + additional` when growing. Neither operation shrinks
+or invalidates a cursor. Both require write access even for a no-op. Under
+a tight heap quota the old and new buffers must fit together: `reserve`
+can fail where `reserve_exact` succeeds. There is no automatic retry.
+
 Hash capacity discounts deleted buckets that the next probe might miss.
 Empty tables can reclaim all buckets on the first write. Rebuilding uses
 cached hashes, preserves dense traversal order and calls no user code.
@@ -280,9 +301,41 @@ A deque copies only its occupied runs, in logical order.
 exclusive length, in order. It writes directly into fresh storage. A trap
 publishes no vector and preserves earlier callback effects. `first` and
 `last` return None on empty input. `truncate(length)` removes the suffix
-and invalidates cursors only when shortening the vector. It retains capacity.
+and invalidates live cursors only when shortening the vector. It retains capacity.
 
-There is no `try_reserve`, `shrink_to_fit`, `Vec::reverse` or `Vec::distinct`, no generic list
+`Vec.to_array()` copies the live prefix into independent fixed storage.
+`Vec` and `VecDeque` `extend(source)` consume one iterable in encounter order,
+appending at the back. Each push commits independently. Extending from the
+same live collection can therefore invalidate the source after one push.
+`Vec.swap_remove(index)` removes and returns the item, filling its position
+with the former last element; invalid positions trap like indexed access.
+It takes constant storage operations. If interrupted between swapping and
+releasing the last slot, the swap stands, the length and full multiset are
+preserved, and existing live cursors are invalidated.
+`Vec.reverse()` and deque `rotate_left(count)` / `rotate_right(count)` reorder
+in place. Counts through the length are valid, larger counts trap. A no-op
+preserves cursors; completed swaps preserve the multiset on interruption and
+the first reorder invalidates live cursors.
+
+`Vec.contains(value)` uses `PartialEq`. On sorted input `binary_search(value)`,
+`binary_search_by(compare)` and `binary_search_by_key(key, project)` return
+`Result<u64, u64>`: `Ok` at a match or `Err` at its insertion position.
+Comparisons order the element against the target. `partition_point(predicate)`
+finds the first false in a true-then-false partition, or the length. These
+searches take logarithmically many probes. Comparison and predicate callbacks
+permit nested reads but not mutations of the searched sequence.
+
+`HashMap.keys()` and `values()` are live cursor projections in entry order.
+`get_key_value(key)` returns the stored key and current value as an optional
+pair. `get_or_insert_with(key, make)` returns the current value or computes
+and inserts a missing value once. `update(key, change: fn(Option<V>) -> V)`
+computes and stores a new value once, returning it. Both synchronous callbacks
+run under the table probe guard: nested reads are legal, same-table writes
+trap, and a failed callback leaves the pending edit unapplied. Equal keys
+retain the original representative. Neither method adds a dynamic `Map`
+slot or exposes an entry borrow.
+
+There is no `try_reserve`, `shrink_to_fit` or `Vec::distinct`, no generic list
 `dedup`, `reverse` or `retain`, and no installed windows/chunks, set algebra,
 joining or grouping helpers on these interfaces. See the
 [Std follow-up inventory](../standard-library-inventory.md#6-array-vec-hashmap-and-hashset)
@@ -293,20 +346,20 @@ for proposed additions, not current capabilities.
 `swap(left: u64, right: u64)` validates both indices before any change, even
 if they are equal. An invalid index fails with `HostCallFailure`. Equal valid
 indices leave values and cursors unchanged. Different valid indices exchange the
-two elements and invalidate existing cursors in a single commit. A failure before
+two elements and invalidate live cursors in a single commit. A failure before
 the commit changes neither value nor cursor revision.
 
 ### `VecDeque<T>`
 
 A deque is a shared double-ended sequence, not a `List` or `MutableList`.
 `Index<u64, Output = T>` and `IndexSet<u64, T>` use a zero-based offset from
-the front, even across a wrap. Replacement checks the current write guard and
-logical bounds before computing the physical slot from the current head and
+the front, even across a wrap. Replacement checks logical bounds before
+computing the physical slot from the current head and
 capacity. It preserves length, order and cursor revision. Reads and writes at
 offsets at or beyond `len()` trap with `HostCallFailure`.
 `get` uses the same offset; missing entries, including the
 front or back of an empty deque, return `None`. Pushes return `()`.
-A successful push or pop, or any successful `clear`, invalidates cursors; an
+A successful push or pop, or any successful `clear`, invalidates live cursors; an
 empty pop returns `None` without invalidating them. `clear` keeps the backing
 capacity. A pop roots a removed reference before clearing its slot; once the
 removal commits, a later failure to publish the `Option` does not undo it.
@@ -316,12 +369,100 @@ runs in front-to-back order into a new buffer before replacing the old one.
 Both allocations count toward peak quota. Removed managed slots are released
 so the backing buffer does not retain their objects.
 
+### Insertion-ordered hash containers
+
+`IndexMap<K, V>` and `OrderedSet<T>` implement `MutableMap` and `MutableSet`
+respectively, with the same `Eq + Hash` key, probe guard, reload and insertion
+results as HashMap and HashSet. `OrderedSet` is a collection, distinct from
+`core::ops::IndexSet`. `new`, `Default`, `with_capacity` and `FromIterator`
+build independent storage. New keys append. Overwriting an equal key keeps
+its original object and position; duplicate members do nothing. Removing and
+reinserting appends at the end.
+
+`get_index`, `first` and `last` return optional stored pairs or members;
+`index_of_key` (map) and `index_of` (set) return optional zero-based `u64`
+positions. Positions are not stable handles. Subscripts always address keys.
+`remove` (including via an interface) and `shift_remove` preserve order by
+shifting the suffix. `swap_remove` fills the gap with the last entry instead.
+`remove_index` and `swap_remove_index` perform the corresponding edits by
+position and return the removed pair or member, or `None` out of range.
+
+Iteration is live in storage order and fused. Insertions of new keys, successful
+removals and clear invalidate live cursors. Misses and replacements preserve
+progress. Failure preparing the result or probing a key leaves the edit pending
+and unapplied. Once a shift commits, cancellation does not undo removal; both
+positional and keyed access must observe the same survivors and order.
+
+### Sorted maps and sets
+
+`BTreeMap<K, V>` and `BTreeSet<T>` implement `MutableMap` and `MutableSet`.
+Keys require `Ord`, not `Hash`. `cmp` returning `Equal` defines membership
+and must agree with `Eq`. Preserve the order through aliases and reload:
+ordinary calls select current comparisons; publication does not rebuild a
+stored tree. `new`, `Default` and `FromIterator` create independent trees.
+Equal insertions keep the original representative, returning the previous
+map value or `false` for a set. Missing map subscripts panic with `map key
+not found`. `first` and `last` return the least and greatest pair or member;
+`pop_first` and `pop_last` remove it. All four return `None` on empty trees.
+
+`lower_bound` returns the first item meeting a lower `Bound`, `upper_bound`
+the last meeting an upper `Bound`. `Included` admits equality, `Excluded`
+rejects it and `Unbounded` imposes no constraint. `range(bounds)` reads
+`RangeBounds.start_bound` then `end_bound` once each. It yields the ascending
+intersection, empty for reversed or disjoint limits. Bound callbacks and
+comparisons permit nested reads but reject same-tree writes. Callback
+failure, quota exhaustion or cancellation before publication leaves the
+pending change unapplied, including during splits and merges. Prior callback
+effects survive. A completed change is never rolled back.
+
+`iter`, dynamic iteration and ranges use live ascending cursors. Opening
+resolves the endpoints; `next` needs no comparisons. Insertion of a new key,
+successful removal or `clear` invalidates live cursors. A missed removal,
+duplicate member or value replacement does not; unread values stay live.
+Build the result and successor before advancing. After the first successful
+`None` a cursor stays exhausted. Drop invalidated cursors to release any
+old nodes retained through their traversal paths. Lookup and edits take
+O(log n), traversal of k results including setup O(log n + k), excluding
+callback and GC costs. Structural edits can require O(log n) temporary
+managed storage even for removal.
+
+### Priority queues and bit sets
+
+[`BinaryHeap<T>`](../../library/std/std/collections/heap.kgr) requires `Ord`.
+`new` and `Default` create an empty max-heap. `from_iter` consumes the input
+once and builds in linear time. `peek` reads the maximum; `pop` removes one
+maximum. Both return `None` when empty. Ties have no stability guarantee.
+`push` and `pop` take logarithmic comparisons on an ordered heap. Keep the
+ordering relation stable across aliases and reload while elements are stored.
+A comparison cannot access the same heap, including through a live cursor.
+`iter` traverses current storage, not priority order. A committed append,
+removal, swap or clear invalidates live cursors; exhaustion is fused.
+
+A failed comparison leaves every element present at its start in the heap,
+possibly reordered. In particular a new item already appended by `push` stays
+in the heap, and `pop` does not remove its result until sifting succeeds.
+Cancellation preserves completed edits, including a committed removal.
+A failed append or initial swap does not make an ordered heap require repair.
+After interruption, `len`, `is_empty`, `iter` and `clear` need no comparisons.
+The next `peek`, `push` or `pop` first restores potentially broken heap order
+in linear time. If repair fails, the same recovery rule applies again.
+
+[`BitSet`](../../library/std/std/collections/bit_set.kgr) is a growable set of
+`u64` bit indices. `new` and `Default` create an empty set. `insert` and
+`remove` report whether membership changed. `contains` and `remove` return
+false beyond the allocated words; `insert` must fit the backing word extent
+and heap quota. Failed growth may leave extra zero words, not new members.
+`len` counts members, not bits of storage. `first` and `last` return the
+least and greatest members or `None`. `clear` removes all members. Iteration
+is ascending and fused. Membership changes and clear invalidate live cursors;
+missed removals and duplicate insertions do not.
+
 ## Content protocols and helpers
 
-These are the collection content contracts. Array and the concrete Std
-collections provide `PartialEq` under the listed bounds. All four Std collections also implement
+Array and the four Std collections listed below provide `PartialEq` under
+the listed bounds. Those four Std collections also implement
 `Eq` when the same bounds hold with `Eq` in place of `PartialEq`. None
-implements content `Hash`. Key membership still requires `Eq + Hash`.
+implements content `Hash`. Hash-table membership still requires `Eq + Hash`.
 
 | Concrete type | `PartialEq` bound |
 | --- | --- |
@@ -353,7 +494,7 @@ a helper that already short-circuited does not read further to detect one.
 
 These interface helpers preserve left-to-right execution of callbacks and iterator
 reads and retain completed effects.
-Structural edits to Std collections invalidate existing cursors; the next affected read traps.
+Structural edits to Std collections invalidate live cursors; the next affected read traps.
 Custom iterators retain their declared behavior. Working values stay rooted.
 Script calls and loops follow [execution cancellation](execution.md#opt-in-execution-cancellation);
 finite storage moves need no internal polls. No implicit snapshot, freeze,
@@ -381,15 +522,30 @@ is the only dynamic sorting slot; `sort_by_key<K>` is a concrete Vec method or
 a statically selected extension, not a dynamic `MutableList` method.
 
 Sorting is stable. Key selectors run during comparisons without an implicit
-cached-key prepass. In-place algorithms preserve container identity and do not
+cached-key prepass. For each comparison, concrete `Vec.sort_by_key` reads
+both items (right, then left), evaluates the right key, then the left key,
+then calls `cmp` on the right key with the left key. A failure skips the
+remaining evaluations. In-place algorithms preserve container identity and do not
 promise rollback on callback failure, receiver failure or cancellation.
 Vec sorting preserves the original element multiset; its order may change
-on failure. `retain` and `dedup` process elements in encounter order and keep
-survivors in order on success. On failure, completed removals stay committed;
-the accepted prefix retains its order and the unvisited suffix retains its
-values but is not guaranteed to retain its order. Completed callback effects
-remain visible.
-Comparator consistency is the caller's obligation; comparison counts are unspecified.
+on failure. Comparator consistency is the caller's obligation; comparison
+counts are unspecified.
+
+`retain` and `dedup` process elements in encounter order and preserve survivor
+order. Compaction uses no scratch allocation: it advances two indices and
+uses `Buffer.swap` to move survivors over rejected items. This does not exempt
+callbacks, closures or element transport from ordinary allocation charges.
+Only after the scan succeeds does one `Buffer.release` clear the rejected
+suffix and commit the shorter length. Rejected objects count against the
+live heap quota until that commit, so a later allocating callback can fail
+even if the final vector would fit.
+
+On a trap or cancellation before truncation, the original length and full
+multiset remain, including all rejected items. The accepted prefix stays in
+order, rejects may have moved and unvisited elements remain in their original
+slots. Completed swaps and callback effects stand. For example, rejecting 1,
+accepting 2 and trapping on 3 in `[1, 2, 3, 4]` leaves `[2, 1, 3, 4]` and
+invalidates live cursors. A rejection without a swap or truncation does not.
 
 Vec sorting, `retain` and `dedup` enter an exclusive guard on the shared
 sequence. Callbacks cannot access its slots through another alias, but unrelated
@@ -419,7 +575,7 @@ The protocol names themselves require the usual imports when written as bounds.
 
 | Form | Required protocol | Operation | Std targets |
 | --- | --- | --- | --- |
-| `C::[]` | `CollectionLiteral` | `begin_literal(0u64)` | All four |
+| `C::[]` | `CollectionLiteral` | `begin_literal(0u64)` | Vec, VecDeque, HashSet, HashMap |
 | `C::[x, y]` | `FromElements: CollectionLiteral` | Begin, then `append` each `Element` | Vec, VecDeque, HashSet |
 | `M::[k: v]` | `FromEntries: CollectionLiteral` | Begin, then `put` each `Key` and `Value` | HashMap |
 | `C::[x; n]` | `FromRepeat: FromElements` | `from_repeat(x, n)` with inherited `Element` | Vec |
@@ -518,11 +674,12 @@ Std containers have ordinary Script object identity. Read-only access is
 expressed by ordinary interface types, not by a `CollectionAccess` descriptor
 or a separate concrete read-only Map/Set family. A read-only interface cannot
 recover writable access; another concrete alias can still mutate the receiver.
-External Host state and scoped Host handles remain subject to
-[Host interop](host-interop.md), not a collection-specific exception. Linking
-rejects direct and tuple-wrapped Host handles as Buffer elements. A different
-admitted reference can still hide a scoped or actively borrowed capability;
-retention checks apply before publication. See [arrays, buffers and guards](../architecture/runtime.md#arrays-buffers-and-guards).
+Fixed arrays and Buffers can store [Host proxies](host-interop.md#external-host-access-and-scope),
+including scoped and tuple-wrapped values. Sealed storage adapters move managed
+references, not Rust payloads. Copying an expired proxy is not access; extracting
+it directly to Rust or using its Host authority fails. This does not grant an
+external Native provider permission to accept Host arguments. Ordinary bounds,
+vacancy, Guard and [GC barrier rules](../architecture/runtime.md#arrays-buffers-and-guards) apply.
 
 The [single-entry Serde record witness](../../crates/kagari/tests/compact_composition/map_entry_record.rs)
 uses an explicit record conversion and ordinary `Map`/`MutableMap` calls. It

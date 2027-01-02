@@ -59,6 +59,8 @@ pub struct InvocationWork {
     pub private_entries: u64,
     /// Transfers through a Runtime helper site, excluding raw callbacks.
     pub helpers: usize,
+    /// Original calls executed by Runtime from generated code, including ordinary bridges.
+    pub call_replays: usize,
     /// Transfers through the general Native invoker, including from helpers.
     pub native_calls: usize,
     /// Calls into the compiled Native leaf bridge. Raw byte moves count only bytes.

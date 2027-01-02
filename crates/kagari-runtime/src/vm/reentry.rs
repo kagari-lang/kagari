@@ -8,7 +8,7 @@ use stacker::remaining_stack;
 use kagari_exec::ids::FunctionRef;
 
 use super::{
-    Argument, Execution, ExecutionError, Fault, FaultOrigin, Value,
+    Argument, Execution, ExecutionError, Fault, FaultOrigin, ResultOwner, Value,
     native::guard::GuardFloor,
     statics::{abandoned_initializer, initializer_failure},
 };
@@ -85,7 +85,13 @@ impl Execution<'_> {
             .code
             .direct_target(slot)
             .ok_or(Fault::InvalidCallable)?;
-        self.reenter_admitted((index, Some(body)), None, None, arguments)
+        self.reenter_admitted(
+            (index, Some(body)),
+            None,
+            None,
+            arguments,
+            ResultOwner::Rust,
+        )
     }
 
     pub(super) fn reenter_exact(
@@ -94,7 +100,7 @@ impl Execution<'_> {
         arguments: &[Argument<'_>],
     ) -> Result<Value, ExecutionError> {
         self.check_cancel()?;
-        self.reenter_admitted((body, None), None, None, arguments)
+        self.reenter_admitted((body, None), None, None, arguments, ResultOwner::Rust)
     }
 
     /// Restore the temporary-root stack on normal return, failure, or unwind.
@@ -121,18 +127,19 @@ impl Execution<'_> {
         &mut self,
         (index, prepared): (BodyIndex, Option<&PreparedFunc>),
         retained: Option<Selection>,
-        receiver: Option<GcSlot>,
+        captures: Option<GcSlot>,
         arguments: &[Argument<'_>],
+        owner: ResultOwner,
     ) -> Result<Value, ExecutionError> {
         let mut suffix = Reentry::new(self)?;
         let execution = &mut suffix.execution;
         let mut origin = FaultOrigin::Instruction;
         let result = execution
-            .enter_body(index, prepared, retained, receiver, arguments)
+            .enter_body(index, prepared, retained, captures, arguments)
             .and_then(|()| {
                 #[cfg(feature = "jit-dump")]
                 execution.scratch.frames[suffix.frames].mark_reentry();
-                execution.run_from(suffix.frames, &mut origin)
+                execution.run_from(suffix.frames, &mut origin, owner)
             });
         result.map_err(|fault| {
             #[cfg(feature = "debugger")]

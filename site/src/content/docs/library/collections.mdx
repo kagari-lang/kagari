@@ -19,6 +19,10 @@ Kagari separates **concrete storage** (`[T]`, `Vec`, `VecDeque`, `HashMap`,
 | Push/pop at both ends | `VecDeque<T>` | Double-ended queue. |
 | Key-value lookup | `HashMap<K, V>` | Requires `K: Eq + Hash`; iteration order is unspecified. |
 | Unique membership | `HashSet<T>` | Requires `T: Eq + Hash`. |
+| Insertion order and keyed lookup | `IndexMap<K, V>`, `OrderedSet<T>` | `get_index` reads a position. `remove` keeps order; `swap_remove` fills the gap from the end. |
+| Sorted keys and ranges | `BTreeMap<K, V>`, `BTreeSet<T>` | Requires `Ord`, not `Hash`. `items.range(10..20)` visits keys from 10 up to but excluding 20. Keep ordering stable, including across reloads. |
+| Highest priority first | `BinaryHeap<T>` | Requires `T: Ord`. Use `pop`, not iteration, for priority order. |
+| Dense integer membership | `BitSet` | Iterates in ascending order. Storage scales with the highest index. |
 | Read-only view without copying | `List<T>`, `Map<K, V>`, `Set<T>` | Live interface view over an existing container. |
 
 ## Collection literals
@@ -101,6 +105,44 @@ directly from the standard library source.
 <LibraryExamples owner="HashMap" path="library/std/std/collections/hash/map.kgr" methods={['from_entries', 'insert', 'get', 'remove']} />
 <LibraryExamples owner="HashSet" path="library/std/std/collections/hash/set.kgr" methods={['insert', 'contains', 'remove']} />
 
+### Keeping insertion order
+
+Replacing an existing key leaves it in position. Removing it and inserting it
+again appends it. Use a key rather than a position for a long-lived reference.
+
+```kagari
+use std::collections::IndexMap;
+
+fn main() {
+    val jobs = IndexMap<i32, i32>::from_iter([(30, 1), (10, 2), (20, 3)]);
+    jobs[10] = 4;
+    assert_eq(jobs.get_index(1), Some((10, 4)));
+    jobs.shift_remove(10);
+    jobs.insert(10, 5);
+    assert_eq(jobs.last(), Some((10, 5)));
+}
+```
+
+### Priority queues and visited indices
+
+```kagari
+use std::collections::{BinaryHeap, BitSet};
+
+fn main() {
+    val jobs = BinaryHeap<u64>::from_iter([3u64, 64u64, 3u64]);
+    val visited = BitSet::new();
+    while val Some(id) = jobs.pop() {
+        visited.insert(id);
+    }
+    assert_eq(visited.len(), 2u64);
+    assert_eq(visited.first(), Some(3u64));
+}
+```
+
+Keep priorities stable while stored. If a comparison fails during `push`,
+the new item may already be present. Inspect the heap before retrying.
+`peek`, `push` and `pop` repair interrupted ordering automatically.
+
 ## Custom keys and sorting
 
 - **Hash keys**: Derive `#[derive(PartialEq, Eq, Hash)]` on custom structs or
@@ -109,7 +151,11 @@ directly from the standard library source.
   `Eq` or `Hash`.
 - **Sorting**: Import `ListExt` for non-mutating `sorted` / `sorted_by` /
   `sorted_by_key`, and `MutableListExt` for in-place `sort` / `sort_by` /
-  `sort_by_key`. On concrete `Vec`, `retain` and `dedup` also mutate in place.
+  `sort_by_key`.
+- **Filtering in place**: `Vec.retain` and `Vec.dedup` need no temporary index
+  tables. Rejected elements still count against the heap quota until all
+  callbacks succeed. If a callback fails, every original element remains in
+  the vector, but some may have moved.
 - **Cursor invalidation**: Structurally growing, removing, or reordering a
   collection while holding an active cursor traps on that cursor's next read.
 

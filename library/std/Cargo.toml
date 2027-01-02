@@ -17,6 +17,9 @@ random = ["collections"]
 debug = []
 log = []
 io = []
+time = []
+bytes = []
+digest = []
 
 [dependencies]
 kagari-std-profile.workspace = true

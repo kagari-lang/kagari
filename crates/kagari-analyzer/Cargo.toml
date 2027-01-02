@@ -8,7 +8,7 @@ publish = false
 [dependencies]
 kagari-core-source.workspace = true
 kagari-format.workspace = true
-kagari-std-source = { workspace = true, features = ["full", "log"] }
+kagari-std-source = { workspace = true, features = ["full", "log", "time", "bytes", "digest"] }
 kagari-hir.workspace = true
 kagari-lint.workspace = true
 kagari-sema.workspace = true

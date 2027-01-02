@@ -57,8 +57,8 @@ local-definition pressure, other placements, ABIs or integrated acceptance.
 
 Schema registration does not issue a handle. Compare unused, issued, active,
 revoked and past-use states, including the same actor before and after use.
-A typed scalar field need not hide a proxy; opaque arrays or captures can.
-Keep transitive storage checks, scoped access, callback and retention failures.
+Ordinary storage must not depend on issuance history. Check live receiver
+access, direct exports and retained callback delivery separately.
 Check an independent game tick against Rust with both scalar updates and a
 real reference edge. A pure-loop change at `bd3476406` from 7.19 to 547.25 µs
 on registration alone was a historical eligibility defect, not an intrinsic

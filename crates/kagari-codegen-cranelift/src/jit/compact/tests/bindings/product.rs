@@ -8,7 +8,7 @@ use kagari_exec::{
 use kagari_types::visibility::Visibility;
 use std::sync::Arc;
 
-fn body(fields: [BuiltinType; 2], read_index: u32) -> JitBody {
+fn body(fields: [BuiltinType; 2], read_index: u32, first: u16) -> JitBody {
     let cancel = CancellationToken::default();
     let declaration = DefinitionId::root(ModuleIdentity::single_file("product.kgr"))
         .unwrap()
@@ -60,8 +60,17 @@ fn body(fields: [BuiltinType; 2], read_index: u32) -> JitBody {
     };
     // An unrelated staged root precedes the deferred receiver. Both the
     // incoming components and the read definitions have reversed SSA IDs.
-    let mut homes = vec![Scalar(0), Scalar(1), Scalar(2), Scalar(3), Root(0)];
-    let mut instructions = vec![
+    let homes = [
+        Scalar(0),
+        Scalar(1),
+        Scalar(2),
+        Scalar(3),
+        Root(0),
+        Scalar(first + 1),
+        Scalar(first),
+    ];
+    let value = JitSlot::Group(ScalarGroup::Two([6, 5]), None);
+    let instructions = vec![
         StageRoot { src: 4, dst: 2 },
         access(
             3,
@@ -73,39 +82,28 @@ fn body(fields: [BuiltinType; 2], read_index: u32) -> JitBody {
             2,
             3,
         ),
-    ];
-    let [a, b] = fields.map(builtin_representation);
-    let (group_result, value) = if EXECUTION_CANCELLATION {
-        // Only writes can be installed when reads require an exit poll.
-        (None, JitSlot::Empty)
-    } else {
-        homes.extend([Scalar(5), Scalar(4)]);
-        let result = JitSlot::Group(ScalarGroup::Two([6, 5]), None);
-        instructions.push(access(
+        access(
             5,
             InstalledOp::ReadProduct {
                 element: element.clone(),
                 layout: Arc::clone(layout),
             },
-            result,
+            value,
             0,
             1,
-        ));
-        (
-            Some(GroupResult {
-                words: ScalarGroup::Two([a, b]),
-                root: false,
-            }),
-            result,
-        )
-    };
+        ),
+    ];
+    let [a, b] = fields.map(builtin_representation);
     let group = ComponentHome {
         logical: 1,
-        first: 4,
+        first,
         layout: values.transport(&element, true, 2).unwrap(),
     };
     JitBody {
-        group_result,
+        group_result: Some(GroupResult {
+            words: ScalarGroup::Two([a, b]),
+            root: false,
+        }),
         scalar_receiver: false,
         export_leaf: None,
         overflow: Default::default(),
@@ -138,11 +136,9 @@ fn body(fields: [BuiltinType; 2], read_index: u32) -> JitBody {
 
 #[test]
 fn installed_product_checks_permission_and_replays_the_remapped_window() {
-    let body = body([BuiltinType::I16, BuiltinType::F32], 0);
+    let body = body([BuiltinType::I16, BuiltinType::F32], 0, 4);
     let cancel = CancellationToken::default();
-    if !EXECUTION_CANCELLATION {
-        assert!(Guards::derive(&body, &cancel).unwrap().in_range(5));
-    }
+    assert!(Guards::derive(&body, &cancel).unwrap().in_range(5));
     let image = CraneliftBackend::for_host()
         .unwrap()
         .compile_jit(&[Some(body)], JitTargets::Eager(1), &cancel)
@@ -199,7 +195,7 @@ fn installed_product_checks_permission_and_replays_the_remapped_window() {
         assert_eq!(ctx.return_pc, if success { 7 } else { usize::MAX });
         assert_eq!(
             out,
-            if success && !EXECUTION_CANCELLATION {
+            if success {
                 [signed, float, 2]
             } else {
                 [UNWRITTEN; 3]
@@ -219,6 +215,108 @@ fn installed_product_checks_permission_and_replays_the_remapped_window() {
 }
 
 #[test]
+fn product_read_checks_vacancy_before_exit_and_preserves_aliased_index() {
+    #[repr(C)]
+    struct Trace {
+        banks: JitBanks,
+        sites: Vec<usize>,
+        homes: Vec<[u64; 2]>,
+        stop: usize,
+    }
+
+    unsafe extern "C" fn poll(runtime: *mut c_void, site: usize) -> i32 {
+        // SAFETY: each invocation lends the trace and both initialized homes.
+        let trace = unsafe { &mut *runtime.cast::<Trace>() };
+        trace.sites.push(site);
+        trace
+            .homes
+            .push(unsafe { trace.banks.scalars.add(1).cast::<[u64; 2]>().read() });
+        if site == instruction(5) && trace.sites.len() == trace.stop {
+            JIT_STATUS_CANCELLED
+        } else {
+            JIT_STATUS_OK
+        }
+    }
+
+    // Result SSA ids 6 and 5 reuse the homes of the read index and second input.
+    let mut body = body([BuiltinType::U64; 2], 1, 1);
+    body.blocks[0]
+        .instructions
+        .insert(2, StageRoot { src: 4, dst: 2 });
+    let image = CraneliftBackend::for_host()
+        .unwrap()
+        .compile_jit(
+            &[Some(body)],
+            JitTargets::Eager(1),
+            &CancellationToken::default(),
+        )
+        .unwrap();
+    let entry = image.entry(0).unwrap().select(true);
+    let bounds = JitTrap::ArrayIndexOutOfBounds.status(5).unwrap();
+    let hole = JitTrap::Trap.status(5).unwrap();
+    for (read, stop, fault) in [
+        (1, 3, JIT_STATUS_OK),
+        (0, 3, hole),
+        ((1 << 32) + 1, 3, bounds),
+        (u64::MAX, 2, bounds),
+        (1, 0, JIT_STATUS_OK),
+    ] {
+        let header =
+            (2 << 32) | ((ArrayKind::Product as u64) << 16) | (u64::from(heap::ARRAY) << 8);
+        let mut object = [header, (1 << 63) | 16, 0, 0, 0, 0, 0];
+        let owner = object.as_mut_ptr().cast();
+        let mut roots = [owner, ptr::null_mut(), ptr::null_mut(), ptr::null_mut()];
+        let inputs = [1, read, 22, 11];
+        let mut scalars = [UNWRITTEN; 10];
+        scalars[..4].copy_from_slice(&inputs);
+        let mut trace = Trace {
+            banks: JitBanks {
+                roots: roots.as_mut_ptr(),
+                scalars: scalars.as_mut_ptr(),
+                ..Default::default()
+            },
+            sites: vec![],
+            homes: vec![],
+            stop,
+        };
+        let mut ctx = isolated_context(ptr::from_mut(&mut trace).cast());
+        ctx.capacity = JitCapacity::CURRENT;
+        ctx.cancel_flag = &REQUESTED;
+        ctx.poll = poll;
+        let mut out = [UNWRITTEN; 3];
+        // SAFETY: the live two-element Product has a bitmap and complete banks.
+        let status = unsafe { entry.invoke(&mut ctx, inputs.as_ptr(), out.as_mut_ptr()) };
+        let polls = if !EXECUTION_CANCELLATION {
+            0
+        } else if fault == JIT_STATUS_OK {
+            3
+        } else {
+            2
+        };
+        let expected = if stop != 0 && stop == polls {
+            JIT_STATUS_CANCELLED
+        } else {
+            fault
+        };
+        assert_eq!(
+            trace.sites,
+            [instruction(3), instruction(5), instruction(5)][..polls]
+        );
+        assert_eq!(trace.homes, vec![[read, 22]; polls]);
+        assert_eq!(status, expected);
+        assert_eq!(&object[4..], &[11, 22, 2]);
+        if status == JIT_STATUS_OK {
+            assert_eq!((ctx.return_pc, out), (7, [11, 22, 2]));
+            assert_eq!(roots[2], ptr::null_mut());
+        } else {
+            assert_eq!((ctx.return_pc, out), (usize::MAX, [UNWRITTEN; 3]));
+            assert_eq!(&scalars[..4], &inputs);
+            assert_eq!(roots[2], owner);
+        }
+    }
+}
+
+#[test]
 fn zero_stride_product_commits_one_bit_before_a_later_hole_fault() {
     unsafe extern "C" fn cancel_write(_: *mut c_void, site: usize) -> i32 {
         if site == instruction(3) {
@@ -228,7 +326,7 @@ fn zero_stride_product_commits_one_bit_before_a_later_hole_fault() {
         }
     }
 
-    let body = body([BuiltinType::Unit; 2], 1);
+    let body = body([BuiltinType::Unit; 2], 1, 4);
     let image = CraneliftBackend::for_host()
         .unwrap()
         .compile_jit(
@@ -239,7 +337,7 @@ fn zero_stride_product_commits_one_bit_before_a_later_hole_fault() {
         .unwrap();
     let entry = image.entry(0).unwrap().select(true);
     let header = (13 << 32) | ((ArrayKind::Product as u64) << 16) | (u64::from(heap::ARRAY) << 8);
-    for read in [7, 8] {
+    for (read, stop) in [(7, false), (8, false), (8, true)] {
         let mut object = [header, 1 << 63, 0x0201];
         let mut roots = [
             object.as_mut_ptr().cast(),
@@ -256,14 +354,14 @@ fn zero_stride_product_commits_one_bit_before_a_later_hole_fault() {
         };
         let mut ctx = isolated_context(ptr::from_mut(&mut banks).cast());
         ctx.capacity = JitCapacity::CURRENT;
-        if read == 8 {
+        if stop {
             ctx.cancel_flag = &REQUESTED;
             ctx.poll = cancel_write;
         }
         let mut out = [UNWRITTEN; 3];
         // SAFETY: the live zero-stride Buffer has two bitmap bytes and complete banks.
         let actual = unsafe { entry.invoke(&mut ctx, [7, read, 0, 0].as_ptr(), out.as_mut_ptr()) };
-        if EXECUTION_CANCELLATION && read == 8 {
+        if EXECUTION_CANCELLATION && stop {
             assert_eq!(
                 (actual, object),
                 (JIT_STATUS_CANCELLED, [header, 1 << 63, 0x0201])
@@ -271,9 +369,7 @@ fn zero_stride_product_commits_one_bit_before_a_later_hole_fault() {
             continue;
         }
         assert_eq!(object, [header, 1 << 63, 0x0281]);
-        if EXECUTION_CANCELLATION {
-            assert_eq!(actual, JIT_STATUS_OK);
-        } else if read == 7 {
+        if read == 7 {
             assert_eq!((actual, out), (JIT_STATUS_OK, [0, 0, 2]));
         } else {
             assert_eq!(

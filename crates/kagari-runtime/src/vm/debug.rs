@@ -1,7 +1,7 @@
 //! Synchronous observations of a host-owned root while driving ready work.
 //! Observing a point does not suspend the VM or create another continuation.
 
-use std::{slice, sync::Arc};
+use std::sync::Arc;
 
 use kagari_base::cancellation::{CancellationToken, Cancelled};
 use kagari_bytecode::{
@@ -321,11 +321,7 @@ impl DebugPoint<'_, '_> {
                 } else {
                     self.execution.scratch.refs[frame.ref_base as usize + slot]
                 };
-                if value.is_null()
-                    || !self
-                        .execution
-                        .check_parkable(slice::from_ref(&value), true)?
-                {
+                if value.is_null() {
                     return Ok(WatchValue::UNAVAILABLE);
                 }
                 // SAFETY: verified locals refer to the active root's live banks.

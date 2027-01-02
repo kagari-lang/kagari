@@ -1,0 +1,177 @@
+use core::cmp::Ordering;
+
+use core::future::Future;
+
+use core::ops::{Bound, RangeBounds, Unbounded};
+
+use std::collections::{BTreeMap, BTreeSet, MutableMap};
+
+#[derive(PartialEq, Eq)]
+struct Key {
+    val id: i32,
+}
+
+fn key(id: i32) -> Key {
+    Key { id }
+}
+
+static val TREE: BTreeMap<Key, i32> = BTreeMap::new();
+static var CURSOR: Iterator<Item = (Key, i32)> = TREE.iter();
+static var FAULT: i32 = 0;
+static var EFFECTS: i32 = 0;
+
+impl PartialOrd for Key {
+    fn partial_cmp(self, other: Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for Key {
+    fn cmp(self, other: Self) -> Ordering {
+        if FAULT != 0 {
+            val fault = FAULT;
+            FAULT = 0;
+            val alias: MutableMap<Key, i32> = TREE;
+            assert(alias.get(key(5)) == Some(50));
+            EFFECTS += 1;
+            if fault == 1 {
+                panic("tree comparison");
+            }
+            alias[key(5)] = -1;
+        }
+        self.id.cmp(other.id)
+    }
+}
+
+struct Bounds {}
+
+impl RangeBounds<Key> for Bounds {
+    fn start_bound(self) -> Bound<Key> {
+        assert(EFFECTS == 0 && TREE.contains_key(key(5)));
+        EFFECTS += 1;
+        Unbounded
+    }
+
+    fn end_bound(self) -> Bound<Key> {
+        assert(EFFECTS == 1);
+        EFFECTS += 1;
+        TREE.clear();
+        Unbounded
+    }
+}
+
+// Ascending insertion overflows the root at 49, leaving 24 + 25 records.
+// Deleting the least key then coalesces both leaves into a new root.
+pub fn prepare(merge: bool) {
+    TREE.clear();
+    val count = if merge {
+        49
+    } else {
+        48
+    };
+    for i in 0..count {
+        TREE.insert(key(i), i * 10);
+    }
+    CURSOR = TREE.range(key(1)..=key(10));
+    EFFECTS = 0;
+}
+
+pub fn edit(merge: bool) {
+    if merge {
+        assert(TREE.remove(key(0)) == Some(0));
+    } else {
+        assert(TREE.insert(key(48), 480).is_none());
+    }
+}
+
+pub async fn interrupt(merge: bool) {
+    edit(merge);
+}
+
+pub fn attempt(mode: i32) {
+    if mode == 4 {
+        FAULT = 1;
+        TREE.get(key(5));
+    } else if mode == 3 {
+        TREE.range(Bounds {});
+    } else {
+        FAULT = mode;
+        edit(mode == 2);
+    }
+}
+
+static var BLOCK: [u8] = [];
+
+pub fn reserve_heap(bytes: u64) {
+    BLOCK = [0u8; bytes];
+}
+
+pub fn stale() {
+    CURSOR.next();
+}
+
+pub fn verify(merge: bool, committed: bool, effects: i32) {
+    assert(EFFECTS == effects);
+    val start = if merge && committed {
+        1
+    } else {
+        0
+    };
+    val end = if merge || committed {
+        49
+    } else {
+        48
+    };
+    assert(TREE.len() == (end - start) as u64);
+    val all = TREE.iter();
+    for i in start..end {
+        val (stored, value) = all.next().unwrap();
+        assert(stored.id == i && value == i * 10 && TREE[key(i)] == value);
+    }
+    assert(all.next().is_none());
+    if !committed {
+        assert(CURSOR.next() == Some((key(1), 10)));
+        edit(merge);
+    }
+    assert(TREE.insert(key(5), 70) == Some(50));
+}
+
+static val MEMBERS: BTreeSet<i32> = BTreeSet::new();
+static var ITEMS: Iterator<Item = i32> = MEMBERS.iter();
+
+pub fn invalidate(mode: i32) {
+    MEMBERS.clear();
+    MEMBERS.insert(2);
+    ITEMS = MEMBERS.range(1..4);
+    if mode == 0 {
+        MEMBERS.clear();
+    } else if mode == 1 {
+        MEMBERS.insert(4);
+    } else {
+        MEMBERS.pop_last();
+    }
+    ITEMS.next();
+}
+
+static val PAYLOADS: BTreeMap<i32, [u8]> = BTreeMap::new();
+
+pub fn release(clear: bool) {
+    for i in 0..16 {
+        PAYLOADS[i] = [i as u8; 2048];
+    }
+    if clear {
+        PAYLOADS.clear();
+    } else {
+        for i in 0..14 {
+            PAYLOADS.remove(i);
+        }
+    }
+}
+
+pub fn pressure(bytes: u64, live: u64) {
+    val block = [0u8; bytes];
+    assert(block.len() == bytes && PAYLOADS.len() == live);
+    if live > 0u64 {
+        assert(PAYLOADS[14][0] == 14u8 && PAYLOADS[15][0] == 15u8);
+    }
+}

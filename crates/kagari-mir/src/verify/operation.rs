@@ -6,7 +6,7 @@ use crate::{
     },
     verify::{
         Context, MirVerificationError, MirVerificationErrorKind as Error, constant_fits,
-        layout::ModuleIndex, suspension::invalid_retained_slot,
+        layout::ModuleIndex,
     },
 };
 use kagari_exec::{
@@ -122,8 +122,7 @@ pub(super) fn verify(
             context.expect(dst.ty, ValueType::HeapObject, "Future destination")?;
             for (index, (argument, parameter)) in arguments.iter().zip(&callee.params).enumerate() {
                 context.expect(argument.ty, parameter.ty, "Future capture")?;
-                if invalid_retained_slot(argument.ty, callee.semantic.params.get(&index))
-                    || !callee.semantic.params.contains_key(&index)
+                if !callee.semantic.params.contains_key(&index)
                     || function.temp_type(argument.temp) != callee.local_type(parameter.local)
                 {
                     return Err(invalid());
@@ -551,10 +550,7 @@ pub(super) fn verify(
             }
             for (capture, param) in captures.iter().zip(&callee.params) {
                 context.expect(capture.ty, param.ty, "closure capture")?;
-                let source = function.semantic.registers.get(&capture.temp.index());
-                if invalid_retained_slot(capture.ty, source)
-                    || function.temp_type(capture.temp) != callee.local_type(param.local)
-                {
+                if function.temp_type(capture.temp) != callee.local_type(param.local) {
                     return Err(context.error(Error::InvalidCall(*target)));
                 }
             }

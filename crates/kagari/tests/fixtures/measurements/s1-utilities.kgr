@@ -1,0 +1,145 @@
+use std::math::FloatMath;
+
+use std::random::{Rng, choose_weighted};
+
+fn floats32() -> bool {
+    val one = 1.0f32;
+    val largest = f32::from_bits(0x7f7fffffu32);
+    val inf = f32::from_bits(0x7f800000u32);
+    val nan = f32::from_bits(0x7fc00000u32);
+    one.inv_lerp(5.0f32, 2.0f32) == 0.25f32 &&
+        one.remap(2.0f32, 4.0f32, 10.0f32, 20.0f32) == 5.0f32 &&
+        one.smoothstep(0.0f32, 4.0f32) == 0.15625f32 &&
+        one.smoothstep(2.0f32, 3.0f32) == 0.0f32 &&
+        one.smoothstep(one, one).is_nan() &&
+        one.move_towards(-one, 0.25f32) == 0.75f32 &&
+        one.move_towards(2.0f32, 4.0f32) == 2.0f32 &&
+        largest.move_towards(-largest, largest) == 0.0f32 &&
+        one.approx_eq(1.25f32, 0.25f32, 0.0f32) &&
+        one.approx_eq(2.0f32, 0.0f32, 0.5f32) &&
+        !one.approx_eq(2.0f32, 0.5f32, 0.25f32) &&
+        inf.approx_eq(inf, 0.0f32, 0.0f32) &&
+        !inf.approx_eq(-inf, largest, largest) &&
+        !nan.approx_eq(nan, largest, largest) &&
+        largest.approx_eq(-largest, 0.0f32, 2.0f32) &&
+        !largest.approx_eq(-largest, largest, 1.5f32)
+}
+
+fn floats64() -> bool {
+    val one = 1.0;
+    val largest = f64::from_bits(0x7fefffffffffffffu64);
+    val inf = f64::from_bits(0x7ff0000000000000u64);
+    val nan = f64::from_bits(0x7ff8000000000000u64);
+    assert_approx_eq(-0.0, 0.0, 0.0, 0.0);
+    assert_approx_eq(-inf, -inf, 0.0, 0.0);
+    assert_approx_eq(0.0, 0.125, 0.125, 0.0);
+    assert_approx_eq(4.0, 3.0, 0.0, 0.25);
+    assert_approx_eq(largest, -largest, 0.0, 2.0);
+    one.inv_lerp(-one, 2.0) == -0.5 &&
+        one.remap(-one, 0.0, 10.0, 4.0) == -2.0 &&
+        one.remap(one, 2.0, 4.0, nan) == 4.0 &&
+        one.smoothstep(4.0, 0.0) == 0.84375 &&
+        one.smoothstep(-one, 0.0) == 1.0 &&
+        nan.smoothstep(0.0, one).is_nan() &&
+        one.move_towards(4.0, 0.5) == 1.5 &&
+        one.move_towards(-one, 4.0) == -one &&
+        (-largest).move_towards(largest, largest) == 0.0 &&
+        largest.move_towards(-largest, inf) == -largest &&
+        one.move_towards(nan, one).is_nan() &&
+        (-0.0).approx_eq(0.0, -0.0, 0.0) &&
+        one.approx_eq(1.25, 0.25, 0.0) &&
+        one.approx_eq(2.0, 0.0, 0.5) &&
+        inf.approx_eq(inf, 0.0, 0.0) &&
+        !inf.approx_eq(largest, largest, largest) &&
+        !one.approx_eq(nan, largest, largest) &&
+        largest.approx_eq(-largest, 0.0, 2.0) &&
+        !largest.approx_eq(-largest, largest, 1.5)
+}
+
+fn draws() -> bool {
+    val rng = Rng::from_seed(0u64);
+    val empty: Vec<String> = Vec::new();
+    val values = Vec::from(["a", "b", "c"]);
+    val retry = Rng::from_seed(0u64);
+    // Seed-zero reference words. The last span rejects six words before accepting the seventh.
+    rng.next_u32() == 0x53175d61u32 &&
+        rng.next_f32().to_bits() == 0x3ec3b4deu32 &&
+        rng.choose(empty).is_none() &&
+        rng.choose(values) == Some("b") &&
+        values == Vec::from(["a", "b", "c"]) &&
+        rng.choose(Vec::from([42])) == Some(42) &&
+        rng.range_u64(0xfffffffffffffff0u64, 0xffffffffffffffffu64) == 0xfffffffffffffff4u64 &&
+        rng.range_u64(0x7fffffffffffffffu64, 0xffffffffffffffffu64) == 0x8543c37757f08d99u64 &&
+        rng.range_u64(0u64, 0xffffffffffffffffu64) == 0xdb7490c75ab5026eu64 &&
+        retry.range_u64(0u64, 0x8000000000000001u64) == 0x5b7490c75ab5026du64 &&
+        retry.next_u64() == 0xd87343e6464bc959u64
+}
+
+fn weighted() -> bool {
+    val rng = Rng::from_seed(0u64);
+    val empty: [(i32, u64)] = [];
+    assert(choose_weighted(rng, empty).is_none());
+    assert(choose_weighted(rng, [(7, 0u64), (8, 0u64)]).is_none());
+    // First seed-zero word equals the first interval's exclusive end.
+    val end = 0x53175d61490b23dfu64;
+    val chosen = [2];
+    val choices = [([1], end), ([0], 0u64), (chosen, !0u64 - end)];
+    assert(choose_weighted(rng, choices).unwrap() === chosen);
+    assert_eq(rng.next_u64(), 0x61da6f3dc380d507u64);
+    val single = Rng::from_seed(0u64);
+    assert_eq(choose_weighted(single, [(42, 1u64)]), Some(42));
+    assert_eq(single.next_u64(), 0x61da6f3dc380d507u64);
+    val reference = Rng::from_seed(42u64);
+    val actual = Rng::from_seed(42u64);
+    val pairs = [(10, 2u64), (20, 0u64), (30, 3u64), (40, 1u64)];
+    val expanded = [10, 10, 30, 30, 30, 40];
+    for _ in 0..64 {
+        val expected = expanded[reference.range_u64(0u64, 6u64)];
+        assert_eq(choose_weighted(actual, pairs), Some(expected));
+    }
+    pairs == [(10, 2u64), (20, 0u64), (30, 3u64), (40, 1u64)] &&
+        reference.next_u64() == actual.next_u64()
+}
+
+pub fn check() -> bool {
+    floats32() && floats64() && draws() && weighted()
+}
+
+pub fn overflow_weights() {
+    choose_weighted(STREAM, [(1, !0u64), (2, 1u64)]);
+}
+
+pub fn bad_assertion() {
+    val largest = f64::from_bits(0x7fefffffffffffffu64);
+    assert_approx_eq(largest, -largest, largest, 1.5);
+}
+
+pub fn bad_tolerance() {
+    assert_approx_eq(1.0, 1.0, 0.0, f64::from_bits(0x7ff0000000000000u64));
+}
+
+pub fn bad_abs() {
+    (1.0f32).approx_eq(1.0f32, -1.0f32, 0.0f32);
+}
+
+pub fn bad_rel() {
+    (1.0f64).approx_eq(1.0, 0.0, f64::from_bits(0x7ff8000000000000u64));
+}
+
+pub fn negative_delta() {
+    (1.0f64).move_towards(1.0, -1.0);
+}
+
+pub fn nan_delta() {
+    (1.0f32).move_towards(1.0f32, f32::from_bits(0x7fc00000u32));
+}
+
+static val STREAM: Rng = Rng::from_seed(0u64);
+
+pub fn sample(min: u64, max: u64) -> u64 {
+    STREAM.range_u64(min, max)
+}
+
+pub fn next_word() -> u64 {
+    STREAM.next_u64()
+}

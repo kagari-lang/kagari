@@ -12,7 +12,7 @@ mutable object continues to refer to that same object. Enum payloads
 cannot be reassigned in place.
 
 Ordinary structs and arrays have object identity. This includes the Script structs
-`Vec`, `VecDeque`, `HashMap`, `HashSet`, `StringBuilder` and `Rng`. Assignment,
+`Vec`, `VecDeque`, `HashMap`, `HashSet`, `IndexMap`, `OrderedSet`, `StringBuilder` and `Rng`. Assignment,
 argument passing, and returns share their identity. `val` prevents rebinding a
 slot, not mutation of the referenced object. Container copy operations are
 shallow. There is no generic deep-copy or deep-freeze operation in v1.
@@ -32,7 +32,7 @@ object; rebinding an extracted `var` leaf does not write back to its source fiel
 
 [Collection access](collection-access.md) distinguishes read-only `List<T>`, `Map<K, V>` and `Set<T>` from writable `MutableList<T>`,
 `MutableMap<K, V>` and `MutableSet<T>`. Std implements these interfaces with
-`Vec`, `HashMap` and `HashSet`. `VecDeque` is a separate double-ended sequence.
+`Vec`, `HashMap`, `IndexMap`, `BTreeMap`, `HashSet`, `OrderedSet` and `BTreeSet`. `VecDeque` is a separate double-ended sequence.
 Array literals infer `[T]`. Access
 conversion preserves the underlying object. Copy/factory algorithms are not
 part of the current foundational collection interface.
@@ -52,7 +52,7 @@ Core enum comparison uses declaration identity, applied type arguments and
 variant identity; adding or reordering private variants in a later execution
 version does not change comparison of an existing variant with the same members.
 Floating-point equality follows IEEE comparisons (`NaN != NaN`, `-0 == +0`).
-HashMap keys and HashSet members require `Eq + Hash`; the Map and Set
+Keys and members in Std hash containers require `Eq + Hash`; the Map and Set
 interfaces do not. The GC traces retained keys as well as values.
 Authors must preserve equality-relevant state while keys are stored.
 See [standard protocols](builtins.md#collection-types).
@@ -386,7 +386,8 @@ specified member order and failure behavior. `===` never invokes a user callback
 
 ### Hash containers and user obligations
 
-`HashMap` keys and `HashSet` elements require `Eq + Hash`; map values do not.
+`HashMap` and `IndexMap` keys and `HashSet` and `OrderedSet` elements require
+`Eq + Hash`; map values do not.
 The `Map` and `Set` interfaces do not impose those bounds on other implementations.
 Membership uses the selected `Hash` and `PartialEq` implementations under `Eq`.
 A hash collision does not prove equality, and distinct objects may be equal.
@@ -935,7 +936,8 @@ slot. Existing aliases retain the original object and length.
 Evaluate `value`, then the `u64` count, exactly once, including at length zero.
 Each position receives the same value. References preserve identity, including
 inside tuples, enums and generic values. Repetition neither clones objects nor
-wraps them in `Option`. Ordinary storage checks still reject Host capabilities.
+wraps them in `Option`. Repeating a [Host proxy](host-interop.md#external-host-access-and-scope)
+shares the proxy, not a Rust loan or a new registration.
 
 `core::array::from_fn(count, make)` constructs a fresh `[T]`. Evaluate both
 arguments once, then call `make(i)` in ascending `u64` index order, once for

@@ -34,7 +34,6 @@ use crate::{
     },
     vm::{
         ActorData, Argument, CallFrame, Execution, Fault, Vm,
-        host::RETENTION_VISITS,
         scratch::Scratch,
         tests::{assert_idle, core_native, function},
     },
@@ -166,7 +165,7 @@ fn callback_root_argument_rejects_a_scoped_edge_after_closure_construction() {
             let slot = vm.heap.alloc_host_handle(handle).unwrap();
             // SAFETY: protect the fresh proxy across closure construction and any collection.
             let scoped = unsafe { vm.heap.root(slot) }.unwrap();
-            let mut staged = None;
+            let mut staged = false;
             let mut inject = |heap: &mut GcHeap, scratch: &mut Scratch, frame: CallFrame, op| {
                 if op != Opcode::CallNative {
                     return;
@@ -184,8 +183,10 @@ fn callback_root_argument_rejects_a_scoped_edge_after_closure_construction() {
                     );
                     heap.set_ref(closure, 0, proxy).unwrap();
                 }
-                staged = Some((closure, proxy));
-                RETENTION_VISITS.set(Some(Vec::new()));
+                // SAFETY: the outgoing bank still roots the rewritten closure.
+                assert_eq!(unsafe { heap.refs(closure) }.unwrap(), &[proxy]);
+                assert!(!staged);
+                staged = true;
             };
             let mut scratch = Scratch::default();
             let result = Execution {
@@ -206,11 +207,7 @@ fn callback_root_argument_rejects_a_scoped_edge_after_closure_construction() {
                 before_instruction: Some(&mut inject),
             }
             .run(entry, &args);
-            let visits = RETENTION_VISITS
-                .take()
-                .expect("reached native argument staging");
-            let (closure, proxy) = staged.unwrap();
-            assert_eq!(visits, [(closure, false), (proxy, false)]);
+            assert!(staged, "reached native argument staging");
             let Err(error) = result else {
                 panic!("the staged loan escaped")
             };

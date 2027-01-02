@@ -75,6 +75,21 @@ static KagariStatus meter_read(void *data, const KagariVal *args, size_t count, 
     return KAGARI_OK;
 }
 
+typedef struct {
+    unsigned entries;
+    KagariRoot retained;
+} HostCallbackProbe;
+
+static KagariStatus keep_callback(void *data, KagariNativeCtx *ctx, const KagariVal *args,
+                                  size_t argc, KagariVal *out, KagariError **error) {
+    (void)data;
+    HostCallbackProbe *probe = kagari_ctx_actor_data(ctx);
+    CHECK(probe && argc == 1 && args[0].tag == KAGARI_VAL_CALLBACK);
+    ++probe->entries;
+    *out = (KagariVal){.tag = KAGARI_VAL_UNIT};
+    return kagari_ctx_root_retain(ctx, args[0].as.root, &probe->retained, error);
+}
+
 static KagariEngine *host_engine(void) {
     KagariEngineBuilder *builder = kagari_engine_builder_new();
     KagariModuleBuilder *module = kagari_module_builder_new(text("game"));
@@ -99,10 +114,90 @@ static KagariEngine *host_engine(void) {
     method.receiver = text("Meter");
     method.invoke = meter_read;
     OK(kagari_module_add_host_method(module, &method, &err));
+    uint32_t callback = KAGARI_VAL_CALLBACK;
+    KagariSignatureDesc reader = {NULL, 0, KAGARI_VAL_I32};
+    KagariFnDesc keep = {text("keep"), {&callback, 1, KAGARI_VAL_UNIT}, KAGARI_EFFECT_CONTEXT, &reader, 1};
+    OK(kagari_module_add_fn(module, &keep, keep_callback, NULL, NULL, &err));
     OK(kagari_engine_builder_add_module(builder, module, &err));
     KagariEngine *engine = NULL;
     OK(kagari_engine_build(builder, &engine, &err));
     return engine;
+}
+
+static void host_callbacks(KagariSharedProgram *program, KagariHostTypeId *type) {
+    HostCallbackProbe probe = {0};
+    KagariRuntime *rt = kagari_program_create_runtime(program, NULL, false, &probe, NULL);
+    CHECK(rt);
+    unsigned releases = 0;
+    HostObject loan = {.runtime = rt, .hp = 43, .releases = &releases};
+    KagariVal out;
+    const char *paths[] = {"capture", "install"};
+    for (size_t i = 0; i < COUNT(paths); ++i) {
+        KagariFunc *fn = NULL;
+        OK(kagari_program_bind_func(program, text(paths[i]), KAGARI_CALL_SCOPED, NULL, &fn, &err));
+        memset(&out, 0xa5, sizeof out);
+        EXPECT(KAGARI_ERR_HOST_CALLBACK,
+               kagari_runtime_call_scoped(rt, fn, type, &loan, NULL, 0, NULL, &out, &err));
+        CHECK(!out.tag && !out.reserved && !out.as.root.actor_id);
+        CHECK(!probe.entries && !probe.retained.actor_id);
+        CHECK(loan.hp == 42 - (int32_t)i && loan.commits == i + 1 && releases == i + 1);
+        kagari_func_free(fn);
+    }
+
+    /* Storing the array alone succeeds. Exporting a new closure after scope exit still fails. */
+    KagariFunc *scoped = NULL;
+    OK(kagari_program_bind_func(program, text("store"), KAGARI_CALL_SCOPED, NULL, &scoped, &err));
+    OK(kagari_runtime_call_scoped(rt, scoped, type, &loan, NULL, 0, NULL, &out, &err));
+    CHECK(out.tag == KAGARI_VAL_UNIT && !loan.drops);
+    kagari_func_free(scoped);
+    KagariFunc *reader = bind_checked(program, "reader", NULL, 0, KAGARI_VAL_CALLBACK);
+    KagariFunc *publish = bind_checked(program, "publish_saved", NULL, 0, KAGARI_VAL_UNIT);
+    KagariFunc *reads = bind_checked(program, "reads", NULL, 0, KAGARI_VAL_I32);
+    rejected(rt, reader, NULL, 0, NULL, KAGARI_ERR_HOST_CALLBACK);
+    rejected(rt, publish, NULL, 0, NULL, KAGARI_ERR_HOST_CALLBACK);
+    CHECK(!probe.entries && !probe.retained.actor_id);
+    check_i32(invoke(rt, reads, NULL, 0), 2);
+
+    HostObject durable = {.runtime = rt, .hp = 47};
+    KagariRegisteredHost *reg = NULL;
+    OK(kagari_runtime_register_host(rt, type, &durable, host_drop, &reg, &err));
+    KagariVal proxy = {.tag = KAGARI_VAL_HOST_OBJ};
+    OK(kagari_runtime_root_host(rt, reg, &proxy.as.root, &err));
+    uint32_t host = KAGARI_VAL_HOST_OBJ;
+    KagariFunc *store = bind_checked(program, "store", &host, 1, KAGARI_VAL_UNIT);
+    CHECK(invoke(rt, store, &proxy, 1).tag == KAGARI_VAL_UNIT);
+    CHECK(kagari_root_drop(rt, proxy.as.root) == KAGARI_OK);
+    KagariVal returned = invoke(rt, reader, NULL, 0);
+    CHECK(returned.tag == KAGARI_VAL_CALLBACK);
+    CHECK(invoke(rt, publish, NULL, 0).tag == KAGARI_VAL_UNIT && probe.entries == 1);
+    KagariRoot retained = probe.retained;
+    OK(kagari_runtime_call_callback(rt, returned.as.root, NULL, 0, NULL, &out, &err));
+    check_i32(out, 47);
+    OK(kagari_runtime_call_callback(rt, retained, NULL, 0, NULL, &out, &err));
+    check_i32(out, 47);
+    OK(kagari_runtime_remove_host(rt, reg, &err));
+    CHECK(durable.drops == 1);
+    kagari_registered_host_free(reg);
+
+    /* Both export routes still work after revocation. Only the field read traps. */
+    KagariVal revoked = invoke(rt, reader, NULL, 0);
+    CHECK(revoked.tag == KAGARI_VAL_CALLBACK);
+    CHECK(invoke(rt, publish, NULL, 0).tag == KAGARI_VAL_UNIT && probe.entries == 2);
+    check_i32(invoke(rt, reads, NULL, 0), 4);
+    KagariRoot hooks[] = {returned.as.root, retained, revoked.as.root, probe.retained};
+    for (size_t i = 0; i < COUNT(hooks); ++i) {
+        EXPECT(KAGARI_ERR_HOST_CALLBACK,
+               kagari_runtime_call_callback(rt, hooks[i], NULL, 0, NULL, &out, &err));
+        CHECK(!out.tag && !out.reserved && !out.as.u64);
+        CHECK(kagari_root_drop(rt, hooks[i]) == KAGARI_OK);
+    }
+    check_i32(invoke(rt, reads, NULL, 0), 8);
+    kagari_func_free(store);
+    kagari_func_free(reader);
+    kagari_func_free(publish);
+    kagari_func_free(reads);
+    kagari_runtime_free(rt);
+    CHECK(durable.drops == 1 && !loan.drops);
 }
 
 static void host_objects(void) {
@@ -118,6 +213,7 @@ static void host_objects(void) {
     CHECK(!type);
     OK(kagari_program_bind_host_type(program, text("game::Actor"), &type, &err));
     OK(kagari_program_bind_host_type(program, text("game::Meter"), &other, &err));
+    host_callbacks(program, type);
     KagariRuntime *a = actor(program, false), *b = actor(program, true), *c = actor(foreign, false);
     kagari_program_free(foreign);
     unsigned releases = 0, scoped_releases = 0;

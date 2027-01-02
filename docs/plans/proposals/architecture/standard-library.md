@@ -75,8 +75,8 @@ Keep Vec optional; select resources per [application policy](../../stdlib.md#whe
   shifts and publishes backing, length and revision without a call between
   partial updates. Count both allocations at peak. Exact `reserve(1)` before
   each push can copy a quadratic prefix; blindly rounding up loses [exact-fit quota success](../../../review.md#core-alloc-and-std-library-boundary).
-  Keep that separate from hash growth. A failing sort preserves a permutation
-  including earlier merged runs; `retain`/`dedup` keep completed removals.
+  Keep that separate from hash growth. Follow the [Vec failure contract](../../../spec/collection-access.md#foundation-algorithms)
+  for sorting and compaction.
   [Exclusive edit tests](../../../../crates/kagari-stdlib/src/tests/execution/library_collections/list_failures.rs)
   distinguish entry from the first committed reorder or removal.
 - **Progress:** keep owner, logical index and revision, including across [parking](../../../../crates/kagari-stdlib/src/tests/execution/library_collections/async_cursor.rs).

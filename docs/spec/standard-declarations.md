@@ -31,8 +31,10 @@ foundation. Script owns traversal state and the private `[u8]` in StringBuilder.
 Array literals construct builtin fixed-length arrays independently of Std.
 [Std](../../library/std/) owns the prelude, collection interfaces, concrete
 Script collections and cursors, math, random streams, JSON, debugging and
-separately selected text output. [Structured logging](builtins.md#structured-logs)
-is an independent group, not part of the six-group `stdlib` profile.
+separately selected text output. [Structured logging](builtins.md#structured-logs),
+[durations](builtins.md#durations), [byte codecs](builtins.md#in-memory-byte-codecs)
+and [digests](builtins.md#byte-digests) are independent groups outside the
+six-group `stdlib` profile.
 
 CLI source analysis keeps the full authorized declaration set. When running
 source, a project or an artifact, select runtime providers from the entire
@@ -542,8 +544,8 @@ and [payload accounting](host-interop.md#native-payload-accounting).
 
 Vec sorting, compaction and hash probes run in Script. A guard protects the
 logical owner across callbacks without lending a Rust slice. Stable sorting
-preserves the multiset on failure; completed removals and callback effects
-remain visible. See [algorithm guarantees](collection-access.md#foundation-algorithms).
+and compaction preserve the multiset on callback failure; completed reorders
+and callback effects remain visible. See [algorithm guarantees](collection-access.md#foundation-algorithms).
 
 Core adapters store cursors, callbacks and progress in ordinary Script objects
 and closures. Zip and chain retain both cursors. Construction performs no

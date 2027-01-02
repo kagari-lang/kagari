@@ -248,23 +248,19 @@ fn check_range_store(original: &Program, storing: &Program, schema: &Arc<HostSch
         .bind::<(HostRoot<Counter, Declared>,), i32>("inspect_counter")
         .unwrap();
     let mut actor = storing.runtime(Default::default());
-    let loan = actor
-        .scope_host(&scoped, &mut CounterState::default(), ())
-        .unwrap_err();
+    assert_eq!(
+        actor
+            .scope_host(&scoped, &mut CounterState::default(), ())
+            .unwrap(),
+        42
+    );
     let registered = actor
         .register_host_as::<Counter, _>(schema, CounterState::default())
         .unwrap();
     let root = actor.root_host(&registered).unwrap();
-    let owned = actor.call(durable, (&root,)).unwrap_err();
-    for error in [loan, owned] {
-        assert_eq!(error.kind(), RuntimeErrorKind::EngineFault);
-        assert_eq!(
-            error.to_string(),
-            "direct Host capabilities cannot enter ordinary script storage"
-        );
-        let at = error.location().unwrap();
-        assert_eq!(at.function().declaration.name(), Some("inspect_endpoint"));
-        assert_eq!(at.word_pc(), 1);
-    }
+    assert_eq!(actor.call(durable, (&root,)).unwrap(), 42);
     actor.remove_host(&registered).unwrap();
+    let stale = actor.call(durable, (&root,)).unwrap_err();
+    assert_eq!(stale.kind(), RuntimeErrorKind::HostCallFailure);
+    assert!(stale.to_string().contains("stale Host capability"));
 }

@@ -367,15 +367,15 @@ fn hash_nc04a_equality_keeps_the_left_row_across_the_right_probe() {
 }
 
 #[test]
-fn hash_nc03_committed_structural_edits_invalidate_existing_cursors() {
+fn hash_nc03_committed_structural_edits_invalidate_only_live_cursors() {
     let cancel = CancellationToken::default();
     let program = linked_compact(
         "hash-cursor-edits.kgr",
         include_str!("../../../../tests/fixtures/collections/hash-cursor-edits.kgr"),
         &cancel,
     );
-    let edit_map = program.bind::<(i32,), bool>("edit_map").unwrap();
-    let read_map = program.bind::<(), ()>("read_map_cursor").unwrap();
+    let edit_map = program.bind::<(i32, bool), bool>("edit_map").unwrap();
+    let read_map = program.bind::<(), bool>("read_map_cursor").unwrap();
     for (edit, operation) in [
         (0, "map insert"),
         (1, "map remove"),
@@ -385,24 +385,34 @@ fn hash_nc03_committed_structural_edits_invalidate_existing_cursors() {
     ] {
         let mut actor = program.runtime(Default::default());
         assert!(
-            actor.call_with_cancel(edit_map, (edit,), &cancel).unwrap(),
+            actor
+                .call_with_cancel(edit_map, (edit, false), &cancel)
+                .unwrap(),
             "{operation}"
         );
         assert_invalidated_cursor(
             actor.call_with_cancel(read_map, (), &cancel).unwrap_err(),
             operation,
         );
+        if edit >= 3 {
+            assert!(
+                actor
+                    .call_with_cancel(edit_map, (edit, true), &cancel)
+                    .unwrap()
+            );
+            assert!(actor.call_with_cancel(read_map, (), &cancel).unwrap());
+        }
     }
 
     let remove_set = program.bind::<(), bool>("remove_set").unwrap();
-    let read_set = program.bind::<(), ()>("read_set_cursor").unwrap();
+    let read_set = program.bind::<(), bool>("read_set_cursor").unwrap();
     let mut actor = program.runtime(Default::default());
     assert!(actor.call_with_cancel(remove_set, (), &cancel).unwrap());
     assert_invalidated_cursor(
         actor.call_with_cancel(read_set, (), &cancel).unwrap_err(),
         "set remove",
     );
-    let reuse_set = program.bind::<(bool,), bool>("reuse_set").unwrap();
+    let reuse_set = program.bind::<(bool, bool), bool>("reuse_set").unwrap();
     for (insert, operation) in [
         (true, "set reinsert after erase"),
         (false, "set clear when empty"),
@@ -410,24 +420,33 @@ fn hash_nc03_committed_structural_edits_invalidate_existing_cursors() {
         let mut actor = program.runtime(Default::default());
         assert!(
             actor
-                .call_with_cancel(reuse_set, (insert,), &cancel)
+                .call_with_cancel(reuse_set, (insert, false), &cancel)
                 .unwrap()
         );
         assert_invalidated_cursor(
             actor.call_with_cancel(read_set, (), &cancel).unwrap_err(),
             operation,
         );
+        assert!(
+            actor
+                .call_with_cancel(reuse_set, (insert, true), &cancel)
+                .unwrap()
+        );
+        assert!(actor.call_with_cancel(read_set, (), &cancel).unwrap());
     }
 }
 
 #[test]
 fn hash_nc03_growth_quota_preserves_entries_and_the_old_cursor() {
+    const SOURCE: &str =
+        include_str!("../../../../tests/fixtures/collections/hash-growth-quota.kgr");
+    check_growth_quota(SOURCE, 5 * 1024);
+    check_growth_quota(&SOURCE.replace("HashMap", "IndexMap"), 6 * 1024);
+}
+
+fn check_growth_quota(source: &str, max_heap_bytes: usize) {
     let cancel = CancellationToken::default();
-    let program = linked_compact(
-        "hash-growth-quota.kgr",
-        include_str!("../../../../tests/fixtures/collections/hash-growth-quota.kgr"),
-        &cancel,
-    );
+    let program = linked_compact("hash-growth-quota.kgr", source, &cancel);
     let start = program.bind::<(), u64>("start").unwrap();
     let grow = program.bind::<(), ()>("grow").unwrap();
     let entries_match = program.bind::<(bool,), bool>("entries_match").unwrap();
@@ -436,7 +455,7 @@ fn hash_nc03_growth_quota_preserves_entries_and_the_old_cursor() {
     // The live 48 rows fit; adding row 49 needs 128 rather than 64 buckets.
     // Reads must still fit while the old index survives a failed staged rebuild.
     let mut limited = program.runtime(RuntimeLimits {
-        max_heap_bytes: 5 * 1024,
+        max_heap_bytes,
         ..RuntimeLimits::default()
     });
     assert_eq!(limited.call_with_cancel(start, (), &cancel).unwrap(), 48);
@@ -474,19 +493,28 @@ fn hash_nc03_growth_quota_preserves_entries_and_the_old_cursor() {
 
 #[test]
 fn hash_nc03_reload_selects_current_callbacks_and_retains_the_old_literal_key() {
-    const NAME: &str = "hash-reload.kgr";
     const SOURCE: &str = include_str!("../../../../tests/fixtures/collections/hash-reload.kgr");
+    check_reload(SOURCE);
+    check_reload(
+        &SOURCE
+            .replace("HashMap", "IndexMap")
+            .replace("HashSet", "OrderedSet"),
+    );
+}
+
+fn check_reload(source: &str) {
+    const NAME: &str = "hash-reload.kgr";
     const OLD_LITERAL: &str = "old image only: 魏";
     let cancel = CancellationToken::default();
     // Change the selected Hash/Eq bodies, not the key relation or a helper they call.
     for old in ["HASH_EFFECT |= 1;", "EQ_EFFECT |= 1;", OLD_LITERAL] {
-        assert_eq!(SOURCE.matches(old).count(), 1, "{old}");
+        assert_eq!(source.matches(old).count(), 1, "{old}");
     }
-    let replacement = SOURCE
+    let replacement = source
         .replace("HASH_EFFECT |= 1;", "HASH_EFFECT |= 2;")
         .replace("EQ_EFFECT |= 1;", "EQ_EFFECT |= 2;")
         .replace(OLD_LITERAL, "replacement literal");
-    let (shared, update) = edited_compact(NAME, SOURCE, &replacement, &cancel);
+    let (shared, update) = edited_compact(NAME, source, &replacement, &cancel);
     let start = shared.bind::<(), ()>("start").unwrap();
     let lookup = shared.bind::<(), ValueRoot<Option<i32>>>("lookup").unwrap();
     let effects = shared.bind::<(), ValueRoot<(i32, i32)>>("effects").unwrap();
@@ -537,4 +565,55 @@ fn hash_nc03_reload_selects_current_callbacks_and_retains_the_old_literal_key() 
     );
     assert_eq!(read_entry(&mut actor), Some(42));
     assert_eq!(read_effects(&mut actor), (2, 2));
+}
+
+#[test]
+fn tree_reload_selects_current_cmp_and_preserves_order_and_representatives() {
+    type Probe = (Option<i32>, i32, bool, i32);
+    const SOURCE: &str = include_str!("../../../../tests/fixtures/collections/tree-reload.kgr");
+    let cancel = CancellationToken::default();
+    // Change Ord::cmp itself without changing the ordering of stored keys.
+    assert_eq!(SOURCE.matches("CMP_EFFECT |= 1;").count(), 1);
+    let replacement = SOURCE.replace("CMP_EFFECT |= 1;", "CMP_EFFECT |= 2;");
+    let (shared, update) = edited_compact("tree-reload.kgr", SOURCE, &replacement, &cancel);
+    let start = shared.bind::<(), ()>("start").unwrap();
+    let effect = shared.bind::<(), i32>("take_effect").unwrap();
+    let lookup = shared.bind::<(), ValueRoot<Probe>>("lookup").unwrap();
+    let insert = shared
+        .bind::<(i32, i32), ValueRoot<Probe>>("insert")
+        .unwrap();
+    let ordered = shared.bind::<(bool,), bool>("ordered").unwrap();
+    let mut actor = shared.runtime(Default::default());
+    let read = |actor: &mut Runtime| {
+        let result = actor.call_with_cancel(lookup, (), &cancel).unwrap();
+        actor
+            .decode_value(&result, Default::default(), &cancel)
+            .unwrap()
+    };
+    let write = |actor: &mut Runtime, key, value| {
+        let result = actor
+            .call_with_cancel(insert, (key, value), &cancel)
+            .unwrap();
+        actor
+            .decode_value(&result, Default::default(), &cancel)
+            .unwrap()
+    };
+
+    actor.call_with_cancel(start, (), &cancel).unwrap();
+    assert_eq!(read(&mut actor), (Some(30), 1, true, 1));
+    assert!(actor.call_with_cancel(ordered, (false,), &cancel).unwrap());
+    actor.call_with_cancel(effect, (), &cancel).unwrap();
+
+    shared.publish(update).unwrap();
+
+    assert_eq!(
+        actor.call_with_cancel(effect, (), &cancel).unwrap(),
+        0,
+        "publication replayed comparisons"
+    );
+    assert_eq!(read(&mut actor), (Some(30), 2, true, 2));
+    assert_eq!(write(&mut actor, 3, 42), (Some(30), 2, false, 2));
+    assert_eq!(write(&mut actor, 2, 20), (None, 2, true, 2));
+    assert_eq!(read(&mut actor), (Some(42), 2, true, 2));
+    assert!(actor.call_with_cancel(ordered, (true,), &cancel).unwrap());
 }

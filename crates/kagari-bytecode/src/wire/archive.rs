@@ -77,7 +77,10 @@ impl Delivery<'_> {
     fn supplier<'a>(&self, owner: &'a ModuleIdentity) -> Option<&'a str> {
         let group = match owner.package().as_str() {
             "kagari-core" | "kagari-alloc" => "core",
-            "kagari-std" => owner.segment(0)?,
+            "kagari-std" => match owner.segment(0)? {
+                "binary" | "hex" | "base64" => "bytes",
+                root => root,
+            },
             _ => return None,
         };
         (!matches!(self, Self::Platform(name) if *name == group)).then_some(group)

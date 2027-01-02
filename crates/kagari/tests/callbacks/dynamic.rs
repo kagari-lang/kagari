@@ -1,7 +1,8 @@
 use std::{num::NonZeroU64, slice, sync::Arc};
 
 use kagari::{
-    CallbackRoot, Engine, NativeCtx, NativeFault, RuntimeErrorKind, RuntimeLimits, ValType, Value,
+    CallbackRoot, Engine, ExecutionError, NativeCtx, NativeFault, Program, RuntimeErrorKind,
+    RuntimeLimits, ValType, Value,
     advanced::{CancellationToken, ConversionLimits, ConversionStage, StringRoot},
 };
 use kagari_runtime::compact::gc_stress::Schedule;
@@ -322,9 +323,17 @@ fn rooted_callback_results_survive_reentry_and_collection() -> kagari::Result<()
     Ok(())
 }
 
-#[test]
-fn scoped_capture_never_reaches_a_dynamic_provider() -> kagari::Result<()> {
-    let program = Engine::builder()
+const HOST_CALLBACKS: &str = include_str!("../fixtures/sdk/callbacks/dynamic-host.kgr");
+const SCOPED: &str = "scoped Host capability cannot be retained";
+
+#[track_caller]
+fn host_failure(error: ExecutionError, message: &str) {
+    assert_eq!(error.kind(), RuntimeErrorKind::HostCallFailure, "{error}");
+    assert_eq!(error.to_string(), message);
+}
+
+fn player_program(source: &str) -> kagari::Result<Program> {
+    Engine::builder()
         .module("app", |m| {
             m.host_type::<Player>()?;
             m.dynamic_func(
@@ -338,17 +347,18 @@ fn scoped_capture_never_reaches_a_dynamic_provider() -> kagari::Result<()> {
             )
         })?
         .build()?
-        .compile(include_str!("../fixtures/sdk/callbacks/scoped.kgr"))?;
+        .compile(source)
+}
+
+#[test]
+fn scoped_capture_never_reaches_a_dynamic_provider() -> kagari::Result<()> {
+    let program = player_program(include_str!("../fixtures/sdk/callbacks/scoped.kgr"))?;
     let escape = program.bind_scoped::<Player, (), ()>("escape")?;
     let snapshot = program.bind_scoped::<Player, (), ()>("snapshot")?;
     let mut actor = program.actor_with_data(None::<Value>);
     let mut player = Player { hp: 43 };
     let error = actor.scope_host(&escape, &mut player, ()).unwrap_err();
-    assert_eq!(error.kind(), RuntimeErrorKind::HostCallFailure);
-    assert_eq!(
-        error.to_string(),
-        "scoped Host capability cannot be retained"
-    );
+    host_failure(error, SCOPED);
     assert_eq!(player.hp, 42);
     assert!(actor.actor_data::<Option<Value>>().unwrap().is_none());
     actor.scope_host(&snapshot, &mut player, ())?;
@@ -358,6 +368,78 @@ fn scoped_capture_never_reaches_a_dynamic_provider() -> kagari::Result<()> {
         actor.call_dynamic_callback(&hook, &[], &CancellationToken::default())?,
         Value::I32(42)
     ));
+    Ok(())
+}
+
+#[test]
+fn dynamic_scoped_callbacks_are_rejected_only_at_export() -> kagari::Result<()> {
+    let program = player_program(HOST_CALLBACKS)?;
+    let id = program.dynamic_host_type::<Player>("app::Player")?;
+    let mut actor = program.actor_with_data(None::<Value>);
+    let mut player = Player { hp: 43 };
+    let token = CancellationToken::default();
+    for (name, hp) in [("capture", 42), ("install", 41)] {
+        let error = actor
+            .call_dynamic_scoped(&program.function(name)?, &id, &mut player, &[], &token)
+            .unwrap_err();
+        host_failure(error, SCOPED);
+        // The same closure ran inside the loan before the attempted export.
+        assert_eq!(player.hp, hp);
+        assert!(actor.actor_data::<Option<Value>>().unwrap().is_none());
+    }
+
+    // Storage may outlive the scope, but cannot hide a scoped edge from a later export.
+    actor.call_dynamic_scoped(&program.function("store")?, &id, &mut player, &[], &token)?;
+    actor.collect_idle()?;
+    for name in ["reader", "publish_saved"] {
+        let error = actor
+            .call_dynamic(&program.function(name)?, &[])
+            .unwrap_err();
+        host_failure(error, SCOPED);
+        assert!(actor.actor_data::<Option<Value>>().unwrap().is_none());
+    }
+    assert_eq!(actor.call(program.bind::<(), i32>("reads")?, ())?, 2);
+    Ok(())
+}
+
+#[test]
+fn dynamic_callbacks_can_capture_revoked_durable_proxies_but_not_read_them() -> kagari::Result<()> {
+    let program = player_program(HOST_CALLBACKS)?;
+    let id = program.dynamic_host_type::<Player>("app::Player")?;
+    let mut actor = program.actor_with_data(None::<Value>);
+    let token = CancellationToken::default();
+    let reads = program.bind::<(), i32>("reads")?;
+    let reader = program.function("reader")?;
+    let publish = program.function("publish_saved")?;
+    let handle = actor.register_dynamic_host(&id, Player { hp: 42 })?;
+    let proxy = Value::Host(actor.root_dynamic_host(&handle)?);
+    actor.call_dynamic(&program.function("store")?, &[proxy])?;
+    let returned = actor.call_dynamic(&reader, &[])?;
+    actor.call_dynamic(&publish, &[])?;
+    let retained = take::<Value>(&mut actor);
+    actor.collect_idle()?;
+    for hook in [&returned, &retained] {
+        assert!(matches!(
+            actor.call_dynamic_callback(hook, &[], &token)?,
+            Value::I32(42)
+        ));
+    }
+    actor.remove_dynamic_host(&handle)?;
+    let replacement = actor.register_dynamic_host(&id, Player { hp: 99 })?;
+    // Create fresh closures from the old script array, not a stale SDK argument.
+    let revoked = actor.call_dynamic(&reader, &[])?;
+    actor.call_dynamic(&publish, &[])?;
+    let revoked_retained = take::<Value>(&mut actor);
+    actor.collect_idle()?;
+    assert_eq!(actor.call(reads, ())?, 2);
+    for hook in [returned, retained, revoked, revoked_retained] {
+        host_failure(
+            actor.call_dynamic_callback(&hook, &[], &token).unwrap_err(),
+            "stale Host capability",
+        );
+    }
+    assert_eq!(actor.call(reads, ())?, 6);
+    actor.remove_dynamic_host(&replacement)?;
     Ok(())
 }
 

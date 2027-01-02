@@ -116,7 +116,6 @@ fn recursive_stack_checks_do_not_seed_effects_but_a_reservation_miss_does() {
             pc: 0,
             dst: 0,
             kind: ConstructorKind::ScalarArray,
-            requires_host_check: false,
             args: Default::default(),
         },
         layout: AllocationLayout {

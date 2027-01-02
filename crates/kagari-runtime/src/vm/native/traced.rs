@@ -27,8 +27,7 @@ impl<'call> NativeCtx<'call, '_> {
         fields: [&TypedRoot; N],
     ) -> Result<ManagedOutput<T>, NativeFault> {
         for field in fields {
-            let slot = self.execution.heap.root_slot(field.root())?;
-            self.execution.check_parkable(&[slot], false)?;
+            self.execution.heap.root_slot(field.root())?;
         }
         let ty = T::ty();
         let (tag, expected) = self.execution.image.native_storage().registered::<T>(&ty)?;

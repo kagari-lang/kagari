@@ -66,6 +66,47 @@ content digests unchanged.
 Host source packages do not register native Rust code. Native declarations and
 runtime implementations remain separate, explicitly installed contracts.
 
+## Reloadable domain packages
+
+The [domain libraries](../../library/packages/) are ordinary source packages,
+not standard modules. Use a local path under the approved root and an import
+alias such as `graph` for `kagari-graph`. Each package is version `0.1.0`.
+Build the consumer and dependency together and ship its matching `.kbc`
+companion. No custom Native registration, implicit downloads or package-name
+dispatch are involved. Compatible edits follow [ordinary publication](module-activation.md#reload-scope).
+
+- `kagari-linalg` (Core/Alloc): `Vec2`, `Vec3`, `Vec4`, `Quat`, `Mat3` and
+  `Mat4` are value snapshots with `f32` components and ordinary floating-point
+  evaluation. `Quat` uses `(x,y,z,w)` with scalar `w` and Hamilton multiplication,
+  without implicit normalization. Matrices store rows and act on column vectors:
+  `a.mul(b)` applies `b` first. `IVec2` uses `i32` with checked addition.
+  `Rect` uses half-open bounds; `Aabb2` uses closed bounds, so touching boxes
+  intersect. Coordinates must be finite and minima no greater than maxima.
+- `kagari-visual` (Core/Alloc): `Color` packs unpremultiplied RGBA8 as
+  `0xRRGGBBAA` independent of byte order. Interpolate encoded channels with
+  nearest rounding (ties upward). `Easing` uses normalized `f32` time;
+  clamp inputs to `[0, 1]` and reject NaN before interpolation or easing.
+- `kagari-graph` (Collections): vertices are zero-based dense indices.
+  `UnionFind` joins components by size. Dijkstra and A* search directed edges
+  with nonnegative `u64` costs. Return `None` for unreachable goals and reject
+  cost or priority overflow rather than wrapping. A* requires a stable
+  admissible heuristic, zero at the goal. Kahn returns `None` on a cycle.
+  Invalid indices trap. Check both endpoints before adding an edge or searching.
+  A* then checks the heuristic length and goal estimate, even for a zero-cost
+  path from a vertex to itself. Searches use private working state, not scratch
+  stored on the graph.
+- `kagari-spatial` (Collections): `SlotMap` keys identify an insertion by
+  slot and non-repeating actor-local generation. Removed or foreign keys
+  miss, including after slot reuse; exhaustion traps rather than wrapping.
+  `CellGrid::from_cells([(i32, i32)])` snapshots one integer cell per point.
+  `nearby(x, y)` returns a fresh `Vec<u64>` of original point indices in
+  the center and its eight neighboring cells. Clip at the `i32` limits;
+  never wrap. Visit cells by increasing y, then x, preserving input order
+  within each cell including duplicates. Rebuild after movement. This is
+  a neighborhood query, not an exact Euclidean distance test.
+  `Noise` is a seeded deterministic 2D lattice sampler, not a random stream.
+  Adjacent cells agree exactly at their shared edge for the same offset along it.
+
 ## Authored Native provider captures
 
 Host source packages receive no ambient Native or Std convenience aliases.
@@ -155,12 +196,13 @@ modules = ["json"]
 
 This includes Collections and `Vec` because JSON depends on Collections.
 Math and `FloatMath` are absent. The names are `collections`, `math`, `json`,
-`random`, `debug`, `io` and `log`. Random also requires Collections.
-`modules = []` leaves only Core and Alloc. Outside standalone SDK
-directories, an absent profile enables all seven groups in the editor.
-The SDK's `stdlib` selection includes six groups
-and leaves Log opt-in. A profile only changes tooling visibility. It cannot
-install services, authorize calls or change executable package resolution.
+`random`, `debug`, `io`, `log`, `time`, `bytes` and `digest`. Random also
+requires Collections. Bytes includes `std::binary`, `std::hex` and `std::base64`.
+`modules = []` leaves only Core and Alloc. Outside standalone SDK directories,
+an absent profile enables all available groups in the editor. The SDK's `stdlib`
+selection includes six groups and leaves Log, Time, Bytes and Digest opt-in.
+A profile only changes tooling visibility. It cannot install services, authorize
+calls or change executable package resolution.
 
 The SDK marks generated profiles and records a digest over the selected
 names, package projection when present, canonical paths and exact document bytes. Re-export them as a unit.

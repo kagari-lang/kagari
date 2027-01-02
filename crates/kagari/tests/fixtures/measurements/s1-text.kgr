@@ -1,0 +1,118 @@
+fn utf8_and_ascii() -> bool {
+    val text = "A\0é🙂";
+    val bytes = text.to_utf8();
+    val copy = text.to_utf8();
+    bytes[0] = b'Z';
+    val empty = "".to_utf8();
+    empty.is_empty() &&
+        !(empty === "".to_utf8()) &&
+        bytes[0] == b'Z' &&
+        copy == b"A\0\xC3\xA9\xF0\x9F\x99\x82" &&
+        text == "A\0é🙂" &&
+        String::from_utf8(copy).unwrap() == text &&
+        "".eq_ignore_ascii_case("") &&
+        "Az-09\0é🙂".eq_ignore_ascii_case("aZ-09\0é🙂") &&
+        !"A".eq_ignore_ascii_case("ab") &&
+        !"ab".eq_ignore_ascii_case("AC") &&
+        !"@".eq_ignore_ascii_case("`") &&
+        !"[".eq_ignore_ascii_case(r"{") &&
+        !"é".eq_ignore_ascii_case("É")
+}
+
+fn limited_fields() -> bool {
+    val zero = "a,b".splitn(0, ",");
+    val one = "é🙂".splitn(1, "");
+    val missing = "é🙂".splitn(2, ",");
+    val text = "é::a::::b::";
+    val fields = text.splitn(3, "::");
+    val alias = fields.iter();
+    val fresh = text.splitn(3, "::");
+    val trailing = "|é||".splitn(18446744073709551615u64, "|");
+    val overlap = "aaaaa".splitn(3, "aa");
+    zero.next().is_none() &&
+        zero.next().is_none() &&
+        one.next() == Some("é🙂") &&
+        one.next().is_none() &&
+        missing.next() == Some("é🙂") &&
+        missing.next().is_none() &&
+        fields.next() == Some("é") &&
+        alias.next() == Some("a") &&
+        fields.next() == Some("::b::") &&
+        alias.next().is_none() &&
+        fields.next().is_none() &&
+        fresh.next() == Some("é") &&
+        trailing.next() == Some("") &&
+        trailing.next() == Some("é") &&
+        trailing.next() == Some("") &&
+        trailing.next() == Some("") &&
+        trailing.next().is_none() &&
+        overlap.next() == Some("") &&
+        overlap.next() == Some("") &&
+        overlap.next() == Some("a") &&
+        overlap.next().is_none()
+}
+
+fn scalar_boundaries() -> bool {
+    val empty = "".splitn(3, ",");
+    val ends = "".splitn(3, "");
+    val scalars = "é🙂z".splitn(3, "");
+    val whole = "🙂".splitn(4, "");
+    empty.next() == Some("") &&
+        empty.next().is_none() &&
+        ends.next() == Some("") &&
+        ends.next() == Some("") &&
+        ends.next().is_none() &&
+        scalars.next() == Some("") &&
+        scalars.next() == Some("é") &&
+        scalars.next() == Some("🙂z") &&
+        scalars.next().is_none() &&
+        whole.next() == Some("") &&
+        whole.next() == Some("🙂") &&
+        whole.next() == Some("") &&
+        whole.next().is_none()
+}
+
+fn branch_evaluation() -> bool {
+    val present = Some("é");
+    val absent: Option<String> = None;
+    val good: Result<String, i32> = Ok("tea");
+    val bad: Result<String, i32> = Err(7);
+    var order = 0;
+    val fallback = || {
+        order = order * 10 + 1;
+        42u64
+    };
+    val measure = |text: String| {
+        order = order * 10 + 2;
+        text.len()
+    };
+    val recover = |error: i32| {
+        order = order * 10 + 3;
+        error as u64
+    };
+    if present.map_or(fallback(), measure) != 2u64 || order != 12 {
+        return false;
+    }
+    if absent.map_or(fallback(), measure) != 42u64 || order != 121 {
+        return false;
+    }
+    if present.map_or_else(fallback, measure) != 2u64 || order != 1212 {
+        return false;
+    }
+    if absent.map_or_else(fallback, measure) != 42u64 || order != 12121 {
+        return false;
+    }
+    order = 0;
+    good.map_or(fallback(), measure) == 3u64 &&
+        order == 12 &&
+        bad.map_or(fallback(), measure) == 42u64 &&
+        order == 121 &&
+        good.map_or_else(recover, measure) == 3u64 &&
+        order == 1212 &&
+        bad.map_or_else(recover, measure) == 7u64 &&
+        order == 12123
+}
+
+pub fn check() -> bool {
+    utf8_and_ascii() && limited_fields() && scalar_boundaries() && branch_evaluation()
+}

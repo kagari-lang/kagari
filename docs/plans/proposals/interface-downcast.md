@@ -27,7 +27,8 @@ require the earlier snapshot-store design:
 - [Interface construction and upcasts](../../../crates/kagari-runtime/src/vm/interfaces.rs)
   pair an application index with a scalar or reference receiver. The source
   local, original box or temporary Native root protects the receiver across
-  allocation. Direct Host proxies must pass retention checks. [Heap tests](../../../crates/kagari-runtime/src/heap/tests.rs)
+  allocation. [Boxing a Host proxy](../../spec/host-interop.md#interaction-with-traits)
+  takes no loan; dispatch checks receiver liveness. [Heap tests](../../../crates/kagari-runtime/src/heap/tests.rs)
   distinguish reference edges from scalars. Never treat a slot or a copied
   index as a root, nominal identity or proof of access.
 - Dispatch combines the box with the caller's view in the execution image.
@@ -56,8 +57,9 @@ produces None. Neither path searches for a new trait implementation.
 - Both operations take exactly one explicit type argument and no value arguments.
   `is` returns bool; `downcast` returns the ordinary nominal Option<T>.
 - T identifies a recoverable concrete value type, including eligible primitives,
-  structs, enums, applied collections and registered durable host values. The
-  target must satisfy its ordinary type arguments, bounds and visibility rules.
+  structs, enums, applied collections and registered Host types. Scope and
+  durability belong to the proxy, not the target type. The target must satisfy
+  its ordinary type arguments, bounds and visibility rules.
 - A generic T or associated projection is supported when existing checked type
   environments can resolve it to an admissible concrete target. DC01 must specify
   how eligibility is proved for shared generic bodies and independently verified
@@ -66,8 +68,8 @@ produces None. Neither path searches for a new trait implementation.
   implementation query, and `downcast::<OtherTrait>()` does not build a new vtable.
   This does not prohibit a concrete type such as Vec<Actor> from containing
   interface-typed members. Existing parent-interface upcasts remain unchanged.
-- Scoped host references, borrow tokens and path views cannot be recovered as
-  escaping values. Type erasure does not make them valid interface payloads.
+- A scoped Host proxy is a valid interface payload. The underlying Rust
+  reference, borrow tokens and path views are not recoverable Script values.
   DC01 records the finite target-category table, including function/callable and
   special runtime values, using existing admission contracts rather than silently
   promising every runtime Value variant is supported.
@@ -91,10 +93,11 @@ narrow the receiver's static type. Prefer a single downcast when the result is
 needed; users are not required to perform a preceding type test.
 
 For a valid receiver and target, both operations use the same matching predicate.
-A valid mismatch returns false or None. Invalid/foreign/stale handles, revoked
-host storage and corrupt executable metadata remain errors, even when the target
-would not match. Do not fold an apparently impossible match to false in a way
-that skips receiver evaluation or required validation. No user conversion,
+A valid mismatch returns false or None. For a direct Host receiver, this
+proposal checks liveness before matching, even on mismatch. Do not walk an
+aggregate looking for expired proxies. Invalid, foreign or stale handles and
+corrupt executable metadata remain errors. Do not fold an impossible match to
+false if that skips receiver evaluation or required validation. No user conversion,
 comparison or reflection callback participates in matching. Ordinary allocation
 failure and cancellation behavior still apply when constructing a result.
 
@@ -109,8 +112,11 @@ API is introduced.
 The interface, its payload and the Option result must remain correctly traced
 through allocation, collection, traps and host reentry. A successful result must
 retain the necessary type/operation generations after the original interface is
-dropped. Recovering a host value retains its checked handle, not a Rust reference;
-registration, member access, borrow checks and later liveness checks still apply.
+dropped. Recovering a Host proxy in Script preserves its scope and readonly
+restriction without extending a loan. A proxy recovered inside a scope may
+remain stored after exit, but access then fails. Check [transfer authority](../../spec/host-interop.md#external-host-access-and-scope)
+on direct export to Rust or C, not on Script recovery. Member access, borrow
+and liveness checks still apply.
 
 Ordinary read-only collection interfaces hide mutators but do not prevent an
 explicit checked recovery of their concrete storage:
@@ -253,10 +259,10 @@ distinct evidence even when they share a script fixture.
 
 | Boundary | Required evidence |
 | --- | --- |
-| Source typing/tooling | Correct bool/Option types; explicit arity; same-named user members; concrete/generic/projection targets; top-level interface and scoped-target rejection; type navigation. |
+| Source typing/tooling | Correct bool/Option types; explicit arity; same-named user members; concrete/generic/projection targets; top-level interface rejection; Host target eligibility independent of scope; type navigation. |
 | Runtime values | Match/mismatch, same-shaped distinct nominal types, ordered generic arguments, primitive/value payloads, parent views and preserved shared identity. |
 | Evaluation/lifetime | Once-only receiver effects, unchanged trap order, roots during result allocation, result surviving wrapper release, and cleanup on failure. |
-| Access/host | Ordinary List-to-Vec recovery, wrapper non-transparency, durable registered host recovery, revoked/foreign handles and preserved scoped borrow/member checks. |
+| Access/host | Ordinary List-to-Vec recovery, wrapper non-transparency, durable and in-scope Host recovery, expired/revoked/foreign receiver rejection even on mismatch, preserved borrow/member checks and no direct scoped export. |
 | Versions | Compatible body reload, incompatible concrete contracts, retained generic provenance, current-call selection from retained bodies and subsequent recovered-value calls. |
 | Executable products | Source-free serialized execution, rejection of undeclared or unreachable targets, forged target/result/generic evidence rejection and pre-entry backend selection. |
 

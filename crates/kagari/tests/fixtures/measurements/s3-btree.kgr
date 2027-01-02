@@ -1,0 +1,317 @@
+use core::cmp::Ordering;
+
+use core::ops::{Bound, Excluded, Included, RangeBounds, Unbounded};
+
+use std::collections::{BTreeMap, BTreeSet, Map, MutableMap, MutableSet, Set};
+
+#[derive(PartialEq, Eq)]
+struct Key {
+    val id: i32,
+}
+
+fn key(id: i32) -> Key {
+    Key { id }
+}
+
+static var COMPARISONS: i32 = 0;
+
+impl PartialOrd for Key {
+    fn partial_cmp(self, other: Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for Key {
+    fn cmp(self, other: Self) -> Ordering {
+        COMPARISONS += 1;
+        // Ascending key order deliberately visits larger ids first.
+        other.id.cmp(self.id)
+    }
+}
+
+fn interfaces() {
+    val a = key(30);
+    val b = key(20);
+    val c = key(10);
+    val equal = key(20);
+    val table = BTreeMap<Key, i32>::from_iter([(b, 1), (c, 10), (a, 30), (equal, 2)]);
+    val members = BTreeSet<Key>::from_iter([b, c, a, equal]);
+    val map: MutableMap<Key, i32> = table;
+    val set: MutableSet<Key> = members;
+    val read: Map<Key, i32> = map;
+    val view: Set<Key> = set;
+    assert(read.len() == 3u64 && view.len() == 3u64);
+    val (original, old) = table.lower_bound(Included(equal)).unwrap();
+    assert(original === b && old == 2 && members.upper_bound(Included(equal)).unwrap() === b);
+
+    val entries = read.iter();
+    val items = view.iter();
+    val pairs = table.range(key(30)..=equal);
+    val keys = members.range(key(30)..=equal);
+    assert(entries.next() == Some((a, 30)) && items.next().unwrap() === a);
+    assert(pairs.next() == Some((a, 30)) && keys.next().unwrap() === a);
+    assert(map.insert(equal, 3) == Some(2) && !set.insert(equal));
+    map[equal] += 4;
+    assert(read.contains_key(equal) && read[b] == 7 && view.contains(equal));
+    assert(map.remove(key(25)).is_none() && !set.remove(key(25)));
+    val (stored, current) = entries.next().unwrap();
+    assert(stored === b && current == 7 && items.next().unwrap() === b);
+    val (bounded, updated) = pairs.next().unwrap();
+    assert(bounded === b && updated == 7 && keys.next().unwrap() === b);
+    assert(pairs.next().is_none() && keys.next().is_none());
+    assert(entries.next() == Some((c, 10)) && items.next().unwrap() === c);
+    assert(entries.next().is_none() && items.next().is_none());
+
+    assert(map.remove(equal) == Some(7) && set.remove(equal));
+    assert(read.get(b).is_none() && !view.contains(b));
+    map[equal] = 42;
+    assert(set.insert(equal) && table[b] == 42);
+    val (reinserted, value) = table.upper_bound(Included(b)).unwrap();
+    assert(
+        reinserted === equal && value == 42 && members.lower_bound(Included(b)).unwrap() === equal,
+    );
+    assert(entries.next().is_none() && items.next().is_none());
+    assert(pairs.next().is_none() && keys.next().is_none());
+    assert(table.pop_first() == Some((a, 30)) && members.pop_first().unwrap() === a);
+    assert(table.pop_last() == Some((c, 10)) && members.pop_last().unwrap() === c);
+    val (only, remaining) = table.first().unwrap();
+    assert(only === equal && remaining == 42 && members.last().unwrap() === equal);
+    map.clear();
+    set.clear();
+    assert(read.is_empty() && view.is_empty());
+    assert(entries.next().is_none() && items.next().is_none());
+    assert(pairs.next().is_none() && keys.next().is_none());
+}
+
+fn comparison_free_pulls() {
+    val table: BTreeMap<Key, i32> = BTreeMap::new();
+    val members: BTreeSet<Key> = BTreeSet::new();
+    for i in 0..67 {
+        val item = key(i * 29 % 67);
+        table[item] = -item.id;
+        assert(members.insert(item));
+    }
+    COMPARISONS = 0;
+    val all = table.range(..);
+    val (_, first) = all.next().unwrap();
+    assert_eq(first, -66);
+    assert(members.range(..).next().unwrap().id == 66);
+    assert_eq(COMPARISONS, 0);
+    val entries = table.range(key(60)..key(5));
+    assert(COMPARISONS > 0);
+    COMPARISONS = 0;
+    val items = members.range(key(60)..key(5));
+    assert(COMPARISONS > 0);
+    COMPARISONS = 0;
+    for offset in 0..55 {
+        val (stored, value) = entries.next().unwrap();
+        assert(stored.id == 60 - offset && value == -stored.id && items.next().unwrap() === stored);
+    }
+    assert(entries.next().is_none() && items.next().is_none());
+    assert(COMPARISONS == 0);
+    table.clear();
+    members.clear();
+    assert(entries.next().is_none() && items.next().is_none());
+}
+
+struct Open {
+    val start: i32,
+    val end: i32,
+}
+
+impl RangeBounds<i32> for Open {
+    fn start_bound(self) -> Bound<i32> {
+        Excluded(self.start)
+    }
+
+    fn end_bound(self) -> Bound<i32> {
+        Excluded(self.end)
+    }
+}
+
+fn interval<R: RangeBounds<i32>>(
+    table: BTreeMap<i32, i32>,
+    members: BTreeSet<i32>,
+    bounds: R,
+    expected: [i32],
+) {
+    val entries = table.range(bounds);
+    val items = members.range(bounds);
+    for id in expected {
+        assert(entries.next() == Some((id, -id)) && items.next() == Some(id));
+    }
+    assert(entries.next().is_none() && items.next().is_none());
+}
+
+fn limits(
+    table: BTreeMap<i32, i32>,
+    members: BTreeSet<i32>,
+    bound: Bound<i32>,
+    lower: Option<i32>,
+    upper: Option<i32>,
+) {
+    assert(members.lower_bound(bound) == lower && members.upper_bound(bound) == upper);
+    assert(table.lower_bound(bound) == lower.map(|id| (id, -id)));
+    assert(table.upper_bound(bound) == upper.map(|id| (id, -id)));
+}
+
+fn across_leaves() {
+    val table: BTreeMap<i32, i32> = BTreeMap::new();
+    val members: BTreeSet<i32> = BTreeSet::new();
+    assert(table.first().is_none() && members.last().is_none());
+    for id in 0..49 {
+        table[id] = -id;
+        members.insert(id);
+    }
+    // Ascending insertion splits the first page into 24 and 25 records.
+    limits(table, members, Excluded(24), Some(25), Some(23));
+    limits(table, members, Included(24), Some(24), Some(24));
+    limits(table, members, Excluded(0), Some(1), None);
+    limits(table, members, Excluded(48), None, Some(47));
+    interval(table, members, 22..24, [22, 23]);
+    assert_eq(table.first(), Some((0, 0)));
+    assert_eq(table.last(), Some((48, -48)));
+}
+
+fn ranges() {
+    val table = BTreeMap<i32, i32>::default();
+    val members = BTreeSet<i32>::default();
+    limits(table, members, Unbounded, None, None);
+    interval(table, members, .., []);
+    for id in [30, 10, 40, 20] {
+        table[id] = -id;
+        assert(members.insert(id) && table[id] == -id);
+    }
+    limits(table, members, Unbounded, Some(10), Some(40));
+    limits(table, members, Included(20), Some(20), Some(20));
+    limits(table, members, Excluded(20), Some(30), Some(10));
+    limits(table, members, Included(25), Some(30), Some(20));
+    limits(table, members, Excluded(10), Some(20), None);
+    limits(table, members, Excluded(40), None, Some(30));
+    limits(table, members, Included(0), Some(10), None);
+    limits(table, members, Included(50), None, Some(40));
+    interval(table, members, .., [10, 20, 30, 40]);
+    interval(table, members, ..20, [10]);
+    interval(table, members, ..=20, [10, 20]);
+    interval(table, members, 30.., [30, 40]);
+    interval(table, members, 20..40, [20, 30]);
+    interval(table, members, 15..=35, [20, 30]);
+    interval(table, members, 20..=20, [20]);
+    interval(table, members, 20..20, []);
+    interval(table, members, 30..10, []);
+    interval(table, members, 30..=10, []);
+    interval(table, members, Open { start: 10, end: 40 }, [20, 30]);
+    interval(table, members, Open { start: 20, end: 20 }, []);
+    val entries = table.range(21..30);
+    val items = members.range(21..30);
+    assert(entries.next().is_none() && items.next().is_none());
+    table[25] = -25;
+    assert(members.insert(25));
+    assert(entries.next().is_none() && items.next().is_none());
+    interval(table, members, 21..30, [25]);
+}
+
+// A direct-address model supplies both membership and order without tree lookups.
+fn verify(table: BTreeMap<i32, i32>, members: BTreeSet<i32>, model: [Option<i32>]) {
+    val entries = table.iter();
+    val items = members.iter();
+    val pairs = table.range(37..=151);
+    val keys = members.range(37..=151);
+    var count = 0u64;
+    var last: Option<(i32, i32)> = None;
+    var tail: Option<i32> = None;
+    for index in 0u64..model.len() {
+        val id = index as i32;
+        val value = model[index];
+        if index % 17u64 == 0u64 {
+            assert(table.get(id) == value && members.contains(id) == value.is_some());
+        }
+        if value.is_some() {
+            last = Some((id, value.unwrap()));
+            tail = Some(id);
+            if count == 0u64 {
+                assert(table.first() == last && members.first() == tail);
+            }
+            assert(entries.next() == last && items.next() == tail);
+            if id >= 37 && id <= 151 {
+                assert(pairs.next() == last && keys.next() == tail);
+            }
+            count += 1;
+        }
+    }
+    assert(entries.next().is_none() && items.next().is_none());
+    assert(pairs.next().is_none() && keys.next().is_none());
+    assert(table.len() == count && members.len() == count);
+    assert(table.last() == last && members.last() == tail);
+}
+
+fn erase(table: BTreeMap<i32, i32>, members: BTreeSet<i32>, model: [Option<i32>], id: i32) {
+    val old = model[id as u64];
+    assert(table.remove(id) == old && members.remove(id) == old.is_some());
+    model[id as u64] = None;
+}
+
+fn rebalance() {
+    val table: BTreeMap<i32, i32> = BTreeMap::new();
+    val members: BTreeSet<i32> = BTreeSet::new();
+    // Even after one erase per four inserts, survivors exceed 48 * 48 records.
+    val size = 4093;
+    val model: [Option<i32>] = [None; size as u64];
+    // Distinct strides permute a prime-sized domain. Keep survivors across rounds.
+    for round in 0..3 {
+        for step in 0..size {
+            val id = (step * 71 + round * 23) % size;
+            val value = round * size + step;
+            val old = model[id as u64];
+            assert(table.insert(id, value) == old && members.insert(id) == old.is_none());
+            model[id as u64] = Some(value);
+            if step % 4 == 3 {
+                erase(table, members, model, (step * 43 + round * 31) % size);
+            }
+        }
+        verify(table, members, model);
+        if round < 2 {
+            for step in 0..3250 {
+                erase(table, members, model, (step * 89 + round * 47) % size);
+            }
+            verify(table, members, model);
+        }
+    }
+
+    // Drain from both ends, locating the next survivor only in the model.
+    var lo = 0u64;
+    var hi = model.len();
+    while lo < hi {
+        if model[lo].is_some() {
+            val id = lo as i32;
+            assert(
+                table.pop_first() == Some((id, model[lo].unwrap())) &&
+                    members.pop_first() == Some(id),
+            );
+        }
+        lo += 1;
+        if lo < hi {
+            hi -= 1;
+            if model[hi].is_some() {
+                val id = hi as i32;
+                assert(
+                    table.pop_last() == Some((id, model[hi].unwrap())) &&
+                        members.pop_last() == Some(id),
+                );
+            }
+        }
+    }
+    assert(table.is_empty() && members.is_empty());
+    assert(table.first().is_none() && table.last().is_none());
+    assert(members.first().is_none() && members.last().is_none());
+    assert(table.pop_first().is_none() && table.pop_last().is_none());
+    assert(members.pop_first().is_none() && members.pop_last().is_none());
+}
+
+pub fn check() {
+    interfaces();
+    comparison_free_pulls();
+    across_leaves();
+    ranges();
+    rebalance();
+}

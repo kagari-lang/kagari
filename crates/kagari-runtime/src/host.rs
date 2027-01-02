@@ -10,14 +10,13 @@
 //!   `store.scope_host(..., |access, scoped| ...)` with the other actor state
 //!   behind a narrow VM facade. Do not give the callback an `&mut Vm` or return
 //!   a raw internal Host token as its Rust-facing scoped argument.
-//! - Heap/VM own the managed proxy and graph traversal. Store the opaque, drop-free
+//! - Heap/VM own the managed proxy and GC tracing. Store the opaque, drop-free
 //!   `HostHandle` or an actor-local reference to it; do not mint handles from raw
 //!   slab coordinates. Check entry through `HostAccess::validate_ingress` (or
 //!   `admit_scoped` to obtain the internal token), and dispatch fields through
 //!   the linked adapter and its checked carrier.
-//! - A Host proxy is never ordinary script storage. Computation retention uses
-//!   `check_retention` on every reachable Host proxy; it is not an access check.
-//!   `HostHandle::kind` distinguishes scoped from durable even after revocation.
+//! - Storing a proxy does not transfer authority. Direct exports to Rust require
+//!   `validate_transfer`; an enclosing managed root only keeps the proxy alive.
 //!
 //! Reference field adapters exchange owned String snapshots or already issued
 //! durable Host tokens, never GC pointers or loans into a Rust payload.

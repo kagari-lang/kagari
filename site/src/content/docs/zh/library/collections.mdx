@@ -17,6 +17,10 @@ Kagari 将**具体存储结构**（`[T]`、`Vec`、`VecDeque`、`HashMap`、`Has
 | 两端高效入队出队 | `VecDeque<T>` | 双端队列。 |
 | 键值查找 | `HashMap<K, V>` | 要求 `K: Eq + Hash`；不保证遍历顺序。 |
 | 去重集合 | `HashSet<T>` | 要求 `T: Eq + Hash`。 |
+| 按键查找并保留插入顺序 | `IndexMap<K, V>`、`OrderedSet<T>` | `get_index` 按位置读。`remove` 保序；`swap_remove` 用末项填补空位。 |
+| 按键排序与区间遍历 | `BTreeMap<K, V>`、`BTreeSet<T>` | 要求 `Ord`，不要求 `Hash`。`items.range(10..20)` 遍历大于等于 10 且小于 20 的键。热重载前后也要保持键的顺序关系不变。 |
+| 最高优先级先出 | `BinaryHeap<T>` | 要求 `T: Ord`。按优先级取值用 `pop`，不要依赖遍历顺序。 |
+| 稠密整数集合 | `BitSet` | 按升序遍历，存储空间取决于最大索引。 |
 | 零拷贝只读视图 | `List<T>`、`Map<K, V>`、`Set<T>` | 指向底层容器的实时接口视图。 |
 
 ## 集合字面量
@@ -94,10 +98,47 @@ fn main() {
 <LibraryExamples owner="HashMap" path="library/std/std/collections/hash/map.kgr" methods={['from_entries', 'insert', 'get', 'remove']} />
 <LibraryExamples owner="HashSet" path="library/std/std/collections/hash/set.kgr" methods={['insert', 'contains', 'remove']} />
 
+### 保留插入顺序
+
+覆盖已有键不会改变它的位置。删除后再插入则会排在末尾。需要长期引用时，请保存键而非位置。
+
+```kagari
+use std::collections::IndexMap;
+
+fn main() {
+    val jobs = IndexMap<i32, i32>::from_iter([(30, 1), (10, 2), (20, 3)]);
+    jobs[10] = 4;
+    assert_eq(jobs.get_index(1), Some((10, 4)));
+    jobs.shift_remove(10);
+    jobs.insert(10, 5);
+    assert_eq(jobs.last(), Some((10, 5)));
+}
+```
+
+### 优先队列与已访问索引
+
+```kagari
+use std::collections::{BinaryHeap, BitSet};
+
+fn main() {
+    val jobs = BinaryHeap<u64>::from_iter([3u64, 64u64, 3u64]);
+    val visited = BitSet::new();
+    while val Some(id) = jobs.pop() {
+        visited.insert(id);
+    }
+    assert_eq(visited.len(), 2u64);
+    assert_eq(visited.first(), Some(3u64));
+}
+```
+
+元素入堆后应保持优先级不变。`push` 期间比较失败时，新元素可能已入堆，重试前应先检查堆中内容。
+`peek`、`push` 和 `pop` 会自动修复中断的堆序。
+
 ## 自定义键与排序
 
 - **自定义哈希键**：在用作 `HashMap`/`HashSet` 键的自定义结构体或枚举上添加 `#[derive(PartialEq, Eq, Hash)]`。键存放在表中期间，请勿修改参与相等性与哈希计算的字段。浮点数（`f32`/`f64`）不实现 `Eq` 与 `Hash`。
-- **排序**：导入 `ListExt` 获取不改原容器的 `sorted` / `sorted_by` / `sorted_by_key`；导入 `MutableListExt` 获取原地排序 `sort` / `sort_by` / `sort_by_key`。具体 `Vec` 还支持原地 `retain` 与 `dedup`。
+- **排序**：导入 `ListExt` 获取不改原容器的 `sorted` / `sorted_by` / `sorted_by_key`；导入 `MutableListExt` 获取原地排序 `sort` / `sort_by` / `sort_by_key`。
+- **原地筛选**：`Vec.retain` 与 `Vec.dedup` 不需要临时索引表。在所有回调成功前，待删除元素仍占用堆配额。如果回调失败，原有元素全部保留，但顺序可能改变。
 - **游标失效**：持有活跃迭代游标期间若通过其他别名对容器执行增删或重排，游标在下次读取时会安全触发 Trap。
 
 ## 延伸阅读

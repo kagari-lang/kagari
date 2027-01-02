@@ -4,15 +4,15 @@
 //! and `Vec<T>` for concrete operations such as `reserve`. Each view
 //! refers to the same storage. Structural edits invalidate live cursors.
 
-use super::{append_sequence_item, sequence_capacity};
+use super::{append_sequence_item, reservation_capacity, sequence_capacity};
 
-use crate::collections::{List, MutableList};
+use crate::collections::{FUSED_INDEX, List, MutableList};
 
 use alloc::buffer::{Buffer, Guard};
 
 use alloc::string::{String, StringBuilder};
 
-use core::cmp::{Eq, Less, Ord, Ordering, PartialEq};
+use core::cmp::{Eq, Greater, Less, Ord, Ordering, PartialEq};
 
 use core::fmt::Debug;
 
@@ -21,6 +21,8 @@ use core::iter::{FromIterator, Iterable, Iterator};
 use core::ops::{CollectionLiteral, FromElements, FromRepeat, Index, IndexSet};
 
 use core::option::{Option, Some, None};
+
+use core::result::{Result, Ok, Err};
 
 /// A shared sequence with zero-based `u64` indices. Grows as items are appended.
 ///
@@ -48,8 +50,8 @@ pub struct Vec<T> {
     val guard: Guard,
 }
 
-/// A shared cursor over a Vec. Structural edits invalidate the next read;
-/// element replacement and capacity changes do not.
+/// Structural edits invalidate a live cursor, but replacement and capacity changes do not.
+/// Once `next` returns `None`, all aliases keep returning `None`.
 pub struct VecIter<T> {
     val values: Vec<T>,
     var index: u64,
@@ -134,6 +136,12 @@ impl<T> Vec<T> {
         Vec<T> { buffer, length, revision: 0u64, guard: Guard::new() }
     }
 
+    /// Copies the live elements into independent array slots. Referenced objects stay shared.
+    pub fn to_array(self) -> [T] {
+        self.guard.check_read();
+        self.buffer.to_array(self.length)
+    }
+
     /// Returns the number of elements.
     pub fn len(self) -> u64 {
         self.size()
@@ -195,6 +203,70 @@ impl<T> Vec<T> {
         }
     }
 
+    /// Tests elements in order until one compares equal. Comparisons may read but not edit this vector.
+    pub fn contains(self, value: T) -> bool where T: PartialEq {
+        self.guard.probe();
+        var index = 0u64;
+        while index < self.length {
+            if self.buffer.read(index) == value {
+                self.guard.leave();
+                return true;
+            }
+            index += 1u64;
+        }
+        self.guard.leave();
+        false
+    }
+
+    /// Searches a sorted vector for any match, returning its index or the insertion position on a miss.
+    pub fn binary_search(self, value: T) -> Result<u64, u64> where T: Ord {
+        self.binary_search_by(|item| item.cmp(value))
+    }
+
+    /// Compares each probed element to the target. The comparator may read but not edit this vector.
+    pub fn binary_search_by(self, compare: fn(T) -> Ordering) -> Result<u64, u64> {
+        self.guard.probe();
+        var low = 0u64;
+        var high = self.length;
+        while low < high {
+            val middle = low + (high - low) / 2u64;
+            val order = compare(self.buffer.read(middle));
+            if val Less = order {
+                low = middle + 1u64;
+            } else if val Greater = order {
+                high = middle;
+            } else {
+                self.guard.leave();
+                return Ok(middle);
+            }
+        }
+        self.guard.leave();
+        Err(low)
+    }
+
+    /// Searches by ascending projected key, computing keys only for probed elements.
+    pub fn binary_search_by_key<K: Ord>(self, key: K, project: fn(T) -> K) -> Result<u64, u64> {
+        self.binary_search_by(|item| project(item).cmp(key))
+    }
+
+    /// Finds the first false after a true prefix, or the length if all elements pass.
+    /// The predicate may read but not edit this vector.
+    pub fn partition_point(self, predicate: fn(T) -> bool) -> u64 {
+        self.guard.probe();
+        var low = 0u64;
+        var high = self.length;
+        while low < high {
+            val middle = low + (high - low) / 2u64;
+            if predicate(self.buffer.read(middle)) {
+                low = middle + 1u64;
+            } else {
+                high = middle;
+            }
+        }
+        self.guard.leave();
+        low
+    }
+
     /// Appends one value and grows the buffer if needed. The length changes,
     /// so previously created cursors will trap on their next read.
     ///
@@ -210,6 +282,14 @@ impl<T> Vec<T> {
     pub fn push(self, value: T) {
         self.guard.check_write();
         self.add_at(self.length, value);
+    }
+
+    /// Appends in encounter order. Completed pushes survive a later failure of the source.
+    pub fn extend<M: Iterable<Item = T>>(self, source: M) {
+        self.guard.check_write();
+        for item in source {
+            self.push(item);
+        }
     }
 
     /// Removes the last element. On an empty vector it returns `None` without an edit.
@@ -287,6 +367,48 @@ impl<T> Vec<T> {
         }
     }
 
+    /// Reverses the vector in place. The first swap invalidates live cursors.
+    pub fn reverse(self) {
+        self.guard.check_write();
+        val length = self.length;
+        if length < 2u64 {
+            return;
+        }
+        val revision = self.revision + 1u64;
+        if revision == 0u64 {
+            core::iter::fail_overflow();
+        }
+        var left = 0u64;
+        while left < length / 2u64 {
+            self.buffer.swap(left, length - 1u64 - left);
+            self.revision = revision;
+            left += 1u64;
+        }
+    }
+
+    /// Removes the element at `index` and fills its place with the last element.
+    /// An invalid index traps. If interrupted after the swap, the reordered vector stays intact.
+    pub fn swap_remove(self, index: u64) -> T {
+        self.guard.check_write();
+        if index >= self.length {
+            alloc::buffer::fail_bounds();
+        }
+        val last = self.length - 1u64;
+        val revision = self.revision + 1u64;
+        if revision == 0u64 {
+            core::iter::fail_overflow();
+        }
+        val item = self.buffer.read(index);
+        if index != last {
+            self.buffer.swap(index, last);
+            self.revision = revision;
+        }
+        self.buffer.release(last, 1u64);
+        self.length = last;
+        self.revision = revision;
+        item
+    }
+
     /// Removes and returns the element at `index`, shifting later elements left.
     /// A missing position returns `None` without changing the vector.
     ///
@@ -336,6 +458,7 @@ impl<T> Vec<T> {
     }
 
     /// Reserves space for at least `additional` elements beyond the current length.
+    /// Growth is geometric. Use `reserve_exact` to avoid extra space under a tight quota.
     /// Existing cursors remain valid even if storage moves.
     ///
     /// # Examples
@@ -349,12 +472,19 @@ impl<T> Vec<T> {
     /// }
     /// ```
     pub fn reserve(self, additional: u64) {
+        self.reserve_more(additional, false);
+    }
+
+    /// Grows to exactly `len() + additional` if needed, without shrinking or invalidating cursors.
+    pub fn reserve_exact(self, additional: u64) {
+        self.reserve_more(additional, true);
+    }
+
+    fn reserve_more(self, additional: u64, exact: bool) {
         self.guard.check_write();
-        val Some(needed) =
-            self.length.checked_add(additional) else {
-                alloc::buffer::fail_bounds();
-            };
-        if needed > self.buffer.capacity() {
+        val capacity = self.buffer.capacity();
+        val needed = reservation_capacity(capacity, self.length, additional, exact);
+        if needed > capacity {
             self.buffer = self.grown_buffer(needed);
         }
     }
@@ -371,7 +501,11 @@ impl<T> Vec<T> {
     /// }
     /// ```
     pub fn sort(self) where T: Ord {
-        self.order_by(|left, right| left.cmp(right));
+        self.guard.exclusive();
+        if self.length > 1u64 {
+            self.order_natural();
+        }
+        self.guard.leave();
     }
 
     /// Sorts in place with `compare`, preserving the order of equal elements.
@@ -393,7 +527,11 @@ impl<T> Vec<T> {
     /// }
     /// ```
     pub fn sort_by_key<K: Ord>(self, key: fn(T) -> K) {
-        self.order_by(|left, right| key(left).cmp(key(right)));
+        self.guard.exclusive();
+        if self.length > 1u64 {
+            self.order_keyed(key);
+        }
+        self.guard.leave();
     }
 
     /// Keeps the elements accepted by `keep` in their original order.
@@ -476,7 +614,7 @@ impl<T> Vec<T> {
         }
         var buffer = self.buffer;
         if length == buffer.capacity() {
-            buffer = self.grown_buffer(sequence_capacity(length));
+            buffer = self.grown_buffer(sequence_capacity(length, next));
         }
         if index == length {
             buffer.write(index, value);
@@ -536,6 +674,110 @@ impl<T> Vec<T> {
         self.guard.check_read();
         if self.revision != revision {
             alloc::buffer::fail_revision();
+        }
+    }
+
+    // Keep the natural and keyed loops separate: a comparator adapter adds a
+    // framed call per comparison and changes dispatch for explicit comparators.
+    fn order_natural(self) where T: Ord {
+        val length = self.length;
+        val scratch: Buffer<T> = Buffer::new(length);
+        val original = self.revision;
+        var width = 1u64;
+        while width < length {
+            var start = 0u64;
+            while width < length - start {
+                val middle = start + width;
+                val end = if width < length - middle {
+                    middle + width
+                } else {
+                    length
+                };
+                var left = start;
+                var right = middle;
+                var first = start;
+                var target = start;
+                while left < middle && right < end {
+                    val a = self.buffer.read(right);
+                    val b = self.buffer.read(left);
+                    if val Less = a.cmp(b) {
+                        scratch.write(target, a);
+                        right += 1u64;
+                    } else {
+                        if right == middle {
+                            first += 1u64;
+                        } else {
+                            scratch.write(target, b);
+                        }
+                        left += 1u64;
+                    }
+                    target += 1u64;
+                }
+                if right != middle {
+                    if left < middle {
+                        self.buffer.copy(left, scratch, target, middle - left);
+                    }
+                    val revision = original + 1u64;
+                    if revision == 0u64 {
+                        core::iter::fail_overflow();
+                    }
+                    scratch.copy(first, self.buffer, first, right - first);
+                    self.revision = revision;
+                }
+                start = end;
+            }
+            width *= 2u64;
+        }
+    }
+
+    fn order_keyed<K: Ord>(self, key: fn(T) -> K) {
+        val length = self.length;
+        val scratch: Buffer<T> = Buffer::new(length);
+        val original = self.revision;
+        var width = 1u64;
+        while width < length {
+            var start = 0u64;
+            while width < length - start {
+                val middle = start + width;
+                val end = if width < length - middle {
+                    middle + width
+                } else {
+                    length
+                };
+                var left = start;
+                var right = middle;
+                var first = start;
+                var target = start;
+                while left < middle && right < end {
+                    val a = self.buffer.read(right);
+                    val b = self.buffer.read(left);
+                    if val Less = key(a).cmp(key(b)) {
+                        scratch.write(target, a);
+                        right += 1u64;
+                    } else {
+                        if right == middle {
+                            first += 1u64;
+                        } else {
+                            scratch.write(target, b);
+                        }
+                        left += 1u64;
+                    }
+                    target += 1u64;
+                }
+                if right != middle {
+                    if left < middle {
+                        self.buffer.copy(left, scratch, target, middle - left);
+                    }
+                    val revision = original + 1u64;
+                    if revision == 0u64 {
+                        core::iter::fail_overflow();
+                    }
+                    scratch.copy(first, self.buffer, first, right - first);
+                    self.revision = revision;
+                }
+                start = end;
+            }
+            width *= 2u64;
         }
     }
 
@@ -619,53 +861,30 @@ impl<T> Vec<T> {
         if start >= length {
             return;
         }
-        // Only the unvisited suffix can be permuted. Track displaced slots in
-        // both directions so callbacks still see encounter order in linear time.
-        val positions = [0u64; length];
-        val originals = [0u64; length];
         var kept = start;
-        var original = start;
+        var current = start;
         var revision = self.revision;
-        while original < length {
-            val current = mapped_slot(positions, original);
-            val keep = accept(kept, self.buffer.read(current));
-            val target = if keep {
-                kept
-            } else {
-                self.length - 1u64
-            };
-            if !keep && self.length == length {
+        while current < length {
+            // [kept, current) holds only rejected items; the suffix is untouched.
+            if accept(kept, self.buffer.read(current)) {
+                if kept != current {
+                    self.buffer.swap(kept, current);
+                    self.revision = revision;
+                }
+                kept += 1u64;
+            } else if kept == current {
                 revision += 1u64;
                 if revision == 0u64 {
                     core::iter::fail_overflow();
                 }
             }
-            if current != target {
-                val displaced = mapped_slot(originals, target);
-                positions[displaced] = current + 1u64;
-                originals[current] = displaced + 1u64;
-                // A swap is itself a valid reorder if cancellation precedes release.
-                self.buffer.swap(current, target);
-                self.revision = revision;
-            }
-            if keep {
-                kept += 1u64;
-            } else {
-                self.buffer.release(target, 1u64);
-                self.length = target;
-                self.revision = revision;
-            }
-            original += 1u64;
+            current += 1u64;
         }
-    }
-}
-
-fn mapped_slot(mapping: [u64], index: u64) -> u64 {
-    val encoded = mapping[index];
-    if encoded == 0u64 {
-        index
-    } else {
-        encoded - 1u64
+        if kept < length {
+            self.buffer.release(kept, length - kept);
+            self.length = kept;
+            self.revision = revision;
+        }
     }
 }
 
@@ -673,10 +892,15 @@ impl<T> Iterator for VecIter<T> {
     type Item = T;
 
     fn next(self) -> Option<T> {
+        if self.index == FUSED_INDEX {
+            return None;
+        }
         val values = self.values;
         values.check_revision(self.revision);
         if self.index >= values.length {
-            return None;
+            val end: Option<T> = None;
+            self.index = FUSED_INDEX;
+            return end;
         }
         val item = Some(values.buffer.read(self.index));
         self.index += 1u64;
@@ -789,11 +1013,7 @@ impl<T> FromElements for Vec<T> {
 impl<T> FromRepeat for Vec<T> {
     fn from_repeat(value: T, count: u64) -> Self {
         val buffer: Buffer<T> = Buffer::new(count);
-        var index = 0u64;
-        while index < count {
-            buffer.write(index, value);
-            index += 1u64;
-        }
+        buffer.fill(0u64, count, value);
         Vec<T> { buffer, length: count, revision: 0u64, guard: Guard::new() }
     }
 }

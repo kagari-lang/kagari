@@ -16,7 +16,9 @@ fn vec_nc06_owned_park_keeps_the_cursor_and_observes_alias_edits() {
         &cancel,
     );
     let read = program
-        .bind_async::<(FutureRoot<i32>, i32, bool), ValueRoot<Option<String>>>("read_after_park")
+        .bind_async::<(FutureRoot<i32>, i32, bool, i32), ValueRoot<Option<String>>>(
+            "read_after_park",
+        )
         .unwrap();
     let set = program.bind::<(i32,), bool>("set_alias").unwrap();
     let push = program.bind::<(i32,), bool>("push_alias").unwrap();
@@ -24,10 +26,12 @@ fn vec_nc06_owned_park_keeps_the_cursor_and_observes_alias_edits() {
     let ballast = "b".repeat(6 * 1024);
     let pressure = "p".repeat(4 * 1024);
 
-    for (edit, expected) in [
-        (None, Ok("original:41/mapped:41")),
-        (Some(set), Ok("replacement:41/mapped:41")),
-        (Some(push), Err("collection changed during iteration")),
+    for (edit, pulls, expected) in [
+        (None, 1, Ok(Some("original:41/mapped:41"))),
+        (Some(set), 1, Ok(Some("replacement:41/mapped:41"))),
+        (Some(push), 1, Err("collection changed during iteration")),
+        (Some(push), 2, Err("collection changed during iteration")),
+        (Some(push), 3, Ok(None)),
     ] {
         let mut actor = program.runtime(RuntimeLimits {
             max_heap_bytes: 8 * 1024,
@@ -35,7 +39,7 @@ fn vec_nc06_owned_park_keeps_the_cursor_and_observes_alias_edits() {
         });
         let (input, done) = actor.pending::<i32>().unwrap();
         let task = actor
-            .submit_with_cancel(read, (&input, 41, edit.is_some()), &cancel)
+            .submit_with_cancel(read, (&input, 41, edit.is_some(), pulls), &cancel)
             .unwrap();
         drop(input);
         assert_eq!(actor.drive_ready().unwrap(), DriveStatus::Waiting);
@@ -65,7 +69,7 @@ fn vec_nc06_owned_park_keeps_the_cursor_and_observes_alias_edits() {
                 let value = actor
                     .decode_value(&result, Default::default(), &cancel)
                     .unwrap();
-                assert_eq!(value.as_deref(), Some(text));
+                assert_eq!(value.as_deref(), text);
             }
             Err(message) => {
                 let Err(error) = outcome.result() else {
@@ -78,6 +82,57 @@ fn vec_nc06_owned_park_keeps_the_cursor_and_observes_alias_edits() {
         assert_eq!(
             actor.call_with_cancel(release, (), &cancel).unwrap(),
             edit.is_some()
+        );
+    }
+}
+
+#[test]
+fn weighted_choice_commits_only_after_an_accepted_draw() {
+    let cancel = CancellationToken::default();
+    let program = linked_compact(
+        "shuffle-cancellation.kgr",
+        include_str!("../../../../tests/fixtures/collections/shuffle-cancellation.kgr"),
+        &cancel,
+    );
+    let weighted = program.bind_async::<(), i32>("weighted").unwrap();
+    let next = program.bind::<(), u64>("next_word").unwrap();
+    // Two sum edges, then the first selection edge skips the zero-weight entry.
+    for (name, stop, committed) in [
+        ("choose_weighted", 1, false),
+        ("draw", 2, false),
+        ("choose_weighted", 3, true),
+    ] {
+        let mut actor = program.runtime(RuntimeLimits::default());
+        let task = actor.submit(weighted, ()).unwrap();
+        let mut edges = 0;
+        let status = actor
+            .drive_observed(&mut |point| {
+                if matches!(point.opcode(), Opcode::JumpBack | Opcode::JumpBackLong)
+                    && point.site(0).unwrap().function.declaration.name() == Some(name)
+                {
+                    edges += 1;
+                    if edges == stop {
+                        task.cancel();
+                    }
+                }
+            })
+            .unwrap();
+        assert_eq!(status, DriveStatus::Idle);
+        assert!(edges >= stop, "{name} edge {stop}");
+        assert_eq!(
+            task.outcome().unwrap().result().unwrap_err().kind(),
+            RuntimeErrorKind::Cancelled
+        );
+        actor.collect_idle().unwrap();
+        let expected = if committed || !EXECUTION_CANCELLATION {
+            0xd873_43e6_464b_c959
+        } else {
+            0x5317_5d61_490b_23df
+        };
+        assert_eq!(
+            actor.call(next, ()).unwrap(),
+            expected,
+            "{name} edge {stop}"
         );
     }
 }

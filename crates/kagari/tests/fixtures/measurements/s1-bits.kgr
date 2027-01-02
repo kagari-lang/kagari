@@ -1,0 +1,58 @@
+fn bits8(signed: i8, unsigned: u8, ones: u32, leading: u32, trailing: u32) -> bool {
+    signed.count_ones() == ones &&
+        signed.leading_zeros() == leading &&
+        signed.trailing_zeros() == trailing &&
+        unsigned.count_ones() == ones &&
+        unsigned.leading_zeros() == leading &&
+        unsigned.trailing_zeros() == trailing
+}
+
+fn bits16(signed: i16, unsigned: u16, ones: u32, leading: u32, trailing: u32) -> bool {
+    signed.count_ones() == ones &&
+        signed.leading_zeros() == leading &&
+        signed.trailing_zeros() == trailing &&
+        unsigned.count_ones() == ones &&
+        unsigned.leading_zeros() == leading &&
+        unsigned.trailing_zeros() == trailing
+}
+
+fn bits32(signed: i32, unsigned: u32, ones: u32, leading: u32, trailing: u32) -> bool {
+    signed.count_ones() == ones &&
+        signed.leading_zeros() == leading &&
+        signed.trailing_zeros() == trailing &&
+        unsigned.count_ones() == ones &&
+        unsigned.leading_zeros() == leading &&
+        unsigned.trailing_zeros() == trailing
+}
+
+fn bits64(signed: i64, unsigned: u64, ones: u32, leading: u32, trailing: u32) -> bool {
+    signed.count_ones() == ones &&
+        signed.leading_zeros() == leading &&
+        signed.trailing_zeros() == trailing &&
+        unsigned.count_ones() == ones &&
+        unsigned.leading_zeros() == leading &&
+        unsigned.trailing_zeros() == trailing
+}
+
+pub fn check() -> bool {
+    bits8(0, 0, 0, 8, 8) &&
+        bits8(-1, 0xff, 8, 0, 0) &&
+        bits8(-128i8, 0x80, 1, 0, 7) &&
+        bits8(-126, 0x82, 2, 0, 1) &&
+        bits8(0x16, 0x16, 3, 3, 1) &&
+        bits16(0, 0, 0, 16, 16) &&
+        bits16(-1, 0xffff, 16, 0, 0) &&
+        bits16(-32768i16, 0x8000, 1, 0, 15) &&
+        bits16(-2, 0xfffe, 15, 0, 1) &&
+        bits16(0x1200, 0x1200, 2, 3, 9) &&
+        bits32(0, 0, 0, 32, 32) &&
+        bits32(-1, 0xffff_ffff, 32, 0, 0) &&
+        bits32(-2147483648i32, 0x8000_0000, 1, 0, 31) &&
+        bits32(-2147483647, 0x8000_0001, 2, 0, 0) &&
+        bits32(0x4010_0000, 0x4010_0000, 2, 1, 20) &&
+        bits64(0, 0, 0, 64, 64) &&
+        bits64(-1, 0xffff_ffff_ffff_ffff, 64, 0, 0) &&
+        bits64(-9223372036854775808i64, 0x8000_0000_0000_0000, 1, 0, 63) &&
+        bits64(-8, 0xffff_ffff_ffff_fff8, 61, 0, 3) &&
+        bits64(0x0123_0000_0000_0000, 0x0123_0000_0000_0000, 4, 7, 48)
+}

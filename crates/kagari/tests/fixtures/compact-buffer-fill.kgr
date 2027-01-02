@@ -1,0 +1,127 @@
+use alloc::buffer::Buffer;
+
+static val WORDS: Buffer<u64> = Buffer::new(4);
+static val WIDE: Buffer<Option<u64>> = Buffer::new(4);
+static var SAVED: Option<u64> = None;
+
+pub fn fill_words(start: u64, count: u64, bits: u64) {
+    WORDS.fill(start, count, bits);
+}
+
+pub fn word_at(index: u64) -> u64 {
+    WORDS.read(index)
+}
+
+pub fn fill_wide(start: u64, count: u64, bits: u64) {
+    WIDE.fill(start, count, Some(bits));
+}
+
+pub fn fill_saved(start: u64, count: u64, bits: u64) {
+    SAVED = if bits == 0 {
+        None
+    } else {
+        Some(bits)
+    };
+    WIDE.fill(start, count, SAVED);
+}
+
+pub fn wide_at(index: u64) -> u64 {
+    match WIDE.read(index) {
+        Some(bits) => bits,
+        None => 42,
+    }
+}
+
+value struct Row {
+    val tag: u8,
+    val bits: u64,
+    val delta: i16,
+}
+
+value struct Record {
+    val row: Row,
+    val live: bool,
+}
+
+static val ROWS: Buffer<Row> = Buffer::new(4);
+static val RECORDS: Buffer<Record> = Buffer::new(4);
+
+pub fn fill_rows(start: u64, count: u64, bits: u64) {
+    ROWS.fill(start, count, Row { tag: 7, bits, delta: -123 });
+}
+
+pub fn row_at(index: u64) -> u64 {
+    val row = ROWS.read(index);
+    assert(row.tag == 7 && row.delta == -123);
+    row.bits
+}
+
+pub async fn interrupt() -> i32 {
+    fill_rows(1, 2, 99);
+    1
+}
+
+pub fn fill_records(start: u64, count: u64, bits: u64) {
+    val row = Row { tag: 9, bits, delta: -456 };
+    RECORDS.fill(start, count, Record { row, live: true });
+}
+
+pub fn record_at(index: u64) -> u64 {
+    val item = RECORDS.read(index);
+    assert(item.live && item.row.tag == 9 && item.row.delta == -456);
+    item.row.bits
+}
+
+value struct Empty {}
+
+pub fn empty_at(index: u64) {
+    val slots: Buffer<Empty> = Buffer::new(3);
+    slots.fill(0, 0, Empty {});
+    slots.fill(1, 2, Empty {});
+    val _ = slots.read(index);
+}
+
+pub fn units(start: u64) {
+    val empty: Buffer<()> = Buffer::new(0);
+    empty.fill(0, 0, ());
+    val slots: Buffer<()> = Buffer::new(2);
+    slots.fill(start, 2, ());
+    slots.read(1)
+}
+
+pub fn sample(value: f32) -> f32 {
+    val signed: Buffer<i8> = Buffer::new(2);
+    val glyphs: Buffer<char> = Buffer::new(2);
+    signed.fill(0, 2, -127i8);
+    glyphs.fill(0, 2, '\u{10ffff}');
+    assert(signed.read(1) == -127i8 && glyphs.read(1) == '\u{10ffff}');
+    val slots: Buffer<f32> = Buffer::new(2);
+    slots.fill(0, 2, value);
+    slots.read(1)
+}
+
+pub fn packed() -> bool {
+    val flags: Buffer<Option<bool>> = Buffer::new(3);
+    flags.fill(0, 3, None);
+    flags.fill(1, 2, Some(false));
+    flags.fill(2, 1, Some(true));
+    flags.read(0).is_none() && !flags.read(1).unwrap() && flags.read(2).unwrap()
+}
+
+pub fn shared() -> bool {
+    val item = [7];
+    val slots: Buffer<[i32]> = Buffer::new(2);
+    slots.fill(0, 2, item);
+    val empty = Vec::[item; 0];
+    val copies = Vec::[item; 3];
+    val alias = slots.read(1);
+    alias[0] = 42;
+    copies.set(1, [9]);
+    empty.is_empty() &&
+        copies.len() == 3 &&
+        copies.capacity() == 3 &&
+        slots.read(0) === item &&
+        copies[0] === item &&
+        copies[1][0] == 9 &&
+        copies[2][0] == 42
+}

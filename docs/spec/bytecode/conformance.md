@@ -278,8 +278,41 @@ for predecessor, eligibility, access and omission checks.
    to the same actor after collection. Check the public endpoint and
    reject a foreign actor's root. A [writable record](../embedding-api.md#value-collections)
    fails even for `RangeFull`. Exercise [G1](../bytecode.md#gc-and-safepoint-metadata)
-   with nested tuple endpoints: neither scoped nor durable Host handles
-   may be stored directly through tuples. Separately retain a scoped
-   handle via a captured cell reachable from an endpoint and reject
-   parking before suspension. These are dynamic checks, not bans on
-   nominal type arguments.
+   with a `RangeFrom` start of `(0, (player, 1))`. Construction succeeds
+   for both scoped and durable Host proxies. After scope exit or removal,
+   collect and reuse the slot for another player. The opaque range and
+   both integers remain readable. Extracting the old Host leaf to Rust or
+   accessing its field in Script fails with `StaleHandle`, never the new
+   player's value.
+6. Store the proxy in an array, a variant payload and a writable static.
+   Force GC with no external proxy root. A live durable alias still reads
+   the original field. After revocation, copying the stored proxy still
+   succeeds; using it as a Host receiver fails. Separately retain a durable
+   proxy in a cell captured by a closure endpoint in a cold Script Future.
+   Park on an incomplete operand, collect, revoke and resume. A path that
+   ignores the proxy completes; a path that reads the field faults at the
+   read, not capture, Await or restore. Repeat with a scoped proxy in the
+   cell whose scope ends before the Future starts. Keep the operand
+   rooted independently and preserve program and Watch-only edges,
+   including component roots. Stripping watches cannot change the result.
+7. Box a scoped receiver and dispatch while its scope is active. A mapped
+   exclusive method runs once without conflicting with a second loan.
+   Keep the box past scope exit. Even a Script slot returning a constant
+   must fail at CallInterface before method entry. A readonly alias still
+   cannot write through a live box.
+8. Return a scoped proxy to a Script caller inside the scope, then attempt
+   a direct return to Rust. Only the latter fails. Repeat the export check
+   on synchronous reentry and on a reflected element of a watched array.
+   Reject a reserved durable handle at transfer, not at managed storage.
+   Publish a live durable Host result, revoke it and read `Outcome::result()`
+   again. The cached success still yields its lease; passing that lease
+   back as a direct Host argument fails with `StaleHandle`.
+9. Link sealed `Buffer<Host>` write/read and fixed `[Host]` Fill/Index.
+   Store a young proxy in old storage, collect and read back the same
+   managed reference. A revoked proxy still moves; reading a vacant Buffer
+   slot still traps. With cancellation enabled and pending at write entry,
+   cancellation wins even for `u64::MAX`. Otherwise both `u64::MAX` and
+   an index equal to capacity fail without replacement. A same-signature
+   external provider without Host authorization still fails B2. Separately
+   change the sealed Guard's private mutable `state` field from `u64` to
+   `i64`. Equal width cannot satisfy the installed layout.

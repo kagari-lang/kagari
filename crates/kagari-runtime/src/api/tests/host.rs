@@ -23,10 +23,12 @@ use crate::{
     api::{
         engine::registration::{HostPackage, InstallError},
         program::BindError,
+        value::{Declared, HostRoot},
     },
     code::reflection::TypeMetadataError,
     host::{HostFault, HostFieldBinding},
-    vm::{Fault, RuntimeLimits},
+    native::{binding::host::HostDeclaration, bundled::CompactProviders},
+    vm::{Fault, RuntimeLimits, driver::DriveStatus},
 };
 
 use super::{compile_fixture, stripped};
@@ -35,7 +37,7 @@ const URI: &str = "compact-kernel-host.kgr";
 const SOURCE: &str = include_str!("../../../tests/fixtures/compact-kernel-host.kgr");
 
 #[test]
-fn scoped_host_uses_bound_authority_and_cannot_be_boxed_or_cross_lineages() {
+fn scoped_host_can_dispatch_through_a_box_but_cannot_cross_lineages() {
     let cancel = CancellationToken::default();
     let file = SourceFile::new(URI, SOURCE);
     let (provider, field) = player_provider(file.module_identity());
@@ -106,19 +108,16 @@ fn scoped_host_uses_bound_authority_and_cannot_be_boxed_or_cross_lineages() {
         8
     );
     assert_eq!(hp, 8);
-    // The entry returns a scalar. Its intermediate interface must still reject
-    // the scoped capability at boxing, rather than letting it escape to GC.
+
     let boxed = shared
         .bind_scoped::<i32, (), i32>("read_boxed", &player)
         .unwrap();
-    let error = runtime
-        .scope_host_with_cancel(&boxed, &mut hp, (), &cancel)
-        .unwrap_err();
-    assert!(matches!(
-        error.fault,
-        Fault::Host(HostFault::ScopedRetention)
-    ));
-    assert!(error.location.is_some());
+    assert_eq!(
+        runtime
+            .scope_host_with_cancel(&boxed, &mut hp, (), &cancel)
+            .unwrap(),
+        8
+    );
     assert_eq!(hp, 8);
     assert_eq!(
         runtime
@@ -127,6 +126,67 @@ fn scoped_host_uses_bound_authority_and_cannot_be_boxed_or_cross_lineages() {
         12
     );
     assert_eq!(hp, 12);
+}
+
+#[test]
+fn host_outcome_validates_at_publication_not_when_cloning_the_lease() {
+    const FILE: &str = "compact-kernel-host-retention.kgr";
+
+    struct Player;
+
+    type PlayerRoot = HostRoot<Player, Declared>;
+
+    impl HostDeclaration for Player {
+        fn declaration() -> DefinitionId {
+            DefinitionId::root(SourceFile::new(FILE, "").module_identity().clone())
+                .unwrap()
+                .child(DefinitionKind::HostType, "Player", 0)
+                .unwrap()
+        }
+    }
+
+    let cancel = CancellationToken::default();
+    let file = SourceFile::new(
+        FILE,
+        include_str!("../../../tests/fixtures/compact-kernel-host-retention.kgr"),
+    );
+    let (provider, field) = player_provider(file.module_identity());
+    let (engine, schema) = HostPackage::install_with_providers(
+        CompactProviders::core(&cancel).unwrap(),
+        slice::from_ref(&provider),
+        &cancel,
+        |package| {
+            let schema = package.bind_type::<i32>(field.owner())?;
+            package.bind_field(&field, hp_adapter())?;
+            Ok(schema)
+        },
+    )
+    .unwrap();
+    let draft = compile_fixture(file, Some(&provider), &[], &cancel);
+    let program = engine.link(stripped(draft, &cancel), &cancel).unwrap();
+    let bind = || {
+        program
+            .bind_async::<(PlayerRoot,), PlayerRoot>("return_player")
+            .unwrap()
+    };
+    let mut actor = program.runtime(RuntimeLimits::default());
+    let registration = actor
+        .register_host_as::<Player, _>(&schema, 11_i32)
+        .unwrap();
+    let root = actor.root_host(&registration).unwrap();
+    let first = actor.submit(bind(), (&root,)).unwrap();
+    assert_eq!(actor.drive_ready().unwrap(), DriveStatus::Idle);
+    let cached = first.outcome().unwrap();
+    let alias = cached.result().unwrap();
+    let second = actor.submit(bind(), (&alias,)).unwrap();
+    actor.remove_host(&registration).unwrap();
+    actor.collect_idle().unwrap();
+    assert_eq!(actor.drive_ready().unwrap(), DriveStatus::Idle);
+    assert!(matches!(second.outcome().unwrap().result(), Err(error)
+        if matches!(error.fault, Fault::Host(HostFault::StaleHandle)) && error.location.is_some()));
+    let stale = cached.result().unwrap();
+    assert!(matches!(actor.submit(bind(), (&stale,)), Err(error)
+        if matches!(error.fault, Fault::Host(HostFault::StaleHandle))));
 }
 
 #[test]

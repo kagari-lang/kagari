@@ -28,8 +28,8 @@ fn maybe_read(enabled: bool, read: fn() -> i32) -> i32 {
     0
 }
 
-pub fn rejected_capture(player: Player) -> i32 {
-    maybe_read(false, || player.hp) + player.hp
+pub fn scoped_capture(player: Player, enabled: bool) -> i32 {
+    maybe_read(enabled, || player.hp) + player.hp
 }
 
 pub fn pure_capture(text: String) -> i32 {
@@ -88,10 +88,16 @@ fn singleton<T>(player: T) -> [T] {
     [player]
 }
 
-pub fn store_array(player: Player) -> i32 {
-    val players = singleton(player);
-    // Consume the array without sending a Host result through a Native index call.
-    players.len() as i32
+pub fn store_array(player: Player) -> [Player] {
+    singleton(player)
+}
+
+pub fn export_item(players: [Player]) -> Player {
+    players[0]
+}
+
+pub fn read_item(players: [Player]) -> i32 {
+    players[0].hp
 }
 
 pub fn repeat_safe(player: Player, count: u64) -> i32 {
@@ -105,7 +111,7 @@ fn repeat_value<T>(value: T) -> [T] {
 }
 
 pub fn repeat_host(player: Player) -> i32 {
-    repeat_value(player).len() as i32
+    repeat_value(player)[1].hp
 }
 
 fn repeat_pair<T>(value: T) -> [(T, i32)] {
@@ -113,10 +119,11 @@ fn repeat_pair<T>(value: T) -> [(T, i32)] {
 }
 
 pub fn repeat_host_pair(player: Player) -> i32 {
-    repeat_pair(player).len() as i32
+    repeat_pair(player)[1][0].hp
 }
 
 pub fn store_struct(player: Player) -> i32 {
     val holder = Holder { value: player };
-    observe(holder.value)
+    val copies = [holder; 2];
+    copies[1].value.hp
 }

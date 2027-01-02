@@ -1,0 +1,18 @@
+use core::result::{Result, Ok, Err};
+
+pub host struct Player;
+
+static var SAVED: Result<i32, Result<Player, Player>> = Ok(0);
+
+pub fn supply(player: Player, fail: bool) {
+    val payload: Result<Player, Player> = if fail {
+        Err(player)
+    } else {
+        Ok(player)
+    };
+    SAVED = Err(payload);
+}
+
+fn main() -> Result<i32, Result<Player, Player>> {
+    SAVED
+}

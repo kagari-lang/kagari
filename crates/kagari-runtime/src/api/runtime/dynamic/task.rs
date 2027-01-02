@@ -7,7 +7,10 @@ use kagari_base::cancellation::CancellationToken;
 use crate::{
     code::reflection::ReflectedStruct,
     heap::roots::Root,
-    vm::{ExecutionError, Fault, Value as Returned, driver::TaskHandle},
+    vm::{
+        ExecutionError, Fault, Value as Returned,
+        driver::{TaskHandle, TaskOutput},
+    },
 };
 
 use super::{Func, Runtime, StringOutput, ValType, Value};
@@ -60,7 +63,7 @@ impl Runtime {
             };
             cancel.check().map_err(|_| Fault::Cancelled)?;
             Ok(DynamicTask {
-                handle: vm.start_task(&future)?,
+                handle: vm.admit_task(&future, None, TaskOutput::Actor)?,
                 owner: future.root,
                 result: function.result.clone(),
                 layout: function.layout.clone(),

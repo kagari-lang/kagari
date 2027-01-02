@@ -9,6 +9,7 @@ use kagari_exec::{
     ids::FunctionRef,
     jit::{CallSite, CallTarget, ClosureInputs, DirectCall, JitInstruction},
 };
+use kagari_types::ty::TyKind;
 
 impl Projection<'_> {
     pub(super) fn plan_call(&self, index: usize, mut call: CallSite) -> JitInstruction {
@@ -52,6 +53,10 @@ impl Projection<'_> {
             return None;
         };
         let supplier = self.program.supplier(self.id, table)?;
+        // A known method may ignore self, but dispatch must still check liveness.
+        if matches!(supplier.abi.receiver.kind(), TyKind::Host(_)) {
+            return None;
+        }
         let CompactTarget::Function(target) =
             *supplier.table(ancestor)?.targets.get(method as usize)?
         else {

@@ -2150,14 +2150,13 @@ val nested = async { read() };        // Future<Future<T>>, no flattening
 `return` and `?` target the block's completed output, never its enclosing function.
 `break` and `continue` cannot cross its boundary; loops inside it work normally.
 Aliases share one-shot Future state: a repeated await traps. Discarding an unstarted
-block runs no body effects. Generation pinning, scoped-host capture rejection,
-GC roots, cancellation and candidate/static-initialization restrictions are the
+block runs no body effects. Generation pinning, GC roots, cancellation and
+candidate/static-initialization restrictions are the
 same as other cold Futures. The existing `unused_binding` lint covers unread
 Future bindings; discarded expression statements do not currently have a separate
 must-use diagnostic, for blocks or other Future constructors.
 
 Async parameters are retained in the cold Future, even when the body has no await.
-Known scoped host parameter types are rejected at the parameter declaration,
-including annotated/contextually typed async closure parameters. Executable checks
-and runtime graph validation remain responsible for concrete generic applications
-and mutable values whose reachable state cannot be proved safe statically.
+Capturing a [Host proxy](host-interop.md#external-host-access-and-scope) does
+not extend its scope. For example, a cold Future can keep a proxy after scope
+exit, but reading a Host field through it then fails. No Rust loan may suspend.

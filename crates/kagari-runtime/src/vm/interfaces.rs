@@ -6,7 +6,6 @@ use kagari_exec::abi::representation::SlotBank;
 use crate::{
     code::{ClosureTarget, PreparedFunc, interfaces::InterfaceTarget},
     heap::{GcSlot, InterfaceReceiver},
-    host::HostFault,
 };
 
 use super::{
@@ -118,27 +117,11 @@ impl<'image> Execution<'image> {
         application: u32,
         receiver: InterfaceReceiver,
     ) -> Result<GcSlot, Fault> {
-        self.check_interface_retention(receiver)?;
         let (refs, scalars) = receiver.banks();
         self.poll_tail([refs.len(), scalars.len()])?;
         // SAFETY: the receiver root spans admission and allocation. The caller
         // publishes the new box before its next allocation safepoint.
         Ok(unsafe { self.heap.alloc_interface(application, receiver) }?)
-    }
-
-    fn check_interface_retention(&self, receiver: InterfaceReceiver) -> Result<(), Fault> {
-        // SAFETY: the receiver is rooted by a verified local, its source box,
-        // or a Native result root. A direct Host proxy needs a retention check;
-        // a script struct does not require a graph walk.
-        if let InterfaceReceiver::Ref(receiver) = receiver
-            && let Some(handle) = unsafe { self.heap.host_handle(receiver) }
-        {
-            self.host
-                .as_ref()
-                .ok_or(HostFault::MissingSchema)?
-                .check_retention(handle)?;
-        }
-        Ok(())
     }
 
     #[inline(never)]
@@ -187,6 +170,14 @@ impl<'image> Execution<'image> {
             ),
             InterfaceTarget::Native(slot) => {
                 let linked = image.native_call(slot);
+                if let InterfaceReceiver::Ref(slot) = receiver {
+                    let ty = linked
+                        .signature
+                        .params
+                        .first()
+                        .ok_or(Fault::InvalidInterface)?;
+                    self.validate_host_entry(slot, ty)?;
+                }
                 self.prepare_arguments(caller, caller_body, None, bases[0], 0)?;
                 let handoff = CallHandoff::new(caller_body, caller, bases)
                     .stage_interface_receiver(
@@ -209,6 +200,16 @@ impl<'image> Execution<'image> {
                     .map(InterfaceDispatch::CompletedNative);
             }
         };
+        // Even a Script method that ignores self must not accept a revoked
+        // receiver. Ingress does not acquire the mapped method's loan.
+        if let InterfaceReceiver::Ref(slot) = receiver {
+            let ty = body
+                .signature
+                .params
+                .first()
+                .ok_or(Fault::InvalidInterface)?;
+            self.validate_host_entry(slot, ty)?;
+        }
         if caller_body.needs_transfer(body) {
             let prefix = usize::from(matches!(receiver, InterfaceReceiver::Ref(_)));
             self.prepare_arguments(caller, caller_body, Some(body), bases[0], prefix)?;

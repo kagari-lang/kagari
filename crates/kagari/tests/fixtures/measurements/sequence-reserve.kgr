@@ -1,0 +1,79 @@
+use std::collections::{DequeIter, VecDeque, VecIter};
+
+fn wrapped() -> VecDeque<u64> {
+    val queue: VecDeque<u64> = VecDeque::with_capacity(512);
+    queue.push_front(0u64);
+    for i in 1u64..512u64 {
+        queue.push_back(i);
+    }
+    queue
+}
+
+static val QUEUE: VecDeque<u64> = wrapped();
+static val VALUES: Vec<u64> = Vec::from_fn(512, |i| i);
+static val FRONT: DequeIter<u64> = QUEUE.iter();
+static val START: VecIter<u64> = VALUES.iter();
+
+pub fn reserve(deque: bool, exact: bool, extra: u64) {
+    if deque {
+        if exact {
+            QUEUE.reserve_exact(extra);
+        } else {
+            QUEUE.reserve(extra);
+        }
+    } else if exact {
+        VALUES.reserve_exact(extra);
+    } else {
+        VALUES.reserve(extra);
+    }
+}
+
+pub fn intact(deque: bool, capacity: u64, next: u64) -> bool {
+    if deque {
+        QUEUE.capacity() == capacity &&
+            QUEUE.len() == 512 &&
+            QUEUE[0] == 0 &&
+            QUEUE[1] == 1 &&
+            QUEUE[511] == 511 &&
+            FRONT.next() == Some(next)
+    } else {
+        VALUES.capacity() == capacity &&
+            VALUES.len() == 512 &&
+            VALUES[0] == 0 &&
+            VALUES[511] == 511 &&
+            START.next() == Some(next)
+    }
+}
+
+pub fn clamped() -> bool {
+    // Unit slots have zero stride, so this checks the actual Buffer limit.
+    val values: Vec<()> = Vec::with_capacity(2147483648u64);
+    val queue: VecDeque<()> = VecDeque::with_capacity(2147483648u64);
+    values.reserve(2147483649u64);
+    queue.reserve(2147483649u64);
+    values.capacity() == 4294967295u64 && queue.capacity() == 4294967295u64
+}
+
+pub fn copied(n: u64) -> u64 {
+    val values: Vec<u64> = Vec::new();
+    val queue: VecDeque<u64> = VecDeque::new();
+    var copied = 0u64;
+    for i in 0u64..n {
+        val old = values.capacity();
+        values.reserve(1);
+        queue.reserve(1);
+        val capacity = values.capacity();
+        assert_eq(capacity, queue.capacity());
+        assert(capacity > i);
+        if capacity != old {
+            copied += i;
+        }
+        values.push(i);
+        queue.push_front(i);
+    }
+    for i in 0u64..n {
+        assert_eq(values[i], i);
+        assert_eq(queue[i], n - 1u64 - i);
+    }
+    copied
+}

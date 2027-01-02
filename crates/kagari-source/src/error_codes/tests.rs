@@ -34,9 +34,10 @@ fn compiler_rules_have_unique_codes_and_exact_slugs() {
     let spec = DiagnosticKind::CompoundAssignmentToHostField.spec();
     assert_eq!(spec.category, ErrorCategory::Interop);
     assert_eq!(spec.code.as_str(), "E0405");
-    let storage = lookup("invalid-host-storage").unwrap();
-    assert_eq!(storage.category, ErrorCategory::Interop);
-    assert_eq!(storage.code.as_str(), "E0406");
+    assert_eq!(
+        lookup("compound-assignment-to-host-field").unwrap().code,
+        spec.code
+    );
     assert_eq!(
         lookup("argument-type-mismatch").unwrap().code.as_str(),
         "E0204"

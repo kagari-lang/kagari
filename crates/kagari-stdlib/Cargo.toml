@@ -17,10 +17,15 @@ random = ["kagari-image-data/random", "collections", "kagari-std-source?/random"
 debug = ["kagari-image-data/debug", "kagari-std-source?/debug"]
 log = ["kagari-image-data/log", "kagari-std-source?/log"]
 io = ["kagari-image-data/io", "kagari-std-source?/io"]
+time = ["kagari-image-data/time", "kagari-std-source?/time"]
+bytes = ["kagari-image-data/bytes", "kagari-std-source?/bytes"]
+digest = ["kagari-image-data/digest", "kagari-std-source?/digest", "dep:crc32fast", "dep:sha2"]
 source = ["dep:kagari-std-source", "dep:kagari-source"]
 cancellation = ["kagari-runtime/cancellation", "kagari-exec/cancellation"]
 
 [dependencies]
+crc32fast = { version = "1.5", optional = true }
+sha2 = { version = "0.11", default-features = false, optional = true }
 kagari-std-profile.workspace = true
 kagari-image-data.workspace = true
 kagari-bytecode.workspace = true

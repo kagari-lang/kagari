@@ -1,5 +1,6 @@
 struct Box<T> {
     val host: T,
+    val direct: left::Item,
 }
 
 struct Outer {
@@ -7,9 +8,10 @@ struct Outer {
 }
 
 fn read(value: Outer) -> i32 {
-    value.inner.host.related.count
+    value.inner.host.related.count + value.inner.direct.related.count
 }
 
 fn write(value: Outer) {
     value.inner.host.related.count = 1;
+    value.inner.direct.related.count = 2;
 }

@@ -449,8 +449,8 @@ impl<'a, 'vm> View<'a, 'vm> {
             Part::Scalar(_) => Ok(Data::Scalar(self.exec.scratch.scalars[start.scalars])),
             Part::Root => {
                 let slot = self.exec.scratch.refs[start.roots];
-                // A restored watch-only aggregate can lose one scoped edge
-                // without losing its other fields. Flat fields are read-only.
+                // An unavailable slot does not hide other flat fields. A rooted
+                // Host proxy remains present even after its registration expires.
                 Ok(if slot.is_null() {
                     Data::Missing("<unavailable>")
                 } else {

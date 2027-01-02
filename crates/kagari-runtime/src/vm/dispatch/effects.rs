@@ -198,9 +198,6 @@ impl Execution<'_> {
                     )?,
                     site @ (AggregateSite::DirectRef | AggregateSite::NestedEnum { .. }) => {
                         let edge = self.scratch.refs[r(instruction.a())];
-                        if !instruction.dispatch.storage_safe() {
-                            self.reject_host_storage(&[edge])?;
-                        }
                         if let AggregateSite::NestedEnum { tag, child } = site {
                             GcSlot::nested_enum(tag, child, edge)
                                 .ok_or(Fault::InvalidAggregateLayout)?
@@ -211,7 +208,6 @@ impl Execution<'_> {
                     AggregateSite::BoxEdge { tag } => {
                         self.poll_tail([1, 0])?;
                         let edge = self.scratch.refs[r(instruction.a())];
-                        self.reject_host_storage(&[edge])?;
                         // SAFETY: staging holds the live edge. No collection
                         // intervenes before publication and outgoing cleanup.
                         unsafe { self.heap.alloc_edge(tag, edge) }?

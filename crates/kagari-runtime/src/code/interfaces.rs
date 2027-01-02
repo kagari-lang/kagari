@@ -71,6 +71,7 @@ pub(crate) enum InterfaceTarget {
 #[derive(Debug)]
 struct Application<T = InterfaceTarget> {
     view: ViewId,
+    host_receiver: bool,
     // Stable application IDs in verified supplier ancestry order.
     ancestors: Box<[u32]>,
     targets: Box<[T]>,
@@ -108,6 +109,10 @@ unsafe extern "C" fn method_slot(
     let mut app = &tables.applications[application as usize];
     if ancestor != 0 {
         app = &tables.applications[app.ancestors[ancestor as usize - 1] as usize];
+    }
+    // Only Runtime can validate the actor's Host lease at dispatch time.
+    if app.host_receiver {
+        return usize::MAX;
     }
     match app.targets[ordinal as usize] {
         InterfaceTarget::Script(ClosureTarget::Named(slot)) => slot.index(),
@@ -468,6 +473,7 @@ impl InterfaceLink {
             poll(cancel)?;
             let Application {
                 view,
+                host_receiver,
                 ancestors,
                 targets,
             } = pending;
@@ -481,6 +487,7 @@ impl InterfaceLink {
             })?;
             applications.push_back_mut(Application {
                 view,
+                host_receiver,
                 ancestors,
                 targets,
             });
@@ -549,6 +556,7 @@ impl Reservations {
         })?;
         self.pending.push(Application {
             view: self.slots.views[&table.view],
+            host_receiver: matches!(table.receiver.kind(), TyKind::Host(_)),
             ancestors: Box::default(),
             targets,
         });

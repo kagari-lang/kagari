@@ -55,7 +55,6 @@ impl JitVmCtx {
             capacity: JitCapacity::default(),
             stack_limit: usize::MAX,
             binding_stack_bound: usize::MAX,
-            no_host_handles: 0,
             trap_tail_elided: 0,
             struct_epoch: u16::MAX,
             constant_owner: u64::MAX,

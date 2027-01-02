@@ -1,0 +1,170 @@
+use core::future::Future;
+
+use core::option::Some;
+
+use core::panic::{assert, assert_eq};
+
+use spatial::{CellGrid, Key, Noise, SlotMap};
+
+fn cell_queries() {
+    assert(CellGrid::from_cells([]).nearby(0, 0).is_empty());
+    val cells = [(1, 1), (0, 0), (1, -1), (-1, -1), (0, 0), (2, 0)];
+    val grid = CellGrid::from_cells(cells);
+    cells[0] = (9, 9);
+    val hits = grid.nearby(0, 0);
+    assert_eq(hits.to_array(), [3u64, 2u64, 1u64, 4u64, 0u64]);
+    hits.clear();
+    assert_eq(grid.nearby(0, 0).len(), 5u64);
+    assert(grid.nearby(9, 9).is_empty());
+    val lo = -2147483648;
+    val hi = 2147483647;
+    val edges = CellGrid::from_cells([(hi, lo), (lo, lo), (lo, hi), (hi - 1, lo + 1)]);
+    assert_eq(edges.nearby(hi, lo).to_array(), [0u64, 3u64]);
+    assert_eq(edges.nearby(lo, lo).to_array(), [1u64]);
+
+    for step in [1, 1000000, 0] {
+        val input =
+            core::array::from_fn(4096u64, |i| {
+                val id = i as i32;
+                ((id % 64 - 32) * step, (id / 64 - 32) * step)
+            });
+        val index = CellGrid::from_cells(input);
+        if step == 0 {
+            val all = index.nearby(0, 0);
+            assert_eq(all.len(), 4096u64);
+            for i in 0u64..4096u64 {
+                assert_eq(all[i], i);
+            }
+            continue;
+        }
+        var query = 0;
+        var total = 0u64;
+        while query < 4096 {
+            val x = query % 64;
+            val y = query / 64;
+            val found = index.nearby((x - 32) * step, (y - 32) * step);
+            var count = 0u64;
+            val radius = if step == 1 {
+                1
+            } else {
+                0
+            };
+            for row in (y - radius).max(0)..=(y + radius).min(63) {
+                for col in (x - radius).max(0)..=(x + radius).min(63) {
+                    assert_eq(found[count], (row * 64 + col) as u64);
+                    count += 1u64;
+                }
+            }
+            assert_eq(found.len(), count);
+            total += count;
+            query += 17;
+        }
+        assert_eq(
+            total,
+            if step == 1 {
+                2125u64
+            } else {
+                241u64
+            },
+        );
+    }
+}
+
+pub fn check() {
+    cell_queries();
+    val map: SlotMap<i32> = SlotMap::new();
+    assert(map.is_empty());
+    val first = map.insert(11);
+    val second = map.insert(22);
+    assert_eq(first.slot, 0u64);
+    assert_eq(second.slot, 1u64);
+    assert_eq(map.get(first), Some(11));
+    assert(map.get(Key { slot: first.slot, generation: 0u64 }).is_none());
+    assert(map.remove(Key { slot: !0u64, generation: first.generation }).is_none());
+
+    val other: SlotMap<i32> = SlotMap::new();
+    val foreign = other.insert(33);
+    assert_eq(foreign.slot, first.slot);
+    assert(map.get(foreign).is_none());
+    assert(other.remove(first).is_none());
+    assert_eq(other.get(foreign), Some(33));
+    val objects: SlotMap<SlotMap<i32>> = SlotMap::new();
+    val handle = objects.insert(other);
+    assert(handle.generation > foreign.generation);
+    assert(objects.get(first).is_none());
+    assert(objects.remove(handle).unwrap() === other);
+    assert(objects.get(handle).is_none());
+
+    assert_eq(map.len(), 2u64);
+    assert_eq(map.remove(first), Some(11));
+    assert(map.get(first).is_none());
+    assert(map.remove(first).is_none());
+    assert_eq(map.len(), 1u64);
+    assert_eq(map.remove(second), Some(22));
+    assert(map.is_empty());
+    val third = map.insert(44);
+    val fourth = map.insert(55);
+    assert_eq(third.slot, second.slot);
+    assert_eq(fourth.slot, first.slot);
+    assert(fourth.generation > third.generation);
+    assert(map.remove(first).is_none());
+    assert(map.get(second).is_none());
+    assert(map.remove(foreign).is_none());
+    assert_eq(map.get(third), Some(44));
+    assert_eq(map.get(fourth), Some(55));
+    assert_eq(map.len(), 2u64);
+
+    val noise = Noise::new(42u64);
+    assert_eq(Noise::new(0u64).lattice(0, 0), 0xe220a839u32);
+    assert_eq(noise.lattice(-3, 7), 0x0853a0fdu32);
+    assert_eq(noise.lattice(7, -3), 0x7577cf1cu32);
+    assert_eq(noise.lattice(-1, -1), 0xcbfc611bu32);
+    assert_eq(Noise::new(43u64).lattice(-3, 7), 0x95165858u32);
+    assert_eq(noise.lattice(-3, 7), Noise::new(42u64).lattice(-3, 7));
+    assert_eq(noise.sample(-3, 7, 0.0, 0.0), 0x0853a0fdu32 as f64 / 4294967296.0);
+    // Cubic weights at (1/4, 1/2) are (27, 5, 27, 5) / 64.
+    assert_eq(noise.sample(-3, 7, 0.25, 0.5), 134070712838.0 / 274877906944.0);
+    assert_eq(noise.sample(-3, 7, 1.0, 0.5), noise.sample(-2, 7, 0.0, 0.5));
+    assert_eq(noise.sample(0, 5, 0.3, 1.0), noise.sample(0, 6, 0.3, 0.0));
+    assert_eq(noise.sample(2147483647, 2147483647, 1.0, 1.0), 0x3b4306feu32 as f64 / 4294967296.0);
+}
+
+pub fn fail() {
+    Noise::new(42u64).sample(-3, 7, 0.5, 1.25);
+}
+
+static val VALUES: SlotMap<[u8]> = SlotMap::new();
+static var CURRENT: Option<Key> = None;
+
+pub fn release() {
+    val keys = core::array::from_fn(8u64, |i| VALUES.insert([i as u8; 4096]));
+    for key in keys {
+        assert(VALUES.remove(key).is_some());
+    }
+    assert(VALUES.is_empty());
+}
+
+pub fn pressure() {
+    val next = VALUES.insert([7u8; 46 * 1024]);
+    assert(VALUES.remove(next).unwrap()[0] == 7u8);
+}
+
+pub async fn interrupt() {
+    CURRENT = Some(VALUES.insert([9u8]));
+}
+
+pub fn recover(completed: bool) {
+    assert(CURRENT.is_some() == completed);
+    assert(VALUES.is_empty() == !completed);
+    if val Some(key) = CURRENT {
+        assert(VALUES.remove(key).unwrap()[0] == 9u8);
+    }
+    val next = VALUES.insert([13u8]);
+    assert_eq(next.slot, 7u64);
+    assert_eq(VALUES.len(), 1u64);
+    assert_eq(VALUES.get(next).unwrap()[0], 13u8);
+}
+
+pub fn probe() -> i32 {
+    Noise::new(42u64).lattice(-2, 7) as i32
+}

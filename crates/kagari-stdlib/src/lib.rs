@@ -3,6 +3,8 @@
 mod collections;
 #[cfg(feature = "debug")]
 mod debug;
+#[cfg(feature = "digest")]
+mod digest;
 #[cfg(feature = "json")]
 mod json;
 #[cfg(feature = "math")]

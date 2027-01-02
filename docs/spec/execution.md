@@ -220,13 +220,13 @@ can claim an Endpoint directly. A synchronous handler can call
 `async || ...` would pass a callable instead. Only one Future layer is driven.
 
 - Authenticate the actor and scope and validate the Future's output and
-  claim state. Check [retention](host-interop.md#external-host-access-and-scope)
+  claim state. Retain the [managed edges](host-interop.md#external-host-access-and-scope)
   and reserve task, result and readiness state before committing. Do not
   run the body inline. Rejection leaves no runnable task and does not
   consume a cold input or undo effects of evaluating it.
 - `ScopeClosed`, `CapacityExceeded` and `DispatchUnavailable` report a
   closed scope, unavailable scheduling capacity and unavailable dispatch,
-  respectively. Invalid authority, illegal retention, execution cancellation
+  respectively. Invalid authority, execution cancellation
   and managed heap failures are not ordinary `SpawnError` values.
 - Once admitted, the task belongs to the selected scope, even after its
   handler returns or traps. A nested spawn is independent of the invoking

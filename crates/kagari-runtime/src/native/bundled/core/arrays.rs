@@ -31,6 +31,7 @@ pub(super) fn buffer(bindings: &mut NativeModule) {
         ("read", BufferMethod::Read),
         ("to_array", BufferMethod::ToArray),
         ("write", BufferMethod::Write),
+        ("fill", BufferMethod::Fill),
         ("copy", BufferMethod::Copy),
         ("release", BufferMethod::Release),
         ("swap", BufferMethod::Swap),

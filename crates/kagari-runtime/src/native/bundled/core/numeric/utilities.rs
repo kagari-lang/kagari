@@ -20,6 +20,9 @@ macro_rules! utilities {
                     Binding::method(header, "checked_pow", $integer::checked_pow),
                     Binding::method(header, "wrapping_pow", $integer::wrapping_pow),
                     Binding::method(header, "saturating_pow", $integer::saturating_pow),
+                    Binding::method(header, "count_ones", $integer::count_ones),
+                    Binding::method(header, "leading_zeros", $integer::leading_zeros),
+                    Binding::method(header, "trailing_zeros", $integer::trailing_zeros),
                 ]);
             )+
             bindings.extend([

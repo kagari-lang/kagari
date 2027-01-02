@@ -12,8 +12,8 @@ a binding. Runtime obtains the core/alloc contracts from its
 stdlib and application providers still require explicit installation.
 
 Core supplies array and bounded integer range iteration. Alloc owns text
-traversal and backing storage. Optional Std defines `Vec`, `VecDeque`, `HashMap`,
-`HashSet` and their cursors as ordinary Script structs. See
+traversal and backing storage. Optional Std defines its collections
+and their cursors as ordinary Script structs. See
 [collection access](collection-access.md). The [language-owned contracts](standard-declarations.md#language-owned-contracts)
 for arrays, tasks, Futures and Alloc storage are not a generic provider API.
 
@@ -34,7 +34,7 @@ identities, including associated members, constructors, documentation and naviga
 | `core::cmp` | PartialEq, Eq, PartialOrd, Ord and Ordering |
 | `core::hash` | Hash |
 | `core::fmt` | Debug, Display, Number, Radix and Real |
-| `core::panic` | `panic`, `todo`, `unreachable`, `assert`, `assert_eq`, `assert_ne`, `assert_with`, `assert_eq_with` and `assert_ne_with`. See [explicit failures](failure-semantics.md#explicit-script-failures). |
+| `core::panic` | `panic`, `todo`, `unreachable`, `assert`, `assert_eq`, `assert_ne`, `assert_approx_eq`, `assert_with`, `assert_eq_with` and `assert_ne_with`. See [explicit failures](failure-semantics.md#explicit-script-failures). |
 | `core::convert` | From, Into, TryFrom and TryInto |
 | `core::iter` | Iterator, Iterable, IteratorExt, FromIterator, Sum, Product and authored lazy adapter types |
 | `core::str` | FromStr |
@@ -47,9 +47,12 @@ identities, including associated members, constructors, documentation and naviga
 | `core::task` | Task, TaskScope, SpawnError and cold two-input join/try_join |
 | `alloc::buffer` | `Buffer<T>` and `Guard` for Script-owned storage and synchronous access control |
 | `alloc::string` | String scalar declaration, default, text operations, UTF-8 errors, cursors and StringBuilder |
-| `std::collections` | List/MutableList, Map/MutableMap and Set/MutableSet interfaces; Vec, VecDeque, HashMap, HashSet and their cursors |
+| `std::collections` | List/MutableList, Map/MutableMap and Set/MutableSet interfaces; Vec, VecDeque, HashMap, HashSet, IndexMap, OrderedSet, BTreeMap, BTreeSet, BinaryHeap, BitSet, their cursors and CollectExt |
 | `std::math` | `FloatMath` for `f32` and `f64`, width-specific constants, `gcd` and `lcm` |
-| `std::random` | Explicitly seeded `Rng` and in-place `shuffle` |
+| `std::random` | Explicitly seeded `Rng`, `choose_weighted` and in-place `shuffle` |
+| `std::time` | [Nonnegative durations](#durations); no clock or scheduler |
+| `std::digest` | [CRC-32 and SHA-256](#byte-digests) |
+| `std::bytes`, `std::binary`, `std::hex`, `std::base64` | [In-memory byte codecs](#in-memory-byte-codecs) |
 | [`std::debug`](error-reporting.md#explicit-script-backtraces) | `Backtrace::capture()` saves the current script stack as text; import `Backtrace` explicitly |
 | [`std::json`](json.md) | Bounded JSON DOM, parser, formatter and explicit conversion traits |
 | [`std::log`](embedding-api.md#build-features-and-installation) | Structured events for an explicitly installed sink |
@@ -68,13 +71,14 @@ project and loose client packages. The SDK bundle convenience API makes that
 source selection alongside, but independently of, Rust execution bindings. The editor
 selects embedded sources through the [optional profile](packages.md#editor-declaration-exports).
 With no profile the editor offers the full inventory. The following list
-describes the full prelude. Collections supplies `Vec` and Math supplies
+describes the full prelude. Collections supplies `Vec` and `CollectExt`, and Math supplies
 `FloatMath` only when their respective groups are selected.
 
 `std::prelude` explicitly exports Vec, Iterator, Iterable, IteratorExt, FromIterator, PartialEq,
 Eq, PartialOrd, Ord, From, Into, TryFrom, TryInto, Default, Fn, Option, Result, Some, None,
 Ok, Err, String, Future, Task, TaskScope, SpawnError, FloatMath, panic, todo, unreachable, assert,
-assert_eq, assert_ne, assert_with, assert_eq_with and assert_ne_with. `join` and `try_join`
+assert_eq, assert_ne, assert_approx_eq, assert_with, assert_eq_with, assert_ne_with and
+CollectExt. The task functions `join` and `try_join`
 require an explicit import or qualified call. Iterable is a retained Kagari extension.
 The selected prelude participates as a module dependency. Its public type and value
 names are weak private bindings, not written imports or implicit re-exports. Local
@@ -140,12 +144,12 @@ cycle checks, bounds, shared Task waits and cancellation ownership.
 ## Foundation trait inventory
 
 Core supplies 44 traits without optional stdlib. The table also lists the six
-Std collection interfaces and `FloatMath`. Declaration availability does not
+Std collection interfaces, `CollectExt` and `FloatMath`. Declaration availability does not
 by itself imply a matching executable binding.
 
 | Family | Traits |
 | --- | --- |
-| Optional std library | List, MutableList, Map, MutableMap, Set, MutableSet, FloatMath |
+| Optional std library | List, MutableList, Map, MutableMap, Set, MutableSet, CollectExt, FloatMath |
 | Iteration | Iterator, Iterable, IteratorExt |
 | Equality and hashing | PartialEq, Eq, Hash |
 | Ordering | PartialOrd, Ord |
@@ -163,8 +167,8 @@ by itself imply a matching executable binding.
 
 The [foundation ownership partition](../architecture.md#core-trait-inventory) has
 31 compiler-recognized core traits, thirteen ordinary core traits and six optional
-collection interfaces. `FloatMath` is an ordinary std extension trait, not a
-language role. Sema checks role identity and shape on the authored declarations.
+collection interfaces. `CollectExt` and `FloatMath` are ordinary Std extension
+traits, not language roles. Sema checks role identity and shape on the authored declarations.
 Providers can reference these traits and supply closed Native implementations
 where permitted, but cannot redefine them. Algorithms and additional containers
 remain separate from trait declarations. Try, FromResidual and ControlFlow require
@@ -190,7 +194,8 @@ The trait is static-only, not an interface value type. Core implements it for
 supply scalar defaults. Unit, false, numeric zero (positive zero for floats)
 and the [character default](#character-scalar) are ordinary Core trait bodies.
 String construction returns an empty string under the usual allocation rules. Std supplies fresh empty `Vec<T>`, `VecDeque<T>`,
-`HashMap<K, V>` and `HashSet<T>` values under their normal construction bounds.
+`HashMap<K, V>`, `HashSet<T>`, `IndexMap<K, V>`, `OrderedSet<T>`, `BinaryHeap<T>`
+and `BitSet` values under their normal construction bounds.
 Other types need an explicit implementation. No tuple/array,
 Result, host/view or implicit user-struct implementations are supplied.
 Default does not zero-initialize arbitrary types or enable derive or enum default
@@ -211,7 +216,7 @@ The language and explicitly installed library together expose:
 - builtin fixed-length `[T]` arrays
 - Alloc backing storage `Buffer<T>` and `Guard`
 - optional Std `List<T>`, `Map<K, V>`, `Set<T>` and their mutable interfaces
-- optional Std Script structs `Vec<T>`, `VecDeque<T>`, `HashMap<K, V>` and `HashSet<T>`
+- optional Std [collection structs](collection-access.md)
 - tuples
 - user-defined structs and enums
 - trait/interface value types
@@ -316,6 +321,52 @@ See [byte literal syntax](syntax.md#byte-literals) for escapes, delimiters and
 multiline rules, and [collection contracts](collection-access.md) for array access.
 Use `String::from_utf8` for [explicit decoding](#primitive-operations-and-formatting).
 
+## In-memory byte codecs
+
+The Bytes group requires only Core and Alloc. `std::bytes::Buffer` is a shared
+append-only byte sequence, distinct from internal Alloc storage. `new()` and
+`with_capacity(n)` start empty; `len()` counts bytes. `push(byte)` and
+`extend(bytes)` copy into the sequence. `clear()` resets the length.
+`to_array()` and successful `copy_range(start, end)` return fresh arrays;
+the latter returns `Err(BoundsError)` unless `start <= end <= len()`.
+A failed append does not expose a partial suffix.
+
+`std::binary::Reader::new(bytes, order)` retains the input array (including
+subsequent alias writes). `position()` and `remaining()` count bytes.
+`Writer::new(order)` starts empty; `finish()` snapshots its contents.
+For `Endian::Little` and `Endian::Big`, `read_` and `write_` methods cover
+`u8/i8`, `u16/i16`, `u32/i32`, `u64/i64`, `f32/f64` (raw IEEE bits),
+`bytes` (read a count into a fresh array or append a copy) and `var_u64`
+(canonical unsigned LEB128 independent of order). Reads return `Result<T,
+BinaryError>`; reject truncation, redundant final zero groups, continuation
+past ten bytes and overflow. Construct the result before advancing. A failed
+read leaves the cursor unchanged. Writes commit one complete item at a time.
+
+`std::hex::encode(bytes)` emits lowercase; `decode(text)` accepts either case
+and requires complete pairs. `std::base64::encode(bytes, alphabet, padding)`
+and `decode(text, alphabet, padding)` use RFC 4648 `Alphabet::Standard` or
+`Alphabet::UrlSafe` and `Padding::Required` or `Padding::Omitted`. Require
+exact padding and zero unused tail bits. Neither decoder skips whitespace,
+accepts another alphabet or replaces malformed input. Both return a fresh
+`Ok([u8])` or `Err(DecodeError)` with a zero-based UTF-8 byte `offset`;
+missing bytes point one past the input. Empty input round-trips.
+
+## Byte digests
+
+The independent `std::digest` group hashes bytes, not the process-local
+`Hash` representation. `crc32(bytes)` returns an IEEE CRC-32 (`u32`, check
+value `0xcbf43926` for `123456789`), suitable only for accidental corruption.
+`sha256(bytes)` returns a fresh 32-byte SHA-256 digest in standard byte order.
+Neither operation authenticates its input.
+
+`Sha256::new()` starts an empty shared stream. `update(chunk)` consumes the
+current bytes in order, retaining no input reference. A failed update leaves
+the previous state intact. Reject a cumulative input exceeding the SHA-256
+length domain (`2^61 - 1` bytes) before committing. `finish()` returns a
+fresh snapshot without resetting or closing the stream. Repeated calls are
+independent and a later update continues from the same prefix. The private
+state is not a portable serialization format.
+
 ## Backing storage and guards
 
 `alloc::buffer::Buffer<T>` provides fixed-capacity, GC-managed slots, not a
@@ -340,6 +391,14 @@ a vacancy traps before publication. Vacancies after the prefix are allowed.
 Subsequent slot replacement is independent. Referenced objects remain shared.
 Validation and copying poll for cancellation in bounded chunks.
 
+`fill(start: u64, count: u64, value: T)` returns `()` and writes the evaluated
+value into each slot of `[start, start + count)`. References remain shared.
+Require `start <= capacity` and `count <= capacity - start`; failure reports
+`IndexOutOfBounds` without mutation. At capacity 8, `fill(8, 0, x)` succeeds,
+`fill(7, 1, x)` initializes the last slot, and `fill(8, 1, x)` fails. A valid
+empty range does nothing. Other slots keep their values or vacancies. The
+call checks cancellation on entry when enabled, not during or after the edit.
+
 `read`, `write`, `swap`, `copy`, `shift_right` and `shift_left` use checked
 `u64` coordinates. Copying between buffers of the same element type preserves
 vacancies and supports overlap. A right shift opens a position and writes the
@@ -361,11 +420,15 @@ Std supplies both the interfaces and concrete Script implementations. Arrays
 are fixed length and independent of Std. `Vec` implements `MutableList`;
 `VecDeque` has a separate double-ended API. `HashMap` and `HashSet` implement
 `MutableMap` and `MutableSet` without promising insertion or sorted traversal
-order. No compiler or VM dispatch recognizes these collection names.
+order. `IndexMap` and `OrderedSet` implement the same interfaces with
+[insertion order](collection-access.md#insertion-ordered-hash-containers).
+`BTreeMap` and `BTreeSet` implement them in [ascending key order](collection-access.md#sorted-maps-and-sets)
+using `Ord` instead of hashing.
+No compiler or VM dispatch recognizes these collection names.
 
 The [equality and hashing contract](value-semantics.md#equality-and-hashing)
 defines conditional implementations, explicit Struct/enum implementations and user obligations for
-mutable keys. Default HashMap keys and HashSet elements require the
+mutable keys. Keys and elements of both families of hash tables require the
 checked `Eq + Hash` contracts; Map/Set interfaces do not:
 
 - unit, bool, char, integers and String use value equality and hashing;
@@ -458,6 +521,10 @@ recovery only on that path. Callbacks run once on the selected branch and
 never on the other. Arguments to `unwrap_or` and `ok_or` are eager, while
 `unwrap_or_else` and `ok_or_else` defer the computation. `unwrap_or_default`
 requires a default for the success payload and calls it only on absence or failure.
+
+`map_or(default, map)` evaluates the default eagerly and maps only `Some`
+or `Ok`. `map_or_else(fallback, map)` invokes only the selected callback;
+the fallback takes no arguments for `None` and receives the error for `Err`.
 
 `flatten` removes one layer of the same carrier, with the same error type
 on both Result layers. `transpose` exchanges Option and Result, mapping
@@ -627,6 +694,7 @@ String traversal uses explicit lazy `Iterator`/`Iterable` cursors:
 | `text.bytes()` | `u8` | UTF-8 encoded bytes in order |
 | `text.lines()` | `String` | Lines delimited by LF or CRLF; the final terminator adds no empty item |
 | `text.split(sep)` | `String` | Fields separated by a literal substring, including empty fields |
+| `text.splitn(limit, sep)` | `String` | At most `limit: u64` fields; zero yields none, one returns the entire input, and the last allowed field keeps the unsplit remainder |
 | `text.split_whitespace()` | `String` | Nonempty fields separated by Unicode whitespace |
 
 `"|é||🙂|".split("|")` yields `""`, `"é"`, `""`, `"🙂"`, `""`. An empty
@@ -634,6 +702,10 @@ separator splits at every scalar boundary, so `"é".split("")` yields `""`,
 `"é"`, `""`, and `"".split("")` yields two empty fields. Empty input with a
 nonempty separator yields one empty field. `lines` and `split_whitespace`
 yield no items on empty input. A lone CR is not a `lines` delimiter.
+
+`text.to_utf8()` copies the encoded bytes into a fresh `[u8]` without a
+terminator. `text.eq_ignore_ascii_case(other)` compares the bytes after folding
+only ASCII letters. All non-ASCII bytes must match exactly.
 
 For `"aé🙂"`, chars yields `'a'`, `'é'`, `'🙂'`; char_indices yields
 `(0, 'a')`, `(1, 'é')`, `(3, '🙂')`; bytes yields seven bytes. A Unicode scalar
@@ -700,6 +772,7 @@ unsigned types.
 | `checked_pow` | `exponent: u32` | `Option<T>` |
 | `wrapping_pow`, `saturating_pow` | `exponent: u32` | `T` |
 | `rotate_left`, `rotate_right` | `count: u32` | `T`, count modulo bit width |
+| `count_ones`, `leading_zeros`, `trailing_zeros` | None | `u32` count in the receiver's fixed-width bit pattern; both zero runs on zero equal the width |
 | `wrapping_add_signed` (unsigned only) | `rhs: i8/i16/i32/i64` for receiver `u8/u16/u32/u64`, respectively | Unsigned receiver type |
 
 Ordinary operators follow the [script policy](value-semantics.md#explicit-integer-arithmetic).
@@ -743,6 +816,11 @@ not inherent on the primitive types.
 | `sinh`, `cosh`, `tanh`, `asinh`, `acosh`, `atanh` | None | `F` |
 | `signum`, `to_radians`, `to_degrees` | None | `F` |
 | `lerp` | `target: F`, `t: F` | `F` |
+| `inv_lerp` | `target: F`, `value: F` | `(value - self) / (target - self)` |
+| `remap` | `from: F`, `to: F`, `out_min: F`, `out_max: F` | Interpolate the output endpoints at `from.inv_lerp(to, self)` without clamping |
+| `smoothstep` | `low: F`, `high: F` | Clamp `low.inv_lerp(high, self)` to `[0, 1]`, then evaluate `t*t*(3-2*t)` |
+| `move_towards` | `target: F`, `max_delta: F` | Move by at most the nonnegative delta without overshooting; negative or NaN delta traps |
+| `approx_eq` | `other: F`, `abs: F`, `rel: F` | `bool`, using the [approximate assertion rule](failure-semantics.md#explicit-script-failures) |
 
 The modules `std::math::f32` and `std::math::f64` each declare scalar constants
 `PI`, `TAU`, `E`, `FRAC_PI_2`, `FRAC_PI_4`, `SQRT_2`, `LN_2` and `LN_10`.
@@ -752,6 +830,17 @@ for NaN-ignoring min/max, permitted equal-zero sign variation, clamp-bound
 `ScriptTrap`, exact bit transport, power guards and the correctly rounded sqrt
 versus unspecified extended-math precision boundary. Native associated constants
 and compile-time evaluation of these native calls are not implemented.
+
+## Durations
+
+`std::time::Duration` is a two-field value struct with nonnegative `u64`
+seconds and a `u32` fraction in nanoseconds. `new(seconds, nanos)` returns
+`Err(TimeError::InvalidNanos)` for `nanos >= 1_000_000_000`, otherwise
+`Ok(duration)`. `from_secs(n)` and `from_millis(n)` are total for `u64`.
+`as_secs()` returns whole seconds; `subsec_nanos()` returns the remainder.
+Equality compares both components. `checked_add` and `checked_sub` normalize
+carry or borrow and return `None` on seconds overflow or a negative result.
+No clock, timer or Host capability is involved.
 
 ## Deterministic random streams
 
@@ -766,6 +855,10 @@ is used. These generators are not cryptographic.
 | Method on `Rng` | Result |
 | --- | --- |
 | `next_u64()` | One word |
+| `next_u32()` | The high 32 bits of one word |
+| `next_f32()` | The high 24 bits of one word scaled by `2^-24`, in `[0, 1)` |
+| `range_u64(min: u64, max: u64)` | An unbiased `u64` in `[min, max)` |
+| `choose<T>(values: Vec<T>)` | `None` without drawing on empty input, otherwise `Some` at one uniformly sampled index |
 | `next_f64()` | The high 53 bits of one word scaled by `2^-53`, in `[0, 1)` |
 | `next_bool()` | Whether bit 63 of one word is set |
 | `range_i64(min: i64, max: i64)` | An unbiased `i64` in `[min, max)` |
@@ -777,6 +870,16 @@ word. For a positive unsigned bound `n`, the sampler discards words below
 narrowing the offset to `i64`. Each sample commits the stream only once,
 including any rejected draws. Cancellation observed during a retry leaves the
 stream unchanged; a request alone does not undo an accepted draw.
+
+`std::random::choose_weighted<T>(rng: Rng, entries: [(T, u64)]) -> Option<T>`
+uses integer weights in encounter order, without modifying the array. Empty
+input and a zero total return `None`. A sum above `u64::MAX` raises
+`ScriptPanic` with `weight sum overflow` even when overflow checks are off.
+None of these cases draws a word. Otherwise sample once below the total,
+even for one positive weight. Return `Some` of the first item whose cumulative
+weight strictly exceeds the sample. Zero weights cannot win. Cancellation
+during summation or rejection leaves the stream untouched; after acceptance,
+selection or result-construction failure does not undo the draw.
 
 `std::random::shuffle<T>(rng: Rng, values: Vec<T>)` returns unit and runs
 Fisher–Yates in place. Each step samples below the unsigned remaining length,
@@ -989,8 +1092,8 @@ A Script destination can implement any of these contracts without stdlib. The
 multiply in encounter order at the declared scalar width. Empty sums return
 zero and empty products return one. Integer operations follow the script policy. Floating operations
 retain their ordinary rounding and exceptional values. Completed iterator
-effects survive failure. Std supplies `FromIterator` for Vec, VecDeque, HashSet
-and HashMap.
+effects survive failure. Std supplies `FromIterator` for Vec, VecDeque, BinaryHeap, HashSet,
+HashMap, OrderedSet and IndexMap.
 
 The standard prelude re-exports `core::iter::{Iterator, Iterable, IteratorExt}`:
 
@@ -1038,6 +1141,7 @@ In the table `I` is the receiver's static cursor type and `T = I::Item`.
 | `zip<R: Iterable>(R)` | `ZipIterator<I, R::Iter>`, Item = `(T, R::Item)` |
 | `chain<R: Iterable<Item = T>>(R)` | `ChainIterator<I, R::Iter>` |
 | `collect<C: FromIterator<T>>()` | C |
+| `join(separator: String)` where `T = String` | String |
 | `fold<A>(A, fn(A, T) -> A)` | A |
 | `sum<S: Sum<T>>()` / `product<P: Product<T>>()` | S / P |
 | `nth(u64)` / `last()` / `reduce(fn(T, T) -> T)` | Option<T> |
@@ -1051,6 +1155,17 @@ In the table `I` is the receiver's static cursor type and `T = I::Item`.
 | `find(fn(T) -> bool)` | Option<T> |
 | `any(fn(T) -> bool)` / `all(fn(T) -> bool)` | bool |
 | `for_each(fn(T) -> ())` | () |
+
+`join` concatenates the remaining strings in order, inserting the separator
+only between adjacent items. Empty input yields the empty string.
+
+With Collections selected, `std::collections::CollectExt` adds three static
+consumers to the prelude. `partition(predicate)` calls the predicate once per
+item and returns `(Vec<T>, Vec<T>)` in stable order, true items first.
+`unzip()` separates `(A, B)` pairs into `(Vec<A>, Vec<B>)` in input order.
+For `Result<A, E>` items, `try_collect()` returns `Ok(Vec<A>)` at exhaustion
+or propagates the first `Err` without pulling another item. All four consumers
+start at the current cursor position; failure does not undo successful pulls.
 
 The adapters in [core::iter](../../library/core/core/iter.kgr) are shared Script
 objects. Each stores its upstream cursor as `I`. Zip and Chain store

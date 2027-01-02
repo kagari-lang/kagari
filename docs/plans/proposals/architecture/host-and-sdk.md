@@ -224,19 +224,20 @@ an Await rejection nor a check only at first drive establishes this.
   check the whole live window after snapshots, including empty aliases. Keep
   Value copies, rooted identity, immutable Shared backing and traceable Native
   payloads distinct. Share closed type lookup and diagnostic paths, not one codec.
-- Reject moving `HostStorage` rejection to compile time. [Ordinary storage](../../../../crates/kagari-runtime/src/vm/tests/host.rs)
-  rejects even durable handles through tuples **after** operand effects. Retention
-  follows reachable captures, cells and interfaces at Future creation/entry and
-  parking; revoked durable proxies may remain, scoped or reserved ones may not.
-  Only optional watches may be omitted. Transfer still requires live authority.
-  A separate **transitive** verified-Compact `DefinitelyHostFree` proof bound
-  to final values and installed revisions (distinct from shallow
-  `opaque_storage_reference`; treating `Cell`, open `Interface`, unknown
-  closures, mutable aliases, opaque Native payloads, generics and Futures
-  conservatively) plus a safe `check_parkable` bypass only when no live **or**
-  post-revocation residual Host proxies can exist may skip unnecessary scans on
-  proven edges without changing trap timing or authority
-  ([converged P1](../host-interop-and-async.md#2-high-roi-host-data-path-capability-isolation-and-sdk-extensibility)).
+- [Script storage and suspension](../../../../crates/kagari-runtime/src/vm/tests/host.rs)
+  keep GC edges, not loans. Neither storage, capture, parking nor resumption
+  walks the graph for Host authority. An opaque root may outlive a scope.
+  Before exporting a direct proxy to Rust or C, check [transfer authority](../../../spec/host-interop.md#external-host-access-and-scope)
+  in constant time: require a live durable registration on this actor, exact
+  schema and no reservation. Preserve readonly access.
+- Before [first callback delivery](../../../spec/embedding-api.md#retained-script-callbacks)
+  to Rust or C via a synchronous provider argument or dynamic Script result,
+  inspect all reachable captures. Reject scoped proxies, not revoked durable
+  proxies. Cloning a delivered lease does not repeat the walk or grant access.
+- [Async Host results](../../../spec/embedding-api.md#durable-external-host-entry)
+  require fresh transfer checks on every SDK `read_outcome` and dynamic
+  `read_dynamic_task`. For `HostRoot<D, Declared>` check at publication instead;
+  detached `Outcome::result()` only clones the lease. Recheck liveness on use.
 - [Detached work](../../../spec/host-interop.md#native-async-producers) snapshots owned inputs,
   starts on first drive and publishes a bounded reply before wake. Only the
   driver converts it. Reject duplicate sends and sends after retirement, but

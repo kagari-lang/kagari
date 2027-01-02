@@ -1,7 +1,7 @@
-//! Host retention and storage checks across native and mixed calls.
+//! Managed Host proxies, live access and direct export across native and mixed calls.
 use super::{
-    DATA, MICRO_N, compile, counted_entries, function_ref, instructions, opcode_pc,
-    release_lowering, source_expression,
+    DATA, MICRO_N, compile, counted_entries, function_ref, instructions, opcode_pc, patch,
+    release_lowering, source_expression, tiered,
 };
 use kagari::{
     JitMode,
@@ -16,9 +16,11 @@ use kagari_base::{
 };
 use kagari_bytecode::{
     native::jit,
+    verify::VerifiedCompactProgram,
     word::{Opcode, Operands},
 };
 use kagari_exec::{
+    abi::native_call::EXECUTION_CANCELLATION,
     declarations::{
         FieldDef, TypeDeclaration, TypeDef, TypeDefKind,
         executable::ExecutableModule,
@@ -26,13 +28,15 @@ use kagari_exec::{
             HostFieldPolicy, HostFieldRef, HostReflectionPolicy, HostTypeOwnership, HostTypePolicy,
         },
     },
+    heap::ArrayKind,
     ids::FunctionRef,
-    jit::{ConstructorKind, JitInstruction},
+    jit::{CallTarget, ConstructorKind, JitInstruction, JitSlot},
 };
 use kagari_runtime::{
     compact::{
-        CompactProviders, Declared, HostDeclaration, HostFieldBinding, HostPackage, HostRoot,
-        HostSchema, Program, RuntimeLimits, StringRoot,
+        ArrayRoot, CompactProviders, Declared, ExecutionError, HostDeclaration, HostFieldBinding,
+        HostPackage, HostRoot, HostSchema, Program, Runtime, RuntimeLimits, StringRoot,
+        gc_stress::Schedule,
     },
     error::RuntimeErrorKind,
 };
@@ -42,10 +46,12 @@ use kagari_source::{
     source_database::SourceSnapshot,
 };
 use kagari_types::{scalar::BuiltinType, ty::Ty, visibility::Visibility};
-use std::{slice, sync::Arc};
+use std::{num::NonZeroU64, slice, sync::Arc};
 
 const HOST_PROVIDER: &str = include_str!("../fixtures/embedding/jit/reference-host-provider.kgr");
 const HOST_CLIENT: &str = include_str!("../fixtures/embedding/jit/reference-host-client.kgr");
+
+const CANCEL_HP: i32 = -1;
 
 struct Player;
 
@@ -61,74 +67,144 @@ impl HostDeclaration for Player {
 fn check_capture_materialization(
     program: &Program,
     schema: &Arc<HostSchema>,
-    pure_pc: usize,
-    array_pc: usize,
-    host_array_pc: usize,
-    cell_pc: usize,
+    [pure_pc, array_pc, host_array_pc, cell_pc]: [usize; 4],
     cancel: &CancellationToken,
 ) {
     let pure = program.bind::<(StringRoot,), i32>("pure_capture").unwrap();
     let cell = program.bind::<(i32,), i32>("cell_capture").unwrap();
     let array = program.bind::<(i32,), i32>("array_capture").unwrap();
     let host_array = program.bind::<(), i32>("host_array_capture").unwrap();
-    // Only the string, array or cell fits, never its closure too.
+    // Only the string, array or cell fits, never its closure too. Issuing a
+    // handle changes neither the public allocation nor the optimized bypass.
     let tiny = || {
         program.runtime(RuntimeLimits {
             max_heap_bytes: 16,
             ..Default::default()
         })
     };
+    let check = |mut actor: Runtime,
+                 name: &str,
+                 pc,
+                 expected,
+                 call: &dyn Fn(&mut Runtime) -> Result<i32, ExecutionError>| {
+        let probe = |actor: &mut Runtime| {
+            actor.set_public_jit_entries(true);
+            let before = actor.jit_entries();
+            let error = call(actor).unwrap_err();
+            assert_eq!(actor.jit_entries() - before, 1, "{name}");
+            assert_eq!(
+                error.kind(),
+                RuntimeErrorKind::ResourceLimitExceeded,
+                "{name}"
+            );
+            let at = error.location().unwrap();
+            assert_eq!(at.function().declaration.name(), Some(name));
+            assert_eq!(at.word_pc(), pc, "{name}");
+            actor.set_public_jit_entries(false);
+            let before = actor.jit_entries();
+            assert_eq!(call(actor).unwrap(), expected, "{name}");
+            assert_eq!(actor.jit_entries() - before, 1, "{name}");
+        };
+        probe(&mut actor);
+        let host = actor.register_host_as::<Player, _>(schema, 17_i32).unwrap();
+        probe(&mut actor);
+        actor.remove_host(&host).unwrap();
+    };
     let mut actor = tiny();
-    let host = actor.register_host_as::<Player, _>(schema, 17_i32).unwrap();
     let text = actor.root_string_with_cancel("abc", cancel).unwrap();
-    actor.set_public_jit_entries(true);
-    let error = actor.call(pure, (&text,)).unwrap_err();
-    assert_eq!(error.kind(), RuntimeErrorKind::ResourceLimitExceeded);
-    assert_eq!(error.location().unwrap().word_pc(), pure_pc);
-    actor.set_public_jit_entries(false);
-    let before = actor.jit_entries();
-    assert_eq!(actor.call(pure, (&text,)).unwrap(), 3);
-    assert_eq!(actor.jit_entries() - before, 1);
-    actor.remove_host(&host).unwrap();
-
-    let mut actor = tiny();
-    let host = actor.register_host_as::<Player, _>(schema, 17_i32).unwrap();
-    actor.set_public_jit_entries(true);
-    let error = actor.call(array, (42,)).unwrap_err();
-    assert_eq!(error.kind(), RuntimeErrorKind::ResourceLimitExceeded);
-    assert_eq!(error.location().unwrap().word_pc(), array_pc);
-    actor.set_public_jit_entries(false);
-    let before = actor.jit_entries();
-    assert_eq!(actor.call(array, (42,)).unwrap(), 42);
-    assert_eq!(actor.jit_entries() - before, 1);
-    actor.remove_host(&host).unwrap();
-
-    // An empty [Player] has no current edges, but its type cannot discharge retention.
-    let mut actor = tiny();
-    assert_eq!(actor.call(host_array, ()).unwrap(), 0);
-    let host = actor.register_host_as::<Player, _>(schema, 17_i32).unwrap();
-    let before = actor.jit_entries();
-    let error = actor.call(host_array, ()).unwrap_err();
-    assert_eq!(actor.jit_entries() - before, 1);
-    assert_eq!(error.kind(), RuntimeErrorKind::ResourceLimitExceeded);
-    assert_eq!(error.location().unwrap().word_pc(), host_array_pc);
-    actor.remove_host(&host).unwrap();
-
-    // Identical empty traversal, but issuance must force the residual
-    // constructor when the capture is a cell, even one containing an i32.
-    let mut actor = tiny();
-    assert_eq!(actor.call(cell, (23,)).unwrap(), 23);
-    let host = actor.register_host_as::<Player, _>(schema, 17_i32).unwrap();
-    let before = actor.jit_entries();
-    let error = actor.call(cell, (23,)).unwrap_err();
-    assert_eq!(actor.jit_entries() - before, 1);
-    assert_eq!(error.kind(), RuntimeErrorKind::ResourceLimitExceeded);
-    assert_eq!(error.location().unwrap().word_pc(), cell_pc);
-    actor.remove_host(&host).unwrap();
+    check(actor, "pure_capture", pure_pc, 3, &|actor| {
+        actor.call(pure, (&text,))
+    });
+    check(tiny(), "array_capture", array_pc, 42, &|actor| {
+        actor.call(array, (42,))
+    });
+    check(tiny(), "host_array_capture", host_array_pc, 0, &|actor| {
+        actor.call(host_array, ())
+    });
+    check(tiny(), "cell_capture", cell_pc, 23, &|actor| {
+        actor.call(cell, (23,))
+    });
 }
 
-#[test]
-fn scoped_host_reference_returns_internally_but_cannot_escape_to_rust() {
+fn check_stored_export(
+    program: &Program,
+    schema: &Arc<HostSchema>,
+    export_pc: usize,
+    read_pc: usize,
+    cancel: &CancellationToken,
+) {
+    type Players = ArrayRoot<HostRoot<Player, Declared>>;
+    let scoped = program
+        .bind_scoped::<i32, (), Players>("store_array", schema)
+        .unwrap();
+    let store = program
+        .bind::<(HostRoot<Player, Declared>,), Players>("store_array")
+        .unwrap();
+    let export = program
+        .bind::<(Players,), HostRoot<Player, Declared>>("export_item")
+        .unwrap();
+    let read = program.bind::<(Players,), i32>("read_item").unwrap();
+    let mut actor = program.runtime(RuntimeLimits::default());
+    let mut hp = 17;
+    let expired = actor
+        .scope_host_with_cancel(&scoped, &mut hp, (), cancel)
+        .unwrap();
+    assert_eq!(
+        actor.jit_entries(),
+        counted_entries(1, 2),
+        "store_array and singleton"
+    );
+    actor.collect_idle().unwrap();
+
+    // The array keeps the old proxy alive, not its scope. Reuse the slot and
+    // prove that the same instructions can export and read its new occupant.
+    let replacement = actor.register_host_as::<Player, _>(schema, 53_i32).unwrap();
+    let root = actor.root_host(&replacement).unwrap();
+    let live = actor.call(store, (&root,)).unwrap();
+    drop(root);
+    actor.collect_idle().unwrap();
+    let exported = actor.call(export, (&live,)).unwrap();
+    let alias = actor.call(store, (&exported,)).unwrap();
+    assert_eq!(actor.call(read, (&alias,)).unwrap(), 53);
+
+    let assert_stale = |actor: &mut Runtime, players: &Players| {
+        let before = actor.jit_entries();
+        let Err(error) = actor.call(export, (players,)) else {
+            panic!("an expired array element escaped to Rust");
+        };
+        assert_eq!(actor.jit_entries() - before, 1);
+        assert_eq!(error.kind(), RuntimeErrorKind::HostCallFailure);
+        assert_eq!(error.to_string(), "stale Host capability");
+        let at = error.location().unwrap();
+        assert_eq!(at.function().declaration.name(), Some("export_item"));
+        assert_eq!(at.word_pc(), export_pc, "the load itself is not an export");
+
+        let before = actor.jit_entries();
+        let error = actor.call(read, (players,)).unwrap_err();
+        assert_eq!(actor.jit_entries() - before, 1);
+        assert_eq!(error.kind(), RuntimeErrorKind::HostCallFailure);
+        assert_eq!(error.to_string(), "stale Host capability");
+        let at = error.location().unwrap();
+        assert_eq!(at.function().declaration.name(), Some("read_item"));
+        assert_eq!(at.word_pc(), read_pc);
+        assert_eq!(
+            source_expression(
+                at.source().unwrap(),
+                "memory:///reference-host-client.kgr",
+                HOST_CLIENT
+            ),
+            "players[0].hp"
+        );
+    };
+    assert_stale(&mut actor, &expired);
+    assert_eq!(actor.call(read, (&live,)).unwrap(), 53);
+    drop((exported, alias));
+    actor.remove_host(&replacement).unwrap();
+    actor.collect_idle().unwrap();
+    assert_stale(&mut actor, &live);
+}
+
+fn host_program(source: &str) -> (VerifiedCompactProgram, ExecutableModule) {
     let cancel = CancellationToken::default();
     let declaration = Player::declaration();
     let owner = declaration.module().clone();
@@ -190,8 +266,7 @@ fn scoped_host_reference_returns_internally_but_cannot_escape_to_rust() {
         )
         .unwrap();
     let client =
-        SourceFile::new_in_module("memory:///reference-host-client.kgr", HOST_CLIENT, client)
-            .unwrap();
+        SourceFile::new_in_module("memory:///reference-host-client.kgr", source, client).unwrap();
     let entry = client.id();
     let checked = session
         .compile_snapshot(
@@ -201,9 +276,151 @@ fn scoped_host_reference_returns_internally_but_cannot_escape_to_rust() {
         )
         .unwrap();
     let product = prepare(&checked, &release_lowering(&cancel)).unwrap();
+    (product, contract)
+}
+
+#[test]
+fn host_dispatch_checks_live_receivers_before_entering_script() {
+    const SOURCE: &str = include_str!("../fixtures/embedding/jit/host-interface.kgr");
+    let cancel = CancellationToken::default();
+    let (next, _) = host_program(&SOURCE.replace("19", "37"));
+    let method = function_ref(&next, "constant").index();
+    for mode in [JitMode::Eager, JitMode::Tiered] {
+        let (product, contract) = host_program(SOURCE);
+        let cases = ["ancestor", "dynamic", "from_array", "from_cell"]
+            .map(|name| (name, opcode_pc(&product, name, Opcode::CallInterface)));
+        opcode_pc(&product, "save", Opcode::MakeCellRef);
+        for name in ["from_array", "from_cell"] {
+            opcode_pc(&product, name, Opcode::MakeInterface);
+            let id = function_ref(&product, name);
+            assert!(
+                product
+                    .known_receivers()
+                    .iter()
+                    .any(|site| site.function == id)
+            );
+            let body = jit::project(&product, id, &cancel).unwrap();
+            assert!(
+                body.blocks
+                    .iter()
+                    .flat_map(|block| &block.instructions)
+                    .any(|op| {
+                        matches!(op, JitInstruction::Call(site) if matches!(site.target,
+                    CallTarget::Interface { implementation: None, .. }))
+                    }),
+                "{name}"
+            );
+        }
+        let (engine, schema) = HostPackage::install_with_providers(
+            CompactProviders::core(&cancel).unwrap(),
+            slice::from_ref(&contract),
+            &cancel,
+            |package| {
+                let schema = package.bind_type::<i32>(&Player::declaration())?;
+                package.bind_field(
+                    &contract.host_fields[0],
+                    HostFieldBinding::new(|hp: &i32| Ok(*hp)),
+                )?;
+                Ok(schema)
+            },
+        )
+        .unwrap();
+        let program = with_jit(engine, mode)
+            .unwrap()
+            .link(product, &cancel)
+            .unwrap()
+            .into_shared();
+        let mut actor = program.runtime(Default::default());
+        let save = program
+            .bind::<(HostRoot<Player, Declared>,), i32>("save")
+            .unwrap();
+        let scoped = program
+            .bind_scoped::<i32, (), i32>("save", &schema)
+            .unwrap();
+        let effects = program.bind::<(), i32>("effects").unwrap();
+        let calls = cases.map(|(name, pc)| (program.bind::<(), i32>(name).unwrap(), name, pc));
+        let warm = |actor: &mut Runtime, constant| {
+            for ((call, name, _), expected) in calls.iter().zip([constant, 23, constant, 23]) {
+                tiered::until(|| {
+                    actor.start_backend_observation();
+                    assert_eq!(actor.call(*call, ()).unwrap(), expected, "{name}");
+                    let counts = actor.take_backend_observation().unwrap();
+                    counts.jit > 0 && counts.interpreted == 0
+                });
+            }
+        };
+        let stale = |actor: &mut Runtime| {
+            let prior = actor.call(effects, ()).unwrap();
+            for &(call, name, pc) in &calls {
+                // A freshly captured closure can still be cold after publication.
+                tiered::until(|| {
+                    actor.start_backend_observation();
+                    let error = actor.call(call, ()).unwrap_err();
+                    let counts = actor.take_backend_observation().unwrap();
+                    assert_eq!(error.kind(), RuntimeErrorKind::HostCallFailure);
+                    assert_eq!(error.to_string(), "stale Host capability");
+                    let at = error.location().unwrap();
+                    assert_eq!(at.function().declaration.name(), Some(name));
+                    assert_eq!(at.word_pc(), pc, "{name}");
+                    assert_eq!(actor.call(effects, ()).unwrap(), prior);
+                    counts.jit > 0 && counts.interpreted == 0
+                });
+            }
+        };
+        let owner = actor
+            .register_host_as::<Player, _>(&schema, 42_i32)
+            .unwrap();
+        let root = actor.root_host(&owner).unwrap();
+        assert_eq!(actor.call(save, (&root,)).unwrap(), 42);
+        drop(root);
+        actor.collect_idle().unwrap();
+        warm(&mut actor, 19);
+        let (patch, owners) = patch::replacement(next.program(), method, &cancel);
+        let bytes = patch
+            .encode(program.patch_predecessor().unwrap(), &cancel)
+            .unwrap();
+        let update = program
+            .patch_base()
+            .prepare_bytes(&bytes, &owners, &cancel)
+            .unwrap();
+        program.publish(update).unwrap();
+        warm(&mut actor, 37);
+        actor.remove_host(&owner).unwrap();
+        let replacement = actor
+            .register_host_as::<Player, _>(&schema, 53_i32)
+            .unwrap();
+        actor.collect_idle().unwrap();
+        stale(&mut actor);
+        actor.remove_host(&replacement).unwrap();
+        tiered::until(|| {
+            actor.start_backend_observation();
+            assert_eq!(
+                actor
+                    .scope_host_with_cancel(&scoped, &mut 17_i32, (), &cancel)
+                    .unwrap(),
+                17
+            );
+            let counts = actor.take_backend_observation().unwrap();
+            counts.jit > 0 && counts.interpreted == 0
+        });
+        let replacement = actor
+            .register_host_as::<Player, _>(&schema, 61_i32)
+            .unwrap();
+        actor.collect_idle().unwrap();
+        stale(&mut actor);
+        actor.remove_host(&replacement).unwrap();
+    }
+}
+
+#[test]
+fn scoped_host_reference_returns_internally_but_cannot_escape_to_rust() {
+    let cancel = CancellationToken::default();
+    let (product, contract) = host_program(HOST_CLIENT);
+    let declaration = Player::declaration();
+    let field = &contract.host_fields[0];
     opcode_pc(&product, "middle", Opcode::FormatBuiltin);
     opcode_pc(&product, "observe", Opcode::HostGetFieldScalar);
-    let capture_site = |name, named, needs_check| {
+    let capture_site = |name, named| {
         let (pc, target) = instructions(&product, name)
             .iter()
             .find_map(|op| match op.operands {
@@ -224,90 +441,65 @@ fn scoped_host_reference_returns_internally_but_cannot_escape_to_rust() {
         let expected = if named {
             ConstructorKind::Named
         } else {
-            assert_eq!(site.args.roots, 1, "{name}");
             ConstructorKind::Closure(FunctionRef::new(target as usize))
         };
         assert_eq!(site.kind, expected, "{name}");
-        assert_eq!(site.requires_host_check, needs_check, "{name}");
+        assert_eq!(site.args.roots, u16::from(!named), "{name}");
         pc
     };
-    let capture_pc = capture_site("rejected_capture", false, true);
-    let pure_pc = capture_site("pure_capture", false, false);
-    let array_pc = capture_site("array_capture", false, false);
-    let host_array_pc = capture_site("host_array_capture", false, true);
+    capture_site("scoped_capture", false);
+    capture_site("named_reader", true);
     opcode_pc(&product, "cell_capture", Opcode::MakeCellScalar);
-    let cell_pc = capture_site("cell_capture", false, true);
-    capture_site("named_reader", true, true);
-    let repeat_site = |name, needs_check| {
+    let captures = [
+        "pure_capture",
+        "array_capture",
+        "host_array_capture",
+        "cell_capture",
+    ]
+    .map(|name| capture_site(name, false));
+    let repeat_site = |name| {
         let pc = opcode_pc(&product, name, Opcode::ArrayRepeatRef);
         let body = jit::project(&product, function_ref(&product, name), &cancel).unwrap();
-        let check = body
-            .blocks
-            .iter()
-            .flat_map(|block| &block.instructions)
-            .find_map(|op| match op {
-                JitInstruction::ArrayRepeat {
-                    pc: at,
-                    requires_host_check,
-                    ..
-                } if *at == pc => Some(*requires_host_check),
-                _ => None,
-            });
-        assert_eq!(check, Some(needs_check), "{name}");
+        assert!(body.blocks.iter().flat_map(|block| &block.instructions).any(|op| {
+            matches!(op, JitInstruction::ArrayRepeat { pc: at, storage, value: JitSlot::Root(_), .. }
+                if *at == pc && storage.physical() == ArrayKind::Ref)
+        }), "{name}");
         pc
     };
-    let repeat_pc = repeat_site("repeat_safe", false);
-    let stores = [
-        ("store_array", "singleton", Opcode::MakeArrayRef, "[player]"),
-        (
-            "repeat_host",
-            "repeat_value",
-            Opcode::ArrayRepeatRef,
-            "[value; 2]",
-        ),
-        (
-            "repeat_host_pair",
-            "repeat_pair",
-            Opcode::ArrayRepeatRef,
-            "[(value, 0); 2]",
-        ),
-        (
-            "store_struct",
-            "store_struct",
-            Opcode::MakeStruct,
-            "Holder { value: player }",
-        ),
-    ]
-    .map(|(name, body, opcode, expression)| {
-        let pc = if opcode == Opcode::ArrayRepeatRef {
-            repeat_site(body, true)
-        } else {
-            opcode_pc(&product, body, opcode)
-        };
-        (name, body, pc, expression)
-    });
+    let repeat_pc = repeat_site("repeat_safe");
+    repeat_site("repeat_value");
+    repeat_site("repeat_pair");
+    repeat_site("store_struct");
+    opcode_pc(&product, "store_struct", Opcode::MakeStruct);
+    opcode_pc(&product, "singleton", Opcode::MakeArrayRef);
+    let capture_read = opcode_pc(&product, "scoped_capture", Opcode::HostGetFieldScalar);
+    let export_pc = opcode_pc(&product, "export_item", Opcode::ReturnRef);
+    let read_pc = opcode_pc(&product, "read_item", Opcode::HostGetFieldScalar);
+    let interrupt = CancellationToken::default();
+    let request = interrupt.clone();
     let (engine, schema) = HostPackage::install_with_providers(
         CompactProviders::core(&cancel).unwrap(),
         slice::from_ref(&contract),
         &cancel,
         |package| {
             let schema = package.bind_type::<i32>(&declaration)?;
-            package.bind_field(&field, HostFieldBinding::new(|hp: &i32| Ok(*hp)))?;
+            package.bind_field(
+                field,
+                HostFieldBinding::new(move |hp: &i32| {
+                    if *hp == CANCEL_HP {
+                        request.cancel();
+                    }
+                    Ok(*hp)
+                }),
+            )?;
             Ok(schema)
         },
     )
     .unwrap();
     let engine = super::mixed_engine(engine, &product, "middle");
     let program = engine.link(product, &cancel).unwrap();
-    check_capture_materialization(
-        &program,
-        &schema,
-        pure_pc,
-        array_pc,
-        host_array_pc,
-        cell_pc,
-        &cancel,
-    );
+    check_capture_materialization(&program, &schema, captures, &cancel);
+    check_stored_export(&program, &schema, export_pc, read_pc, &cancel);
     let scoped = program
         .bind_scoped::<i32, (), i32>("scoped", &schema)
         .unwrap();
@@ -381,24 +573,48 @@ fn scoped_host_reference_returns_internally_but_cannot_escape_to_rust() {
     );
     assert_eq!(actor.jit_entries() - before, 1);
 
-    // Even a statically empty traversal cannot skip retaining a scoped
-    // capture. The check belongs to construction, before the callee poll.
-    let rejected = program
-        .bind_scoped::<i32, (), i32>("rejected_capture", &schema)
+    // A scoped proxy can be captured and read while its slot is live. Force
+    // the public route to materialize and invoke the closure, then exercise
+    // the optimized empty traversal on the same actor.
+    let capture = program
+        .bind_scoped::<i32, (bool,), i32>("scoped_capture", &schema)
         .unwrap();
-    let before = actor.jit_entries();
-    let error = actor
-        .scope_host_with_cancel(&rejected, &mut next, (), &cancel)
-        .unwrap_err();
-    assert_eq!(actor.jit_entries() - before, 1);
-    assert_eq!(error.kind(), RuntimeErrorKind::HostCallFailure);
+    actor.set_public_jit_entries(true);
+    actor.start_backend_observation();
     assert_eq!(
-        error.to_string(),
-        "scoped Host capability cannot be retained"
+        actor
+            .scope_host_with_cancel(&capture, &mut next, (true,), &cancel)
+            .unwrap(),
+        106
     );
-    let at = error.location().unwrap();
-    assert_eq!(at.function().declaration.name(), Some("rejected_capture"));
-    assert_eq!(at.word_pc(), capture_pc);
+    let counts = actor.take_backend_observation().unwrap();
+    assert_eq!((counts.jit, counts.interpreted, counts.aot), (3, 0, 0));
+    actor.set_public_jit_entries(false);
+
+    // Request cancellation inside the getter, not before JIT admission. The
+    // empty arm skips the closure read; the final field access owns the poll.
+    let mut marker = CANCEL_HP;
+    let before = actor.jit_entries();
+    let result = actor.scope_host_with_cancel(&capture, &mut marker, (false,), &interrupt);
+    assert!(interrupt.check().is_err());
+    assert_eq!(actor.jit_entries() - before, 1);
+    if EXECUTION_CANCELLATION {
+        let error = result.unwrap_err();
+        assert_eq!(error.kind(), RuntimeErrorKind::Cancelled);
+        let at = error.location().unwrap();
+        assert_eq!(at.function().declaration.name(), Some("scoped_capture"));
+        assert_eq!(at.word_pc(), capture_read);
+    } else {
+        assert_eq!(result.unwrap(), CANCEL_HP);
+    }
+    let before = actor.jit_entries();
+    assert_eq!(
+        actor
+            .scope_host_with_cancel(&capture, &mut hp, (false,), &cancel)
+            .unwrap(),
+        17
+    );
+    assert_eq!(actor.jit_entries() - before, 1);
 
     // Warm the repeat class, then observe the same inner array through both
     // copies while the scoped Host loan is live. Oversize still faults here.
@@ -422,36 +638,28 @@ fn scoped_host_reference_returns_internally_but_cannot_escape_to_rust() {
     assert_eq!(error.kind(), RuntimeErrorKind::ResourceLimitExceeded);
     assert_eq!(error.location().unwrap().word_pc(), repeat_pc);
 
-    // Each probe would return a scalar if the allocation succeeded: rejecting
-    // a scoped result at the Rust boundary cannot mask a missed storage check.
-    for (name, body, pc, expression) in stores {
+    // Read through the actual stored edges, including a tuple and a struct
+    // that must stay rooted across allocation of their enclosing array.
+    actor.set_gc_stress(Schedule::Every(NonZeroU64::MIN));
+    for (name, entries) in [
+        ("repeat_host", counted_entries(1, 2)),
+        ("repeat_host_pair", counted_entries(1, 2)),
+        ("store_struct", 1),
+    ] {
         let store = program.bind_scoped::<i32, (), i32>(name, &schema).unwrap();
         let before = actor.jit_entries();
-        let error = actor
-            .scope_host_with_cancel(&store, &mut hp, (), &cancel)
-            .unwrap_err();
-        // The generic array helpers use a private entry from the scoped caller.
-        let entries = if body == name {
-            1
-        } else {
-            counted_entries(1, 2)
-        };
-        assert_eq!(actor.jit_entries() - before, entries, "{name}");
-        assert_eq!(error.kind(), RuntimeErrorKind::EngineFault);
+        let completed = actor.gc_stress_statistics().unwrap().completed;
         assert_eq!(
-            error.to_string(),
-            "direct Host capabilities cannot enter ordinary script storage"
+            actor
+                .scope_host_with_cancel(&store, &mut hp, (), &cancel)
+                .unwrap(),
+            17,
+            "{name}"
         );
-        let location = error.location().unwrap();
-        assert_eq!(location.function().declaration.name(), Some(body));
-        assert_eq!(location.word_pc(), pc);
-        assert_eq!(
-            source_expression(
-                location.source().unwrap(),
-                "memory:///reference-host-client.kgr",
-                HOST_CLIENT,
-            ),
-            expression
+        assert_eq!(actor.jit_entries() - before, entries, "{name}");
+        assert!(
+            actor.gc_stress_statistics().unwrap().completed > completed,
+            "{name}"
         );
     }
 

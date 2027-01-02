@@ -29,14 +29,8 @@ runtime safety:
    crossing terminal publication (P0.5) and unguarded async construction in
    static initializers (P0.6). P0.7 corrects test oracle coordinates.
 2. **High-ROI Host performance & SDK extensibility (P1b/P1c):** keep BX01
-   fixed numeric array loans as the primary bulk bridge, add layout-independent
-   Sema compile-time diagnostics for concrete direct/tuple-exposed `Host`
-   values in ordinary Script storage (preserving generic definitions and
-   runtime `HostStorage` traps for generic instantiations / source-free
-   products), eliminate the actor-wide `no_host_handles` cliff via two distinct
-   verified-Compact proofs (ordinary-storage safety + transitive
-   `DefinitelyHostFree`), consolidate duplicate record `Route` wiring,
-   and add built-in `Iterable`/`Iterator` views for
+   fixed numeric array loans as the primary bulk bridge, consolidate duplicate
+   record `Route` wiring, and add built-in `Iterable`/`Iterator` views for
    `SharedList`/`SharedMap`/`SharedSet`.
 3. **Lock-free sync roots & all-GC-entrypoint continuation roots:** route
    strictly lexical synchronous temp roots to `GcHeap::scoped`, and replace
@@ -50,10 +44,8 @@ runtime safety:
 
 **Non-goals:** Do not expose unrestricted Rust references to Script, expose
 private `Projection`/`Element`/`ViewPayload` internals, bypass `HostStore`
-authority/generation/borrow/`readonly` checks, add an implicit `?Storable`
-generic trait bound, teach Sema about `EnumStorage::Direct` vs `Boxed` or
-introduce Host-capable direct enum carriers, inject `ExecutableModule` into
-Sema, add third-party container dependencies to Kagari, add script-side
+authority/generation/borrow/`readonly` checks, change enum layouts, inject
+`ExecutableModule` into Sema, add third-party container dependencies to Kagari, add script-side
 multithreading, or expand `MAX_ACTIVE_TASKS = 256`.
 
 ## Key decisions and invariants
@@ -112,46 +104,20 @@ items are independent of Topics 1-3, grouped by verified defect class:
   fixed numeric array loans (`&[T]`/`&mut [T]`) as the primary bulk bridge.
   [BX03](../../spec/host-interop.md#bulk-exchange-scope) is retired (`docs/performance/records.md`
   showed VM +15,003 objects / 1.16x regression from record production).
-- **Concrete `Host` storage diagnostics in Sema (layout-independent sweet spot):**
-  add a semantic predicate for directly exposed or tuple-nested concrete `Host`
-  types and reject them at compile time in ordinary Script storage sites
-  (`struct`/`value struct` fields, `enum` payloads, `static` declarations, and
-  concrete non-empty array literals or `[host; n]` repeats including `n = 0`,
-  matching runtime pre-count validation in `vm/arrays.rs`) across
-  `kagari-sema/src/typeck/{check/fields.rs,check/statics.rs,body.rs}`. Keep
-  generic definitions (`fn wrap<T>(x: T) -> [T]`), function signatures,
-  `Option<Host>` / `Result<Host, E>` as type annotations (note
-  `kagari-bytecode/src/verify/layout.rs` already excludes Host from
-  `EnumStorage::Direct` — never assume `Option<Host>` is Direct), temporary
-  tuples `(Host, i32)`, and empty `val empty: [Host] = []` valid. Do **not**
-  add monomorphization-time storage errors or `?Storable`; keep runtime
-  `HostStorage` traps (preserving completed operand effects and failure order)
-  for generic instantiations and source-free Compact products.
-- **Eliminate the global `no_host_handles` cliff with two distinct proofs:**
-  `vm/host.rs` enforces two different invariants that must stay separate:
-  1. **Proof A · Ordinary storage safety:** extend and reuse
-     `opaque_storage_reference` and `opaque_inputs` (closures, interfaces,
-     arrays and structs are already opaque for ordinary storage; add
-     recursively safe tuples where verified layout justifies it) to gate VM
-     reference stores (`SetStructFieldRef`, `ArraySetRef`, updating AArch64
-     `arm64/segment.s` and selecting link-time dispatch variants to keep
-     `PreparedInstruction` at 12 bytes), `DirectRef`/`NestedEnum` construction,
-     and JIT `ArrayRepeatRef` (`lower/allocation.rs`), falling back to
-     `!site.storage_safe && !execution.no_host_handles()`.
-  2. **Proof B · Transitive `DefinitelyHostFree`:** derive a separate
-     conservative transitive proof via backward propagation over verified
-     applied layout graphs (supporting recursive Host-free structs/enums) plus
-     exact verified closure capture prefixes (`verify/closures.rs`), bound to
-     applied layouts and exact selected generated bodies across hot reload
-     (never cached solely by declaration name or function ordinal; treating
-     `Host`, open `Interface`, `Cell`, `Future`, unknown closures, opaque
-     Native payloads and mutable aliases conservatively). Use Proof B to clear
-     `MakeClosure`'s unconditional `requires_host_check` (unlocking closure
-     SROA/sinking) and in `Execution::check_parkable` — splitting parked GC
-     roots from Host-retention walks so Host-free edges are **never** dropped
-     from GC roots, while adding an early `no_host_handles()` shortcut when
-     no live or post-revocation residual Host proxies can exist (preserving
-     boundary cancellation and watch-only edge checks).
+- **Keep [Host authority checks](../../spec/host-interop.md#external-host-access-and-scope) at their boundaries.**
+  Ordinary Script storage, capture, parking and resumption preserve GC edges
+  without a Host graph walk, even for scoped proxies. No Rust loan may suspend.
+  Exporting an opaque container does not inspect its descendants. Validate each
+  directly exposed proxy in constant time before delivery to Rust or C: require
+  a live durable registration on the owning actor, exact schema and no reservation.
+  Preserve readonly restrictions. Script-to-Script returns are not exports.
+  Keep nested result checks for
+  external providers and the [callback handoff check](../../spec/embedding-api.md#retained-script-callbacks).
+- **Async readback:** test revocation between two reads of the same cached
+  result. The second SDK `read_outcome` for `HostRoot<T>` or `read_dynamic_task`
+  for a dynamic Host value must fail. For [low-level `HostRoot<D, Declared>`](../../spec/embedding-api.md#durable-external-host-entry),
+  check transfer at publication; detached `Outcome::result()` can still clone
+  the lease after revocation, but the proxy is unusable.
 - **Explicit `HostFn` inline-loan trial:** SDK `m.method` already uses stack
   `Reservation` (zero `HostLoans` `Vec`). Trial `0 -> none, 1 -> inline, N ->
   fallible Vec` strictly on explicit `HostFn`, keyed on `plan.loans`, keeping
@@ -239,25 +205,29 @@ once-only no-replay semantics.
 
 ### 5. First-class composable script callbacks (follow-up to plugin ergonomics)
 
-Initial retained script callbacks (`CallbackRoot<A, R>`) intentionally admit
-only direct parameters of synchronous free functions (`TypeUse::SyncFreeParameter`
-in `kagari/src/module/resolve.rs`) so declaration contracts match implemented
-adapters and recursive Host-policy checks. When real plugin workloads need
-richer shapes, expand in two ordered steps:
+The [SDK provider contract](../../spec/host-interop.md#function-registration)
+admits `CallbackRoot<A, R>` only as a direct synchronous free-function parameter.
+Keep signature checks separate from delivery. Before first handing a `CallbackRoot`
+or `DynamicCallbackRoot` to Rust or C as a synchronous provider argument or
+external result of a dynamic Script call, inspect the entire reachable capture
+graph. Reject even a nested scoped proxy. A revoked durable proxy may remain
+captured but cannot be used. Cloning the delivered lease needs no further walk.
+
+When real plugin workloads need richer shapes, expand in two ordered steps:
 
 1. **Priority 1 — Synchronous Host/Native methods accepting `CallbackRoot<A, R>`:**
    allow object-oriented registration APIs (`button.on_click(|| ...)`,
    `buffer.on_change(|buf| ...)`) on `Method` / `HostMethod` adapters while
-   keeping receiver borrows released before reentry, preserving `check_parkable`
-   retention checks, and enforcing conservative Host effects.
+   releasing receiver borrows before reentry and preserving the handoff check
+   and conservative Host effects.
 2. **Priority 2 — First-class bidirectional composable `CallbackRoot<A, R>` carrier:**
    promote `CallbackRoot<A, R>` into the general bidirectional value/container
    conversion pipeline (alongside `ArrayRoot` and `HostRoot`) so
    `Option<CallbackRoot<...>>`, `Vec<CallbackRoot<...>>`, returning an existing
    `CallbackRoot` to script, and nested callback parameters work uniformly
-   without top-level parameter special cases. Preserve recursive
-   `requires_host_policy` inspection across containers/results, `check_parkable`,
-   GC rooting, and actor ownership (`StaleHandle`).
+   without top-level parameter special cases. Preserve recursive Host-policy
+   checks on signatures, first-delivery checks for each exposed callback,
+   GC rooting and actor ownership (`StaleHandle`).
 
 **Explicitly excluded:** direct script callback execution from detached
 `async_func` / `pending_func` threads (route progress/events back to the owning
@@ -270,10 +240,8 @@ function values from arbitrary Rust closures (separate design if ever needed).
   signature-derived Tier F; blanket `impl<C: SharedMapSource> Projection/Element`
   and `impl Aggregate for Box<T>` (`rustc` `E0207`/`E0119`); eager per-cursor
   `Vec<(Shared<K>, Shared<V>)>` allocation; deleting `module/source.rs` to
-  inject `ExecutableModule` into Sema; implicit `?Storable` generic bounds,
-  monomorphization-time storage errors, or assuming `Option<Host>` uses Direct
-  storage; task-map-only `ParkedChain` GC tracing; restarting BX03 without new
-  evidence.
+  inject `ExecutableModule` into Sema; task-map-only `ParkedChain` GC tracing;
+  restarting BX03 without new evidence.
 - **Precedents:** Wasmtime (`Linker` / `IntoFunc` / linear `Memory` loans),
   mlua (`AnyUserData` dynamic borrow closures), Tokio (`Task` Running/Notified/
   Idle state machine), .NET (`CancellationTokenSource.Cancel(false)` isolation),
@@ -284,7 +252,7 @@ function values from arbitrary Rust closures (separate design if ever needed).
 | Phase | Scope | Acceptance gate |
 | --- | --- | --- |
 | **P0 · Correctness** | Ship P0.2-P0.7 with separate regressions for each P0.3 and P0.4 branch. Internal delivery and owned teardown land immediately while external subscriber panic propagation waits on Owner decision + Base Rustdoc / `embedding-api.md`. | All [10](architecture/async-and-scheduling.md#remaining-steps-and-acceptance) & [13](architecture/host-and-sdk.md#remaining-steps-and-acceptance) P0 gates pass on VM & JIT, stripped builds, including first-subscriber panic + final-`Waker`-holder drop panic -> remaining subscribers notified and cleanup runs exactly once; post-park cancellation via a cloned token wakes and drains without a producer reply or continuation write, and a waker clone panic escapes the poll without claiming or clearing a prior hint. |
-| **P1 · Perf & SDK (`P1b -> P1c`)** | Layout-independent Sema concrete `Host` storage diagnostics; Proof A ordinary-storage reuse across VM stores (x64 + AArch64, 12-byte instruction), `DirectRef`/`NestedEnum` & JIT `ArrayRepeatRef`; Proof B transitive `DefinitelyHostFree` for `MakeClosure` SROA & split GC-root/retention `check_parkable` (with safe `no_host_handles()` shortcut); record `Route` consolidation & `Box<T>` parity; **P1b** `ImplKind` + `SharedList` `Iterable`/`Iterator`; **P1c** on-demand `SharedMap`/`SharedSet` traversal (no O(n^2) `nth`; amend `docs/spec/builtins.md` L1114-1118 first if budgeted hash-key index is chosen) + projected-pair encoder; explicit `HostFn` 1-loan inline trial; post-P0 C25 cleanup. | Direct concrete invalid Host storage rejected in Sema while generic instantiations and source-free products keep `vm/tests/host.rs` effect-before-trap parity; Host issuance no longer disables proven VM stores/JIT repeat/pure-closure SROA while unknown captures/mutable aliases still DFS and all parked GC roots survive; coherence/compile-fail, pointer-identity/cross-thread retention, direct & `.iter()`/`.keys()`/`.values()` & alias-progress loops, `Option<(String, Shared<Skill>)>` combined-budget/GC/failed-output conversion, deterministic contract/stripped-Core round-trips, and 100k-entry early-break/cancel/OOM tests pass; `check_features.py` green. |
+| **P1 · Perf & SDK (`P1b -> P1c`)** | Record `Route` consolidation & `Box<T>` parity; **P1b** `ImplKind` + `SharedList` `Iterable`/`Iterator`; **P1c** on-demand `SharedMap`/`SharedSet` traversal (no O(n^2) `nth`; amend `docs/spec/builtins.md` L1114-1118 first if budgeted hash-key index is chosen) + projected-pair encoder; explicit `HostFn` 1-loan inline trial; post-P0 C25 cleanup. | Preserve GC roots without Host walks on storage or suspension; verify direct exports and async readback after revocation. Coherence/compile-fail, pointer-identity/cross-thread retention, direct & `.iter()`/`.keys()`/`.values()` & alias-progress loops, `Option<(String, Shared<Skill>)>` combined-budget/GC/failed-output conversion, deterministic contract/stripped-Core round-trips, and 100k-entry early-break/cancel/OOM tests pass; `check_features.py` green. |
 | **P2 · Root hygiene** | Strictly lexical sync temp roots on `GcHeap::scoped`; Actor/Heap Continuation Root Registry across all GC entrypoints with hard gate before removing `_refs` (keeping `_awaited` initially). | Zero temporary-root bookkeeping `Mutex` locks on eligible sync Host calls; explicit forced-GC injection passes in all 5 continuation windows (`poll_tail`, `SliceOutcome`, `resume_await`, `watch_parked`, `Dispatch::drop`) covering transfer/cancel/rollback/retirement/capacity accounting + 256-wide-chain Minor scan/pause/peak parity (retain `_refs` if unproved). |
 | **P3 · Sealed leaf** | (Gated on Topic 1's verified semantic transition contract & recovery — `UserStackMap` or winning shadow-root fallback — plus fresh profile) Narrow Runtime-linked sealed Host leaf on `PreparedNativeCall` for scalar / `&str` / read-only BX01 / single durable Host receiver. | Measured end-to-end win on Host-heavy workloads with full `HostStore` authority, `readonly`, alias, revocation, panic and no-replay parity against general `HostFn`/SDK paths. |
-| **P4 · Composable callbacks** | (Deferred until real plugin demand) **Priority 1:** synchronous Host/Native methods accepting `CallbackRoot<A, R>`. **Priority 2:** first-class bidirectional composable `CallbackRoot<A, R>` carrier (`Option`, `Vec`, return-to-script, nested callbacks). | Method receiver + callback borrow/reentry/GC-stress parity; container/return recursive `requires_host_policy`, `check_parkable`, `StaleHandle` cross-actor rejection, source-free `.kbc` delivery, and detached `async_func`/`pending_func` rejection preserved. |
+| **P4 · Composable callbacks** | (Deferred until real plugin demand) **Priority 1:** synchronous Host/Native methods accepting `CallbackRoot<A, R>`. **Priority 2:** first-class bidirectional composable `CallbackRoot<A, R>` carrier (`Option`, `Vec`, return-to-script, nested callbacks). | Method receiver + callback borrow/reentry/GC-stress parity; recursive signature checks, scoped capture rejection before first delivery (including dynamic results), `StaleHandle` cross-actor rejection, source-free `.kbc` delivery, and detached `async_func`/`pending_func` rejection preserved. |

@@ -597,7 +597,6 @@ fn replacement_charges_all_temporary_definitions_before_publishing() {
                     dst: 1,
                     pc: 1,
                     kind: ConstructorKind::Tuple,
-                    requires_host_check: false,
                     args: CallArgs {
                         deferred: true,
                         ref_base: 3,
@@ -733,7 +732,6 @@ fn recovered_closure_target_keeps_a_managed_result_adapter() {
             dst: 0,
             pc: 1,
             kind: ConstructorKind::Closure(FunctionRef::new(1)),
-            requires_host_check: false,
             args: CallArgs::default(),
         }),
         JitInstruction::Call(call),

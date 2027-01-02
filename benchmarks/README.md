@@ -1271,6 +1271,211 @@ boundaries. The SDK `vec` and `hash` checks use 64 elements and discard timing.
 Standalone runtime and stdlib probes save `metadata.json` and `stdout.log`
 under `target/bench/runs/`; they do not produce paired gate reports.
 
+### Paired storage measurements
+
+Use [storage_pair.py](tools/storage_pair.py) with frozen timing executables
+built as in [storage baseline](#storage-baseline). It runs the storage and
+collection examples below, including `product_access` and `domain_values`.
+All accept `--reverse` to reverse backend and workload order; dependent steps
+(e.g. build before query, Product reads before changing-seed writes) stay in
+order. `domain_values` also accepts `--spatial` together with `--reverse`.
+Every `batch` row ends in `calls,wall_ns,cpu_ns` after cancellation and the
+workload key. Thread CPU time is optional (empty when unavailable) and is
+only diagnostic. Wall time covers the complete batch.
+
+```sh
+uv run python benchmarks/tools/storage_pair.py storage_baseline --bb --off B/off.exe --on B/on.exe --out target/bench/storage-bb
+uv run python benchmarks/tools/storage_pair.py storage_baseline --off A/off.exe B/off.exe --on A/on.exe B/on.exe --out target/bench/storage-ab
+```
+
+Use a new directory per run. `--off` and `--on` select cancellation policies;
+supply at least one and use both for acceptance. For spatial measurements use
+`domain_values --spatial` with the corresponding executables. The driver saves
+`metadata.json` (machine, binary hashes and process schedule), each process's
+raw CSV and stderr, and `summary.csv` with per-round ratios. Exit codes: 0 for
+all timing limits met, 1 for an over-limit ratio, 2 for invalid data, arguments
+or execution failure. A timing pass alone is not acceptance.
+
+Apply these gates in order, comparing only matched conditions:
+
+1. **Correctness and protocol.** Check source and stripped results against the
+   workload oracle and confirm backend selection. Match inputs, harness,
+   toolchain, machine, profile, features, build parallelism, cache state,
+   warmups, batch sizes and GC policy across arms; vary only the change under
+   test. Separate build, load and warm execution. The operator builds and
+   freezes binaries, pins processes and records these conditions and system
+   load. The driver checks the workload population, paired order, cancellation,
+   call counts and eleven samples per key.
+2. **Deterministic work.** In separate diagnostic builds require exact parity
+   on negative controls for replays, Native calls, allocations, charged bytes
+   and GC counts. Explain intended target changes independently. A faster wall
+   time cannot excuse extra work on a control.
+3. **Timing.** First run same-binary B/B. Then run A/B serially for seven
+   rounds, alternating A→B with B→A and off→on with on→off. Reverse workload
+   order in rounds 3, 4 and 7. For each key and policy divide B's median batch
+   wall time by A's within each round. Require the median of those seven ratios
+   to be ≤1.05, without rounding or dropping samples. Do not divide historical
+   medians. If work and hot machine code are identical and address drift alone
+   is demonstrated, document that attribution separately; the driver never
+   changes the raw verdict.
+
+### Domain values
+
+Run `cargo run --locked -p kagari-bench --example domain_values --features jit-dump`
+with and without `,kagari/cancellation`. `work` rows give cancellation,
+backend, workload, iterations, replays, Native calls, allocation count,
+charged bytes and collections. The [loops](examples/domain_values/operations.kgr)
+exercise the real local `kagari-linalg` dependency: three- and four-component
+addition, Hamilton products and compositions of translation matrices. They
+are different operations, not interchangeable timing controls. The example
+mounts the manifest and sources in a virtual package graph. Only the stripped
+root plus companion are loaded. Exclude compilation, loading, three warmups
+and idle collection. For isolated timing use `--release` without `jit-dump`;
+retain all eleven batches of 64 calls, following the paired process and
+negative-control rules below.
+
+For the [spatial consumer](examples/domain_values/cells.kgr), append
+`-- --spatial`. Use the same builds and process protocol, with one call per
+batch. Measure 4,096-point construction separately from 241 queries on the
+last completed index. Reset and collect before building; collect before each
+query batch. Warm up each operation three times. `build_columns` and
+`build_grid` include index publication but not input creation or verification.
+`scan`, `columns` and `grid` all materialize and consume fresh result vectors.
+Check a query-weighted sum of point IDs against independent Rust enumeration;
+only the grid promises row-major order. Compare VM and eager JIT at spacings
+1, 1,000,000 and zero. The last label field is spacing, not iterations.
+
+### Tree fanout
+
+Build [tree_fanout](examples/tree_fanout/main.rs) in separate snapshots with
+`B` set to 4, 6, 12 or 24 in `btree.kgr`. Regenerate and check the standard
+images before each build. Use the [storage baseline](#storage-baseline)
+feature combinations and seven rounds, rotating arms and reversing order.
+The [fixture](tests/fixtures/tree-fanout.kgr) permutes 1,024 even keys with
+strides 313 (insert) and 157 (erase, hits and odd-key misses). Compare 128
+eight-record ranges with a full traversal. Check direct and stripped inputs;
+time only stripped calls after three warmups, excluding setup and idle GC.
+Each `batch` gives cancellation, backend, case, size, calls (one), wall
+nanoseconds and optional thread CPU nanoseconds. Take the median of eleven. Separate `jit-dump` runs report
+`work` and bisect the insert-then-erase heap limit on fresh actors. `quota`
+gives cancellation, backend, failing and passing KiB, then GC count at the
+passing limit. Verify both endpoints, not just an estimated live size.
+
+### Vec sort
+
+Build [vec_sort](examples/vec_sort/main.rs) with the four feature combinations
+and seven-round paired protocol in [storage baseline](#storage-baseline).
+Use identical [inputs](tests/fixtures/vec-sort.kgr) and harness on each arm.
+Measure `sort`, explicit `sort_by` and identity `sort_by_key` on sorted,
+reversed and duplicate `i32` inputs. VM and eager JIT check source and
+stripped results against Rust's full sorted sequence. Only stripped calls
+are sampled after three warmups. Each call sorts a distinct vector;
+construction, idle GC and verification stay outside the window. Lengths
+2/8/16/17/256 use 512/128/64/64/4 calls per VM batch and 2048/512/256/256/16
+per JIT batch. After `kind,cancellation,backend,operation,length,shape`,
+`batch` reports count, wall ns and optional thread CPU ns, `time` reports the
+rounded median ns per call across eleven batches, and `entries` reports
+interpreted and JIT entries on the first warmup. Separate `jit-dump` runs
+report one `work` call (replays, other helpers, general Native calls,
+allocations, charged bytes, collections, copied bytes, Native leaf calls).
+
+### Hash layout
+
+Build [hash_layout](examples/hash_layout/main.rs) and its [fixture](tests/fixtures/hash-layout.kgr)
+with the four [storage baseline](#storage-baseline) feature combinations.
+Freeze each arm separately. Run B/B, then seven serial rotating rounds with
+matched cancellation order and `--reverse` on rounds 3, 4 and 7. Compare
+reference and value rows with either dense indices or control bytes.
+
+VM and eager JIT check direct and stripped calls against Rust oracles. Only
+stripped calls are sampled after three checked warmups. Each case has a fresh
+actor; each table call has its own slot. Setup, idle GC and key-indexed snapshots
+stay outside samples. Inserts include growth. Lookups use `n` hits then `n`
+misses (custom hashes `7` vs `7 + 128 * id`). Tombstones probe then refill the
+deleted even keys. Singleton cycles start with 12,288 entries reserved. Scans
+sum identical pairs without assuming order (192 vs 6,144 reserved). `array` is
+the non-table control. CSV uses the [sort](#vec-sort) metrics with keys
+`cancellation,backend,case,n` and identical batch sizes across arms.
+
+### Collection startup and Product access
+
+Use [collection_start](examples/collection_start/main.rs) with the [hash layout](#hash-layout)
+protocol for `from_entries`, `HashSet.from` and first growth. Hold constructor
+input fixed while varying distinct keys. Include zero, one, growth boundaries,
+192 elements and already-reserved storage. Use `hash_layout` separately for
+bucket mixing against dense indices, and for H2 mixing against control bytes.
+
+Build [product_access](examples/product_access/main.rs) with the same features.
+Compare each 1,000-access invocation to zero accesses using `jit-dump`, not
+wall time, to distinguish normal JIT from forced general entries. Validate
+source and stripped layouts, backend and every field. Ordinary Release builds
+also report stripped `batch` rows (calls, total wall ns and optional thread
+CPU ns). Take eleven batches of 1,024 calls for narrow normal JIT and 32 otherwise;
+use seven serial processes per policy. Read checks and the final readback of
+each changing-seed write batch are outside the timer. Keep natural GC across
+batches; do not insert idle collection between probes.
+
+### Sequence reserve
+
+Build with `cargo build --locked --release -p kagari-bench --example sequence_reserve`
+and use `storage_pair.py sequence_reserve` with the same feature combinations
+and pairing rules as [storage baseline](#storage-baseline). The [fixture](../crates/kagari/tests/fixtures/measurements/sequence-reserve.kgr)
+repeatedly reserves one element in both a Vec and a VecDeque before pushing at
+opposite ends. `copied(n)` sums the live length at each capacity change **per
+container**, not the combined total. Both capacity equality and all contents
+are checked inside the call. Check `n - 1` for 1,024 and 4,096 elements on
+direct and stripped inputs. Time only stripped calls: three warmups then eleven
+batches of 2 VM or 32 eager JIT calls, reusing the actor with natural GC. The
+key is `backend,copied,n`; diagnostic builds report one warm `work` call with
+the [sort](#vec-sort) counters.
+
+### Storage baseline
+
+Build [storage_baseline](examples/storage_baseline/main.rs) with
+`cargo build --locked --release -p kagari-bench --example storage_baseline`.
+Freeze the executable under `target/` before rebuilding with each of
+`--features kagari/cancellation`, `--features jit-dump` and
+`--features jit-dump,kagari/cancellation`. Keep the diagnostic pair out of
+wall-clock comparisons. Run each timing binary in seven serial processes on
+one logical CPU, alternating cancellation order and passing `--reverse` on
+rounds 3, 4 and 7. For changes, alternate frozen and candidate binaries within
+rounds and compare within-pair ratios, not historical medians. Run the full
+same-binary B/B matrix before adopting a timing baseline. Use identical batch
+sizes on both arms, including when rebuilding historical controls. Record
+system load during the run; affinity alone does not reserve a physical core.
+
+The example checks direct preparation and stripped export against Rust sums,
+Product layouts and backend entries. Each case uses a fresh actor. Only the
+stripped path supplies warm measurements (three warmups including the entry
+check, eleven fixed batches). The batch size depends only on backend and
+workload, not elapsed time, Host state or cancellation. It targets 5–10 ms
+on the reference machine. Reuse the actor across batches, including normal
+GC, and check every result outside the timer. `export_ns` includes session setup, checking
+and encoding; `load_ns` includes decoding, layout checks and linking, not
+provider installation. Both are separate from warm timing. After the common
+`cancellation,backend,host,case` columns, `entries` reports interpreted and
+JIT counts. `batch` reports calls, wall ns and thread CPU ns (empty if
+unavailable) in sample order. Thread accounting can be coarse; inspect totals
+across batches, never discard individual samples or substitute CPU time for
+wall time. `time` reports the median batch wall ns divided by calls, rounded
+to the nearest ns. `work` reports retention visits (`removed`
+when the walk no longer exists), Runtime call replays, other effects,
+general Native invocations, allocations, charged
+bytes and collections on one warm call. See [collection evidence](../docs/performance/collections.md).
+
+### Vec compaction
+
+Build [vec_compaction](examples/vec_compaction/main.rs) instead of `storage_baseline`
+with the same feature pairs and `--reverse` protocol above. Use identical harness
+and fixture files on the original, lazy-scratch and zero-scratch revisions.
+`retain` and `dedup` reject none (`all`), only the second item (`one`) or three
+in four (`dense`) of 65,536 elements. `build,control` measures construction alone.
+Both source and stripped VM/eager JIT runs check length and every element against
+Rust. Only stripped calls are sampled: after three warmups, eleven fixed batches
+(2 VM or 8 JIT calls) or one `jit-dump` call. Fresh vectors for compaction, idle
+GC and result checks are outside each window. Rows use
+`cancellation,backend,operation,shape`; `work` starts with replays (no Host column).
+
 ## Frontend
 
 ```sh

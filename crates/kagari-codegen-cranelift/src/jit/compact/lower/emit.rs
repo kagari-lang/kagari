@@ -107,19 +107,17 @@ impl Emit for BodyLowering<'_> {
         Ok((ty, self.scalar_bits(ty, value)))
     }
 
-    fn define_bits(
+    fn decode_bits(
         &mut self,
-        id: u32,
         ty: ValueType,
         value: Self::V,
-    ) -> Result<(), BackendCompileError> {
+    ) -> Result<Self::V, BackendCompileError> {
         let t = abi::scalar_type(ty)?;
-        let value = if t.is_float() {
+        Ok(if t.is_float() {
             self.builder.ins().bitcast(t, MemFlagsData::new(), value)
         } else {
             value
-        };
-        self.write(id, ty, value)
+        })
     }
 
     fn int(&mut self, bits: u32, n: i64) -> Self::V {

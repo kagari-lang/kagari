@@ -64,7 +64,7 @@ impl fmt::Debug for DynamicCallbackRoot {
 }
 
 impl DynamicCallbackRoot {
-    // Execution::finish and NativeCtx::root_argument check the captured graph
+    // Value::decode and NativeCtx::root_argument check the captured graph
     // for scoped capabilities before minting the lease.
     pub(crate) fn new(ty: &Ty, root: TypedRoot) -> Result<Self, Fault> {
         if root.ty() != ty || !matches!(ty.kind(), TyKind::Function { .. }) {

@@ -1,0 +1,199 @@
+use core::cmp::{Eq, PartialEq};
+
+use core::num as _;
+
+use core::option::{None, Option, Some};
+
+use core::panic::panic;
+
+use std::collections::{HashMap, Vec};
+
+/// Identifies one insertion within the actor, even after its slot is reused.
+#[derive(PartialEq, Eq)]
+pub value struct Key {
+    pub val slot: u64,
+    pub val generation: u64,
+}
+
+// All maps, including different element types, share this sequence. A failed
+// insertion may consume a generation but must never make it available again.
+static var LAST_GENERATION: u64 = 0u64;
+
+fn fresh_generation() -> u64 {
+    if LAST_GENERATION == !0u64 {
+        panic("SlotMap generation exhausted");
+    }
+    LAST_GENERATION += 1u64;
+    LAST_GENERATION
+}
+
+const NO_SLOT: u64 = !0u64;
+
+enum Slot<T> {
+    Occupied(u64, T),
+    Vacant(u64),
+}
+
+/// Shared storage with an intrusive free list. Vacant slots hold no payload.
+pub struct SlotMap<T> {
+    val slots: Vec<Slot<T>>,
+    var free: u64,
+    var length: u64,
+}
+
+impl<T> SlotMap<T> {
+    pub fn new() -> Self {
+        SlotMap<T> { slots: Vec::new(), free: NO_SLOT, length: 0u64 }
+    }
+
+    pub fn len(self) -> u64 {
+        self.length
+    }
+
+    pub fn is_empty(self) -> bool {
+        self.length == 0u64
+    }
+
+    /// Reuses the most recently freed slot before growing storage.
+    pub fn insert(self, value: T) -> Key {
+        val generation = fresh_generation();
+        val length = self.length + 1u64;
+        val entry = Slot::Occupied(generation, value);
+        val slot = self.free;
+        if slot == NO_SLOT {
+            val key = Key { slot: self.slots.len(), generation };
+            self.slots.push(entry);
+            self.length = length;
+            return key;
+        }
+        val next = match self.slots[slot] {
+            Slot::Vacant(link) => link,
+            Slot::Occupied(_, _) => panic("SlotMap free slot is occupied"),
+        };
+        val key = Key { slot, generation };
+        // After each Vec write, publish metadata without calls or back edges.
+        self.slots.set(slot, entry);
+        self.free = next;
+        self.length = length;
+        key
+    }
+
+    /// Removed, foreign and out-of-bounds keys all miss.
+    pub fn get(self, key: Key) -> Option<T> {
+        match self.slots.get(key.slot) {
+            Some(Slot::Occupied(generation, value)) => if generation == key.generation {
+                Some(value)
+            } else {
+                None
+            },
+            _ => None,
+        }
+    }
+
+    pub fn remove(self, key: Key) -> Option<T> {
+        val result = self.get(key);
+        if result.is_some() {
+            val length = self.length - 1u64;
+            self.slots.set(key.slot, Slot::Vacant(self.free));
+            self.free = key.slot;
+            self.length = length;
+        }
+        result
+    }
+}
+
+/// A sparse snapshot for repeated local queries. Each point occupies one
+/// cell. Rebuild after points move; the input array is not retained.
+pub struct CellGrid {
+    val heads: HashMap<(i32, i32), u64>,
+    val next: [u64],
+}
+
+impl CellGrid {
+    /// The position in `cells` is the point's identifier in query results.
+    pub fn from_cells(cells: [(i32, i32)]) -> Self {
+        val heads: HashMap<(i32, i32), u64> = HashMap::new();
+        val next = [NO_SLOT; cells.len()];
+        // Prepend backwards so every chain is in encounter order. All edits
+        // stay private until the complete grid can be returned.
+        var index = cells.len();
+        while index > 0u64 {
+            index -= 1u64;
+            if val Some(previous) = heads.insert(cells[index], index) {
+                next[index] = previous;
+            }
+        }
+        CellGrid { heads, next }
+    }
+
+    /// Visit the clipped 3 by 3 neighborhood in row-major order, including
+    /// the center. Filter the result further for distance or collision tests.
+    pub fn nearby(self, x: i32, y: i32) -> Vec<u64> {
+        val points: Vec<u64> = Vec::new();
+        for dy in -1..=1 {
+            if val Some(row) = y.checked_add(dy) {
+                for dx in -1..=1 {
+                    if val Some(column) = x.checked_add(dx) {
+                        if val Some(head) = self.heads.get((column, row)) {
+                            var index = head;
+                            while index != NO_SLOT {
+                                points.push(index);
+                                index = self.next[index];
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        points
+    }
+}
+
+/// Stateless two-dimensional value noise on a wrapping i32 lattice.
+pub value struct Noise {
+    val salt: u64,
+}
+
+impl Noise {
+    pub fn new(seed: u64) -> Self {
+        Noise { salt: seed.wrapping_mul(0x9e3779b97f4a7c15u64) }
+    }
+
+    /// Mix both signed coordinate bit patterns with one SplitMix64 step.
+    pub fn lattice(self, x: i32, y: i32) -> u32 {
+        val point = ((x as u32 as u64) << 32) | (y as u32 as u64);
+        val a = (point ^ self.salt).wrapping_add(0x9e3779b97f4a7c15u64);
+        val b = (a ^ (a >> 30)).wrapping_mul(0xbf58476d1ce4e5b9u64);
+        val c = (b ^ (b >> 27)).wrapping_mul(0x94d049bb133111ebu64);
+        val bits = c ^ (c >> 31);
+        (bits >> 32) as u32
+    }
+
+    /// Smoothly interpolates normalized corner values. Both offsets must be in [0, 1].
+    pub fn sample(self, x: i32, y: i32, dx: f64, dy: f64) -> f64 {
+        val u = fade(dx);
+        val v = fade(dy);
+        val right = x.wrapping_add(1);
+        val top = y.wrapping_add(1);
+        val lower = lerp(self.lattice(x, y) as f64, self.lattice(right, y) as f64, u);
+        val upper = lerp(self.lattice(x, top) as f64, self.lattice(right, top) as f64, u);
+        lerp(lower, upper, v) / 4294967296.0
+    }
+}
+
+fn fade(t: f64) -> f64 {
+    if !(t >= 0.0 && t <= 1.0) {
+        panic("Noise offset must be in [0, 1]");
+    }
+    t * t * (3.0 - 2.0 * t)
+}
+
+fn lerp(a: f64, b: f64, t: f64) -> f64 {
+    if t == 0.0 {
+        return a;
+    }
+    if t == 1.0 {
+        return b;
+    }
+    a + (b - a) * t
+}

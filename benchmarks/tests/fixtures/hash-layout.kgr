@@ -1,0 +1,290 @@
+use std::collections::{HashMap, HashSet};
+
+use std::hash::Hash;
+
+struct Payload {
+    val number: u64,
+}
+
+struct Key {
+    val id: u64,
+    val stride: u64,
+}
+
+impl PartialEq for Key {
+    fn eq(self, other: Self) -> bool {
+        self.id == other.id && self.stride == other.stride
+    }
+}
+
+impl Eq for Key {}
+
+impl Hash for Key {
+    fn hash(self) -> i64 {
+        (7u64 + self.id * self.stride) as i64
+    }
+}
+
+fn payload(i: u64) -> u64 {
+    i * 7u64 + 11u64
+}
+
+static var SCALARS: [HashMap<u64, u64>] = [];
+
+static var MIXED: [HashMap<u64, Payload>] = [];
+
+static var VALUES: [Payload] = [];
+
+static var SETS: [HashSet<u64>] = [];
+
+fn prepare_scalars(count: u64, length: u64, capacity: u64) {
+    SCALARS = [HashMap::new(); count];
+    for slot in 0u64..count {
+        val map: HashMap<u64, u64> = HashMap::with_capacity(capacity);
+        for i in 0u64..length {
+            map.insert(i, payload(i));
+        }
+        SCALARS[slot] = map;
+    }
+}
+
+pub fn prepare_scalar_insert(count: u64, n: u64) {
+    prepare_scalars(count, 0, 0);
+}
+
+pub fn scalar_insert(slot: u64, n: u64) -> u64 {
+    val map = SCALARS[slot];
+    for i in 0u64..n {
+        map.insert(i, payload(i));
+    }
+    map.len()
+}
+
+pub fn scalar_snapshot(slot: u64) -> [u64] {
+    val map = SCALARS[slot];
+    val result = [0u64; map.len()];
+    for (key, value) in map {
+        result[key] = value;
+    }
+    result
+}
+
+pub fn prepare_scalar_lookup(count: u64, n: u64) {
+    prepare_scalars(count, n, n);
+}
+
+pub fn scalar_lookup(slot: u64, n: u64) -> u64 {
+    val map = SCALARS[slot];
+    var sum = 0u64;
+    for i in 0u64..(2u64 * n) {
+        if val Some(value) = map.get(i) {
+            sum += (i + 1u64) * value;
+        }
+    }
+    sum
+}
+
+pub fn prepare_mixed_insert(count: u64, n: u64) {
+    VALUES = [Payload { number: 0 }; n];
+    for i in 0u64..n {
+        VALUES[i] = Payload { number: payload(i) };
+    }
+    MIXED = [HashMap::new(); count];
+    for slot in 0u64..count {
+        MIXED[slot] = HashMap::new();
+    }
+}
+
+pub fn mixed_insert(slot: u64, n: u64) -> u64 {
+    val map = MIXED[slot];
+    val values = VALUES;
+    for i in 0u64..n {
+        map.insert(i, values[i]);
+    }
+    map.len()
+}
+
+pub fn mixed_snapshot(slot: u64) -> [u64] {
+    val map = MIXED[slot];
+    val result = [0u64; map.len()];
+    for (key, value) in map {
+        result[key] = value.number;
+    }
+    result
+}
+
+pub fn prepare_mixed_lookup(count: u64, n: u64) {
+    prepare_mixed_insert(count, n);
+    for slot in 0u64..count {
+        mixed_insert(slot, n);
+    }
+    VALUES = [];
+}
+
+pub fn mixed_lookup(slot: u64, n: u64) -> u64 {
+    val map = MIXED[slot];
+    var sum = 0u64;
+    for i in 0u64..(2u64 * n) {
+        if val Some(value) = map.get(i) {
+            sum += (i + 1u64) * value.number;
+        }
+    }
+    sum
+}
+
+static var PROBES: [HashMap<Key, u64>] = [];
+
+static var QUERIES: [Key] = [];
+
+fn prepare_probes(count: u64, n: u64, stride: u64) {
+    PROBES = [HashMap::new(); count];
+    for slot in 0u64..count {
+        val map: HashMap<Key, u64> = HashMap::with_capacity(n);
+        for id in 0u64..n {
+            map.insert(Key { id, stride }, payload(id));
+        }
+        PROBES[slot] = map;
+    }
+    QUERIES = [Key { id: 0, stride }; 2u64 * n];
+    for id in 0u64..(2u64 * n) {
+        QUERIES[id] = Key { id, stride };
+    }
+}
+
+pub fn prepare_collision(count: u64, n: u64) {
+    prepare_probes(count, n, 0);
+}
+
+pub fn prepare_stride128(count: u64, n: u64) {
+    prepare_probes(count, n, 128);
+}
+
+pub fn probe(slot: u64, n: u64) -> u64 {
+    val map = PROBES[slot];
+    val keys = QUERIES;
+    var sum = 0u64;
+    for i in 0u64..(2u64 * n) {
+        if val Some(value) = map.get(keys[i]) {
+            sum += (i + 1u64) * value;
+        }
+    }
+    sum
+}
+
+pub fn prepare_tombstones(count: u64, n: u64) {
+    prepare_scalars(count, n, n);
+    for slot in 0u64..count {
+        val map = SCALARS[slot];
+        for i in 0u64..(n / 2u64) {
+            map.remove(i * 2u64);
+        }
+    }
+}
+
+pub fn tombstones(slot: u64, n: u64) -> u64 {
+    val map = SCALARS[slot];
+    var sum = 0u64;
+    for i in 0u64..n {
+        if val Some(value) = map.get(i) {
+            sum += (i + 1u64) * value;
+        }
+    }
+    for i in 0u64..(n / 2u64) {
+        val key = 2u64 * i;
+        map.insert(key, payload(key));
+    }
+    sum
+}
+
+pub fn prepare_singleton(count: u64, n: u64) {
+    prepare_scalars(count, 1, 12288);
+}
+
+pub fn singleton(slot: u64, n: u64) -> u64 {
+    val map = SCALARS[slot];
+    var sum = 0u64;
+    for i in 0u64..n {
+        sum += map.remove(i).unwrap();
+        map.insert(i + 1u64, payload(i + 1u64));
+    }
+    sum + map.len() * map.get(n).unwrap()
+}
+
+pub fn prepare_dense_scan(count: u64, n: u64) {
+    prepare_scalars(count, n, n);
+}
+
+pub fn prepare_sparse_scan(count: u64, n: u64) {
+    prepare_scalars(count, n, 6144);
+}
+
+pub fn scan(slot: u64, n: u64) -> u64 {
+    var sum = 0u64;
+    for (key, value) in SCALARS[slot] {
+        sum += (key + 1u64) * value;
+    }
+    sum
+}
+
+pub fn prepare_set_insert(count: u64, n: u64) {
+    SETS = [HashSet::new(); count];
+    for slot in 0u64..count {
+        SETS[slot] = HashSet::new();
+    }
+}
+
+pub fn set_insert(slot: u64, n: u64) -> u64 {
+    val set = SETS[slot];
+    var added = 0u64;
+    for i in 0u64..n {
+        if set.insert(i) {
+            added += 1u64;
+        }
+    }
+    added
+}
+
+pub fn set_snapshot(slot: u64) -> [u64] {
+    val set = SETS[slot];
+    val result = [0u64; set.len()];
+    for key in set {
+        result[key] = key + 1u64;
+    }
+    result
+}
+
+pub fn prepare_set_lookup(count: u64, n: u64) {
+    prepare_set_insert(count, n);
+    for slot in 0u64..count {
+        set_insert(slot, n);
+    }
+}
+
+pub fn set_lookup(slot: u64, n: u64) -> u64 {
+    val set = SETS[slot];
+    var sum = 0u64;
+    for i in 0u64..(2u64 * n) {
+        if set.contains(i) {
+            sum += i + 1u64;
+        }
+    }
+    sum
+}
+
+static var ARRAY: [u64] = [];
+
+pub fn prepare_array(count: u64, n: u64) {
+    ARRAY = [0u64; n];
+    for i in 0u64..n {
+        ARRAY[i] = payload(i);
+    }
+}
+
+pub fn array(slot: u64, n: u64) -> u64 {
+    val values = ARRAY;
+    var sum = 0u64;
+    for i in 0u64..n {
+        sum += (i + 1u64) * values[i];
+    }
+    sum
+}

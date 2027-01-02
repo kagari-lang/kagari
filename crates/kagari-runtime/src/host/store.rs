@@ -260,13 +260,6 @@ impl Drop for HostStore {
 }
 
 impl<'scope> HostAccess<'scope> {
-    /// A new store has no reachable proxies. Slots are never removed, even
-    /// after revocation, and only outer actor ingress can issue a first
-    /// handle. Native calls and reentry can only use previously issued ones.
-    pub(crate) fn has_issued_handles(&self) -> bool {
-        !self.store.slots.is_empty()
-    }
-
     /// Check the actor-local, live capability against the exact declared Host Ty.
     /// This does not require write permission: readonly aliases are valid inputs.
     pub(crate) fn validate_ingress(
@@ -316,8 +309,7 @@ impl<'scope> HostAccess<'scope> {
         })
     }
 
-    /// Transfer requires both a live exact-schema capability and permission to
-    /// retain it. Retention alone allows revoked durable handles.
+    /// Only live durable capabilities without outstanding loans may cross into Rust.
     pub(crate) fn validate_transfer(
         &self,
         handle: HostHandle,
@@ -342,8 +334,8 @@ impl<'scope> HostAccess<'scope> {
         Ok(scoped.handle)
     }
 
-    /// Unlike access, computation retention does not require a durable handle
-    /// to still be registered. Revocation cannot turn it into a new capability.
+    /// Retaining a callback cannot revive a revoked durable registration.
+    /// Scoped proxies and outstanding payload loans must not escape this turn.
     pub(crate) fn check_retention(&self, handle: HostHandle) -> Result<(), HostFault> {
         self.store.check_authority(handle)?;
         if handle.kind == HostKind::Scoped {
@@ -665,10 +657,10 @@ mod tests {
         let (decl, _) = declaration("Counter", BuiltinType::I32, false);
         let schema = bindings.install_type::<i32>(decl).unwrap();
         let mut store = HostStore::new(&bindings);
-        assert!(!store.access().has_issued_handles());
+
         let first = store.insert_host(&schema, 1).unwrap();
         store.access().remove_host(first).unwrap();
-        assert!(store.access().has_issued_handles());
+
         store.slots[first.slot as usize].generation = u32::MAX;
         let last = store.insert_host(&schema, 2).unwrap();
         assert_eq!(first.slot, last.slot);

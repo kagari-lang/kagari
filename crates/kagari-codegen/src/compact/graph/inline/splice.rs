@@ -327,11 +327,7 @@ pub(super) fn apply(
         });
         let dst = define(&mut homes, Home::Value(ValueType::Bool));
         let entry = &mut body.blocks[from];
-        entry.instructions[at] = Op::FrameFits {
-            pc: site.pc,
-            dst,
-            check_captures: false,
-        };
+        entry.instructions[at] = Op::FrameFits { pc: site.pc, dst };
         entry.terminator = Term::Branch {
             condition: ScalarCondition::Truthy(dst),
             yes: start,

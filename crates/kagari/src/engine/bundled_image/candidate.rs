@@ -52,6 +52,12 @@ fn compact_image_pairs_carry_the_buffer_and_evaluated_future_task_contracts() {
             "io",
             #[cfg(feature = "std-log")]
             "log",
+            #[cfg(feature = "std-time")]
+            "time",
+            #[cfg(feature = "std-bytes")]
+            "bytes",
+            #[cfg(feature = "std-digest")]
+            "digest",
         ]
     );
     let installed = &images[0];

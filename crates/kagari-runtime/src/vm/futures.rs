@@ -150,7 +150,6 @@ impl Execution<'_> {
         unsafe { self.poll_heap(upcoming) }?;
         let refs = &self.scratch.refs[r..r + ref_count];
         let scalars = &self.scratch.scalars[s..s + scalar_count];
-        self.check_parkable(refs, false)?;
         // SAFETY: staging is verified and rooted. Allocation cannot collect.
         let slot = unsafe { self.heap.alloc_script_future(lease, refs, scalars) }?;
         self.publish_tail(frame, dst, slot);
@@ -230,7 +229,6 @@ impl Execution<'_> {
         let refs = unsafe { self.heap.refs(slot) }?;
         let scalars = unsafe { self.heap.scalars(slot) }?;
         debug_assert_eq!([refs.len(), scalars.len()], future_input_counts(body));
-        self.check_parkable(refs, false)?;
         let target = lease.body.local();
         let retained = Some(lease.clone());
         let handoff = match caller {

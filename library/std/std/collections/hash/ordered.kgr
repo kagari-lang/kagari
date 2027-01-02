@@ -1,0 +1,270 @@
+//! Insertion order is independent of the unordered table's bucket layout.
+
+mod map;
+
+mod set;
+
+pub use self::map::{IndexMap, IndexMapIter};
+
+pub use self::set::{OrderedSet, OrderedSetIter};
+
+use super::{NO_BUCKET, bucket_count, hash_bucket, rebuild_size};
+
+use alloc::buffer::Guard;
+
+use core::cmp::Eq;
+
+use core::hash::Hash;
+
+use core::option::{Option, Some, None};
+
+struct Row<K, V> {
+    val hash: i64,
+    val bucket: u64,
+    val key: K,
+    var value: V,
+}
+
+// Buckets encode empty (0), deleted (1) or dense position + 2. The load
+// limit leaves room for both sentinels and guarantees terminating probes.
+struct OrderedTable<K, V> where K: Eq + Hash {
+    val guard: Guard,
+    var rows: [Option<Row<K, V>>],
+    var buckets: [u32],
+    var used: u64,
+    var length: u64,
+    var indexed: u64,
+    var revision: u64,
+}
+
+impl<K, V> OrderedTable<K, V> where K: Eq + Hash {
+    fn with_capacity(capacity: u64) -> Self {
+        val size = bucket_count(8u64, capacity);
+        val rows: [Option<Row<K, V>>] = [None; size - size / 4u64];
+        OrderedTable<K, V> {
+            guard: Guard::new(),
+            rows,
+            buckets: [0u32; size],
+            used: 0u64,
+            length: 0u64,
+            indexed: 0u64,
+            revision: 0u64,
+        }
+    }
+
+    fn len(self) -> u64 {
+        self.guard.check_read();
+        self.length
+    }
+
+    fn checked_length(self, revision: u64) -> u64 {
+        self.guard.check_read();
+        if revision != self.revision {
+            alloc::buffer::fail_revision();
+        }
+        self.length
+    }
+
+    fn next_revision(self) -> u64 {
+        if self.revision == !0u64 {
+            core::iter::fail_overflow();
+        }
+        self.revision + 1u64
+    }
+
+    fn row(self, index: u64) -> Row<K, V> {
+        self.rows[index].unwrap()
+    }
+
+    // A cancelled shift can leave the inverse index behind the dense rows.
+    // Repair never invokes a key callback or changes the logical revision.
+    fn finish_index(self) {
+        while self.indexed < self.length {
+            val index = self.indexed;
+            val bucket = self.row(index).bucket;
+            self.buckets[bucket] = (index + 2u64) as u32;
+            self.indexed = index + 1u64;
+        }
+    }
+
+    fn find_slot(self, key: K, hash: i64) -> u64 {
+        val buckets = self.buckets;
+        val mask = buckets.len() - 1u64;
+        var slot = hash_bucket(hash, mask);
+        var vacant = NO_BUCKET;
+        var step = 1u64;
+        while buckets[slot] != 0u32 {
+            val position = buckets[slot];
+            if position == 1u32 {
+                if vacant == NO_BUCKET {
+                    vacant = slot;
+                }
+            } else {
+                val row = self.row((position - 2u32) as u64);
+                if row.hash == hash && key == row.key {
+                    return slot;
+                }
+            }
+            slot = (slot + step) & mask;
+            step += 1u64;
+        }
+        if vacant == NO_BUCKET {
+            slot
+        } else {
+            vacant
+        }
+    }
+
+    fn index_of(self, key: K) -> Option<u64> {
+        self.guard.probe();
+        self.finish_index();
+        val hash = key.hash();
+        if self.length != 0u64 {
+            val position = self.buckets[self.find_slot(key, hash)];
+            if position > 1u32 {
+                self.guard.leave();
+                return Some((position - 2u32) as u64);
+            }
+        }
+        self.guard.leave();
+        None
+    }
+
+    fn insert(self, key: K, value: V, replace: bool) -> Option<V> {
+        self.guard.check_write();
+        if self.length == 0u64 && self.used != 0u64 {
+            self.buckets.fill(0u32);
+            self.used = 0u64;
+        }
+        self.finish_index();
+        self.guard.probe();
+        val hash = key.hash();
+        val bucket = self.find_slot(key, hash);
+        self.guard.leave();
+        val position = self.buckets[bucket];
+        if position > 1u32 {
+            val row = self.row((position - 2u32) as u64);
+            val previous = Some(row.value);
+            if replace {
+                row.value = value;
+            }
+            return previous;
+        }
+        val result: Option<V> = None;
+        val revision = self.next_revision();
+        val length = self.length + 1u64;
+        var used = self.used;
+        if position == 0u32 {
+            used += 1u64;
+        }
+        if used > self.rows.len() {
+            self.rebuild(hash, key, value, revision);
+            return result;
+        }
+        val row = Some(Row<K, V> { hash, bucket, key, value });
+        self.rows[self.length] = row;
+        self.buckets[bucket] = (length + 1u64) as u32;
+        self.used = used;
+        self.indexed = length;
+        self.length = length;
+        self.revision = revision;
+        result
+    }
+
+    // Reinsert cached hashes into private storage, including the pending row.
+    fn rebuild(self, hash: i64, key: K, value: V, revision: u64) {
+        val size = rebuild_size(self.buckets.len(), self.length + 1u64);
+        val buckets = [0u32; size];
+        val rows: [Option<Row<K, V>>] = [None; size - size / 4u64];
+        val mask = size - 1u64;
+        var index = 0u64;
+        while index <= self.length {
+            var saved_hash = hash;
+            var saved_key = key;
+            var saved_value = value;
+            if index < self.length {
+                val old = self.row(index);
+                saved_hash = old.hash;
+                saved_key = old.key;
+                saved_value = old.value;
+            }
+            var bucket = hash_bucket(saved_hash, mask);
+            var step = 1u64;
+            while buckets[bucket] != 0u32 {
+                bucket = (bucket + step) & mask;
+                step += 1u64;
+            }
+            rows[index] =
+                Some(Row<K, V> { hash: saved_hash, bucket, key: saved_key, value: saved_value });
+            buckets[bucket] = (index + 2u64) as u32;
+            index += 1u64;
+        }
+        self.rows = rows;
+        self.buckets = buckets;
+        self.used = index;
+        self.indexed = index;
+        self.length = index;
+        self.revision = revision;
+    }
+
+    fn remove(self, key: K, swap: bool) -> Option<V> {
+        self.guard.check_write();
+        val Some(index) =
+            self.index_of(key) else {
+                return None;
+            };
+        val result = Some(self.row(index).value);
+        self.erase(index, swap);
+        result
+    }
+
+    // Caller checked write access and staged the result before entering.
+    fn erase(self, index: u64, swap: bool) {
+        self.finish_index();
+        val revision = self.next_revision();
+        val bucket = self.row(index).bucket;
+        val last = self.length - 1u64;
+        val empty: Option<Row<K, V>> = None;
+        var indexed = last;
+        if index != last {
+            if swap {
+                val tail = self.rows[last];
+                val target = tail.unwrap().bucket;
+                self.rows[index] = tail;
+                self.buckets[target] = (index + 2u64) as u32;
+            } else {
+                indexed = index;
+                self.rows.copy_within(index + 1u64, index, last - index);
+            }
+        }
+        // No calls or back edges between moving rows and publishing the new
+        // prefix. A failure in finish_index can only delay bucket repair.
+        self.rows[last] = empty;
+        if last == 0u64 && self.used == 1u64 {
+            // No tombstones remain to reset on the next insertion.
+            self.buckets[bucket] = 0u32;
+            self.used = 0u64;
+        } else {
+            self.buckets[bucket] = 1u32;
+        }
+        self.indexed = indexed;
+        self.length = last;
+        self.revision = revision;
+        if indexed < last {
+            self.finish_index();
+        }
+    }
+
+    fn clear(self) {
+        self.guard.check_write();
+        if self.length == 1u64 {
+            self.erase(0u64, false);
+            return;
+        }
+        val revision = self.next_revision();
+        self.rows.fill(None);
+        self.indexed = 0u64;
+        self.length = 0u64;
+        self.revision = revision;
+    }
+}

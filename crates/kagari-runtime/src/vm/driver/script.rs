@@ -20,8 +20,8 @@ use crate::{
         script::{ScriptTask, TaskResult},
     },
     vm::{
-        Execution, Fault, Location, TypedRoot, Value, Vm, async_failure::TaskCancellation,
-        poll_heap, valid_scalar,
+        Execution, Fault, Location, ResultOwner, TypedRoot, Value, Vm,
+        async_failure::TaskCancellation, poll_heap, valid_scalar,
     },
 };
 
@@ -97,10 +97,7 @@ impl Execution<'_> {
         if scope.closed.check().is_err() {
             return Ok(Err(SpawnError::ScopeClosed));
         }
-        if let FutureInput::Script(slot) | FutureInput::Pair(slot, _) = future {
-            // SAFETY: validation authenticated the live Future in this heap.
-            self.check_parkable(unsafe { self.heap.refs(slot) }?, false)?;
-        }
+
         let site = self
             .scratch
             .frames
@@ -321,6 +318,7 @@ impl TaskRuntime {
             id,
             Task {
                 phase: Some(phase),
+                result_owner: ResultOwner::Script,
                 owner: TaskOwner::Script(ScriptOwner {
                     scope,
                     scope_id,

@@ -226,9 +226,9 @@ fn vec_nc02_sort_keeps_reference_multiset_across_traps_and_cancellation_modes() 
 }
 
 #[test]
-fn vec_nc02_retain_and_dedup_keep_completed_removals_on_trap() {
-    type Retained = (i32, u64, i32, i32, i32);
-    type Deduped = (i32, u64, i32, i32, i32, i32);
+fn vec_nc02_retain_and_dedup_keep_the_full_multiset_on_trap() {
+    type Retained = (i32, u64, i32, i32, i32, i32);
+    type Deduped = (i32, u64, i32, i32, i32, i32, i32);
 
     let cancel = CancellationToken::default();
     let program = linked_compact(
@@ -245,26 +245,20 @@ fn vec_nc02_retain_and_dedup_keep_completed_removals_on_trap() {
     assert_eq!(error.kind(), RuntimeErrorKind::ScriptTrap, "{error}");
     assert_eq!(error.to_string(), "integer division by zero");
     let snapshot = actor.call_with_cancel(retained, (), &cancel).unwrap();
-    let (calls, len, kept, a, b) = actor
+    let state = actor
         .decode_value(&snapshot, Default::default(), &cancel)
         .unwrap();
-    assert_eq!((calls, len, kept), (3, 3, 2));
-    let mut unvisited = [a, b];
-    unvisited.sort_unstable();
-    assert_eq!(unvisited, [3, 4]);
+    assert_eq!(state, (3, 4, 2, 1, 3, 4));
 
     let dedup = program.bind::<(), ()>("dedup_attempt").unwrap();
     let error = actor.call_with_cancel(dedup, (), &cancel).unwrap_err();
     assert_eq!(error.kind(), RuntimeErrorKind::ScriptTrap, "{error}");
     assert_eq!(error.to_string(), "integer division by zero");
     let snapshot = actor.call_with_cancel(deduped, (), &cancel).unwrap();
-    let (calls, len, first, second, a, b) = actor
+    let state = actor
         .decode_value(&snapshot, Default::default(), &cancel)
         .unwrap();
-    assert_eq!((calls, len, first, second), (3, 4, 10, 20));
-    let mut unvisited = [a, b];
-    unvisited.sort_unstable();
-    assert_eq!(unvisited, [21, 30]);
+    assert_eq!(state, (3, 5, 10, 20, 11, 21, 30));
 }
 
 #[test]

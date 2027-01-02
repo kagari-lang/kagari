@@ -61,25 +61,53 @@ impl Registers<'_> {
                 let words = &self.scalars[element..element + width];
                 unsafe { layout.insert(heap, receiver, at, count, words) }.map_err(buffer_fault)
             }
+            BufferOperation::Fill => {
+                self.split_buffer_fill(heap, layout, receiver, at, source, element)
+            }
             _ => Err(Fault::InvalidEntry),
         }
+    }
+
+    #[inline(never)]
+    fn split_buffer_fill(
+        &self,
+        heap: &mut GcHeap,
+        layout: Element<'_>,
+        receiver: GcSlot,
+        start: usize,
+        source: usize,
+        element: usize,
+    ) -> Result<(), Fault> {
+        let count = tail_index(self.scalars[source + 1])?;
+        // SAFETY: the verified receiver remains rooted and the scalar home
+        // is disjoint from the tail. Empty edits never inspect that home.
+        unsafe { heap.array_range(receiver, start, count) }.map_err(buffer_fault)?;
+        if count == 0 {
+            return Ok(());
+        }
+        let words = &self.scalars[element..element + layout.words()];
+        match layout {
+            Element::Wide => {
+                let value = ArrayValue::wide([words[0], words[1]]).map_err(buffer_fault)?;
+                unsafe { heap.array_fill_range(receiver, start, count, value) }
+            }
+            Element::Product(plan) => unsafe {
+                heap.array_fill_product_range(receiver, start, count, plan, words)
+            },
+        }
+        .map_err(buffer_fault)
     }
 }
 
 impl PreparedBuffer {
-    /// Only reads requiring a managed conversion and writes that need
-    /// Host retention checks or a split need access to the full execution.
+    /// Wide and Product values need conversion or a split scalar home.
     #[inline]
     pub(super) fn is_transfer(self) -> bool {
         match self.operation {
             BufferOperation::Capacity => true,
-            BufferOperation::Read => !matches!(
+            BufferOperation::Read | BufferOperation::Write => !matches!(
                 self.storage.physical(),
                 ArrayKind::Wide | ArrayKind::Product
-            ),
-            BufferOperation::Write => !matches!(
-                self.storage.physical(),
-                ArrayKind::Ref | ArrayKind::Wide | ArrayKind::Product
             ),
             _ => self.is_move(),
         }
@@ -119,8 +147,7 @@ impl PreparedBuffer {
                 Returned::Scalar(bits)
             });
         }
-        // Only scalar and packed slots can be written without retaining
-        // a graph. Use the same initializer as an insertion at count zero.
+        // The heap commits the checked reference and its barrier together.
         let value = if kind == ArrayKind::Ref {
             ArrayValue::element_ref(refs[1], self.storage.packed()).map_err(buffer_fault)?
         } else {
@@ -186,13 +213,6 @@ impl Execution<'_> {
                 };
                 if kind == ArrayKind::Ref {
                     let child = self.scratch.refs[refs + 1];
-                    // Only physical edges can retain a Host capability.
-                    if prepared.storage.physical() == ArrayKind::Ref {
-                        // Transparent Host fields are forbidden, and opaque owners
-                        // may hide scoped capabilities. Inspect only the incoming graph.
-                        self.reject_host_storage(&[child])?;
-                        self.check_parkable(&[child], false)?;
-                    }
                     // SAFETY: the linked receiver and complete input stay
                     // rooted through the single checked store or insertion.
                     unsafe {
@@ -212,10 +232,58 @@ impl Execution<'_> {
                 // whole span and the incoming encoding before moving any slot.
                 unsafe { self.heap.array_shift_right(receiver(), start, count, value) }
             }
+            BufferOperation::Fill => return self.buffer_fill(&prepared, refs, scalars),
             BufferOperation::Copy
             | BufferOperation::Release
             | BufferOperation::Swap
             | BufferOperation::ShiftLeft => unreachable!("register transfer"),
+        }
+        .map_err(buffer_fault)?;
+        Ok(Returned::Unit)
+    }
+
+    // Keep bulk encoding and its Product borrow out of the per-element frame.
+    #[inline(never)]
+    fn buffer_fill(
+        &mut self,
+        prepared: &PreparedBuffer,
+        refs: usize,
+        scalars: usize,
+    ) -> Result<Returned, Fault> {
+        let array = self.scratch.refs[refs];
+        let start = tail_index(self.scratch.scalars[scalars])?;
+        let count = tail_index(self.scratch.scalars[scalars + 1])?;
+        // SAFETY: the linked receiver stays rooted through the range
+        // check and commit. An empty edit never inspects the carrier.
+        unsafe { self.heap.array_range(array, start, count) }.map_err(buffer_fault)?;
+        if count == 0 {
+            return Ok(Returned::Unit);
+        }
+        let storage = prepared.storage;
+        if storage.physical() == ArrayKind::Product {
+            let plan = self
+                .image
+                .code
+                .descriptors
+                .storage_layouts
+                .product(storage)
+                .ok_or(Fault::InvalidAggregateLayout)?;
+            let child = self.scratch.refs[refs + 1];
+            // SAFETY: the immutable product is disjoint from the Buffer.
+            // Its complete scalar tail stays live without a safepoint.
+            unsafe {
+                self.heap.with_product(child, plan.words(), |heap, words| {
+                    heap.array_fill_product_range(array, start, count, plan, words)
+                })
+            }
+        } else {
+            let value = if storage.logical() == ArrayKind::Ref {
+                self.array_ref_input(self.scratch.refs[refs + 1], storage, buffer_fault)?
+            } else {
+                ArrayValue::Scalar(self.scratch.scalars[scalars + 2])
+            };
+            // SAFETY: the argument bank retains any edge through the range barrier.
+            unsafe { self.heap.array_fill_range(array, start, count, value) }
         }
         .map_err(buffer_fault)?;
         Ok(Returned::Unit)
@@ -331,7 +399,10 @@ mod tests {
         contract::{Layout, Shape},
     };
     #[cfg(target_pointer_width = "64")]
-    use kagari_exec::layout::storage::{Domain, PackedEnum};
+    use kagari_exec::layout::{
+        EnumLayout, EnumVariantLayout,
+        storage::{Domain, PackedEnum},
+    };
     use kagari_exec::layout::{StructFieldLayout, StructLayout, storage::ArrayStorage};
     use kagari_types::{scalar::BuiltinType, ty::Ty, visibility::Visibility};
 
@@ -347,9 +418,9 @@ mod tests {
     use super::{
         ArrayKind,
         BufferOperation::{
-            self, Copy, New, Read, Release, ShiftLeft, ShiftRight, Swap, ToArray, Write,
+            self, Copy, Fill, New, Read, Release, ShiftLeft, ShiftRight, Swap, ToArray, Write,
         },
-        Execution, Fault, PreparedBuffer, Returned,
+        Element, Execution, Fault, PreparedBuffer, Registers, Returned,
     };
 
     fn plain(kind: ArrayKind) -> PreparedBuffer {
@@ -405,6 +476,56 @@ mod tests {
             },
             [1, 1],
         )
+    }
+
+    fn split_fill(
+        exec: &mut Execution<'_>,
+        storage: ArrayStorage,
+        start: u64,
+        count: u64,
+        words: &[u64],
+    ) -> Result<(), Fault> {
+        let layout = Element::split(&exec.image.code.descriptors.storage_layouts, storage).unwrap();
+        assert_eq!(layout.words(), words.len());
+        // The component home is separate from the ordinary argument window.
+        let mut scalars = vec![u64::MAX, start, count, u64::MAX];
+        scalars.extend_from_slice(words);
+        let mut registers = Registers {
+            refs: &mut exec.scratch.refs,
+            scalars: &mut scalars,
+        };
+        // Model a request arriving just after the caller's entry check.
+        let cancel = CancellationToken::default();
+        cancel.cancel();
+        registers.split_buffer(exec.heap, Fill, layout, [1, 1, 4], &cancel)
+    }
+
+    #[test]
+    fn fill_checks_the_range_before_encoding_and_commits_only_that_range() {
+        let buffer = plain(ArrayKind::I8);
+        with_buffer(buffer, 3, |exec| {
+            let mut op = |operation, args: &[u64]| call(exec, buffer, operation, args);
+            assert!(matches!(op(Fill, &[0, 3, 7]), Ok(Returned::Unit)));
+            for n in [u32::MAX as u64, 1 << 32, u64::MAX] {
+                for args in [[n, 0, 7], [1, n, 7]] {
+                    assert!(matches!(op(Fill, &args), Err(Fault::ArrayIndexOutOfBounds)));
+                }
+            }
+            // 255 is not a sign-extended i8. Only a valid nonempty range examines it.
+            for args in [[4, 0, 255], [3, 1, 255], [2, 2, 255]] {
+                assert!(matches!(op(Fill, &args), Err(Fault::ArrayIndexOutOfBounds)));
+            }
+            assert!(matches!(op(Fill, &[3, 0, 255]), Ok(Returned::Unit)));
+            assert!(matches!(op(Fill, &[1, 2, 255]), Err(Fault::Trap)));
+            for i in 0..3 {
+                assert!(matches!(op(Read, &[i]), Ok(Returned::Scalar(7))));
+            }
+            op(Fill, &[1, 2, u64::MAX]).unwrap();
+            assert!(matches!(op(Read, &[0]), Ok(Returned::Scalar(7))));
+            for i in 1..3 {
+                assert!(matches!(op(Read, &[i]), Ok(Returned::Scalar(u64::MAX))));
+            }
+        });
     }
 
     #[test]
@@ -492,6 +613,18 @@ mod tests {
             call(exec, buffer, ShiftRight, &[1021, 3]).unwrap();
             exec.scratch.refs[2] = GcSlot::inline_enum(0, Some(0xd800)).unwrap();
             assert!(matches!(
+                call(exec, buffer, Fill, &[1025, 0]),
+                Ok(Returned::Unit)
+            ));
+            assert!(matches!(
+                call(exec, buffer, Fill, &[1025, 1]),
+                Err(Fault::ArrayIndexOutOfBounds)
+            ));
+            assert!(matches!(
+                call(exec, buffer, Fill, &[1021, 2]),
+                Err(Fault::Trap)
+            ));
+            assert!(matches!(
                 call(exec, buffer, ShiftRight, &[1021, 2]),
                 Err(Fault::Trap)
             ));
@@ -531,6 +664,40 @@ mod tests {
                 ));
             }
             assert!(matches!(call(exec, buffer, Read, &[1023]), Ok(Returned::Ref(v)) if v == none));
+            exec.scratch.refs[2] = some;
+            call(exec, buffer, Fill, &[1022, 2]).unwrap();
+            for index in [1022, 1023] {
+                assert!(
+                    matches!(call(exec, buffer, Read, &[index]), Ok(Returned::Ref(v)) if v == some)
+                );
+            }
+            assert!(matches!(
+                call(exec, buffer, Read, &[1021]),
+                Err(Fault::Trap)
+            ));
+        });
+    }
+
+    #[test]
+    fn reference_fill_keeps_the_shared_edge_on_the_second_card() {
+        let buffer = plain(ArrayKind::Ref);
+        with_buffer(buffer, 65, |exec| {
+            // SAFETY: promote the receiver with its complete root set.
+            unsafe { exec.heap.collect(&exec.scratch.refs) }.unwrap();
+            exec.heap.set_young_budget(1);
+            let child = exec.heap.alloc_leaf(0, &[17]).unwrap();
+            exec.scratch.refs.push(child);
+            call(exec, buffer, Fill, &[63, 2]).unwrap();
+            exec.scratch.refs.truncate(2);
+            assert!(matches!(call(exec, buffer, Read, &[63]), Ok(Returned::Ref(v)) if v == child));
+            call(exec, buffer, Release, &[63, 1]).unwrap();
+            let before = exec.heap.live_bytes();
+            assert!(exec.heap.collection_due());
+            // SAFETY: the only path to the young child is now slot 64.
+            unsafe { exec.poll_heap(0) }.unwrap();
+            assert_eq!(exec.heap.live_bytes(), before);
+            assert!(matches!(call(exec, buffer, Read, &[64]), Ok(Returned::Ref(v)) if v == child));
+            assert!(matches!(call(exec, buffer, Read, &[63]), Err(Fault::Trap)));
         });
     }
 
@@ -589,8 +756,7 @@ mod tests {
         });
     }
 
-    #[test]
-    fn product_prefix_checks_vacancy_before_boxing_or_copying() {
+    fn product_program() -> (CompactProgram, [Ty; 3]) {
         let mut program = empty_product("buffer");
         let module = &mut program.modules[0];
         let owner = DefinitionId::root(module.identity.clone()).unwrap();
@@ -622,6 +788,49 @@ mod tests {
         let empty = declare("Empty", None);
         let impossible = declare("Impossible", Some(BuiltinType::Never));
         let id = declare("Id", Some(BuiltinType::U64));
+        (program, [impossible, empty, id])
+    }
+
+    #[test]
+    fn split_and_boxed_product_fill_preserve_neighboring_holes_even_at_zero_stride() {
+        let (program, [_, empty, id]) = product_program();
+        with_vm(program, |exec| {
+            for (ty, words) in [(empty, &[][..]), (id, &[42][..])] {
+                let storage = exec.image.code.descriptors.storage_layouts.array(&ty);
+                let buffer = PreparedBuffer {
+                    storage,
+                    operation: New,
+                };
+                new_buffer(exec, buffer, 10);
+                // SAFETY: the declared product has exactly these scalar fields and no edges.
+                let child = unsafe {
+                    exec.heap
+                        .alloc_struct(exec.native_descriptors().epoch(), &[], words)
+                }
+                .unwrap();
+                exec.scratch.refs.push(child);
+                let before = exec.heap.live_bytes();
+                call(exec, buffer, Fill, &[7, 2]).unwrap();
+                let replacement = vec![u64::MAX; words.len()];
+                split_fill(exec, storage, 8, 2, &replacement).unwrap();
+                assert_eq!(exec.heap.live_bytes(), before);
+                assert!(matches!(call(exec, buffer, Read, &[6]), Err(Fault::Trap)));
+                for i in 7..10 {
+                    let Returned::Ref(value) = call(exec, buffer, Read, &[i]).unwrap() else {
+                        panic!("expected occupied product");
+                    };
+                    let expected = if i == 7 { words } else { &replacement };
+                    // SAFETY: inspect the freshly boxed product before the next poll.
+                    assert_eq!(unsafe { exec.heap.scalars(value) }.unwrap(), expected);
+                }
+                exec.scratch.refs.truncate(1);
+            }
+        });
+    }
+
+    #[test]
+    fn product_prefix_checks_vacancy_before_boxing_or_copying() {
+        let (program, [impossible, empty, id]) = product_program();
         with_vm(program, |exec| {
             assert!(matches!(
                 call(exec, plain(ArrayKind::Never), New, &[1]),
@@ -697,11 +906,79 @@ mod tests {
         });
     }
 
+    #[cfg(target_pointer_width = "64")]
+    #[test]
+    fn wide_fill_uses_the_same_tail_for_boxed_and_split_inputs() {
+        let mut program = empty_product("buffer");
+        let module = &mut program.modules[0];
+        let owner = DefinitionId::root(module.identity.clone()).unwrap();
+        let choice = owner.child(DefinitionKind::Enum, "Choice", 0).unwrap();
+        let layout = EnumLayout {
+            declaration: choice.clone(),
+            arguments: vec![],
+            variants: vec![EnumVariantLayout {
+                shape: Default::default(),
+                declaration: choice.child(DefinitionKind::Variant, "Data", 0).unwrap(),
+                payload: vec![Ty::builtin(BuiltinType::U64)],
+            }],
+        };
+        let ty = layout.application();
+        module.layouts.push(Layout {
+            access: Visibility::Private,
+            shape: Shape::Enumeration {
+                layout,
+                units: vec![false],
+            },
+        });
+        with_vm(program, |exec| {
+            let storage = exec.image.code.descriptors.storage_layouts.array(&ty);
+            let buffer = PreparedBuffer {
+                storage,
+                operation: New,
+            };
+            new_buffer(exec, buffer, 4);
+            let pair = [0, u64::MAX];
+            let child = exec.box_array_pair(storage.wide().unwrap(), pair).unwrap();
+            exec.scratch.refs.push(child);
+            call(exec, buffer, Fill, &[1, 2]).unwrap();
+            let invalid = [256, 0];
+            split_fill(exec, storage, 4, 0, &invalid).unwrap();
+            for (start, count) in [(4, 1), (5, 0), (0, 1 << 32), (u64::MAX, 0)] {
+                assert!(matches!(
+                    split_fill(exec, storage, start, count, &invalid),
+                    Err(Fault::ArrayIndexOutOfBounds)
+                ));
+            }
+            assert!(matches!(
+                split_fill(exec, storage, 1, 2, &invalid),
+                Err(Fault::Trap)
+            ));
+            split_fill(exec, storage, 2, 2, &[0, 0]).unwrap();
+            assert!(matches!(call(exec, buffer, Read, &[0]), Err(Fault::Trap)));
+            let slot = exec.scratch.refs[1];
+            // SAFETY: the receiver remains rooted with the linked Wide layout.
+            unsafe {
+                assert_eq!(exec.heap.array_wide(slot, 1).unwrap(), pair);
+                for i in 2..4 {
+                    assert_eq!(exec.heap.array_wide(slot, i).unwrap(), [0, 0]);
+                }
+            }
+        });
+    }
+
     #[test]
     fn unit_reads_check_bounds_without_returning_a_scalar_register() {
         let buffer = plain(ArrayKind::Unit);
         with_buffer(buffer, u32::MAX as u64, |exec| {
             let last = u32::MAX as u64 - 1;
+            assert!(matches!(
+                call(exec, buffer, Fill, &[last, 1, 1]),
+                Err(Fault::Trap)
+            ));
+            assert!(matches!(
+                call(exec, buffer, Fill, &[last, 1, 0]),
+                Ok(Returned::Unit)
+            ));
             call(exec, buffer, BufferOperation::ShiftRight, &[last, 0, 0]).unwrap();
             assert!(matches!(
                 call(exec, buffer, BufferOperation::Read, &[last]),

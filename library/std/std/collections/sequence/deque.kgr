@@ -2,9 +2,11 @@
 //! windows. Push at one end and pop at the other to preserve arrival order.
 //! A deque exposes its own operations rather than the `List` interface.
 
-use super::{append_sequence_item, sequence_capacity};
+use super::{append_sequence_item, reservation_capacity, sequence_capacity};
 
-use alloc::buffer::{Buffer, Guard};
+use crate::collections::FUSED_INDEX;
+
+use alloc::buffer::Buffer;
 
 use alloc::string::{String, StringBuilder};
 
@@ -42,10 +44,10 @@ pub struct VecDeque<T> {
     var head: u64,
     var length: u64,
     var revision: u64,
-    val guard: Guard,
 }
 
-/// A live cursor. Structural edits through any alias invalidate subsequent reads.
+/// Structural edits invalidate a live cursor. Once `next` returns `None`,
+/// all aliases keep returning `None`.
 pub struct DequeIter<T> {
     val values: VecDeque<T>,
     var index: u64,
@@ -61,23 +63,29 @@ impl<T> VecDeque<T> {
     /// Constructs an empty deque with room for at least `capacity` elements.
     pub fn with_capacity(capacity: u64) -> Self {
         val buffer: Buffer<T> = Buffer::new(capacity);
-        VecDeque<T> { buffer, head: 0u64, length: 0u64, revision: 0u64, guard: Guard::new() }
+        VecDeque<T> { buffer, head: 0u64, length: 0u64, revision: 0u64 }
     }
 
     /// Number of elements that fit without growing the buffer.
     pub fn capacity(self) -> u64 {
-        self.guard.check_read();
         self.buffer.capacity()
     }
 
-    /// Reserves room for additional items without changing logical order or cursor progress.
+    /// Grows geometrically without changing logical order or cursor progress.
+    /// Use `reserve_exact` to avoid extra space under a tight quota.
     pub fn reserve(self, additional: u64) {
-        self.guard.check_write();
-        val Some(needed) =
-            self.length.checked_add(additional) else {
-                alloc::buffer::fail_bounds();
-            };
-        if needed > self.buffer.capacity() {
+        self.reserve_more(additional, false);
+    }
+
+    /// Grows to exactly `len() + additional` if needed, without shrinking or invalidating cursors.
+    pub fn reserve_exact(self, additional: u64) {
+        self.reserve_more(additional, true);
+    }
+
+    fn reserve_more(self, additional: u64, exact: bool) {
+        val capacity = self.buffer.capacity();
+        val needed = reservation_capacity(capacity, self.length, additional, exact);
+        if needed > capacity {
             self.buffer = self.grown_buffer(needed);
             self.head = 0u64;
         }
@@ -85,7 +93,6 @@ impl<T> VecDeque<T> {
 
     /// Returns the current number of elements, regardless of reserved space.
     pub fn len(self) -> u64 {
-        self.guard.check_read();
         self.length
     }
 
@@ -113,7 +120,6 @@ impl<T> VecDeque<T> {
     /// }
     /// ```
     pub fn get(self, index: u64) -> Option<T> {
-        self.guard.check_read();
         if index >= self.length {
             return None;
         }
@@ -184,6 +190,68 @@ impl<T> VecDeque<T> {
         self.push_end(value, false)
     }
 
+    /// Appends in encounter order. Completed pushes survive a later failure of the source.
+    pub fn extend<M: Iterable<Item = T>>(self, source: M) {
+        for item in source {
+            self.push_back(item);
+        }
+    }
+
+    /// Moves the first `count` items to the back. Counts above the length trap.
+    pub fn rotate_left(self, count: u64) {
+        self.rotate(count, false);
+    }
+
+    /// Moves the last `count` items to the front. Counts above the length trap.
+    pub fn rotate_right(self, count: u64) {
+        self.rotate(count, true);
+    }
+
+    fn rotate(self, count: u64, right: bool) {
+        val length = self.length;
+        if count > length {
+            alloc::buffer::fail_bounds();
+        }
+        if count == 0u64 || count == length {
+            return;
+        }
+        val revision = self.revision + 1u64;
+        if revision == 0u64 {
+            core::iter::fail_overflow();
+        }
+        val left = if right {
+            length - count
+        } else {
+            count
+        };
+        val capacity = self.buffer.capacity();
+        if length == capacity {
+            self.head = deque_slot(self.head, left, capacity);
+            self.revision = revision;
+            return;
+        }
+        // Move the shorter run one endpoint at a time. Swap with the adjacent spare
+        // slot so each step retires the old edge and commits before the next poll.
+        var steps = left.min(length - left);
+        val backwards = steps != left;
+        while steps > 0u64 {
+            val next = if backwards {
+                deque_slot(self.head, capacity - 1u64, capacity)
+            } else {
+                deque_slot(self.head, 1u64, capacity)
+            };
+            val first = if backwards {
+                next
+            } else {
+                self.head
+            };
+            self.buffer.swap(first, deque_slot(first, length, capacity));
+            self.head = next;
+            self.revision = revision;
+            steps -= 1u64;
+        }
+    }
+
     /// Removes the first item or returns `None` on an empty deque.
     /// An empty pop leaves the cursor revision unchanged.
     ///
@@ -224,7 +292,6 @@ impl<T> VecDeque<T> {
 
     /// Removes all elements without releasing capacity. Invalidates cursors.
     pub fn clear(self) {
-        self.guard.check_write();
         val revision = self.revision + 1u64;
         if revision == 0u64 {
             core::iter::fail_overflow();
@@ -242,7 +309,6 @@ impl<T> VecDeque<T> {
     }
 
     fn check_revision(self, revision: u64) {
-        self.guard.check_read();
         if self.revision != revision {
             alloc::buffer::fail_revision();
         }
@@ -266,7 +332,6 @@ impl<T> VecDeque<T> {
     }
 
     fn push_end(self, value: T, front: bool) {
-        self.guard.check_write();
         val length = self.length + 1u64;
         val revision = self.revision + 1u64;
         if revision == 0u64 {
@@ -276,7 +341,7 @@ impl<T> VecDeque<T> {
         var capacity = buffer.capacity();
         var head = self.head;
         if self.length == capacity {
-            capacity = sequence_capacity(self.length);
+            capacity = sequence_capacity(capacity, length);
             buffer = self.grown_buffer(capacity);
             head = 0u64;
         }
@@ -297,7 +362,6 @@ impl<T> VecDeque<T> {
     }
 
     fn pop_end(self, front: bool) -> Option<T> {
-        self.guard.check_write();
         if self.length == 0u64 {
             return None;
         }
@@ -341,10 +405,15 @@ impl<T> Iterator for DequeIter<T> {
     type Item = T;
 
     fn next(self) -> Option<T> {
+        if self.index == FUSED_INDEX {
+            return None;
+        }
         val values = self.values;
         values.check_revision(self.revision);
         if self.index >= values.length {
-            return None;
+            val end: Option<T> = None;
+            self.index = FUSED_INDEX;
+            return end;
         }
         val item = Some(values.item_at(self.index));
         self.index += 1u64;
@@ -366,7 +435,6 @@ impl<T> Index<u64> for VecDeque<T> {
 
     /// Reads from the front and traps on an out-of-range offset.
     fn index(self, key: u64) -> T {
-        self.guard.check_read();
         if key >= self.length {
             alloc::buffer::fail_bounds();
         }
@@ -376,7 +444,6 @@ impl<T> Index<u64> for VecDeque<T> {
 
 impl<T> IndexSet<u64, T> for VecDeque<T> {
     fn index_set(self, key: u64, value: T) {
-        self.guard.check_write();
         if key >= self.length {
             alloc::buffer::fail_bounds();
         }
@@ -390,7 +457,6 @@ impl<T> Iterable for VecDeque<T> {
 
     /// Starts a new live cursor without taking a snapshot.
     fn iter(self) -> DequeIter<T> {
-        self.guard.check_read();
         DequeIter<T> { values: self, index: 0u64, revision: self.revision }
     }
 }

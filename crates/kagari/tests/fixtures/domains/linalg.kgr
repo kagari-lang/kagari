@@ -1,0 +1,155 @@
+use core::num as _;
+use core::option as _;
+use core::panic::{assert, assert_eq};
+use linalg::{Aabb2, IVec2, Mat3, Mat4, Quat, Rect, Vec2, Vec3, Vec4};
+
+pub fn check() {
+    val a = Vec2::new(3.0f32, -4.0f32);
+    val b = Vec2::new(2.0f32, 1.0f32);
+    assert_eq(a.dot(b), 2.0f32);
+    assert_eq(a.add(b), Vec2::new(5.0f32, -3.0f32));
+    assert_eq(a.sub(b), Vec2::new(1.0f32, -5.0f32));
+    assert_eq(a.scale(-0.5f32), Vec2::new(-1.5f32, 2.0f32));
+    assert_eq(a.length_squared(), 25.0f32);
+    assert_eq(a.length(), 5.0f32);
+    val largest = f32::from_bits(0x7f7fffffu32);
+    assert(!Vec2::new(largest, 0.0f32).scale(2.0f32).is_finite());
+
+    val u = Vec3::new(2.0f32, -3.0f32, 6.0f32);
+    val v = Vec3::new(1.0f32, 4.0f32, -2.0f32);
+    assert_eq(u.dot(v), -22.0f32);
+    assert_eq(u.cross(v), Vec3::new(-18.0f32, 10.0f32, 11.0f32));
+    assert_eq(u.add(v), Vec3::new(3.0f32, 1.0f32, 4.0f32));
+    assert_eq(u.sub(v), Vec3::new(1.0f32, -7.0f32, 8.0f32));
+    assert_eq(u.scale(0.5f32), Vec3::new(1.0f32, -1.5f32, 3.0f32));
+    assert_eq(u.length_squared(), 49.0f32);
+    assert_eq(u.length(), 7.0f32);
+    assert(!Vec3::new(0.0f32, 0.0f32, f32::from_bits(0x7fc00000u32)).is_finite());
+
+    check_vec4();
+    check_quat();
+    check_mat3();
+    check_mat4();
+
+    val limits = IVec2::new(2147483647, -2147483648);
+    val near = IVec2::new(2147483646, -2147483647);
+    assert_eq(near.checked_add(IVec2::new(1, -1)).unwrap(), limits);
+    assert(limits.checked_add(IVec2::new(1, 0)).is_none());
+    assert(limits.checked_add(IVec2::new(0, -1)).is_none());
+
+    val min = Vec2::new(-1.0f32, 0.0f32);
+    val max = Vec2::new(3.0f32, 2.0f32);
+    val inside = Vec2::new(1.0f32, 1.0f32);
+    val right = Vec2::new(3.0f32, 1.0f32);
+    val top = Vec2::new(1.0f32, 2.0f32);
+    val beyond = Vec2::new(5.0f32, 4.0f32);
+    val rect = Rect::new(min, max);
+    assert(rect.contains(min));
+    assert(rect.contains(inside));
+    assert(!rect.contains(right));
+    assert(!rect.contains(top));
+    assert(rect.intersects(Rect::new(inside, beyond)));
+    assert(!rect.intersects(Rect::new(right, beyond)));
+    val empty = Rect::new(inside, top);
+    assert(!empty.contains(inside));
+    assert(!empty.intersects(rect));
+    assert(!rect.intersects(empty));
+
+    val bounds = Aabb2::new(min, max);
+    assert(bounds.contains(min));
+    assert(bounds.contains(max));
+    assert(!bounds.contains(beyond));
+    assert(bounds.intersects(Aabb2::new(right, beyond)));
+    assert(bounds.intersects(Aabb2::new(max, beyond)));
+    val point = Aabb2::new(max, max);
+    assert(point.contains(max));
+    assert(point.intersects(bounds));
+    assert(!bounds.intersects(Aabb2::new(Vec2::new(1.0f32, 3.0f32), beyond)));
+}
+
+fn check_vec4() {
+    val vectors = [Vec4::new(1.0f32, -2.0f32, 3.0f32, 4.0f32)];
+    val before = vectors[0];
+    val other = Vec4::new(5.0f32, 6.0f32, -7.0f32, 8.0f32);
+    vectors[0] = vectors[0].add(other);
+    assert_eq(vectors[0], Vec4::new(6.0f32, 4.0f32, -4.0f32, 12.0f32));
+    assert_eq(before.scale(-0.5f32), Vec4::new(-0.5f32, 1.0f32, -1.5f32, -2.0f32));
+    assert_eq(before.dot(other), 4.0f32);
+}
+
+fn check_quat() {
+    val values = [Quat::new(1.0f32, 2.0f32, 3.0f32, 4.0f32)];
+    val q = values[0];
+    val p = Quat::new(-2.0f32, 3.0f32, 1.0f32, 5.0f32);
+    values[0] = q.conjugate();
+    assert_eq(values[0], Quat::new(-1.0f32, -2.0f32, -3.0f32, 4.0f32));
+    assert_eq(q.mul(values[0]), Quat::new(0.0f32, 0.0f32, 0.0f32, 30.0f32));
+    assert_eq(q.mul(Quat::identity()), q);
+    assert_eq(q.mul(p), Quat::new(-10.0f32, 15.0f32, 26.0f32, 13.0f32));
+    assert_eq(p.mul(q), Quat::new(4.0f32, 29.0f32, 12.0f32, 13.0f32));
+}
+
+fn check_mat3() {
+    val matrices =
+        [
+            Mat3::new(
+                Vec3::new(1.0f32, 2.0f32, 3.0f32),
+                Vec3::new(4.0f32, 5.0f32, 6.0f32),
+                Vec3::new(7.0f32, 8.0f32, 10.0f32),
+            ),
+        ];
+    val a = matrices[0];
+    matrices[0] = a.transpose();
+    assert_eq(matrices[0].r0, Vec3::new(1.0f32, 4.0f32, 7.0f32));
+    assert_eq(matrices[0].r1, Vec3::new(2.0f32, 5.0f32, 8.0f32));
+    assert_eq(matrices[0].r2, Vec3::new(3.0f32, 6.0f32, 10.0f32));
+    val v = Vec3::new(1.0f32, -2.0f32, 3.0f32);
+    assert_eq(a.transform(v), Vec3::new(6.0f32, 12.0f32, 21.0f32));
+    val id = Mat3::identity();
+    assert_eq(a.mul(id), a);
+    val cycle = Mat3::new(id.r1, id.r2, id.r0);
+    assert_eq(a.mul(cycle).transform(v), Vec3::new(7.0f32, 13.0f32, 20.0f32));
+    assert_eq(cycle.mul(a).transform(v), Vec3::new(12.0f32, 21.0f32, 6.0f32));
+}
+
+fn check_mat4() {
+    val matrices =
+        [
+            Mat4::new(
+                Vec4::new(1.0f32, 2.0f32, 3.0f32, 4.0f32),
+                Vec4::new(5.0f32, 6.0f32, 7.0f32, 8.0f32),
+                Vec4::new(9.0f32, 10.0f32, 11.0f32, 12.0f32),
+                Vec4::new(13.0f32, 14.0f32, 15.0f32, 16.0f32),
+            ),
+        ];
+    val a = matrices[0];
+    matrices[0] = a.transpose();
+    assert_eq(matrices[0].r0, Vec4::new(1.0f32, 5.0f32, 9.0f32, 13.0f32));
+    assert_eq(matrices[0].r1, Vec4::new(2.0f32, 6.0f32, 10.0f32, 14.0f32));
+    assert_eq(matrices[0].r2, Vec4::new(3.0f32, 7.0f32, 11.0f32, 15.0f32));
+    assert_eq(matrices[0].r3, Vec4::new(4.0f32, 8.0f32, 12.0f32, 16.0f32));
+    val point = Vec4::new(1.0f32, -2.0f32, 3.0f32, 1.0f32);
+    assert_eq(a.transform(point), Vec4::new(10.0f32, 22.0f32, 34.0f32, 46.0f32));
+    assert_eq(a.mul(Mat4::identity()), a);
+    val shift =
+        Mat4::new(
+            Vec4::new(1.0f32, 0.0f32, 0.0f32, 2.0f32),
+            Vec4::new(0.0f32, 1.0f32, 0.0f32, -1.0f32),
+            Vec4::new(0.0f32, 0.0f32, 1.0f32, 1.0f32),
+            Vec4::new(0.0f32, 0.0f32, 0.0f32, 1.0f32),
+        );
+    val direction = Vec4::new(1.0f32, -2.0f32, 3.0f32, 0.0f32);
+    assert_eq(shift.transform(direction), direction);
+    assert_eq(shift.transform(point), Vec4::new(3.0f32, -3.0f32, 4.0f32, 1.0f32));
+    assert_eq(a.mul(shift).transform(point), Vec4::new(13.0f32, 33.0f32, 53.0f32, 73.0f32));
+    assert_eq(shift.mul(a).transform(point), Vec4::new(102.0f32, -24.0f32, 80.0f32, 46.0f32));
+}
+
+pub fn fail() {
+    val infinity = f32::from_bits(0x7f800000u32);
+    Aabb2::new(Vec2::new(0.0f32, 0.0f32), Vec2::new(1.0f32, infinity));
+}
+
+pub fn probe() -> i32 {
+    Vec3::new(2.0f32, 3.0f32, 5.0f32).dot(Vec3::new(6.0f32, 5.0f32, 3.0f32)) as i32
+}

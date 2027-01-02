@@ -568,31 +568,37 @@ impl Array {
         Ok(())
     }
 
+    // The caller owns the checked range and supplies a disjoint scalar span.
+    #[inline(never)]
     pub(in crate::heap) unsafe fn fill_product(
-        self,
+        &self,
+        start: usize,
+        count: usize,
         plan: &Product,
         words: &[u64],
     ) -> Result<(), GcError> {
         let slots = unsafe { self.product_slots(plan, words.len()) }?;
-        // SAFETY: the complete, initialized tail is exclusively writable.
-        // Encode once and duplicate the finished bytes, including padding.
+        // SAFETY: the checked range fits the initialized tail. Encode once
+        // and duplicate the finished bytes, including padding.
         unsafe {
-            if self.len != 0 && slots.stride != 0 {
-                let first = slice::from_raw_parts_mut(slots.data, slots.stride);
-                plan.write(first, words);
+            if count != 0 && slots.stride != 0 {
+                let data = slots.data.add(start * slots.stride);
+                plan.write(slice::from_raw_parts_mut(data, slots.stride), words);
                 let mut filled = 1;
-                while filled < self.len {
-                    let n = filled.min(self.len - filled);
+                while filled < count {
+                    let n = filled.min(count - filled);
                     ptr::copy_nonoverlapping(
-                        slots.data,
-                        slots.data.add(filled * slots.stride),
+                        data,
+                        data.add(filled * slots.stride),
                         n * slots.stride,
                     );
                     filled += n;
                 }
             }
             if !slots.bitmap.is_null() {
-                slots.bitmap.write_bytes(u8::MAX, self.len.div_ceil(8));
+                for index in start..start + count {
+                    slots.set(index, true);
+                }
             }
         }
         Ok(())
@@ -615,37 +621,46 @@ impl Array {
         Ok(())
     }
 
+    #[inline]
+    fn check_value(&self, value: &ArrayValue) -> Result<(), GcError> {
+        match value {
+            ArrayValue::Scalar(bits) if admits(self.kind, *bits) => Ok(()),
+            ArrayValue::Wide(tag, _) if self.kind == ArrayKind::Wide && *tag != u8::MAX => Ok(()),
+            ArrayValue::Ref(child) if self.kind == ArrayKind::Ref && !child.is_null() => Ok(()),
+            _ => Err(GcError::InvalidSlot),
+        }
+    }
+
+    // The caller owns the checked range and keeps any incoming edge live.
+    #[inline(never)]
     pub(in crate::heap) unsafe fn fill(
-        self,
+        &self,
+        start: usize,
+        count: usize,
         value: ArrayValue,
         dirty: &mut Remembered,
     ) -> Result<(), GcError> {
-        // SAFETY: the caller owns the live tail. Validate its physical encoding
-        // before replacing any slots. No collection can observe a partial fill.
-        match value {
-            ArrayValue::Scalar(bits) if admits(self.kind, bits) => {
-                unsafe { fill_scalar(self.data(), self.len, self.kind, bits) };
+        self.check_value(&value)?;
+        // SAFETY: the validated kind has a fixed width and the allocation
+        // covers the entire range. No collection can observe a partial fill.
+        unsafe {
+            let data = self.data().add(start * self.kind.width());
+            match value {
+                ArrayValue::Scalar(bits) => fill_scalar(data, count, self.kind, bits),
+                ArrayValue::Wide(tag, bits) => {
+                    fill(data, count, WideElement::encode([u64::from(tag), bits]))
+                }
+                ArrayValue::Ref(edge) => {
+                    fill(data, count, edge);
+                    dirty.store(self.parent, Some((start, count)));
+                }
             }
-            ArrayValue::Wide(tag, bits) if self.kind == ArrayKind::Wide && tag != u8::MAX => {
-                unsafe {
-                    fill(
-                        self.data(),
-                        self.len,
-                        WideElement::encode([u64::from(tag), bits]),
-                    )
-                };
-            }
-            ArrayValue::Ref(edge) if self.kind == ArrayKind::Ref && !edge.is_null() => unsafe {
-                fill(self.data(), self.len, edge);
-                dirty.store(self.parent, Some((0, self.len)));
-            },
-            _ => return Err(GcError::InvalidSlot),
         }
         Ok(())
     }
 
     #[inline]
-    fn range(&self, start: usize, count: usize) -> Result<(), GcError> {
+    pub(in crate::heap) fn range(&self, start: usize, count: usize) -> Result<(), GcError> {
         if start > self.len || count > self.len - start {
             return Err(GcError::InvalidIndex);
         }

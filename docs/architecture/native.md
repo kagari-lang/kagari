@@ -97,7 +97,8 @@ The test provider holds an exclusive loan while reentering Script.
 * **Host entry.** A bound public handle is not an executable pointer. Validate
   its owner and signature; enter on the adopted installation. Check arguments,
   observation, exclusions, stack and storage before committing the frame.
-  Return a managed result through parkability checks and a public root.
+  Root managed results and apply the [export checks](../spec/host-interop.md#external-host-access-and-scope)
+  for the actual public carrier.
 * **Ordinary call.** Select the current stable slot even from an old body.
   **Closure call.** Use the instance's selected body, captures, provider and
   type environment. **Interface call.** Check the actual receiver, installed
@@ -136,7 +137,7 @@ and structured branches for eligible fresh synchronous entries. An observed
 drive withholds it throughout, including nested branches and reentry.
 AOT scheduling remains interpreted. Formatting and cold Future creation
 can use rooted effects from native code. Creating a Future selects its
-lease and verifies parkability; it does not execute a resume. `Await` and
+lease and roots the captures; it does not execute a resume. `Await` and
 resumes remain with the scheduler. No native stack survives a suspension.
 
 ## Installed operations

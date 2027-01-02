@@ -1,0 +1,31 @@
+host struct Player;
+
+type Handle = Player;
+
+struct Record<T> {
+    val direct: Handle,
+    var nested: (T, (Player, i32)),
+}
+
+enum Event {
+    Direct(Player),
+    Nested((bool, (i32, Player))),
+}
+
+native fn current() -> Player;
+
+static val OWNER: Player = current();
+static var PAIR: (i32, (Player, bool)) = (0, (current(), true));
+
+fn store<T>(player: Player, other: Player, item: T) -> [Player] {
+    val record = Record { direct: OWNER, nested: (item, (player, 1)) };
+    record.nested = (item, (other, 2));
+    PAIR = (1, (record.direct, false));
+    val event = Event::Direct(record.direct);
+    val wrapped = Event::Nested((true, (2, other)));
+    val direct = [player, other];
+    val nested: [(T, (Player, bool))] = [(item, (player, true))];
+    val zero: [Player] = [current(); 0];
+    val repeated: [(bool, (Player, T))] = [(true, (player, item)); 2];
+    direct
+}

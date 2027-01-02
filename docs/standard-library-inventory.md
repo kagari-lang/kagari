@@ -20,7 +20,7 @@ for the ready-to-use CLI.
 | Write business rules and explain failures | [Collection results](spec/collection-access.md#shared-interface-surface), [assertions](spec/failure-semantics.md#explicit-script-failures), [formatting](spec/syntax.md#interpolated-strings), [logs](spec/builtins.md#structured-logs) | [Carriers](#2-option-result-and-controlflow), [collection interfaces](#5-collection-interfaces) |
 | Read files and build CLI tools | [Paths](plans/stdlib/io.md#paths), [streams](plans/stdlib/io.md#byte-streams-and-terminals), [mounted files](plans/stdlib/io.md#mounted-files), [environment and processes](plans/stdlib/io.md#tools-and-later-adapters) | [Text output](#14-host-services-and-tooling) |
 | Schedule a daily job | [Clocks](plans/stdlib/time.md#durations-and-clocks), [calendar](plans/stdlib/time.md#calendar-and-zones), [timers and fan-in](plans/stdlib/time.md#timers-and-composition) | [Task and Future](#existing-task-foundation) |
-| Import and validate data | [Shared conversion](plans/stdlib/data.md#shared-conversion-model), [JSON, CSV, TOML and INI](plans/stdlib/data.md#text-formats), [binary, Base64, hex and regex](plans/stdlib/data.md#bytes-codecs-and-matching) | [JSON](spec/json.md), [text and bytes](#4-strings-characters-and-bytes) |
+| Import and validate data | [Shared conversion](plans/stdlib/data.md#shared-conversion-model), [JSON, CSV, TOML and INI](plans/stdlib/data.md#text-formats), [binary, Base64, hex and regex](plans/stdlib/data.md#bytes-codecs-and-matching) | [JSON](spec/json.md), [text and bytes](#4-strings-characters-and-bytes), [byte codecs](spec/builtins.md#in-memory-byte-codecs), [digests](spec/builtins.md#byte-digests) |
 | Call an API and store results | [URL and UUID](plans/stdlib/services.md#url-and-identifiers), [HTTP](plans/stdlib/services.md#http-client), [SQL and SQLite](plans/stdlib/services.md#sql-and-sqlite) | [Typed providers](spec/embedding-api.md#registering-asynchronous-native-functions) |
 | Serve requests and stream data | [Networks and drivers](plans/stdlib/services.md#networks-and-drivers), [channels and streams](plans/stdlib/time.md#channels-and-asynchronous-streams) | [Structured waits](spec/execution.md#structured-two-input-composition) |
 | Export or reuse a package | [Utilities](plans/stdlib/packages.md#utilities), [official packages](plans/stdlib/packages.md#official-packages) | [Package contract](spec/packages.md) |
@@ -63,7 +63,7 @@ sketches, not existing declarations.
 4. [Strings, characters and bytes](#4-strings-characters-and-bytes)
 5. [Collection interfaces](#5-collection-interfaces)
 6. [Array, Vec, HashMap and HashSet](#6-array-vec-hashmap-and-hashset)
-7. [IndexMap and IndexSet](#7-indexmap-and-indexset)
+7. [IndexMap and OrderedSet](#7-indexmap-and-orderedset)
 8. [BTreeMap and BTreeSet](#8-btreemap-and-btreeset)
 9. [VecDeque and other collections](#9-vecdeque-and-other-collections)
 10. [Iteration, algorithms and grouping](#10-iteration-algorithms-and-grouping)
@@ -236,6 +236,8 @@ Option<T> {
     is_none(self) -> bool
     is_some_and(self, predicate: fn(T) -> bool) -> bool
     map<U>(self, transform: fn(T) -> U) -> Option<U>
+    map_or<U>(self, default: U, map: fn(T) -> U) -> U
+    map_or_else<U>(self, fallback: fn() -> U, map: fn(T) -> U) -> U
     and_then<U>(self, transform: fn(T) -> Option<U>) -> Option<U>
     filter(self, predicate: fn(T) -> bool) -> Option<T>
     or_else(self, fallback: fn() -> Option<T>) -> Option<T>
@@ -262,6 +264,8 @@ Result<T, E> {
     is_ok_and(self, predicate: fn(T) -> bool) -> bool
     is_err_and(self, predicate: fn(E) -> bool) -> bool
     map<U>(self, transform: fn(T) -> U) -> Result<U, E>
+    map_or<U>(self, default: U, map: fn(T) -> U) -> U
+    map_or_else<U>(self, fallback: fn(E) -> U, map: fn(T) -> U) -> U
     map_err<F>(self, transform: fn(E) -> F) -> Result<T, F>
     and_then<U>(self, transform: fn(T) -> Result<U, E>) -> Result<U, E>
     or_else<F>(self, recover: fn(E) -> Result<T, F>) -> Result<T, F>
@@ -285,7 +289,7 @@ ControlFlow<B, C> {
 ```
 
 Fallback values are eager arguments; fallback callbacks are lazy. Callbacks run
-only for the selected branch, once.
+only for the [selected branch](spec/builtins.md#branch-selection-and-conversion), once.
 A standard Error display/source-chain protocol remains a separate design choice.
 
 ## 3. Numbers and booleans
@@ -321,6 +325,9 @@ I {
     saturating_pow(self, exponent: u32) -> I
     rotate_left(self, count: u32) -> I
     rotate_right(self, count: u32) -> I
+    count_ones(self) -> u32
+    leading_zeros(self) -> u32
+    trailing_zeros(self) -> u32
 }
 S {
     abs(self) -> S
@@ -384,12 +391,21 @@ FloatMath for F {
     to_radians(self) -> F
     to_degrees(self) -> F
     lerp(self, target: F, t: F) -> F
+    inv_lerp(self, target: F, value: F) -> F
+    remap(self, from: F, to: F, out_min: F, out_max: F) -> F
+    smoothstep(self, low: F, high: F) -> F
+    move_towards(self, target: F, max_delta: F) -> F
+    approx_eq(self, other: F, abs: F, rel: F) -> bool
 }
 std::math {
     gcd(left: i64, right: i64) -> u64
     lcm(left: i64, right: i64) -> u64
 }
 ```
+
+`approx_eq` uses the [tolerance rules](spec/failure-semantics.md#explicit-script-failures)
+of `core::panic::assert_approx_eq(left: f64, right: f64, abs: f64, rel: f64)`
+at the receiver's width.
 
 The width-specific `std::math::f32` and `std::math::f64` modules supply `PI`,
 `TAU`, `E`, `FRAC_PI_2`, `FRAC_PI_4`, `SQRT_2`, `LN_2` and `LN_10`.
@@ -406,10 +422,7 @@ I {
     checked_div_euclid(self, rhs: I) -> Option<I>
     checked_rem_euclid(self, rhs: I) -> Option<I>
     checked_ilog(self, base: I) -> Option<u32>
-    count_ones(self) -> u32
     count_zeros(self) -> u32
-    leading_zeros(self) -> u32
-    trailing_zeros(self) -> u32
     swap_bytes(self) -> I
     to_le_bytes(self) -> [u8]
     to_be_bytes(self) -> [u8]
@@ -453,9 +466,10 @@ rational types are optional candidates, not automatic arithmetic promotion.
 ## 4. Strings, characters and bytes
 
 **Implemented** — [`alloc::string`](../library/core/alloc/string.kgr) owns
-immutable UTF-8 `String`, `Utf8Error`, `StringBuilder` and six lazy cursors.
-See the [text and traversal contracts](spec/builtins.md#primitive-operations-and-formatting)
-for search, checked slicing, UTF-8 construction, case mapping and traversal.
+immutable UTF-8 `String`, `Utf8Error`, `StringBuilder` and six lazy cursor types.
+See [text operations](spec/builtins.md#primitive-operations-and-formatting) and
+[explicit traversal](spec/builtins.md#explicit-string-traversal) for search,
+checked slicing, UTF-8 conversion, case mapping and splitting.
 Length/search/slice offsets are in bytes; `char_count` counts Unicode scalars.
 String itself has neither implicit `Iterable` nor indexing.
 
@@ -484,11 +498,14 @@ concatenation in a loop can still copy a growing prefix on each iteration; this
 is not a substitute for `StringBuilder`. No special compiler operator
 or GC container mechanism is required beyond the selected Add implementation.
 
-**Implemented** — parsing and character operations:
+**Implemented** — parsing, text and character operations:
 
 ```text
 String {
     parse<T: FromStr>(self) -> Result<T, T::Err>
+    to_utf8(self) -> [u8]
+    eq_ignore_ascii_case(self, other: String) -> bool
+    splitn(self, limit: u64, sep: String) -> Split
 }
 char {
     is_ascii(self) -> bool
@@ -519,8 +536,7 @@ Unicode case mapping can expand into several scalars, hence String results
 for character mappings. Invalid digits and radices return None.
 
 **Draft — gap** — `String::from_utf8_lossy<I: Iterable<Item = u8>>(bytes: I) -> String`.
-A bounded `splitn` extension should compose with the current lazy cursors,
-not introduce parallel eager containers. Beyond [static format suffixes](spec/syntax.md#interpolated-strings),
+Beyond [static format suffixes](spec/syntax.md#interpolated-strings),
 dynamic formatting and a writer abstraction need separate selection. `[u8]` and
 compact `Vec<u8>` already provide byte storage; `String::bytes()` exposes a
 cursor, not a byte container. Checked byte readers, endian access and codecs
@@ -586,6 +602,10 @@ Map/Set interfaces do **not** require Hash or Ord; concrete storage selects its
 membership requirements. [Mutation results](spec/collection-access.md#shared-interface-surface)
 agree across concrete types and their mutable interfaces.
 
+Searches on `Vec` and projections, stored-key lookup and guarded updates on
+`HashMap` are [concrete methods](spec/collection-access.md#concrete-std-surface),
+not requirements of `List`, `Map` or their mutable counterparts.
+
 **Draft — gap** — shared conveniences; final default-method versus extension
 ownership is not selected:
 
@@ -593,21 +613,10 @@ ownership is not selected:
 List<T> {
     first(self) -> Option<T>
     last(self) -> Option<T>
-    binary_search(self, value: T) -> Result<u64, u64> where T: Ord
-    binary_search_by(self, compare: fn(T) -> Ordering) -> Result<u64, u64>
-    binary_search_by_key<K: Ord>(self, key: K, project: fn(T) -> K)
-        -> Result<u64, u64>
-    partition_point(self, predicate: fn(T) -> bool) -> u64
     chunks(self, size: u64) -> Iterator<List<T>>
     windows(self, size: u64) -> Iterator<List<T>>
 }
-Map<K, V> {
-    keys(self) -> Iterator<K>
-    values(self) -> Iterator<V>
-    get_key_value(self, key: K) -> Option<(K, V)>
-}
 MutableMap<K, V> {
-    get_or_insert_with(self, key: K, make: fn() -> V) -> V
     retain(self, keep: fn(K, V) -> bool) -> ()
     extend<I: Iterable<Item = (K, V)>>(self, source: I) -> ()
 }
@@ -626,10 +635,9 @@ In **draft blocks only**, `Iterator<T>` abbreviates a result implementing
 `Iterator<Item = T>`; it is not a new generic form of the installed Iterator trait.
 The eventual declaration may name a concrete adapter or a checked interface.
 
-Binary search's Ok is a found position, Err an insertion position, not an engine
-failure. Sorted/partitioned input is required. Draft chunks/windows copy each
-emitted container structure, sharing elements; zero size would be rejected. This
-is not a zero-copy view or a promise of O(1) work per copied window.
+Draft chunks/windows copy each emitted container structure, sharing elements;
+zero size would be rejected. This is not a zero-copy view or a promise of O(1)
+work per copied window.
 
 Draft set algebra is lazy, using the participating sets' membership semantics;
 union emits the left traversal then right-only items, intersection/difference use
@@ -684,20 +692,34 @@ Vec<T> {
     last(self) -> Option<T>
     new() -> Vec<T>
     from(array: [T]) -> Vec<T>
+    to_array(self) -> [T]
     from_iter<I: Iterable<Item = T>>(source: I) -> Vec<T>
     iter(self) -> VecIter<T>
+    contains(self, value: T) -> bool where T: PartialEq
+    binary_search(self, value: T) -> Result<u64, u64> where T: Ord
+    binary_search_by(self, compare: fn(T) -> Ordering) -> Result<u64, u64>
+    binary_search_by_key<K: Ord>(self, key: K, project: fn(T) -> K)
+        -> Result<u64, u64>
+    partition_point(self, predicate: fn(T) -> bool) -> u64
     reserve(self, additional: u64) -> ()
+    reserve_exact(self, additional: u64) -> ()
 
     push(self, value: T) -> ()
+    extend<I: Iterable<Item = T>>(self, source: I) -> ()
     insert(self, index: u64, value: T) -> ()
     set(self, index: u64, value: T) -> ()
     swap(self, left: u64, right: u64) -> ()
+    swap_remove(self, index: u64) -> T
+    reverse(self) -> ()
     clear(self) -> ()
 }
 ```
 
-`from(array)` is inherent, not an implementation of `From<[T]>`. Vec implements `Default` and conditional `Eq`. Concrete and interface `push` and `insert` return unit. Read/removal methods have
-the signatures in section 5.
+`from(array)` is inherent, not an implementation of `From<[T]>`. Vec implements
+`Default` and conditional `Eq`. Concrete and interface `push` and `insert` return
+unit. Unlike `remove` in section 5, `swap_remove` traps on an invalid index.
+See the [concrete collection contract](spec/collection-access.md#concrete-std-surface)
+for search preconditions, insertion positions and cursor invalidation on `extend`.
 
 **Draft — gap**:
 
@@ -708,17 +730,14 @@ Vec<T> {
     shrink_to(self, minimum_capacity: u64) -> ()
     resize(self, len: u64, value: T) -> ()
     resize_with(self, len: u64, make: fn() -> T) -> ()
-    extend<I: Iterable<Item = T>>(self, source: I) -> ()
     append(self, source: Vec<T>) -> ()
     split_off(self, at: u64) -> Vec<T>
-    swap_remove(self, index: u64) -> Option<T>
 }
 ```
 
-ReserveError is proposed. Proposed mutators above return unit. Draft append moves
-source elements and empties the source; self-append and overlapping extend require
-an explicit alias rule, not accidental infinite iteration. Resize with one object
-shares that object; resize_with invokes a generator for each new element.
+ReserveError is proposed. Draft append moves source elements and empties the
+source; self-append needs an explicit alias rule. Resize with one object shares
+that object; resize_with invokes a generator for each new element.
 
 ### HashMap and HashSet: unordered membership
 
@@ -740,6 +759,11 @@ HashMap<K: Eq + Hash, V> {
     insert(self, key: K, value: V) -> Option<V>
     clear(self) -> ()
     iter(self) -> HashMapIter<K, V>
+    keys(self) -> MapIterator<HashMapIter<K, V>, K>
+    values(self) -> MapIterator<HashMapIter<K, V>, V>
+    get_key_value(self, key: K) -> Option<(K, V)>
+    get_or_insert_with(self, key: K, make: fn() -> V) -> V
+    update(self, key: K, change: fn(Option<V>) -> V) -> V
 }
 HashSet<T: Eq + Hash> {
     default() -> HashSet<T>
@@ -784,17 +808,11 @@ Capacity is a concrete-storage capability, not a universal Map/Set requirement.
 Concrete Vec, HashMap and HashSet support conditional content PartialEq
 and Eq. None supplies content Hash. See the [bounds](spec/collection-access.md#content-protocols-and-helpers).
 
-## 7. IndexMap and IndexSet
+## 7. IndexMap and OrderedSet
 
-`IndexSet<T>` here means a proposed insertion-ordered **collection**. The
-installed [`core::ops::IndexSet<K, V>`](spec/builtins.md#indexing-protocols)
-(and its `std::ops` re-export) is a two-parameter **write trait**: it permits
-`map[key] = value`, not `IndexSet::new()` or ordered traversal. Std exports
-neither ordered collection. The proposed name must not obscure the trait.
-
-**Draft — requested**, not implemented. Implement MutableMap/MutableSet and
-Iterable, reusing the shared signatures rather than adding Runtime container cases.
-Both the Index and BTree drafts use the [shipped insertion results](spec/collection-access.md#shared-interface-surface).
+**Implemented** in [ordered storage](../library/std/std/collections/hash/ordered.kgr).
+Both implement `Iterable` and the corresponding `MutableMap` or `MutableSet`
+interface. `IndexSet<K, V>` remains the Core write trait.
 
 ```text
 IndexMap<K: Eq + Hash, V> {
@@ -804,58 +822,45 @@ IndexMap<K: Eq + Hash, V> {
     from_iter<I: Iterable<Item = (K, V)>>(source: I) -> IndexMap<K, V>
     insert(self, key: K, value: V) -> Option<V>
     clear(self) -> ()
-    iter(self) -> Iterator<(K, V)>
+    iter(self) -> IndexMapIter<K, V>
     get_index(self, index: u64) -> Option<(K, V)>
     index_of_key(self, key: K) -> Option<u64>
     first(self) -> Option<(K, V)>
     last(self) -> Option<(K, V)>
     remove(self, key: K) -> Option<V>
+    shift_remove(self, key: K) -> Option<V>
     remove_index(self, index: u64) -> Option<(K, V)>
     swap_remove(self, key: K) -> Option<V>
     swap_remove_index(self, index: u64) -> Option<(K, V)>
 }
-IndexSet<T: Eq + Hash> {
-    new() -> IndexSet<T>
-    default() -> IndexSet<T>
-    with_capacity(capacity: u64) -> IndexSet<T>
-    from_iter<I: Iterable<Item = T>>(source: I) -> IndexSet<T>
+OrderedSet<T: Eq + Hash> {
+    new() -> OrderedSet<T>
+    default() -> OrderedSet<T>
+    with_capacity(capacity: u64) -> OrderedSet<T>
+    from_iter<I: Iterable<Item = T>>(source: I) -> OrderedSet<T>
     insert(self, value: T) -> bool
     clear(self) -> ()
-    iter(self) -> Iterator<T>
+    iter(self) -> OrderedSetIter<T>
     get_index(self, index: u64) -> Option<T>
     index_of(self, value: T) -> Option<u64>
     first(self) -> Option<T>
     last(self) -> Option<T>
     remove(self, value: T) -> bool
+    shift_remove(self, value: T) -> bool
     remove_index(self, index: u64) -> Option<T>
     swap_remove(self, value: T) -> bool
     swap_remove_index(self, index: u64) -> Option<T>
 }
 ```
 
-Proposed behavior:
-
-- New keys append; overwriting a value/duplicate insertion keeps the position and
-  originally stored equal key/member. Remove then reinsert appends.
-- Ordinary remove preserves order and may shift O(n) entries. Swap removal explicitly
-  sacrifices order. Positions are not stable handles; get_index avoids ambiguity
-  when K itself is an integer.
-- Example: insert keys 30,10,20; replace 10; remove/reinsert 10. Orders are 30,10,20;
-  30,10,20; then 30,20,10.
-- Capacity/keys/values/retain/set algebra should follow the suitable shared drafts;
-  sorting/move_index/swap_indices are later optional APIs, not initial requirements.
-- Prefer order-independent content equality/hash; positional equality needs a
-  distinct name. Cursor invalidation on replacement versus structural edits must
-  be specified. These are decisions to approve, not current runtime guarantees.
-
-The indexmap layout is a reference, not an installed Rust backing store or
-evidence that ordinary Rust Hash/Eq callbacks support Script reentry.
+See [insertion order and cursor invalidation](spec/collection-access.md#insertion-ordered-hash-containers).
+For example, replacing key 10 in 30,10,20 keeps its position. Removing and
+reinserting it gives 30,20,10.
 
 ## 8. BTreeMap and BTreeSet
 
-**Draft — requested**, not implemented. Implement MutableMap/MutableSet and
-Iterable with ascending traversal. Ord defines membership equivalence via Equal
-and must agree with Eq; membership does not require Hash.
+**Implemented**: [sorted maps and sets](spec/collection-access.md#sorted-maps-and-sets)
+provide MutableMap/MutableSet and Iterable with ascending traversal.
 
 ```text
 BTreeMap<K: Ord, V> {
@@ -890,24 +895,7 @@ BTreeSet<T: Ord> {
 }
 ```
 
-Here the proposed lower_bound is the first item satisfying the lower constraint,
-and upper_bound the last satisfying the upper constraint. Included/Excluded select
-inclusive/exclusive comparisons; Unbounded selects first/last respectively. These
-are value lookups, not Rust borrowed cursor APIs. Exact names and invalid-range
-behavior remain review items. Range results would be owned live revision-checked
-cursors, not escaping tree loans or whole-tree snapshots.
-
-Target complexity: O(log n) lookup/update and O(log n + k) traversal of k range
-entries, excluding user callback costs. Do not restart at the root on every next.
-For the Index example, BTree traversal remains 10,20,30 after replacement/reinsertion.
-Keys' ordering-relevant state must remain stable through aliases and reload; no
-automatic rebuild is promised when an Ord body changes.
-
-Generic script Ord may fail, allocate and reenter. The historical fixed-i32 NC fixture
-used Rust Ord and did not prove this general case. Use a callback-compatible tree
-algorithm or audited adaptation, never a hidden global context or panic as the
-ordinary comparison error channel. Content equality/hash are separate conditional
-contracts. **Deferred:** split_off/append/merge, editable entries and rank/select.
+**Deferred:** split_off/append/merge, editable entries and rank/select.
 
 ## 9. VecDeque and other collections
 
@@ -920,6 +908,7 @@ VecDeque<T> {
     new() -> VecDeque<T>
     capacity(self) -> u64
     reserve(self, additional: u64) -> ()
+    reserve_exact(self, additional: u64) -> ()
     with_capacity(capacity: u64) -> VecDeque<T>
     from_iter<I: Iterable<Item = T>>(source: I) -> VecDeque<T>
     len(self) -> u64
@@ -929,6 +918,9 @@ VecDeque<T> {
     get(self, index: u64) -> Option<T>
     push_front(self, value: T) -> ()
     push_back(self, value: T) -> ()
+    extend<I: Iterable<Item = T>>(self, source: I) -> ()
+    rotate_left(self, count: u64) -> ()
+    rotate_right(self, count: u64) -> ()
     pop_front(self) -> Option<T>
     pop_back(self) -> Option<T>
     clear(self) -> ()
@@ -944,7 +936,7 @@ and `Debug` conditional on the corresponding element protocols.
 
 ### BinaryHeap
 
-**Draft — candidate**:
+**Implemented** in [BinaryHeap](../library/std/std/collections/heap.kgr):
 
 ```text
 BinaryHeap<T: Ord> {
@@ -956,12 +948,18 @@ BinaryHeap<T: Ord> {
     push(self, value: T) -> ()
     pop(self) -> Option<T>
     clear(self) -> ()
-    iter(self) -> Iterator<T>
+    iter(self) -> BinaryHeapIter<T>
 }
 ```
 
-The heap draft is max-first; ordinary iter is not sorted. Arbitrary MutableList
-writes are inappropriate, and ordering-relevant element mutation needs a policy.
+See [priority queues and bit sets](spec/collection-access.md#priority-queues-and-bit-sets)
+for iteration and recovery after interrupted ordering.
+
+### BitSet
+
+[BitSet](../library/std/std/collections/bit_set.kgr) stores dense `u64` indices.
+It provides `new`, `Default`, `insert`, `remove`, `contains`, `len`, `is_empty`,
+`first`, `last`, `clear` and ascending `Iterable` traversal.
 **Deferred:** separate Stack/Queue wrappers, LinkedList, concurrent/persistent/weak
 collections, escaping entries, drain/splice/extract iterators and mutable views.
 Such APIs need concrete demand and traced lifetime/partial-consumption contracts.
@@ -1076,26 +1074,30 @@ map_content_equal<K: Eq, V: PartialEq>(left: Map<K, V>, right: Map<K, V>) -> boo
   concrete Vec in its declaration. Sorting is stable.
 - Key selectors run during comparisons, not through a hidden cached-key prepass.
 - Generic `reversed`, `distinct`, `reverse`, `retain`, and `dedup` remain
-  deferred. Concrete `Vec.retain` and `Vec.dedup` are available; `dedup` removes
-  only consecutive equal elements.
+  deferred. Concrete `Vec.reverse`, `Vec.retain` and `Vec.dedup` are available;
+  `dedup` removes only consecutive equal elements.
 - A struct needs Ord for sort(), but sort_by can supply a comparator directly.
   Hash containers require Eq + Hash, trees Ord; merely storing a struct in Vec
   or applying for_each/retain does not require those protocols.
 
 ### Additional adapters and consumers
 
-**Draft — gap** — result iterator notation follows section 5:
+The following signatures target [iterator cursors](spec/builtins.md#iteration-protocols),
+not containers. `std::collections` owns the three `Vec`-producing extensions.
+
+| Cursor item | Consumer | Result |
+| --- | --- | --- |
+| `String` | `join(separator: String)` | `String` |
+| `T` | `partition(predicate: fn(T) -> bool)` | `(Vec<T>, Vec<T>)` |
+| `(A, B)` | `unzip()` | `(Vec<A>, Vec<B>)` |
+| `Result<T, E>` | `try_collect()` | `Result<Vec<T>, E>` |
+
+**Draft — gap** — a destination-generic `try_collect<C>` remains open.
+Other proposals use the result iterator notation from section 5:
 
 ```text
 Iterable<Item = T> {
     step_by(self, step: u64) -> Iterator<T>
-    partition(self, predicate: fn(T) -> bool) -> (Vec<T>, Vec<T>)
-}
-Iterable<Item = (A, B)> {
-    unzip(self) -> (Vec<A>, Vec<B>)
-}
-Iterable<Item = Result<T, E>> {
-    try_collect<C: FromIterator<T>>(self) -> Result<C, E>
 }
 Iterable<Item = Option<T>> {
     collect_option<C: FromIterator<T>>(self) -> Option<C>
@@ -1104,8 +1106,7 @@ Iterable<Item = Option<T>> {
 
 The implemented fallible consumers return Result and stop at the first Err.
 Extrema retain the first tied item and evaluate keys once per item.
-Fallible collection still needs a single owner. Step size zero also needs
-an explicit contract.
+Step size zero still needs an explicit contract.
 
 **Draft — gap** — global grouping and aggregation:
 
@@ -1115,9 +1116,6 @@ Iterable<Item = T> {
     count_by<K: Eq + Hash>(self, key: fn(T) -> K) -> IndexMap<K, u64>
     associate_by<K: Eq + Hash>(self, key: fn(T) -> K) -> IndexMap<K, T>
     chunk_by(self, same_group: fn(T, T) -> bool) -> Iterator<Vec<T>>
-}
-Iterable<Item = String> {
-    join(self, separator: String) -> String
 }
 ```
 
@@ -1221,9 +1219,9 @@ current lifecycle. The proposed ordered outputs use fixed arrays.
 
 ### Pure time values and explicit providers
 
-[Time and tasks](plans/stdlib/time.md) separates pure Duration, Timestamp and
-calendar values from installed clocks, timers and rule databases. The
-new types and services are proposals.
+[Duration](spec/builtins.md#durations) is an opt-in value type.
+[Time and tasks](plans/stdlib/time.md) proposes timestamps, calendar values,
+installed clocks, timers and rule databases.
 
 ### Randomness
 
@@ -1233,10 +1231,15 @@ new types and services are proposals.
 Rng {
     from_seed(seed: u64) -> Rng
     next_u64(self) -> u64
+    next_u32(self) -> u32
     next_f64(self) -> f64
+    next_f32(self) -> f32
     next_bool(self) -> bool
     range_i64(self, min: i64, max: i64) -> i64
+    range_u64(self, min: u64, max: u64) -> u64
+    choose<T>(self, values: Vec<T>) -> Option<T>
 }
+choose_weighted<T>(rng: Rng, entries: [(T, u64)]) -> Option<T>
 shuffle<T>(rng: Rng, values: Vec<T>) -> ()
 ```
 

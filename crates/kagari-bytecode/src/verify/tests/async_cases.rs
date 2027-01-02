@@ -1,8 +1,10 @@
 use super::{call_fixture, check, check_body, emit, fixture, with_origin};
 use crate::{
+    patch::{Function, Part, Patch},
     program::{
         CompactFunction, CompactProgram, DebugLocal, LocalKind, ModuleRef, Origin, PcOrigin,
         contract::{BodyRole, Key, Layout, ServiceRole, Shape},
+        sections::Diagnostics,
     },
     verify::{
         Record, Site, VerifiedCompactProgram, VerifyError,
@@ -95,7 +97,7 @@ fn await_(body: &mut CompactFunction, future: u32, result: ResultSlot) -> u32 {
     with_origin(body, Opcode::Await, Operands::Await { future, result })
 }
 
-pub(super) fn await_fixture(payload: Ty) -> CompactProgram {
+fn await_fixture(payload: Ty) -> CompactProgram {
     let mut program = fixture(&[], &[], Unit);
     let body = &mut program.functions[0];
     let awaitable = future(payload);
@@ -103,6 +105,92 @@ pub(super) fn await_fixture(payload: Ty) -> CompactProgram {
     body.refs.push(SlotType::Value(awaitable));
     mark_resume(body);
     program
+}
+
+#[test]
+fn rebuild_preserves_watch_roots_and_rederives_program_roots_for_changed_captures() {
+    let mut program = await_fixture(Ty::builtin(Unit));
+    let module = &mut program.modules[0];
+    let root = DefinitionId::root(module.identity.clone()).unwrap();
+    let host = Ty::host(root.child(DefinitionKind::HostType, "Handle", 0).unwrap());
+    module.layouts.push(Layout {
+        access: Visibility::Private,
+        shape: Shape::Service {
+            ty: host.clone(),
+            role: ServiceRole::Host,
+            binding: Key {
+                owner: module.identity.clone(),
+                symbol: "Handle".into(),
+                arguments: vec![],
+            },
+        },
+    });
+    let body = &mut program.functions[0];
+    let value = SlotType::Value(host.clone());
+    body.refs.insert(0, value.clone());
+    body.signature.params.push(host.clone());
+    body.signature.result = host.clone();
+    body.refs.resize(65, value.clone());
+    emit(body, Opcode::CaptureRef, Operands::A { a: 0 });
+    let mut changed = body.clone();
+    let cell = SlotType::Cell(host);
+    changed.refs[0] = cell.clone();
+    with_origin(
+        &mut changed,
+        Opcode::ReadCellRef,
+        Operands::Ab { a: 0, b: 64 },
+    );
+    for (body, result) in [(body, 0), (&mut changed, 64)] {
+        let first = await_(body, 1, ResultSlot::Unit);
+        await_(body, 1, ResultSlot::Unit);
+        let end = with_origin(body, Opcode::ReturnRef, Operands::A { a: result });
+        body.debug.locals.push(DebugLocal {
+            name: "watched".into(),
+            bank: SlotBank::Ref,
+            slot: 2,
+            pcs: first..end,
+            kind: LocalKind::Parameter,
+            mutable: false,
+            depth: 0,
+        });
+    }
+    let mut ordinary = fixture(&[], &[], Unit).functions.remove(0);
+    with_origin(&mut ordinary, Opcode::ReturnUnit, Operands::None);
+    program.functions.push(ordinary.clone());
+    program.source_manifest = Some(Diagnostics { documents: vec![] });
+    install_futures(&mut program);
+    let cancel = CancellationToken::default();
+    let rebuild = |image: VerifiedCompactProgram, replacement: CompactFunction| {
+        let patch = Patch {
+            modules: vec![Part::new(replacement.identity.module().clone())],
+            functions: vec![Function::Replace(replacement)],
+            ..Patch::default()
+        };
+        image
+            .rebuild(patch, &Default::default(), NonZeroUsize::MIN, &cancel)
+            .unwrap()
+    };
+    let id = FunctionRef::new(0);
+    let image = VerifiedCompactProgram::new(program, &cancel).unwrap();
+    let image = rebuild(image, ordinary);
+    assert_eq!(image.closure_entry(id).unwrap().captures(), &[value]);
+    let parks = image.park_liveness(id).unwrap();
+    assert_eq!(parks.len(), 2);
+    // Only the first continuation reuses the pending operand in r1.
+    assert_eq!(parks[0].words(0), [0b011, 0b100]);
+    assert_eq!(parks[1].words(0), [0b001, 0b100]);
+    assert_eq!(parks[1].words(1), [0, 0]);
+
+    // After the cell read the proxy in r64, not the cell in r0, is live.
+    let image = rebuild(image, changed);
+    assert_eq!(image.closure_entry(id).unwrap().captures(), &[cell]);
+    let parks = image.park_liveness(id).unwrap();
+    assert_eq!(parks.len(), 2);
+    assert_eq!(parks[0].words(0), [0b010, 0b100]);
+    assert_eq!(parks[1].words(0), [0, 0b100]);
+    for park in parks {
+        assert_eq!(park.words(1), [1, 0]);
+    }
 }
 
 #[test]

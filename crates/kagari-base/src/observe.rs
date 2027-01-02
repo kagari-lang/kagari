@@ -102,8 +102,9 @@ pub fn peak(name: &'static str, value: usize) {
     }
 }
 
+/// CPU time consumed by the current thread, if available, in nanoseconds.
 #[cfg(any(target_os = "macos", target_os = "linux"))]
-fn cpu_ns() -> Option<u64> {
+pub fn thread_cpu_ns() -> Option<u64> {
     let mut ts = timespec {
         tv_sec: 0,
         tv_nsec: 0,
@@ -113,8 +114,9 @@ fn cpu_ns() -> Option<u64> {
         .then(|| ts.tv_sec as u64 * 1_000_000_000 + ts.tv_nsec as u64)
 }
 
+/// CPU time consumed by the current thread, if available, in nanoseconds.
 #[cfg(windows)]
-fn cpu_ns() -> Option<u64> {
+pub fn thread_cpu_ns() -> Option<u64> {
     let (mut creation, mut exit, mut kernel, mut user) = (
         FILETIME::default(),
         FILETIME::default(),
@@ -135,8 +137,9 @@ fn cpu_ns() -> Option<u64> {
         .then(|| (ticks(kernel) + ticks(user)) * 100)
 }
 
+/// CPU time consumed by the current thread, if available, in nanoseconds.
 #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
-fn cpu_ns() -> Option<u64> {
+pub fn thread_cpu_ns() -> Option<u64> {
     None
 }
 
@@ -160,7 +163,7 @@ pub fn span(name: &'static str) -> Option<Span> {
     enabled().then(|| Span {
         name,
         prior: WORKER.with_borrow(|w| (w.elapsed, w.cpu)),
-        cpu: cpu_ns(),
+        cpu: thread_cpu_ns(),
         start: now(),
         local: PhantomData,
     })
@@ -169,7 +172,10 @@ pub fn span(name: &'static str) -> Option<Span> {
 impl Drop for Span {
     fn drop(&mut self) {
         let end = now();
-        let cpu = self.cpu.zip(cpu_ns()).map(|(a, b)| b.saturating_sub(a));
+        let cpu = self
+            .cpu
+            .zip(thread_cpu_ns())
+            .map(|(a, b)| b.saturating_sub(a));
         WORKER.with_borrow_mut(|w| {
             // The sum of completed descendants' self times accounts for
             // each nested interval once, without a depth-dependent stack.

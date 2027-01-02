@@ -99,6 +99,35 @@ pub fn assert_eq<T: PartialEq>(left: T, right: T) {
     }
 }
 
+/// Checks exact equality or an absolute or relative tolerance at `f64` width.
+/// Relative error uses the larger magnitude. NaN never matches, and infinities
+/// match only themselves. Invalid tolerances fail even for equal operands.
+pub fn assert_approx_eq(left: f64, right: f64, abs: f64, rel: f64) {
+    if !abs.is_finite() || abs < 0.0 || !rel.is_finite() || rel < 0.0 {
+        failed_assertion("assert_approx_eq requires finite nonnegative tolerances");
+    }
+    if left == right {
+        return;
+    }
+    if left.is_finite() && right.is_finite() {
+        val distance = (left - right).abs();
+        if distance <= abs {
+            return;
+        }
+        val scale = left.abs().max(right.abs());
+        // Opposite finite extremes can overflow subtraction, but not the ratio.
+        val relative = if distance.is_infinite() {
+            (left / scale - right / scale).abs()
+        } else {
+            distance / scale
+        };
+        if relative <= rel {
+            return;
+        }
+    }
+    failed_assertion("assert_approx_eq failed");
+}
+
 /// Checks inequality through `PartialEq`. Use `!==` inside `assert`
 /// when you need to compare object identity.
 ///

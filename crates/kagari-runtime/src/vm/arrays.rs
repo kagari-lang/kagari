@@ -1,5 +1,3 @@
-use std::slice;
-
 use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::word::{Opcode, read::PreparedInstruction};
 use kagari_exec::{
@@ -101,7 +99,6 @@ impl Vm {
         let result = match root.ty().kind() {
             TyKind::Array(element) => {
                 check_reflection_type(element, ty)?;
-                let value = self.reflect_argument(ty, value)?;
                 let storage = self
                     .view
                     .revision
@@ -110,20 +107,23 @@ impl Vm {
                     .storage_layouts
                     .array(element);
                 self.with_execution([0, 0], cancel, |execution| {
-                    execution.check_reflected_store(value)?;
-                    // SAFETY: checked operands stay rooted. Bounds and ordinary
-                    // Host storage checks run before the store commits.
-                    unsafe { execution.store_array_element(receiver, index, value, storage, false) }
+                    let value = execution.reflect_argument(ty, value)?;
+                    execution.check_cancel()?;
+                    // SAFETY: external roots keep both exact operands live.
+                    // The heap checks bounds and records the write barrier.
+                    unsafe { execution.store_array_element(receiver, index, value, storage) }
+                        .map_err(ReflectionAccessError::from)
                 })?;
                 root.root().clone()
             }
             TyKind::Tuple(items) => {
                 let position = TuplePosition::checked(items, index, ty, cancel)?;
-                let value = self.reflect_argument(ty, value)?;
                 self.with_execution([0, 0], cancel, |execution| {
+                    let value = execution.reflect_argument(ty, value)?;
                     // SAFETY: the tuple and any replacement reference are held by
                     // the caller's external roots through the entire allocation.
                     unsafe { execution.replace_tuple_element(receiver, position, value) }
+                        .map_err(ReflectionAccessError::from)
                 })?
             }
             _ => return Err(ReflectionAccessError::NotIndexed),
@@ -193,16 +193,10 @@ impl Execution<'_> {
         let mut refs = copy_tail(refs, self.cancel)?;
         let mut scalars = copy_tail(scalars, self.cancel)?;
         match (position.bank, value) {
-            (SlotBank::Ref, Returned::Ref(edge)) => {
-                // Reflection requires a storable replacement even though an
-                // ordinary tuple can carry a Host capability transiently.
-                self.reject_host_storage(slice::from_ref(&edge))?;
-                refs[position.offset] = edge;
-            }
+            (SlotBank::Ref, Returned::Ref(edge)) => refs[position.offset] = edge,
             (SlotBank::Scalar, Returned::Scalar(bits)) => scalars[position.offset] = bits,
             _ => return Err(Fault::InvalidAggregateLayout),
         }
-        self.check_parkable(&refs, false)?;
         self.poll_tail(position.counts)?;
         self.check_cancel()?;
         // SAFETY: unchanged edges stay live through the input tuple; the new
@@ -247,14 +241,11 @@ impl Execution<'_> {
                 self.product_literal(frame, storage, base, count, bank)?
             }
             SlotBank::Ref => {
-                // Poll for the physical stride before borrowing the input
-                // window. Quota faults still precede Host checks.
+                // Poll for the physical stride before borrowing the input window.
                 let upcoming = self.heap.upcoming_array_bytes(storage.physical(), count)?;
                 // SAFETY: all local or staged inputs remain rooted in the frame.
                 unsafe { self.poll_heap(upcoming) }?;
                 let start = frame.ref_base as usize + base as usize;
-                let refs = &self.scratch.refs[start..start + count as usize];
-                self.reject_host_storage(refs)?;
                 if storage.physical() != ArrayKind::Ref {
                     // Zero is private until every slot holds an initialized
                     // enum. Cancellation cannot collect or publish a prefix.
@@ -265,8 +256,8 @@ impl Execution<'_> {
                         if index.is_multiple_of(1024) {
                             self.check_cancel()?;
                         }
-                        // SAFETY: the private tail and admitted input are both
-                        // live. No safepoint precedes publication.
+                        // SAFETY: the frame roots the exact input. No safepoint
+                        // intervenes before publication of the private tail.
                         let child = self.scratch.refs[start + index];
                         unsafe {
                             self.insert_array_ref(array, index, 0, child, storage, array_fault)
@@ -274,7 +265,8 @@ impl Execution<'_> {
                     }
                     array
                 } else {
-                    // SAFETY: the frame still roots every admitted input edge.
+                    let refs = &self.scratch.refs[start..start + count as usize];
+                    // SAFETY: the frame still roots every verified input edge.
                     unsafe {
                         self.heap
                             .init_array(ArrayInit::Refs(refs), |_, _| Ok::<_, Fault>(()))
@@ -377,7 +369,6 @@ impl Execution<'_> {
                     self.scratch.refs[refs + dst as usize] = array;
                     return Ok(());
                 }
-                self.reject_host_storage(&[value])?;
                 match self.array_ref_input(value, storage, Fault::from)? {
                     ArrayValue::Wide(tag, bits) => {
                         ArrayInit::RepeatWide([u64::from(tag), bits], count)
@@ -509,7 +500,7 @@ impl Execution<'_> {
         self.materialize(GroupLayout::Enum(layout), Components::pair(pair))
     }
 
-    /// Encode a rooted, admitted input before the first write or shift.
+    /// Encode a rooted input of the exact element type before a write or shift.
     /// Reading the managed leaf and validating its shape cannot collect.
     pub(super) fn array_ref_input(
         &self,
@@ -528,9 +519,9 @@ impl Execution<'_> {
     }
 
     /// # Safety
-    /// The receiver and admitted input must be live. The caller checks
-    /// retention policy before supplying a physical reference. Only
-    /// a private Buffer can shift successors when committing the store.
+    /// The caller keeps the writable receiver and exact element live in
+    /// this actor and supplies the receiver's linked layout. Only a private
+    /// Buffer can shift successors when committing the store.
     pub(super) unsafe fn insert_array_ref(
         &mut self,
         array: GcSlot,
@@ -553,7 +544,6 @@ impl Execution<'_> {
         unsafe { self.heap.array_shift_right(array, index, count, input) }.map_err(fault)
     }
 
-    /// Reference stores can reject Host capabilities before the write.
     pub(super) fn set_array_ref(
         &mut self,
         frame: CallFrame,
@@ -566,17 +556,20 @@ impl Execution<'_> {
         let edge = registers.refs[instruction.c() as usize];
         // SAFETY: both verified operands stay rooted until the checked store.
         unsafe {
-            self.store_array_element(
+            self.insert_array_ref(
                 array,
                 index,
-                Returned::Ref(edge),
+                0,
+                edge,
                 body.array_transfer(instruction),
-                instruction.dispatch.storage_safe(),
+                array_fault,
             )
         }
     }
 
-    // Both operands are rooted, with the exact verified element type.
+    /// # Safety
+    /// The writable receiver and replacement must stay rooted. The layout
+    /// and value must match the receiver's exact verified element type.
     #[inline]
     pub(super) unsafe fn store_array_element(
         &mut self,
@@ -584,21 +577,16 @@ impl Execution<'_> {
         index: usize,
         value: Returned,
         storage: ArrayStorage,
-        storage_safe: bool,
     ) -> Result<(), Fault> {
         match value {
-            Returned::Ref(edge) => {
-                if !storage_safe {
-                    self.reject_host_storage(slice::from_ref(&edge))?;
-                }
-                return unsafe {
-                    self.insert_array_ref(array, index, 0, edge, storage, array_fault)
-                };
+            Returned::Ref(edge) => unsafe {
+                self.insert_array_ref(array, index, 0, edge, storage, array_fault)
+            },
+            Returned::Scalar(bits) => {
+                unsafe { self.heap.array_set_scalar(array, index, bits) }.map_err(array_fault)
             }
-            Returned::Scalar(bits) => unsafe { self.heap.array_set_scalar(array, index, bits) },
             Returned::Unit => unreachable!("Unit occupies a zero scalar slot"),
         }
-        .map_err(array_fault)
     }
 }
 
@@ -700,8 +688,7 @@ impl Registers<'_> {
     }
 
     /// The interpreter and projected effects consume the same linked operand.
-    /// Reference stores require a safe carrier or an actor without handles.
-    /// Other stores use the dynamic check in `store_array_element`.
+    /// Wide and Product transfers use their own complete element codecs.
     #[inline(always)]
     pub(super) fn array_access(
         &mut self,

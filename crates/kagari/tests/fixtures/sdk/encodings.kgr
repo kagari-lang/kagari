@@ -1,0 +1,78 @@
+use std::base64;
+
+use std::base64::{Alphabet, Padding};
+
+use std::hex;
+
+fn vector(bytes: [u8], alphabet: Alphabet, padded: String, unpadded: String) {
+    assert_eq(base64::encode(bytes, alphabet, Padding::Required), padded);
+    assert_eq(base64::encode(bytes, alphabet, Padding::Omitted), unpadded);
+    assert_eq(base64::decode(padded, alphabet, Padding::Required).unwrap(), bytes);
+    assert_eq(base64::decode(unpadded, alphabet, Padding::Omitted).unwrap(), bytes);
+}
+
+fn rejected(result: Result<[u8], hex::DecodeError>, offset: u64) {
+    val error: base64::DecodeError = result.unwrap_err();
+    assert_eq(error.offset, offset);
+}
+
+pub fn check() {
+    assert_eq(hex::encode(b""), "");
+    assert_eq(hex::decode("").unwrap(), b"");
+    assert_eq(hex::encode(b"foobar"), "666f6f626172");
+    assert_eq(hex::encode(b"\x00\x09\xAB\xCD\xEF\xFF"), "0009abcdefff");
+    assert_eq(hex::decode("0009aBcDeFfF").unwrap(), b"\x00\x09\xAB\xCD\xEF\xFF");
+    rejected(hex::decode("abc"), 3u64);
+    rejected(hex::decode("0x12"), 1u64);
+    rejected(hex::decode("01G"), 2u64);
+    rejected(hex::decode("ab cd"), 2u64);
+    rejected(hex::decode("aé"), 1u64);
+    val first = hex::decode("ff").unwrap();
+    val second = hex::decode("ff").unwrap();
+    first[0] = 0u8;
+    assert_eq(second, b"\xFF");
+
+    val standard = Alphabet::Standard;
+    val url = Alphabet::UrlSafe;
+    val required = Padding::Required;
+    val omitted = Padding::Omitted;
+    // RFC 4648 section 10, followed by binary inputs that exercise both alphabet-specific digits.
+    vector(b"", standard, "", "");
+    vector(b"f", standard, "Zg==", "Zg");
+    vector(b"fo", standard, "Zm8=", "Zm8");
+    vector(b"foo", standard, "Zm9v", "Zm9v");
+    vector(b"foob", standard, "Zm9vYg==", "Zm9vYg");
+    vector(b"fooba", standard, "Zm9vYmE=", "Zm9vYmE");
+    vector(b"foobar", standard, "Zm9vYmFy", "Zm9vYmFy");
+    vector(b"\xFB\xFF", standard, "+/8=", "+/8");
+    vector(b"\xFB\xFF", url, "-_8=", "-_8");
+    vector(b"\xFF", url, "_w==", "_w");
+    vector(b"\x00\xFF\x80", url, "AP-A", "AP-A");
+    val empty = base64::decode("", url, omitted).unwrap();
+    assert(!(empty === base64::decode("", url, omitted).unwrap()));
+
+    rejected(base64::decode("A", standard, required), 1u64);
+    rejected(base64::decode("Zm9vA", url, omitted), 5u64);
+    rejected(base64::decode("Zg", standard, required), 2u64);
+    rejected(base64::decode("Zg=", standard, required), 3u64);
+    rejected(base64::decode("Zm8", url, required), 3u64);
+    rejected(base64::decode("=AAA", standard, required), 0u64);
+    rejected(base64::decode("Z===", standard, required), 1u64);
+    rejected(base64::decode("Zg=A", standard, required), 3u64);
+    rejected(base64::decode("Zg===", standard, required), 4u64);
+    rejected(base64::decode("Zg==AA==", standard, required), 4u64);
+    rejected(base64::decode("Zm9v=", standard, required), 4u64);
+    rejected(base64::decode("Zg==", standard, omitted), 2u64);
+    rejected(base64::decode("-_8=", url, omitted), 3u64);
+    rejected(base64::decode("Zh==", standard, required), 1u64);
+    rejected(base64::decode("Zm9=", standard, required), 2u64);
+    rejected(base64::decode("Zm9v_x", url, omitted), 5u64);
+    rejected(base64::decode("-_9", url, omitted), 2u64);
+    rejected(base64::decode("+_8=", standard, required), 1u64);
+    rejected(base64::decode("-/8", url, omitted), 1u64);
+    rejected(base64::decode("-w==", standard, required), 0u64);
+    rejected(base64::decode("+w==", url, required), 0u64);
+    rejected(base64::decode("Zm 9v", standard, required), 2u64);
+    rejected(base64::decode("Zm9v\n", url, omitted), 4u64);
+    rejected(base64::decode("Zm9vé", standard, required), 4u64);
+}

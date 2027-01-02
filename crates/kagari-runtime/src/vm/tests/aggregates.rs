@@ -904,8 +904,7 @@ fn nested_projection_preserves_the_child_and_faults_before_publication() {
     if cfg!(target_pointer_width = "64") {
         assert_eq!(vm.heap.live_bytes(), 0);
         assert_eq!(vm.dedicated.as_ref().unwrap().general_enum_effects, 0);
-        // Withhold the proof on a copy to check the uncommitted fallback.
-        // The linked constructor must retire its root even with handles.
+        // A non-inline child requires fallback without retiring the input.
         let body = vm.view.revision.function(make).unwrap();
         let op = body
             .packed_instructions()
@@ -922,14 +921,13 @@ fn nested_projection_preserves_the_child_and_faults_before_publication() {
             refs: &mut vec![GcSlot::NULL; refs],
             scalars: &mut vec![0; scalars],
         };
-        let child = GcSlot::inline_enum(0, None).unwrap();
-        window.refs[op.a() as usize] = child;
-        let mut unproved = op;
-        unproved.dispatch = Dispatch::EnumRef;
-        assert!(!window.try_make_enum(body, &unproved, true));
-        assert_eq!(window.refs[op.a() as usize], child);
+        let boxed = vm.heap.alloc_leaf(0, &[1]).unwrap();
+        window.refs[op.a() as usize] = boxed;
+        assert!(!window.try_make_enum(body, &op));
+        assert_eq!(window.refs[op.a() as usize], boxed);
         assert!(window.refs[op.c() as usize].is_null());
-        assert!(window.try_make_enum(body, &op, true));
+        window.refs[op.a() as usize] = GcSlot::inline_enum(0, None).unwrap();
+        assert!(window.try_make_enum(body, &op));
         assert_eq!(
             window.refs[op.c() as usize],
             GcSlot::inline_enum(1, Some(0)).unwrap()

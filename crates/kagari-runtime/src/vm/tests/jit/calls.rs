@@ -27,7 +27,10 @@ use crate::{
     },
     compact::jit::{JitMode, JitPreparation, JitPreparationConfig, JitPreparationError},
     heap::GcSlot,
-    vm::{Argument, CallFrame, Fault, FaultOrigin, RuntimeLimits, SharedProgram, Value, Vm},
+    vm::{
+        Argument, CallFrame, Fault, FaultOrigin, ResultOwner, RuntimeLimits, SharedProgram, Value,
+        Vm,
+    },
 };
 
 use super::{SHIM_STACK_BYTES, StaticCode, assert_vm_idle, parameter};
@@ -293,20 +296,21 @@ fn selected_protocol_preserves_stack_admission_and_executes_the_verified_operand
 
         // The unused reference slot in the helper still consumes stack budget.
         let limits = execution.limits;
+        let retained = execution.image.code.resolved(BodyIndex::new(CALLER as u32)).child(exact);
         execution.limits.max_stack_bytes = size_of::<CallFrame>() + 3 * size_of::<u64>();
         assert!(matches!(
-            execution.reenter_admitted((exact,None),Some(execution.image.code.resolved(BodyIndex::new(CALLER as u32)).child(exact)),None,args),
+            execution.reenter_admitted((exact, None), Some(retained.clone()), None, args, ResultOwner::Rust),
             Err(error) if matches!(error.fault, Fault::StackOverflow) && error.location.is_none()
         ));
         execution.limits = limits;
         execution.scratch.reentry_depth = u8::MAX;
         assert!(matches!(
-            execution.reenter_admitted((exact,None),Some(execution.image.code.resolved(BodyIndex::new(CALLER as u32)).child(exact)),None,args),
+            execution.reenter_admitted((exact, None), Some(retained.clone()), None, args, ResultOwner::Rust),
             Err(error) if matches!(error.fault, Fault::NativeStackOverflow) && error.location.is_none()
         ));
         execution.scratch.reentry_depth = 0;
         assert!(matches!(
-            execution.reenter_admitted((exact,None),Some(execution.image.code.resolved(BodyIndex::new(CALLER as u32)).child(exact)),None,args),
+            execution.reenter_admitted((exact, None), Some(retained), None, args, ResultOwner::Rust),
             Ok(Value::Scalar(0))
         ));
         assert_eq!(execution.scratch.reentry_depth, 0);
@@ -333,7 +337,8 @@ fn selected_protocol_preserves_stack_admission_and_executes_the_verified_operand
                         .child(exact)
                 ),
                 None,
-                args
+                args,
+                ResultOwner::Rust
             ),
             Ok(Value::Scalar(1))
         ));

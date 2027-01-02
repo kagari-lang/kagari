@@ -30,9 +30,10 @@ cancellation/trap origins, GC root/stress invariants, or hot-reload recovery.
 
 ### Already landed or retired (do not rebuild)
 
-- **Host-free layout/capture proofs:** `crates/kagari-bytecode/src/verify/host_free.rs`
-  (including mutable Host-free layouts) and its native closure wiring are
-  shipped; Topic 3 only diagnoses remaining closure SROA rejections.
+- **Closure SROA:** diagnose remaining escape and recovery constraints. Ordinary
+  [storage and capture](../../spec/host-interop.md#external-host-access-and-scope)
+  need no proof that a graph excludes Host proxies. Preserve the runtime check
+  at [callback delivery](../../spec/embedding-api.md#retained-script-callbacks).
 - **VM `BodyRef` member cache:** shipped in `crates/kagari-runtime/src/code.rs`
   and `code/selection.rs`.
 - **Direct MIR integer `Range` lowering & general `Guards` inequality refinement:**

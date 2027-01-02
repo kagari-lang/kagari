@@ -176,6 +176,39 @@ impl<T> Option<T> {
         }
     }
 
+    /// Map a present value or return `default`. The caller evaluates `default` even on `Some`.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// fn main() {
+    ///     assert_eq(Some("tea").map_or(0u64, |s| s.len()), 3u64);
+    /// }
+    /// ```
+    pub fn map_or<U>(self, default: U, map: fn(T) -> U) -> U {
+        match self {
+            Some(value) => map(value),
+            None => default,
+        }
+    }
+
+    /// Call `map` for `Some` or `fallback` for `None`, never both.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// fn main() {
+    ///     val name: Option<String> = None;
+    ///     assert_eq(name.map_or_else(|| 0u64, |s| s.len()), 0u64);
+    /// }
+    /// ```
+    pub fn map_or_else<U>(self, fallback: fn() -> U, map: fn(T) -> U) -> U {
+        match self {
+            Some(value) => map(value),
+            None => fallback(),
+        }
+    }
+
     /// Runs the next optional step only for `Some` and returns its result directly.
     /// Both a missing input and a failed lookup give `None`.
     ///

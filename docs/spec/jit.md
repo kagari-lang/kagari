@@ -35,7 +35,7 @@ See the [backend contract](codegen-backend.md).
 
 Synchronous formatting runs through the same rooted Runtime effect as
 other local operations. Constructing a cold Future stages the complete
-verified capture and argument window. Runtime checks parkability and
+verified capture and argument window. Runtime roots the managed inputs and
 retains the selected resume body before publishing the result. The resume
 body, including any `Await`, stays in the interpreter. Skipping either
 construction or formatting incurs no call to its Runtime helper.
@@ -87,15 +87,13 @@ immutable text queries and checked range moves.
 This route requires the exact active installation without exclusions
 or sticky failure. Both cancellation modes use the same route. When
 enabled, the call poll precedes the operation. It requires no spare
-Script frame. A selected square root, length, element read or
-scalar element write can execute without any Runtime transition,
-including inside an adopted private call. The general entry preserves the original Native call
-whether its arguments use scalar snapshots or rooted banks.
-Where a store bypasses the Host retention checks,
-the verified input and activation must rule out a violation. Registering
-a schema alone creates no proxies. On a failed guard,
-call the original operation at the same word PC and preserve its outgoing
-arguments. Keep other providers and result adapters behind Runtime.
+Script frame. Selected square roots, lengths, element reads and Buffer
+writes (scalar or reference) can execute without a stateful Runtime
+transfer, including inside an adopted private call. The general entry preserves the
+original Native call whether its arguments use scalar snapshots or rooted
+banks. On an installation miss, call the original operation at the same
+word PC with its outgoing arguments intact. Keep other providers and
+result adapters behind Runtime.
 
 Installed checked and overflowing integer methods may produce the
 components of the [specified result](value-semantics.md#explicit-integer-arithmetic)
@@ -483,8 +481,8 @@ and body fixes the capture prefix. Both construction paths initialize
 the same reference and scalar tails. Load from the current receiver
 on each execution, even after a successful call to the same body. A
 verified Cell slot always refers to one mutable payload. A copy preserves
-that identity. A reference write still requires Runtime's parking checks.
-Neither proof permits assuming an ordinary field or an enum tag is fixed.
+that identity. Neither proof permits assuming an ordinary field or an
+enum tag is fixed.
 
 A scalar-only argument captures its value at the original move, even if
 a later operand overwrites the source. Preserve the selected value
@@ -541,8 +539,11 @@ A synchronous bridge from generated code to a Script child owns a typed,
 non-copyable `BridgeSink`. It binds the caller's leased operation, expected
 result, protected destination and saved drive floor. Direct and converted
 returns validate the complete result before committing once. Nested drives
-do not inherit the sink. Only an external return applies the Host escape
-check. A static initializer completes its cell, not the bridge reply.
+do not inherit the sink. An internal Script return may pass a scoped Host
+proxy within its scope. Before publishing a direct Host result to Rust,
+including on synchronous reentry, Runtime validates the live capability
+and permission to transfer it. Returning an opaque root does not export
+its children. A static initializer completes its cell, not the bridge reply.
 
 On success, reacquire moved banks, copy back the core's updated roots
 and required scalar outputs and restore the ingress before resuming.
@@ -577,13 +578,18 @@ admitted expansion a unique verified supplier establishes the
 hidden receiver's bank. Read the current
 word of the rooted interface box. A field access additionally requires
 the verified concrete layout of the method parameter. An old image
-cannot reuse this selection after publication.
+cannot reuse this selection after publication. Boxing is not a capability
+check. Even a unique or inlined target must validate a Host receiver at
+dispatch or use Runtime. A mapped Host method acquires its loan only once.
 
-All guards precede a write. A miss runs the original effect
-with the same fault PC. A direct edge write additionally requires that the
-verified carrier cannot expose a Host proxy, even through tuples. Runtime retains the
-complete storage check for other carriers. The compiler writes only the
-scalar inputs required by an effect into their verified slots. It calls
+Managed stores, captures and parking copy typed slots, not authority over
+Rust payloads. They neither traverse the graph for Host proxies nor depend
+on whether the actor has issued handles. A rooted proxy can outlive its
+registration; each Host access still checks current authority and liveness.
+
+All guards precede a write. A miss runs the original effect with the same
+fault PC. The compiler writes only the scalar inputs required by an
+effect into their verified slots. It calls
 Runtime with the activation and word PC and reloads a scalar output from
 the renewed bank only after success. A certified self-tail restart renews
 the bases as well.
@@ -595,15 +601,18 @@ an allocation-free descendant can miss a stack check and cause the ingress
 banks to be reused or relocated.
 Preserve staged arguments independently. After success restore live values,
 retire dead homes and use the current root to read the payload. Aliased
-mutation remains visible and reference stores retain their carrier and Host
-restrictions. See [root placement](../architecture/runtime/calls.md#same-image-machine-calls).
+mutation remains visible. Reference stores require the exact carrier and
+write barrier. See [root placement](../architecture/runtime/calls.md#same-image-machine-calls).
 
 The [store barrier](codegen-backend.md#managed-reference-stores) can call
 the noncollecting `remember` leaf inside a private call or from retained
 code. The leaf preserves bank bases, roots and values. It may grow the
-actor's dirty log, refresh the heap borrow and close the reservation ceiling. Generated allocation must
-observe that ceiling. No callback, safepoint, unwind or retry of the
-committed store is permitted.
+actor's dirty log, refresh the heap borrow and close the reservation ceiling.
+Mark each affected card of an old parent even if it is already remembered.
+Use the physical extent, not a shorter proven bound, to locate the cards.
+If logging fails, the write stands and `full_required` disables further
+leaf reservations until full collection.
+No callback, safepoint, unwind or retry of the committed store is permitted.
 
 For a fixed array, verification fixes the element layout and publication
 requires every slot initialized. A reference read may return an inline
@@ -621,9 +630,17 @@ can omit the comparison, not the capacity needed to locate the occupancy
 bitmap after the payload. Test occupancy before a read, including when
 stride is zero. Commit all fields before setting the corresponding bit,
 preserving neighboring bits. No miss, poll or collection can split this
-write. A direct read must preserve any required pre-publication check;
-otherwise use the checked grouped call. The general entry still uses the
-original banked Native operation and its fault location.
+write.
+
+A direct grouped Buffer read checks cancellation on entry, then checks the
+full `u64` index (`IndexOutOfBounds`) before occupancy (`ScriptTrap`). Load
+and decode every field into bounded scalar temporaries before the inline
+exit cancellation check at the original Native word PC. Neither failure nor
+cancellation may publish any destination, including one sharing the index's
+home. Publish the complete group before retiring the argument window. Both
+polls disappear when execution cancellation is disabled. Fixed array reads
+have no Native exit check. The general entry still uses the original banked
+Native operation and its fault location.
 
 A fixed-width Buffer constructor can pass the linked physical kind and
 original u64 count to a noncollecting reservation. It must produce
@@ -661,16 +678,22 @@ the dynamic extent. These facts do not identify the object, validate a
 store value or authorize reusing an interior pointer across collection.
 
 For a direct fixed-array operation, installed element read or installed
-scalar Buffer write, a failed bounds comparison reports
+scalar or reference Buffer write, a failed bounds comparison reports
 `ArrayIndexOutOfBounds` through the [native trap status](../../crates/kagari-exec/src/jit.rs)
 at the original access or Native call word. A managed Buffer read
 also reports a script trap for an in-range vacancy. Never resume after
 the failed access.
-A speculative substitution can still replay the original call before
-committing its writes. Reference stores requiring Host admission stay
-in Runtime. There, conversion to a valid index carrier precedes Host
-checks and the physical length comparison follows them. A guarded
-reference write to a Buffer must preserve that same order on a miss.
+
+`InstalledOp::Write(ArrayKind::Ref)` is a `NativeEffect::Store`, not a
+recoverable call. With execution cancellation enabled, cancellation observed
+at the original call's entry poll wins even for `u64::MAX`. Next require
+the `u64` index to fit `u32`, then check it against physical capacity.
+Both failures report `ArrayIndexOutOfBounds` (`IndexOutOfBounds` to the
+caller). One unsigned comparison of the full index against the zero-extended
+capacity is equivalent. There is no intermediate or exit poll. Cancellation
+requested after the poll cannot mask a bounds fault or split the write.
+Keep the receiver and non-null value rooted through the store and its
+barrier, then retire the window. Never replay a committed write.
 
 A verified scalar store to a fixed array or an exact installed Buffer
 takes the canonical value of the element type. Use its storage width
@@ -724,8 +747,8 @@ prefix. Equal prefixes use the full byte lengths. The installed result
 must be the exact immediate Ordering or Some(Ordering) from the linked
 layout. Longer common extents keep Runtime's inter-batch polls.
 
-Cell reads and scalar writes can use the field
-layout. Cell reference writes retain Runtime parkability checks.
+Cell reads and scalar writes can use the field layout. Reference writes
+preserve the Cell's identity and follow the same managed store rules.
 [Range values](builtins.md#range-values-and-bounds) use ordinary struct
 operations. Concrete integer loops poll at emitted calls and taken back
 edges. Explicit cursor calls retain normal call selection, allocation
@@ -861,21 +884,13 @@ A linked JIT constructor can request a slot of its exact allocator class
 from an existing page. The reservation leaf preserves the caller's windows
 and cannot collect, reenter or grow storage.
 A miss consumes no slot or charge and executes the original effect at its
-original PC. The ordinary path owns collection, resource faults and
-storage checks. A successful reservation charges the physical stride.
+original PC. The ordinary path owns collection and resource faults.
+A successful reservation charges the physical stride.
 Generated code must initialize the complete header and both typed tails,
 publish the result and retire outgoing roots before any possible transfer
-or failure. This requires the active installation, proof
-that the stored edges need no Host check, and space for all metadata.
-For ordinary struct, variant and array construction, the verified
-incoming types can prove that no Host proxy is exposed through ordinary
-storage. Apply that proof to the selected variant only. Reference repeats
-carry the element proof through lowering: a safe repeat may use the allocation
-leaf even with live handles. Preserve count, capacity and collection guards.
-It cannot replace a transitive capture or parking check. Runtime may
-instead exclude all issued handles for the duration of the activation.
-Scalar-only construction, sealed reads and moves of elements already
-in Buffer storage require no such exclusion.
+or failure. This requires the active installation, the exact verified
+layout and space for all metadata. Preserve count, capacity and collection
+guards for reference repeats and keep the seed rooted until publication.
 The linker can encode a struct's [inline allocation epoch](../architecture/runtime.md#values-and-roots)
 in the initialized header. Overflowing epochs use the ordinary struct
 allocator. Reference arrays and boxed variants never require this record.
@@ -903,9 +918,7 @@ image. A miss leaves the bit and charge untouched for Runtime to resolve.
 Each instance still has its own identity, capture tails and allocation
 charge. Sweep retires a tagged binding only when no instance is reachable
 in that actor. Untagged bindings expire before individual address reuse.
-Named callables keep ordinary current-body selection. When a Host
-capture walk is required it retains its polls. A proof excluding
-issued handles permits the same finite tail copy in both modes.
+Named callables keep ordinary current-body selection.
 
 [Scalar replacement](../../crates/kagari-codegen/src/compact/graph/escape.rs)
 can represent a fresh struct, tuple or closure by its private fields.
@@ -915,14 +928,12 @@ A field lane can acquire a join parameter. Identities with different
 definitions cannot merge. An identity comparison, unknown use or
 publication still needs storage. A rooted child cannot lose its last
 owner across a possible collection. Heap quotas charge actual storage
-only. A closure with a transitively Host-free verified capture prefix can
-be scalar-replaced even after Host issuance, subject to the ordinary escape
-and lifetime checks. Otherwise a closure immediately before a partially
-expanded call can defer its checked construction to the original path only
-if the bypass excludes all issued Host handles. Even an always-empty
-traversal needs this guard. Otherwise perform the original retention check
-before the call poll. Keep the evaluated captures live
-until the decision. Never move a staged argument window.
+only. A closure immediately before a partially expanded call may defer
+construction to the path that needs it. `FrameFits` tests call admission
+without consuming storage or inspecting captures. On a miss, preserve the
+original construction and call sites. Keep the evaluated captures live
+until the decision and preserve the call poll. Never move a staged argument
+window.
 
 A [guarded allocation](../../crates/kagari-codegen/src/compact/graph/escape/sink.rs)
 can move to the first observation that dominates all escapes. No
@@ -956,7 +967,7 @@ The move cannot collect or call Script. Keep managed edges under Runtime
 ownership. A [Core-dependent AOT export](aot.md) uses the same proof.
 
 A linked Buffer operation must preserve vacant-slot faults, full-width
-bounds, storage and parking checks. Publish a loaded reference before
+bounds and the exact physical layout. Publish a loaded reference before
 retiring inputs. No miss may follow a committed write. A Buffer
 constructor can use an existing page only when no collection is due.
 Charge the full stride and produce a distinct initialized Buffer even

@@ -1,0 +1,87 @@
+use std::cmp::Ordering;
+
+use std::collections::{BTreeMap, BTreeSet};
+
+struct Key {
+    val number: i32,
+}
+
+static val TABLE: BTreeMap<Key, i32> = BTreeMap::new();
+
+static val MEMBERS: BTreeSet<Key> = BTreeSet::new();
+
+static val ORIGINAL: Key = Key { number: 3 };
+
+static var CMP_EFFECT: i32 = 0;
+
+impl PartialEq for Key {
+    fn eq(self, other: Self) -> bool {
+        self.number == other.number
+    }
+}
+
+impl Eq for Key {}
+
+impl PartialOrd for Key {
+    fn partial_cmp(self, other: Self) -> Option<Ordering> {
+        self.number.partial_cmp(other.number)
+    }
+}
+
+impl Ord for Key {
+    fn cmp(self, other: Self) -> Ordering {
+        CMP_EFFECT |= 1;
+        self.number.cmp(other.number)
+    }
+}
+
+pub fn start() {
+    TABLE.insert(ORIGINAL, 30);
+    MEMBERS.insert(ORIGINAL);
+    TABLE.insert(Key { number: 1 }, 10);
+    MEMBERS.insert(Key { number: 1 });
+    CMP_EFFECT = 0;
+}
+
+pub fn take_effect() -> i32 {
+    val effect = CMP_EFFECT;
+    CMP_EFFECT = 0;
+    effect
+}
+
+pub fn lookup() -> (Option<i32>, i32, bool, i32) {
+    val key = Key { number: 3 };
+    val value = TABLE.get(key);
+    val map_effect = take_effect();
+    val found = MEMBERS.contains(key);
+    (value, map_effect, found, take_effect())
+}
+
+pub fn insert(number: i32, value: i32) -> (Option<i32>, i32, bool, i32) {
+    val key = Key { number: number };
+    val previous = TABLE.insert(key, value);
+    val map_effect = take_effect();
+    val added = MEMBERS.insert(key);
+    (previous, map_effect, added, take_effect())
+}
+
+pub fn ordered(grown: bool) -> bool {
+    val expected = if grown {
+        [(1, 10), (2, 20), (3, 42)]
+    } else {
+        [(1, 10), (3, 30)]
+    };
+    val entries = TABLE.iter();
+    val members = MEMBERS.iter();
+    for (number, expected_value) in expected {
+        val (key, value) = entries.next().unwrap();
+        val member = members.next().unwrap();
+        if key.number != number || member.number != number || value != expected_value {
+            return false;
+        }
+        if number == 3 && (key !== ORIGINAL || member !== ORIGINAL) {
+            return false;
+        }
+    }
+    entries.next().is_none() && members.next().is_none()
+}

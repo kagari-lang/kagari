@@ -132,20 +132,12 @@ impl VerifiedCompactProgram {
         for index in dirty {
             cancel.check().ok()?;
             let mut budget = Budget::for_body(&self.program.functions[index], cancel);
-            let mut facts =
+            let facts =
                 verify_function(&product, index, None, &mut diagnostics, &mut budget).ok()?;
             if diagnostics != Diagnostics::Complete {
                 return None;
             }
-            // Only ordinary bodies can change on this path. Resume bodies may
-            // have relocated diagnostics, but keep their exact reference bank.
-            if !facts.park_liveness.is_empty() {
-                let mask = &self.park_liveness[index].first()?.host_free;
-                for park in &mut facts.park_liveness {
-                    cancel.check().ok()?;
-                    park.host_free.clone_from(mask);
-                }
-            }
+
             self.decoded[index] = facts.decoded;
             self.starts[index] = facts.starts;
             self.relocates[index] = facts.relocates;

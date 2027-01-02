@@ -674,7 +674,6 @@ fn allocation(units: &[Arc<Unit>], body: &PreparedFunc, site: Constructor) -> Op
         // The verifier distinguished generated entries from named values.
         // Only a generated entry has a capture layout (even when empty)
         // and an exact address. Named values need ordinary selection.
-        // The allocation guard retains any required Host walk.
         ConstructorKind::Closure(wire) => {
             let target = units.get(wire.index())?.body(BodyIndex::from_wire(wire))?;
             let captures = target.closure_captures?;
@@ -690,10 +689,7 @@ fn allocation(units: &[Arc<Unit>], body: &PreparedFunc, site: Constructor) -> Op
         }
     };
     Some(Allocation {
-        site: Constructor {
-            requires_host_check: site.requires_host_check && roots != 0,
-            ..site
-        },
+        site,
         layout: GcHeap::native_layout(tail, [roots, scalars])?,
     })
 }

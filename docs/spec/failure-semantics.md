@@ -18,6 +18,15 @@ marks a branch excluded by a program invariant. Both use `panic`, reporting
 `ScriptPanic` with `not yet implemented` and `entered unreachable code`
 respectively. Neither permits the optimizer to assume the call cannot be reached.
 
+`core::panic::assert_approx_eq(left: f64, right: f64, abs: f64, rel: f64)`
+requires finite nonnegative tolerances. Invalid tolerances trap even for equal
+operands. Exact equality includes same-sign infinities and both signed zeros.
+NaN never compares equal. Otherwise both operands must be finite and their
+absolute difference must not exceed `abs` or their difference relative to
+the larger magnitude must not exceed `rel`. The Std `approx_eq` methods use
+the same rule at the receiver width. A failed assertion uses the ordinary
+assertion reporting path.
+
 Assertions remain active in Release. Evaluate operands once in source order
 and compare once using PartialEq. A failed comparison does not format
 operands implicitly. `assert_with`, `assert_eq_with` and `assert_ne_with`
@@ -116,11 +125,17 @@ all effects that occurred while computing its result.
 For one store, check the target, value, access and arithmetic before writing.
 An invalidated target or a failed RHS prevents that store, not earlier effects
 of evaluating the receiver, index or RHS. See [assignment order](value-semantics.md#evaluation-and-assignment).
-[Cancellation](execution.md#opt-in-execution-cancellation) is cooperative: a
-request during a valid commit does not interrupt or undo it.
+During ordinary execution, including observation with `drive_observed`, Script
+[cancellation](execution.md#opt-in-execution-cancellation) is cooperative.
+When enabled, Script checks occur at calls and taken backward transfers, not
+between the stores of a valid commit. A request does not interrupt or undo it.
 
-**Collections.** Validate growth before publishing new contents. A failed
-reserve or rebuild preserves the original contents and cursor revision.
+**Collections.** Validate growth before publishing new contents. In ordinary
+execution, including cooperative cancellation, a failed reserve or rebuild
+preserves the original contents and cursor revision. Cancellation at an
+[interactive debugger stop](debugger.md#actor-control) can instead unwind
+between individual stores. Runtime safety and cleanup still hold, but Script
+multi-field updates are not transactional at arbitrary instruction boundaries.
 Retained capacity and storage awaiting reclamation still count against managed
 limits. Clearing or truncating does not promise immediate release. Follow
 [allocation boundaries](execution.md#allocation-driven-collection) and

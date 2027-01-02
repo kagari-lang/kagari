@@ -517,7 +517,6 @@ mod tests {
             pc: 4,
             dst: 0,
             kind: ConstructorKind::Closure(FunctionRef::new(3)),
-            requires_host_check: false,
             args: Default::default(),
         };
         let layout = AllocationLayout {

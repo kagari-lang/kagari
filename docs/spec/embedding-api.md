@@ -152,11 +152,12 @@ observed cancellation, stack exhaustion, allocation failure or resource limits.
 
 `KagariFnDesc.callbacks` supplies one exact signature per callback parameter,
 in order. `kagari_ctx_call_callback` reenters on the active publication using
-callback-local roots. `kagari_ctx_root_retain` promotes a parkable argument to
+callback-local roots. `kagari_ctx_root_retain` promotes a callback-local root to
 an independently owned actor handle. `kagari_runtime_call_callback` adopts the
 current publication: the retained body stays pinned but ordinary inner calls
-use current implementations. Closures carrying scoped capabilities cannot be
-retained. Release actor handles with `kagari_root_drop`.
+use current implementations. The [capture check](#retained-script-callbacks)
+precedes delivery of the callback to C, not the later retain operation.
+Release actor handles with `kagari_root_drop`.
 
 `ModuleBuilder::dynamic_host_type` declares nominal types. Bind a qualified
 name with `Program::dynamic_host_type` or `kagari_program_bind_host_type` for
@@ -226,6 +227,9 @@ under their respective features.
 | `std-io` | `StdModule::Io` | |
 | `stdlib` | `with_stdlib()` | All six groups above |
 | `std-log` | `with_log_sink(sink)` | Selects Log and supplies the destination |
+| `std-time` | `StdModule::Time` | Pure duration arithmetic |
+| `std-digest` | `StdModule::Digest` | CRC-32 and SHA-256 without the Bytes group |
+| `std-bytes` | `StdModule::Bytes` | Includes binary, hex and base64; no Collections dependency |
 
 A host implements [`kagari::log::Sink`](../../crates/kagari-stdlib/src/log.rs).
 The sink is shared by that installation. `enabled` filters by level and
@@ -587,9 +591,15 @@ A synchronous `func_with_ctx` can receive a script function by value as
 `fn(i32) -> i32`. Store it in actor data or another host-owned registry.
 Clones share one root lease without requiring `A` or `R` to be cloneable.
 The lease is `Send + Sync` and may outlive the actor, but calling it on
-another actor, even a sibling, fails with `StaleHandle`. Retention checks
-the entire captured graph, not just the signature: capturing a scoped Host
-loan cannot turn it into a durable capability.
+another actor, even a sibling, fails with `StaleHandle`.
+
+Script can capture and store Host proxies without walking the graph. Before
+first handing a `CallbackRoot` or `DynamicCallbackRoot` to Rust or C as a
+synchronous provider argument or a dynamic Script return value, the runtime
+checks the entire reachable capture graph. Any scoped Host proxy prevents
+handoff, even if the provider would not retain the callback. A revoked durable
+proxy may remain captured, but accessing it still fails. Cloning an existing
+callback lease does not repeat the check.
 
 `Runtime::call_callback(&hook, args)` and `call_callback_with_cancel` use
 normal synchronous entry, including publication adoption, the one-shot
@@ -806,7 +816,10 @@ arguments and a scalar, `Option<scalar>` or `Result<scalar, NativeFault>`
 return. For exact typed arguments and results, pass `typed::<N>()` for a
 `NativeFn`. Its `NativeCtx` protects managed arguments and results. A
 `NativeRef` is call-local, not an owning handle or a Rust reference into the
-heap. See the [typed example](../../crates/kagari/examples/typed_native.rs).
+heap. `NativeCtx::alloc_bytes` copies a byte slice into a fresh rooted `[u8]`
+under the array length and heap limits. End any `NativeCtx::bytes` loan first.
+Structural conversions such as `encode_value(Vec<u8>)` remain subject to the
+actor's conversion limits. See the [typed example](../../crates/kagari/examples/typed_native.rs).
 
 A closed signature can mention `Option<String>` or `Vec<i32>` without giving
 Rust a layout for the Script value or converting a collection to a Rust `Vec`.
@@ -1165,9 +1178,10 @@ It inspects only the outer canonical Core `Result::Err`, without running script
 or formatting the payload. `Ok(Err(e))`, `None` and lookalike enums yield
 `Ok(None)`.
 
-For `Err(e)`, the host receives `Ok(Some(failure))`. `failure.payload` is an
-`EntryValue` of the returned error type `E`, not a preview or trace. A heap-backed
-payload has its own actor-local root and survives dropping the enclosing result.
+For an exportable `Err(e)`, the host receives `Ok(Some(failure))`.
+`failure.payload` is an `EntryValue` of the returned error type `E`, not a
+preview or trace. A heap-backed payload has its own actor-local root and
+survives dropping the enclosing result.
 Use `scalar::<T>()` for an exact scalar match or `string_root()` for a `String`;
 other references can remain opaque. Presentation is a host decision.
 
@@ -1176,6 +1190,13 @@ for supported dynamic carriers, unwrapping only the outer Core `Result`.
 Plain values and `Ok` set the flag to false. Unsupported payloads return `None`;
 execution or conversion failures remain errors. Exported struct layouts are
 those of the entry's selected revision, not a later publication.
+
+Each inspection that exposes a direct Host payload checks its current
+[transfer authority](host-interop.md#external-host-access-and-scope).
+`entry_failure` skips `Ok` without inspecting its payload. Both `entry_dynamic`
+and `entry_dynamic_rooted` check either selected variant. For example, after
+revocation `entry_failure` can still extract the inner opaque `Result` from
+`Err(Err(player))`, but extracting `player` from that result fails.
 
 ### Durable external Host entry
 
@@ -1187,10 +1208,13 @@ registration token is not removal; `actor.remove_host(&reg)?` revokes it.
 
 `actor.root_host(&reg)?` returns a `HostRoot<Player>`. Bind that carrier
 and pass `(&root,)` for synchronous calls, cold Futures, `call_async` or
-`submit`. A returned proxy is not a registration. Read submitted results
-via `actor.read_outcome(&outcome)?`, not detached `outcome.result()`:
-the [transfer checks](host-interop.md#external-host-access-and-scope) must
-run again, even when a result was already read successfully.
+`submit`. A returned proxy is not a registration. Read submitted SDK Host
+results via `actor.read_outcome(&outcome)?`, not detached `outcome.result()`.
+Like `read_dynamic_task` for dynamic Host results, each read repeats the
+[transfer checks](host-interop.md#external-host-access-and-scope), even after
+a successful read. In contrast, the low-level `HostRoot<D, Declared>` is
+checked at publication. Its detached `Outcome::result()` only clones the
+published lease; revocation prevents subsequent use, not cloning.
 
 ### Scoped external Host entry
 
@@ -1640,7 +1664,8 @@ The token passed to `submit_with_cancel` covers factory execution and
 admission. Use `Task::cancel` after admission. `Outcome::result` remains
 available for direct carriers without borrowing the actor. Use
 `actor.read_outcome(&outcome)` or `read_outcome_with_cancel` to decode
-an owned reply. Only the owning actor can read a reference result.
+an owned reply or [revalidate an SDK Host result](#durable-external-host-entry).
+Only the owning actor can resolve a reference.
 The outcome retains its raw root, so each read can make an independent
 copy of the current value. An execution failure keeps its original location.
 Decoding a business `Result::Err` succeeds with that value. Explicit host

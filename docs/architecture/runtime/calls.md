@@ -149,24 +149,12 @@ invocation's module index and takes the ordinary bridge to install B's
 table. With B as the outer caller the leaf can run directly. The
 index is meaningful only within the pinned image.
 
-Host schema registration creates an empty [store](../../../crates/kagari-runtime/src/host/store.rs).
-Only outer ingress issues new handles. Revocation leaves a slot behind,
-so an empty slot vector rules out even stale proxies throughout a drive.
-Use that fact only where a guard replaces an actual Host check.
 [Tail plans](../../../crates/kagari-bytecode/src/verify/layout.rs) classify
 the concrete fields of a struct and each variant independently. A reference
-array uses its verified element type. The
-[carrier rule](../../../crates/kagari-exec/src/abi/representation.rs)
-excludes a Host proxy and a transparent tuple in ordinary storage. For
-example, an array of players defined as script structs can use a
-reservation even after a Host call. An array of Host players still needs
-the original storage check. Never infer transitive safety from the
-outer type. A closure with captured edges or a Buffer receiving a new
-edge needs the stronger exclusion or the full retention walk. In a
-[partial expansion](../../spec/jit.md#non-collecting-reservation),
-combine the same activation flag with stack admission before skipping
-a closure. The original constructor and physical call still handle
-issued handles, admission misses and nonempty traversals.
+array uses its verified element type. Host proxies follow the same managed
+storage rules regardless of issuance history. In a [partial expansion](../../spec/jit.md#non-collecting-reservation),
+`FrameFits` checks stack admission before skipping a closure. Admission
+misses still use the original constructor and physical call.
 
 `through(callback, value)` in the same fixture can see either a
 scalar capture or both an array and a scalar. Projection indexes
@@ -715,7 +703,7 @@ function name or provider address is a proof. Like other installed
 primitives this requires the current image, no exclusions and no sticky
 reentry failure. Poll the original call before committing the operation. A move
 between Buffer positions reuses already admitted elements. An edit
-that imports a new edge must keep the storage and parking guards.
+that imports a new edge must keep it rooted through the store and barrier.
 
 ```mermaid
 flowchart LR
@@ -754,8 +742,8 @@ release, swap and left shift only move or retire previously admitted
 slots. Check full-width indices, both spans and the non-null success
 word before mutation. Copy preserves holes and overlap. The receiver
 signals Unit success and never becomes a result root. A committed edit
-cannot be replayed. Writes that introduce elements still require their
-own storage and retention checks.
+cannot be replayed. Reference writes check the destination extent and
+commit the managed store with its write barrier.
 
 A synchronous [Guard](../runtime.md#arrays-buffers-and-guards) acquisition
 needs both a cleanup record and a scoped root. The leaf can commit only

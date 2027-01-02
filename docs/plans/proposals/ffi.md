@@ -506,9 +506,13 @@ typedef struct KagariVal {
     creates an independent handle entry.
   - Double-dropping a root or using a handle after `kagari_runtime_free` fails
     cleanly (never UB).
-  - Callback arguments inside `KagariHostFn` are borrowed for the callback
-    window only; retaining a root past return requires an explicit retain call
-    that enforces parkability (rejecting scoped Host capabilities).
+  - `KagariHostFn` borrows argument roots only for the call. Use
+    `kagari_ctx_root_retain` to keep one. The [callback capture check](../../spec/embedding-api.md#retained-script-callbacks)
+    runs **before first delivery** to Rust or C, not on retain or clone. For a
+    `CallbackRoot` or `DynamicCallbackRoot` passed to a synchronous provider or
+    returned by a dynamic Script call, reject any scoped proxy reachable from
+    the captures, even if the host never retains the callback. Revoked durable
+    proxies may remain captured but cannot be used.
 - **Callback-scoped array loans (`FFI02b`):** Prefer a callback-scoped API
   `kagari_array_with_slice(rt, root, kind, writable, visitor_fn, userdata, &out_err)`
   so Rust's borrow guard bounds the slice strictly inside the visitor. If a
@@ -586,11 +590,15 @@ The dynamic Host registration contract must enforce all six invariants from
 3. **Durable registration lifecycle:** Expose explicit `kagari_runtime_register_host`,
    `kagari_runtime_root_host`, and `kagari_runtime_remove_host` operations.
    Dropping a `KagariRoot` proxy never revokes the underlying registration;
-   removing the registration immediately invalidates all existing proxies.
+   removal revokes access through every alias. Before [direct export](../../spec/host-interop.md#external-host-access-and-scope)
+   to C, check the owning actor, exact schema, live durable generation and absence
+   of reservations in constant time. Preserve readonly restrictions. Exporting an
+   opaque container does not validate its descendants.
 4. **Scoped borrow lifecycle:** `kagari_runtime_call_scoped` lends a temporary
-   foreign pointer for one synchronous call only. Scoped entries never run a
-   durable owning destructor and are rejected if they attempt to escape into GC
-   fields, closures, or async tasks.
+   foreign pointer for one synchronous call only, without an owning destructor.
+   Script may store the proxy in fields, closures or Futures. Storage, capture,
+   parking and resumption do not walk the graph for Host authority. The loan
+   cannot suspend; after scope exit the proxy remains traceable but unusable.
 5. **Two-phase field writes:** Follow
    [host field reads and writes](../../spec/host-interop.md#host-field-reads-and-writes):
    field write callbacks split into a fallible/cancellable `prepare` phase
@@ -695,6 +703,10 @@ KagariStatus kagari_completer_cancel(KagariCompleter* completer, uint32_t* out_o
   watchdog can race on `resolve_*` vs `cancel` safely: the underlying atomic
   one-shot state arbitrates who wins (`ACCEPTED` vs `ALREADY_COMPLETED` /
   `RETIRED`) without either thread freeing the handle underneath the other.
+- **Host result readback:** `kagari_task_take_result` consumes a terminal
+  outcome through the owning actor. [Dynamic reads](../../spec/embedding-api.md#dynamic-async-embedding)
+  revalidate Host transfer authority on every `read_dynamic_task`, just as
+  `read_outcome` does for SDK `HostRoot<T>`. Completion alone grants no access.
 - **No actor-local roots across threads:** `kagari_completer_resolve_*` accepts
   only thread-safe detached payloads (scalars or copied byte/UTF-8 slices),
   never `KagariRoot`.

@@ -64,7 +64,6 @@ fn array_length_join_requires_the_same_evaluated_count_on_both_arms() {
             vec![JitInstruction::ArrayRepeat {
                 pc: dst as usize,
                 storage: ArrayStorage::plain(ArrayKind::I32),
-                requires_host_check: false,
                 dst,
                 value: JitSlot::Scalar(2),
                 count,

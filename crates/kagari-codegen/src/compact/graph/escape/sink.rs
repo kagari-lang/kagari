@@ -104,18 +104,6 @@ impl Object {
             return Ok(None);
         }
         let region = body.ssa.working.fragments.iter().find(|f| f.residual == at);
-        if site.requires_host_check {
-            let Op::FrameFits { pc, .. } = body.blocks[self.at.0].instructions[self.at.1 + 1]
-            else {
-                unreachable!()
-            };
-            if !self.fields.is_empty()
-                || motion.bypass.is_some()
-                || region.is_none_or(|f| f.call != pc)
-            {
-                return Ok(None);
-            }
-        }
         let mut erased = self.aliases.clone();
         erased.remove(&dst);
         let cleared = |id: u32| {
@@ -262,16 +250,6 @@ impl Motion {
         facts: &Analysis,
         edits: &mut Edits,
     ) -> Result<(), Error> {
-        if let Source::Constructor(site) = object.site
-            && site.requires_host_check
-        {
-            let Op::FrameFits { check_captures, .. } =
-                &mut body.blocks[object.at.0].instructions[object.at.1 + 1]
-            else {
-                unreachable!()
-            };
-            *check_captures = true;
-        }
         if let Some(((b, i), n)) = object.view
             && !facts.dominance.dominates(self.at, b)
         {

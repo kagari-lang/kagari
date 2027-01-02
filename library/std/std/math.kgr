@@ -4,6 +4,8 @@
 //! rounding, classification, bit conversion and `sqrt` remain in `core::num`.
 //! Mathematical constants live in `std::math::f32` and `std::math::f64`.
 
+use core::panic::panic;
+
 pub mod f32;
 
 pub mod f64;
@@ -22,12 +24,13 @@ pub native fn lcm(left: i64, right: i64) -> u64;
 /// `powi` accepts an `i32` exponent for either width. Operands are evaluated
 /// once, left to right.
 /// Numeric domain errors, overflow and underflow return float results rather
-/// than trapping. NaN signs and payloads are unspecified; runtime errors still
+/// than trapping, except for invalid deltas and tolerances as noted below.
+/// NaN signs and payloads are unspecified; runtime errors still
 /// propagate.
 ///
 /// # Precision
 ///
-/// These methods use matching-width Rust math. Special values follow the
+/// Native methods use matching-width Rust math. Special values follow the
 /// matching Rust operation unless otherwise specified. Precision is unspecified
 /// and may vary by platform, Rust version, or invocation. No universal ULP bound or bit-identical approximate results are
 /// promised. The operations do not introduce fast-math, reassociation or implicit
@@ -239,6 +242,26 @@ pub trait FloatMath {
     /// fusing. Ordinary float rules govern overflow, NaN, infinity and signed zero.
     fn lerp(self, target: Self, t: Self) -> Self;
 
+    /// Return `(value - self) / (target - self)` without clamping.
+    fn inv_lerp(self, target: Self, value: Self) -> Self;
+
+    /// Map the receiver from one interval to another, extrapolating outside it.
+    fn remap(self, from: Self, to: Self, out_min: Self, out_max: Self) -> Self {
+        out_min.lerp(out_max, from.inv_lerp(to, self))
+    }
+
+    /// Clamp the receiver's position between the endpoints to `[0, 1]`, then
+    /// apply the cubic `t * t * (3 - 2 * t)`.
+    fn smoothstep(self, low: Self, high: Self) -> Self;
+
+    /// Step toward `target` without overshooting. A negative or NaN delta traps.
+    fn move_towards(self, target: Self, max_delta: Self) -> Self;
+
+    /// Compare by absolute error or error relative to the larger magnitude.
+    /// Tolerances must be finite and nonnegative even for equal operands.
+    /// NaN never matches; infinities match only themselves.
+    fn approx_eq(self, other: Self, abs: Self, rel: Self) -> bool;
+
     /// Return ln(1 + self) using the host operation for values near zero.
     fn ln_1p(self) -> Self;
 
@@ -313,6 +336,55 @@ impl FloatMath for f32 {
 
     native fn lerp(self, target: f32, t: f32) -> f32;
 
+    fn inv_lerp(self, target: f32, value: f32) -> f32 {
+        (value - self) / (target - self)
+    }
+
+    fn smoothstep(self, low: f32, high: f32) -> f32 {
+        val t = low.inv_lerp(high, self).clamp(0.0f32, 1.0f32);
+        t * t * (3.0f32 - 2.0f32 * t)
+    }
+
+    fn move_towards(self, target: f32, max_delta: f32) -> f32 {
+        if max_delta < 0.0f32 || max_delta.is_nan() {
+            panic("move_towards requires a nonnegative delta");
+        }
+        if self.is_nan() || target.is_nan() {
+            return self + target;
+        }
+        if self == target || max_delta.is_infinite() {
+            return target;
+        }
+        if self < target {
+            (self + max_delta).min(target)
+        } else {
+            (self - max_delta).max(target)
+        }
+    }
+
+    fn approx_eq(self, other: f32, abs: f32, rel: f32) -> bool {
+        if !abs.is_finite() || abs < 0.0f32 || !rel.is_finite() || rel < 0.0f32 {
+            panic("approx_eq requires finite nonnegative tolerances");
+        }
+        if self == other {
+            return true;
+        }
+        if !self.is_finite() || !other.is_finite() {
+            return false;
+        }
+        val distance = (self - other).abs();
+        if distance <= abs {
+            return true;
+        }
+        val scale = self.abs().max(other.abs());
+        // Opposite finite extremes can overflow subtraction, but not the ratio.
+        if distance.is_infinite() {
+            (self / scale - other / scale).abs() <= rel
+        } else {
+            distance / scale <= rel
+        }
+    }
+
     native fn ln_1p(self) -> f32;
 
     native fn log(self, base: f32) -> f32;
@@ -372,6 +444,55 @@ impl FloatMath for f64 {
     native fn hypot(self, other: f64) -> f64;
 
     native fn lerp(self, target: f64, t: f64) -> f64;
+
+    fn inv_lerp(self, target: f64, value: f64) -> f64 {
+        (value - self) / (target - self)
+    }
+
+    fn smoothstep(self, low: f64, high: f64) -> f64 {
+        val t = low.inv_lerp(high, self).clamp(0.0, 1.0);
+        t * t * (3.0 - 2.0 * t)
+    }
+
+    fn move_towards(self, target: f64, max_delta: f64) -> f64 {
+        if max_delta < 0.0 || max_delta.is_nan() {
+            panic("move_towards requires a nonnegative delta");
+        }
+        if self.is_nan() || target.is_nan() {
+            return self + target;
+        }
+        if self == target || max_delta.is_infinite() {
+            return target;
+        }
+        if self < target {
+            (self + max_delta).min(target)
+        } else {
+            (self - max_delta).max(target)
+        }
+    }
+
+    fn approx_eq(self, other: f64, abs: f64, rel: f64) -> bool {
+        if !abs.is_finite() || abs < 0.0 || !rel.is_finite() || rel < 0.0 {
+            panic("approx_eq requires finite nonnegative tolerances");
+        }
+        if self == other {
+            return true;
+        }
+        if !self.is_finite() || !other.is_finite() {
+            return false;
+        }
+        val distance = (self - other).abs();
+        if distance <= abs {
+            return true;
+        }
+        val scale = self.abs().max(other.abs());
+        // Opposite finite extremes can overflow subtraction, but not the ratio.
+        if distance.is_infinite() {
+            (self / scale - other / scale).abs() <= rel
+        } else {
+            distance / scale <= rel
+        }
+    }
 
     native fn ln_1p(self) -> f64;
 

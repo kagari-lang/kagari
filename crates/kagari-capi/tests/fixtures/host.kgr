@@ -1,4 +1,4 @@
-use game::{Actor, Meter};
+use game::{Actor, Meter, keep};
 
 pub fn update(owner: Actor, amount: i32) -> i32 {
     owner.hp = amount;
@@ -16,4 +16,38 @@ pub fn other(owner: Meter) -> i32 {
 
 pub fn echo(owner: Actor) -> Actor {
     owner
+}
+
+static var SAVED: [Actor] = [];
+static var READS: i32 = 0;
+
+pub fn reads() -> i32 {
+    READS
+}
+
+pub fn reader() -> fn() -> i32 {
+    val actors = SAVED;
+    || {
+        READS += 1;
+        actors[0].hp
+    }
+}
+
+pub fn store(owner: Actor) {
+    SAVED = [owner];
+}
+
+pub fn capture(owner: Actor) -> fn() -> i32 {
+    store(owner);
+    val hook = reader();
+    owner.hp = hook() - 1;
+    hook
+}
+
+pub fn install(owner: Actor) {
+    keep(capture(owner));
+}
+
+pub fn publish_saved() {
+    keep(reader());
 }

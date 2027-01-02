@@ -243,7 +243,6 @@ impl Execution<'_> {
             return Err(Fault::InvalidAggregateLayout);
         }
         let mut slot = self.heap.root_slot(receiver.root())?;
-        self.check_parkable(&[slot], false)?;
         // SAFETY: the receiver owns an actor root. These lengths are read
         // without keeping any borrow across a root operation or a visitor.
         let actual = unsafe {
@@ -264,6 +263,7 @@ impl Execution<'_> {
                             .ok_or(Fault::InvalidAggregateLayout)?;
                         self.conversion_child(&field.ty, Returned::Ref(value))?
                     } else {
+                        self.validate_host_export(slot, &field.ty)?;
                         ConversionValue::from_root(TypedRoot {
                             ty: field.ty.clone(),
                             root: receiver.root().clone(),
@@ -320,11 +320,14 @@ impl Execution<'_> {
         value: Returned,
     ) -> Result<ConversionValue, Fault> {
         match value {
-            Returned::Ref(child) => Ok(ConversionValue::from_root(TypedRoot {
-                ty: ty.clone(),
-                // SAFETY: the caller keeps the child live through registration.
-                root: unsafe { self.heap.root(child) }?,
-            })),
+            Returned::Ref(child) => {
+                self.validate_host_export(child, ty)?;
+                Ok(ConversionValue::from_root(TypedRoot {
+                    ty: ty.clone(),
+                    // SAFETY: the caller keeps the child live through registration.
+                    root: unsafe { self.heap.root(child) }?,
+                }))
+            }
             Returned::Scalar(bits) if valid_scalar(ty, bits) => {
                 let TyKind::Builtin(ty) = ty.kind() else {
                     return Err(Fault::InvalidAggregateLayout);
@@ -374,8 +377,7 @@ impl Execution<'_> {
                 }
                 (StoredField::Inline { layout, .. }, ConversionValue::Ref(value, _)) => {
                     let slot = self.heap.root_slot(value.root())?;
-                    self.check_parkable(&[slot], false)?;
-                    self.reject_host_storage(&[slot])?;
+
                     // SAFETY: the exact source root belongs to the conversion scope.
                     unsafe { self.append_inline(layout, slot, &mut scalars) }?;
                 }
@@ -403,10 +405,6 @@ impl Execution<'_> {
         refs: &[GcSlot],
         scalars: &[u64],
     ) -> Result<GcSlot, Fault> {
-        self.check_parkable(refs, false)?;
-        if !matches!(tag, FieldTag::Tuple) {
-            self.reject_host_storage(refs)?;
-        }
         if let FieldTag::Enum(tag) = tag {
             let carrier = storage
                 .variant(tag, [refs.len(), scalars.len()])

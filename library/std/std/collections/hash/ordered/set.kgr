@@ -1,0 +1,229 @@
+//! Use `OrderedSet` to keep distinct values in the order they first appear.
+
+use super::OrderedTable;
+
+use crate::collections::{FUSED_INDEX, Set, MutableSet};
+
+use core::cmp::Eq;
+
+use core::hash::Hash;
+
+use core::iter::{FromIterator, Iterable, Iterator};
+
+use core::option::{Option, Some, None};
+
+/// A shared set that keeps the first representative of each equal value.
+/// Keep equality and hashes stable while stored. Removal can change positions;
+/// reinserting a removed member appends it at the end.
+///
+/// # Examples
+///
+/// ```kgr
+/// use std::collections::OrderedSet;
+///
+/// fn main() {
+///     val tags = OrderedSet<String>::from_iter(["red", "blue", "red", "gold"]);
+///     assert_eq(tags.index_of("red"), Some(0u64));
+///     assert(!tags.insert("blue"));
+///     assert_eq(tags.swap_remove_index(0), Some("red"));
+///     assert_eq(tags.first(), Some("gold"));
+///     assert_eq(tags.last(), Some("blue"));
+/// }
+/// ```
+pub struct OrderedSet<T> where T: Eq + Hash {
+    val table: OrderedTable<T, ()>,
+}
+
+/// A live cursor over stored members. Structural edits invalidate it, but
+/// duplicate insertions do not. After `None` it stays exhausted.
+pub struct OrderedSetIter<T> where T: Eq + Hash {
+    val table: OrderedTable<T, ()>,
+    var index: u64,
+    val revision: u64,
+}
+
+impl<T> OrderedSet<T> where T: Eq + Hash {
+    /// Creates an empty set.
+    pub fn new() -> Self {
+        OrderedSet::with_capacity(0u64)
+    }
+
+    /// Creates an empty set with room for `capacity` distinct members.
+    pub fn with_capacity(capacity: u64) -> Self {
+        val table: OrderedTable<T, ()> = OrderedTable::with_capacity(capacity);
+        OrderedSet<T> { table }
+    }
+
+    /// Counts distinct members.
+    pub fn len(self) -> u64 {
+        self.table.len()
+    }
+
+    /// Returns whether the set contains no members.
+    pub fn is_empty(self) -> bool {
+        self.table.len() == 0u64
+    }
+
+    /// Tests whether an equal member is present.
+    pub fn contains(self, value: T) -> bool {
+        self.table.index_of(value).is_some()
+    }
+
+    /// Returns the zero-based position of an equal member, or `None` on a miss.
+    pub fn index_of(self, value: T) -> Option<u64> {
+        self.table.index_of(value)
+    }
+
+    /// Reads the stored member at a zero-based position, or `None` out of range.
+    pub fn get_index(self, index: u64) -> Option<T> {
+        if index >= self.table.len() {
+            return None;
+        }
+        Some(self.table.row(index).key)
+    }
+
+    /// Returns the first member in iteration order, or `None` if empty.
+    pub fn first(self) -> Option<T> {
+        self.get_index(0u64)
+    }
+
+    /// Returns the last member in iteration order, or `None` if empty.
+    pub fn last(self) -> Option<T> {
+        val length = self.table.len();
+        if length == 0u64 {
+            return None;
+        }
+        Some(self.table.row(length - 1u64).key)
+    }
+
+    /// Appends a new member. A duplicate returns `false` without moving or replacing it.
+    pub fn insert(self, value: T) -> bool {
+        self.table.insert(value, (), false).is_none()
+    }
+
+    /// Removes an equal member, preserving order. A miss returns `false`.
+    pub fn remove(self, value: T) -> bool {
+        self.shift_remove(value)
+    }
+
+    /// Like `remove`, shifts later members left and reports whether a member was removed.
+    pub fn shift_remove(self, value: T) -> bool {
+        self.table.remove(value, false).is_some()
+    }
+
+    /// Removes an equal member if present and fills the gap with the last member.
+    pub fn swap_remove(self, value: T) -> bool {
+        self.table.remove(value, true).is_some()
+    }
+
+    /// Removes a member by position, preserving order. Returns `None` out of range.
+    pub fn remove_index(self, index: u64) -> Option<T> {
+        self.remove_at(index, false)
+    }
+
+    /// Removes a member by position and moves the last member into the gap, if needed.
+    pub fn swap_remove_index(self, index: u64) -> Option<T> {
+        self.remove_at(index, true)
+    }
+
+    fn remove_at(self, index: u64, swap: bool) -> Option<T> {
+        self.table.guard.check_write();
+        // Build the optional member before committing the removal.
+        val result = self.get_index(index);
+        if result.is_some() {
+            self.table.erase(index, swap);
+        }
+        result
+    }
+
+    /// Removes all members and invalidates live cursors.
+    pub fn clear(self) {
+        self.table.clear();
+    }
+}
+
+impl<T> Iterator for OrderedSetIter<T> where T: Eq + Hash {
+    type Item = T;
+
+    fn next(self) -> Option<T> {
+        if self.index == FUSED_INDEX {
+            return None;
+        }
+        if self.index >= self.table.checked_length(self.revision) {
+            val end: Option<T> = None;
+            self.index = FUSED_INDEX;
+            return end;
+        }
+        val item = Some(self.table.row(self.index).key);
+        self.index += 1u64;
+        item
+    }
+}
+
+impl<T> Iterable for OrderedSetIter<T> where T: Eq + Hash {
+    type Item = T;
+    type Iter = Self;
+
+    fn iter(self) -> Self {
+        self
+    }
+}
+
+impl<T> Iterable for OrderedSet<T> where T: Eq + Hash {
+    type Item = T;
+    type Iter = OrderedSetIter<T>;
+
+    /// Opens a new live cursor in position order.
+    fn iter(self) -> OrderedSetIter<T> {
+        self.table.guard.check_read();
+        OrderedSetIter<T> { table: self.table, index: 0u64, revision: self.table.revision }
+    }
+}
+
+impl<T> Set<T> for OrderedSet<T> where T: Eq + Hash {
+    fn dyn_iter(self) -> Iterator<Item = T> {
+        self.iter()
+    }
+
+    fn len(self) -> u64 {
+        self.table.len()
+    }
+
+    fn is_empty(self) -> bool {
+        self.table.len() == 0u64
+    }
+
+    fn contains(self, value: T) -> bool {
+        self.table.index_of(value).is_some()
+    }
+}
+
+impl<T> MutableSet<T> for OrderedSet<T> where T: Eq + Hash {
+    fn insert(self, value: T) -> bool {
+        self.table.insert(value, (), false).is_none()
+    }
+
+    fn remove(self, value: T) -> bool {
+        self.shift_remove(value)
+    }
+
+    fn clear(self) {
+        self.table.clear();
+    }
+}
+
+impl<T> FromIterator<T> for OrderedSet<T> where T: Eq + Hash {
+    fn from_iter<I: Iterable<Item = T>>(source: I) -> Self {
+        val values: OrderedSet<T> = OrderedSet::new();
+        for item in source {
+            values.insert(item);
+        }
+        values
+    }
+}
+
+impl<T> core::default::Default for OrderedSet<T> where T: Eq + Hash {
+    fn default() -> Self {
+        OrderedSet::new()
+    }
+}

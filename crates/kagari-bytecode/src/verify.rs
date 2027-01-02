@@ -5,7 +5,6 @@ mod demand;
 pub(crate) mod flow;
 pub mod frame;
 pub mod groups;
-mod host_free;
 pub mod layout;
 pub mod lazy;
 mod lifetimes;
@@ -76,19 +75,9 @@ pub struct ParkLiveness {
     pub ordinal: u32,
     program: Option<Arc<liveness::Maps>>,
     watched: Option<Arc<liveness::Maps>>,
-    host_free: Option<Arc<Vec<u64>>>,
 }
 
 impl ParkLiveness {
-    /// Whether this reference local can skip the Host walk, independently of
-    /// program and watch liveness. This never removes a GC root.
-    pub fn definitely_host_free(&self, local: usize) -> bool {
-        self.host_free
-            .as_ref()
-            .and_then(|words| words.get(local / 64))
-            .is_some_and(|bits| bits & (1 << (local % 64)) != 0)
-    }
-
     /// Program and disjoint debugger-only demand for one reference word.
     /// Bit `slot % 64` in word `slot / 64` identifies the local. Missing words
     /// are zero. Killing the result excludes its old value from program
@@ -224,16 +213,9 @@ pub struct ClosureEntry {
     refs: usize,
     scalars: usize,
     captures: Box<[SlotType]>,
-    host_free: bool,
 }
 
 impl ClosureEntry {
-    /// Whether the exact capture prefix of this body excludes reachable Host
-    /// proxies. This says nothing about other closures of the same signature.
-    pub fn definitely_host_free(&self) -> bool {
-        self.host_free
-    }
-
     /// First executable word PC, after the capture declarations.
     pub fn entry_pc(&self) -> usize {
         self.entry_pc
@@ -619,8 +601,8 @@ impl VerifiedCompactProgram {
         let Admission {
             layout_definitions,
             vtable_abis,
-            mut closures,
-            mut bodies,
+            closures,
+            bodies,
             diagnostics,
             sections,
         } = admission;
@@ -631,14 +613,7 @@ impl VerifiedCompactProgram {
         if !sections.reload {
             program.reload = None;
         }
-        let lookup = |ty: &Ty| program.layout_definition(*layout_definitions.get(ty)?);
-        host_free::bind(
-            &program.functions,
-            &mut closures,
-            &mut bodies,
-            lookup,
-            cancel,
-        )?;
+
         let mut relocates = allocate(program.functions.len(), "relocation flags")?;
         let mut starts = allocate(program.functions.len(), "instruction maps")?;
         let mut decoded = Vec::with_capacity(program.functions.len());

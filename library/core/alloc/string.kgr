@@ -87,6 +87,14 @@ native fn word_start(source: String, offset: u64) -> u64;
 
 native fn word_end(source: String, offset: u64) -> u64;
 
+fn ascii_lower(byte: u8) -> u8 {
+    if byte >= b'A' && byte <= b'Z' {
+        byte + (b'a' - b'A')
+    } else {
+        byte
+    }
+}
+
 impl Default for String {
     /// Return an empty immutable String.
     ///
@@ -200,7 +208,24 @@ impl String {
     /// }
     /// ```
     pub fn split(self, sep: String) -> Split {
-        Split { source: self, sep, position: 0u64, leading: sep.is_empty() }
+        self.splitn(18446744073709551615u64, sep)
+    }
+
+    /// Split like `split` into at most `limit` fields, keeping the remainder intact
+    /// in the last field. Zero yields no fields; one yields the entire string.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// fn main() {
+    ///     val parts = "key=a=b".splitn(2, "=");
+    ///     assert_eq(parts.next(), Some("key"));
+    ///     assert_eq(parts.next(), Some("a=b"));
+    ///     assert(parts.next().is_none());
+    /// }
+    /// ```
+    pub fn splitn(self, limit: u64, sep: String) -> Split {
+        Split { source: self, sep, position: 0u64, leading: sep.is_empty(), remaining: limit }
     }
 
     /// Traverse nonempty fields separated by Unicode whitespace.
@@ -251,6 +276,33 @@ impl String {
     /// }
     /// ```
     pub native fn ends_with(self, pattern: String) -> bool;
+
+    /// Compare strings ignoring ASCII letter case. Non-ASCII bytes must match exactly.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// fn main() {
+    ///     assert("Café".eq_ignore_ascii_case("CAFé"));
+    ///     assert(!"Café".eq_ignore_ascii_case("CAFÉ"));
+    /// }
+    /// ```
+    pub fn eq_ignore_ascii_case(self, other: String) -> bool {
+        val len = self.len();
+        if len != other.len() {
+            return false;
+        }
+        var offset = 0u64;
+        while offset < len {
+            val left = byte_at(self, offset);
+            val right = byte_at(other, offset);
+            if left != right && ascii_lower(left) != ascii_lower(right) {
+                return false;
+            }
+            offset += 1u64;
+        }
+        true
+    }
 
     /// Return the first matching byte offset, or None. An empty pattern matches at zero.
     ///
@@ -598,6 +650,22 @@ impl String {
     /// ```
     pub native fn to_uppercase(self) -> String;
 
+    /// Copy the UTF-8 bytes into a fresh array without a terminator.
+    ///
+    /// # Examples
+    ///
+    /// ```kgr
+    /// fn main() {
+    ///     assert_eq("é".to_utf8(), [195u8, 169u8]);
+    /// }
+    /// ```
+    pub fn to_utf8(self) -> [u8] {
+        val len = self.len();
+        val bytes = [0u8; len];
+        write_text(bytes, 0u64, self, 0u64, len);
+        bytes
+    }
+
     /// Remove Unicode whitespace from both ends.
     ///
     /// # Examples
@@ -764,37 +832,44 @@ pub struct Split {
     val sep: String,
     var position: u64,
     var leading: bool,
+    var remaining: u64,
 }
 
 impl Iterator for Split {
     type Item = String;
 
     fn next(self) -> Option<String> {
-        val start = self.position;
-        val len = self.source.len();
-        // The end boundary can still yield a trailing empty field. Only len + 1 is exhausted.
-        if start > len {
+        if self.remaining == 0u64 {
             return None;
         }
-        if self.leading {
-            val item = Some(self.source.slice(start, start));
-            self.leading = false;
-            return item;
-        }
-        if self.sep.is_empty() {
-            if start < len {
-                val end = start + char_at(self.source, start).len_utf8();
-                val item = Some(self.source.slice(start, end));
-                self.position = end;
+        val start = self.position;
+        val len = self.source.len();
+        val remaining = self.remaining - 1u64;
+        // The last allowed field skips even the leading empty-separator match.
+        if remaining > 0u64 {
+            if self.leading {
+                val item = Some(self.source.slice(start, start));
+                self.leading = false;
+                self.remaining = remaining;
                 return item;
             }
-        } else if val Some(end) = find_from(self.source, self.sep, start) {
-            val item = Some(self.source.slice(start, end));
-            self.position = end + self.sep.len();
-            return item;
+            if self.sep.is_empty() {
+                if start < len {
+                    val end = start + char_at(self.source, start).len_utf8();
+                    val item = Some(self.source.slice(start, end));
+                    self.position = end;
+                    self.remaining = remaining;
+                    return item;
+                }
+            } else if val Some(end) = find_from(self.source, self.sep, start) {
+                val item = Some(self.source.slice(start, end));
+                self.position = end + self.sep.len();
+                self.remaining = remaining;
+                return item;
+            }
         }
         val item = Some(self.source.slice(start, len));
-        self.position = len + 1u64;
+        self.remaining = 0u64;
         item
     }
 }

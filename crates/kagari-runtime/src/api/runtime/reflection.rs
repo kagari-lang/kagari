@@ -287,7 +287,7 @@ impl Runtime {
     ) -> Result<Task<R>, ExecutionError> {
         let future = self.create_method_future(receiver, method, inputs, cancel)?;
         cancel.check().map_err(|_| Fault::Cancelled)?;
-        Ok(Task::new(self.vm.start_task(&future.root)?))
+        Task::admit(&mut self.vm, &future, None)
     }
 
     /// Call a named function that returns a boxed public interface.
@@ -349,7 +349,7 @@ impl Runtime {
     ) -> Result<Task<R>, ExecutionError> {
         let future = self.create_interface_method_future(receiver, method, inputs, cancel)?;
         cancel.check().map_err(|_| Fault::Cancelled)?;
-        Ok(Task::new(self.vm.start_task(&future.root)?))
+        Task::admit(&mut self.vm, &future, None)
     }
 
     /// Return a supported root's canonical exact type after validating its actor.

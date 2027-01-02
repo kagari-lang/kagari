@@ -202,7 +202,6 @@ registry! {
     E0401 Interop GenericHostType { .. } => "generic-host-type", "Host structs cannot have type parameters";
     E0402 Interop InvalidNativeSignature { .. } => "invalid-native-signature", "Invalid Native signature";
     E0405 Interop CompoundAssignmentToHostField => "compound-assignment-to-host-field", "Compound assignment to a Host field";
-    E0406 Interop InvalidHostStorage { .. } => "invalid-host-storage", "Host handle in Script storage";
     E0407 Interop UnavailableHostDeclarations { .. } => "unavailable-host-declarations", "Host declarations are unavailable";
 
     E0501 Lowering InvalidLanguageRole { .. } => "invalid-language-role", "Invalid language role";

@@ -1,0 +1,134 @@
+use std::collections::{HashMap, HashMapIter};
+
+use std::hash::Hash;
+
+fn populated() -> HashMap<u64, [u8]> {
+    val map: HashMap<u64, [u8]> = HashMap::with_capacity(8);
+    for key in 1u64..9u64 {
+        map.insert(key, [key as u8; 4096]);
+    }
+    map
+}
+
+static val ROWS: HashMap<u64, [u8]> = populated();
+
+fn check_value(key: u64, bytes: [u8]) {
+    assert_eq(bytes.len(), 4096u64);
+    assert_eq(bytes[0], key as u8);
+    assert_eq(bytes[4095], key as u8);
+}
+
+pub fn erase_six() {
+    assert_eq(ROWS.len(), 8u64);
+    for key in 1u64..7u64 {
+        check_value(key, ROWS.remove(key).unwrap());
+    }
+}
+
+pub fn clear() {
+    ROWS.clear();
+    assert(ROWS.is_empty());
+}
+
+pub fn singleton() {
+    // Revisit a bucket occupied before clear, then leave different buckets behind.
+    assert(ROWS.insert(7, [7u8; 4096]).is_none());
+    for key in 7u64..15u64 {
+        check_value(key, ROWS.remove(key).unwrap());
+        assert(ROWS.is_empty());
+        val next = key + 1u64;
+        assert(ROWS.insert(next, [next as u8; 4096]).is_none());
+        assert(!ROWS.contains_key(key));
+    }
+}
+
+pub fn pressure(size: u64) -> u64 {
+    val fresh = [42u8; size];
+    val live = ROWS.len();
+    if live == 2u64 {
+        for key in 1u64..7u64 {
+            assert(!ROWS.contains_key(key));
+        }
+        check_value(7, ROWS.get(7).unwrap());
+        check_value(8, ROWS.get(8).unwrap());
+    } else if live == 1u64 {
+        check_value(15, ROWS.get(15).unwrap());
+    }
+    assert_eq(fresh[size - 1u64], 42u8);
+    live
+}
+
+static val CURSOR: HashMapIter<u64, [u8]> = ROWS.iter();
+static val ORDER: [u64] = [0u64; 8];
+
+fn check_next(index: u64) {
+    val (key, bytes) = CURSOR.next().unwrap();
+    assert_eq(key, ORDER[index]);
+    check_value(key, bytes);
+}
+
+pub fn start_cursor() -> u64 {
+    // Remember this table's order, not an assumed dense or physical order.
+    var index = 0u64;
+    for (key, bytes) in ROWS {
+        check_value(key, bytes);
+        ORDER[index] = key;
+        index += 1u64;
+    }
+    assert_eq(index, 8u64);
+    check_next(0);
+    ROWS.capacity()
+}
+
+pub fn reserve() {
+    ROWS.reserve(1024);
+    assert(ROWS.capacity() >= ROWS.len() + 1024u64);
+}
+
+pub fn check_cursor(capacity: u64) {
+    assert_eq(ROWS.capacity(), capacity);
+    assert_eq(ROWS.len(), 8u64);
+    for key in 1u64..9u64 {
+        check_value(key, ROWS.get(key).unwrap());
+    }
+    for index in 1u64..8u64 {
+        check_next(index);
+    }
+    assert(CURSOR.next().is_none());
+}
+
+struct Key {
+    val id: i64,
+}
+
+impl Hash for Key {
+    fn hash(self) -> i64 {
+        7i64 + self.id * 128i64
+    }
+}
+
+static var COMPARED: bool = false;
+
+impl PartialEq for Key {
+    fn eq(self, other: Self) -> bool {
+        // The initial bucket and seven-bit tag agree even on a miss.
+        assert_eq(self.hash(), other.hash());
+        COMPARED = true;
+        self.id == other.id
+    }
+}
+
+impl Eq for Key {}
+
+pub fn stride() {
+    val map: HashMap<Key, i64> = HashMap::new();
+    for id in 0i64..16i64 {
+        assert(map.insert(Key { id }, id).is_none());
+    }
+    assert(map.get(Key { id: 16 }).is_none());
+    assert(!COMPARED);
+    assert_eq(map.remove(Key { id: 0 }), Some(0i64));
+    assert(COMPARED);
+    assert_eq(map.get(Key { id: 15 }), Some(15i64));
+    assert(map.get(Key { id: 0 }).is_none());
+}

@@ -105,6 +105,11 @@ explicit Rust host function.
 `Rng` is a shared object: passing the same `Rng` handle to helper functions
 advances the same stream.
 
+`std::random::choose_weighted(rng, [("blue", 3u64), ("red", 1u64)])`
+returns `Some("blue")` three quarters of the time. Zero weights never win.
+An empty or all-zero input returns `None`; a total above `u64::MAX` traps.
+Neither case consumes a draw.
+
 <LibraryExamples owner="Rng" path="library/std/std/random.kgr" methods={['from_seed', 'range_i64']} />
 
 ## Further reading

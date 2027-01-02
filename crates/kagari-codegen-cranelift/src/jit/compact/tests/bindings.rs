@@ -1,6 +1,7 @@
 mod length;
 mod moving;
 mod product;
+mod references;
 
 use super::*;
 use kagari_base::identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId};
@@ -944,133 +945,6 @@ fn wide_buffer_copy_replays_both_words_through_the_retained_entry() {
                 [3, 0, PAYLOAD]
             }
         );
-    }
-}
-
-unsafe extern "C" fn remember_buffer(runtime: *mut c_void, parent: *mut u8) {
-    // SAFETY: this test installs a single Buffer. Its unused reservation
-    // ceiling counts cold entries and its first byte owns the log bit.
-    unsafe {
-        (*runtime.cast::<JitBanks>()).ceiling += 1;
-        *parent |= heap::REMEMBERED;
-    }
-}
-
-#[test]
-fn installed_buffer_checks_retention_before_committing_a_reference() {
-    check_buffer_store(129, false);
-    // Inject a shorter bound into the synthetic lowering input. Both
-    // stores are legal in this view. Its end is still a physical slot.
-    check_buffer_store(193, true);
-}
-
-fn check_buffer_store(len: usize, short_view: bool) {
-    let mut owner = host_module();
-    let element = Ty::array(Box::new(Ty::builtin(BuiltinType::String)));
-    let write = |pc, first| Primitive {
-        pc,
-        kind: InstalledOp::Write(ArrayKind::Ref),
-        result: JitSlot::Empty,
-        args: CallArgs {
-            deferred: true,
-            ref_base: 2,
-            roots: 2,
-            scalars: ScalarSnapshot {
-                base: 2,
-                first,
-                count: 1,
-            },
-        },
-    };
-    let mut instructions = Vec::new();
-    if short_view {
-        instructions.push(BindArrayLength {
-            root: 2,
-            length: Immediate(129),
-        });
-    }
-    instructions.extend([write(3, 0), write(5, 3)]);
-    let [entry] = compile(
-        &mut owner,
-        [JitBody {
-            group_result: None,
-            scalar_receiver: false,
-            export_leaf: None,
-            ssa: NativeSsa {
-                homes: Box::new([Scalar(0), Scalar(1), Root(0), Root(1)]),
-                operands: Box::new([0, 2, 3, 1, 2, 3]),
-                ..NativeSsa::default()
-            },
-            overflow: Default::default(),
-            slots: vec![U64, U64],
-            param_count: 2,
-            ref_count: 2,
-            refs: Box::new([
-                SlotType::Value(buffer(element.clone())),
-                SlotType::Value(element),
-            ]),
-            outgoing_refs: 2,
-            outgoing_scalars: 1,
-            blocks: vec![JitBlock {
-                parameters: Default::default(),
-                staged_entry: 0,
-                instructions,
-                terminator: Return {
-                    pc: 7,
-                    value: JitSlot::Scalar(1),
-                },
-            }],
-        }],
-    );
-    let header = ((ArrayKind::Ref as u64) << 16) | (u64::from(heap::ARRAY) << 8);
-    let mut empty = header;
-    let child = ptr::from_mut(&mut empty).cast::<c_void>();
-    for clear in [false, true] {
-        let mut object = vec![0u64; len + 2];
-        object[0] = header | ((len as u64) << 32) | u64::from(heap::BARRIER | heap::LARGE);
-        let initial = object[0];
-        let receiver = object.as_mut_ptr().cast();
-        let mut roots = [receiver, child, ptr::null_mut(), ptr::null_mut()];
-        let mut scalars = [0, 0, UNWRITTEN];
-        let mut banks = JitBanks {
-            roots: roots.as_mut_ptr(),
-            scalars: scalars.as_mut_ptr(),
-            ..JitBanks::default()
-        };
-        let context = |banks: &mut JitBanks| {
-            let mut context = JitVmCtx::new(
-                ptr::from_mut(banks).cast(),
-                unexpected_poll,
-                unexpected_call,
-                unexpected_effect,
-                remember_buffer,
-            );
-            context.capacity = JitCapacity::CURRENT;
-            context.no_host_handles = u8::from(clear);
-            context
-        };
-        let result = invoke_native(entry, &[0, 128], context(&mut banks));
-        if clear {
-            assert_eq!(result, (JIT_STATUS_OK, 128));
-            assert_eq!(object[1], child.addr() as u64);
-            assert_eq!(roots[2..], [ptr::null_mut(); 2]);
-            assert_eq!(object[0], initial | u64::from(heap::REMEMBERED));
-            // Both stores are in one block. The first append suppresses a
-            // second callback but cannot cover the other destination card.
-            assert_eq!(object[129], child.addr() as u64);
-            assert!(object[130..len + 1].iter().all(|&v| v == 0));
-            assert_eq!(object[len + 1], 0x01_00_01);
-            assert_eq!(banks.ceiling, 1);
-        } else {
-            // Even on a hit for all other guards the canonical adapter must
-            // see both original inputs and an unchanged destination.
-            assert_eq!(result, (JIT_STATUS_ENGINE_FAULT, UNWRITTEN));
-            assert_eq!(object[0], initial);
-            assert!(object[1..].iter().all(|&v| v == 0));
-            assert_eq!(banks.ceiling, 0);
-            assert_eq!(scalars[2], 0);
-            assert_eq!(roots[2..], [receiver, child]);
-        }
     }
 }
 

@@ -426,7 +426,9 @@ fn discover(
                             }
                         }
                         (
-                            Some(BufferMethod::Write | BufferMethod::ShiftRight),
+                            Some(
+                                BufferMethod::Write | BufferMethod::ShiftRight | BufferMethod::Fill,
+                            ),
                             ResultSlot::Unit,
                         ) if staged == Some(2) => {
                             let item = native.signature.params.last().expect("verified element");
