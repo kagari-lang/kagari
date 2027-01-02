@@ -125,11 +125,17 @@ all effects that occurred while computing its result.
 For one store, check the target, value, access and arithmetic before writing.
 An invalidated target or a failed RHS prevents that store, not earlier effects
 of evaluating the receiver, index or RHS. See [assignment order](value-semantics.md#evaluation-and-assignment).
-[Cancellation](execution.md#opt-in-execution-cancellation) is cooperative: a
-request during a valid commit does not interrupt or undo it.
+During ordinary execution, including observation with `drive_observed`, Script
+[cancellation](execution.md#opt-in-execution-cancellation) is cooperative.
+When enabled, Script checks occur at calls and taken backward transfers, not
+between the stores of a valid commit. A request does not interrupt or undo it.
 
-**Collections.** Validate growth before publishing new contents. A failed
-reserve or rebuild preserves the original contents and cursor revision.
+**Collections.** Validate growth before publishing new contents. In ordinary
+execution, including cooperative cancellation, a failed reserve or rebuild
+preserves the original contents and cursor revision. Cancellation at an
+[interactive debugger stop](debugger.md#actor-control) can instead unwind
+between individual stores. Runtime safety and cleanup still hold, but Script
+multi-field updates are not transactional at arbitrary instruction boundaries.
 Retained capacity and storage awaiting reclamation still count against managed
 limits. Clearing or truncating does not promise immediate release. Follow
 [allocation boundaries](execution.md#allocation-driven-collection) and

@@ -24,9 +24,18 @@ including during a synchronous Host loan or static initialization. It never
 parks, unwinds, drives other tasks or adopts new code. Other threads may
 publish. Commands, effective cancellation, watchdog, detach and endpoint
 closure wake the wait without polling or depending on event queue capacity.
-Cancellation follows ordinary failure cleanup. Invalidate the client's stop
-and report continuation if the attached actor remains live. A disconnected
-client cannot resume or inspect an old stop.
+Invalidate the client's stop and report continuation if the attached actor
+remains live. A disconnected client cannot resume or inspect an old stop.
+
+Effective cancellation while stopped by `Runtime::listen_debugger()` unwinds
+immediately at the current verified instruction boundary, before the stopped
+instruction executes. Unlike `drive_observed`, this need not be a call or a
+backward transfer. Runtime preserves memory safety and GC integrity, releases
+Host borrows and `Guard` acquisitions on unwind, and leaves the actor safe to
+reuse. Completed effects are not rolled back. The ordinary
+[modification guarantees](failure-semantics.md#modification-guarantees) do not
+make multi-field Script invariants transactional at such a stop: a pure Script
+collection or user struct may expose only the stores completed so far.
 
 Select `Debuggable` before loading an artifact for local inspection using
 `ArtifactInput::debuggable()`. Ordinary artifact `Execution` retains checked

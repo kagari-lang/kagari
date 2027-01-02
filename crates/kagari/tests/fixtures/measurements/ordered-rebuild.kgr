@@ -1,0 +1,68 @@
+use std::collections::IndexMap;
+
+static val TABLE: IndexMap<i32, i32> = IndexMap::new();
+static val OUTER: Vec<i32> = Vec::new();
+static var CURSOR: Iterator<Item = (i32, i32)> = TABLE.iter();
+
+pub fn seed() {
+    for id in 0..6 {
+        assert(TABLE.insert(id, 100 + id).is_none());
+    }
+    CURSOR = TABLE.iter();
+    assert_eq(CURSOR.next(), Some((0, 100)));
+}
+
+pub fn grow() {
+    OUTER.push(6);
+    OUTER.retain(|id| {
+        TABLE.insert(id, 106);
+        true
+    });
+}
+
+pub async fn grow_task() {
+    grow();
+}
+
+pub fn reuse() {
+    assert_eq(OUTER.len(), 1u64);
+    OUTER.push(7);
+    assert_eq(OUTER.pop(), Some(7));
+    TABLE.clear();
+    assert(TABLE.insert(8, 108).is_none());
+    assert_eq(TABLE.get(8), Some(108));
+}
+
+pub fn old_entries() {
+    for i in 0..6 {
+        assert_eq(TABLE.get(i), Some(100 + i));
+        assert_eq(TABLE.index_of_key(i), Some(i as u64));
+        assert_eq(TABLE.get_index(i as u64), Some((i, 100 + i)));
+    }
+}
+
+pub fn length() -> u64 {
+    TABLE.len()
+}
+
+pub fn value() -> i32 {
+    TABLE.get(6).unwrap_or(-1)
+}
+
+pub fn position() -> i32 {
+    match TABLE.index_of_key(6) {
+        Some(i) => i as i32,
+        None => -1,
+    }
+}
+
+pub fn at_end() -> bool {
+    TABLE.get_index(6).is_some()
+}
+
+pub fn cursor() {
+    for id in 1..6 {
+        assert_eq(CURSOR.next(), Some((id, 100 + id)));
+    }
+    assert(CURSOR.next().is_none());
+}

@@ -48,16 +48,34 @@ fn hash_bucket(hash: i64, mask: u64) -> u64 {
     (bits ^ (bits >> 32)) & mask
 }
 
-// Buckets use u32 indices. Leave at least a quarter free for terminating probes.
+// Largest power of two whose length fits both arrays and Buffer.
+const MAX_BUCKETS: u64 = 2147483648u64;
+
+// Leave at least a quarter free for terminating probes.
 fn bucket_count(current: u64, needed: u64) -> u64 {
     var size = current;
     while needed > size - size / 4u64 {
-        if size >= 4294967296u64 {
+        if size >= MAX_BUCKETS {
             alloc::buffer::fail_bounds();
         }
         size *= 2u64;
     }
     size
+}
+
+// Prefer growth above half load, but at the limit reclaim tombstones
+// whenever the live rows (including the pending one) still fit.
+fn rebuild_size(size: u64, length: u64) -> u64 {
+    if length <= size / 2u64 {
+        return size;
+    }
+    if size >= MAX_BUCKETS {
+        if length > size - size / 4u64 {
+            alloc::buffer::fail_bounds();
+        }
+        return size;
+    }
+    size * 2u64
 }
 
 impl<K, V> HashTable<K, V> where K: Eq + Hash {
@@ -281,11 +299,7 @@ impl<K, V> HashTable<K, V> where K: Eq + Hash {
             self.used = used;
         } else {
             // Rebuild privately from cached hashes, including the pending row.
-            // Compact in place of growing if that leaves half the buckets free.
-            var size = self.positions.len();
-            if length > size / 2u64 {
-                size *= 2u64;
-            }
+            val size = rebuild_size(self.positions.len(), length);
             self.rebuild(size, Some(row), revision);
             return;
         }

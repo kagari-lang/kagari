@@ -12,6 +12,190 @@ use std::sync::{Arc, Mutex};
 
 const SOURCE: &str = include_str!("../fixtures/measurements/s3-ordered.kgr");
 
+const REBUILD: &str = include_str!("../fixtures/measurements/ordered-rebuild.kgr");
+
+#[cfg(feature = "debugger")]
+mod rebuild {
+    use kagari::engine::source::{ArtifactOptions, SourceSession, export};
+    use kagari_base::cancellation::CancellationToken;
+    use kagari_bytecode::word::{Opcode, Operands};
+    use kagari_exec::ids::FunctionRef;
+    use kagari_runtime::{
+        debugger::{DebugCommand, DebugEvent, StopReason},
+        error::RuntimeErrorKind,
+    };
+    use kagari_source::source::SourceFile;
+    use kagari_stdlib::portable;
+    use std::thread;
+
+    #[test]
+    fn debugger_cancellation_between_stores_releases_the_outer_guard() {
+        let cancel = CancellationToken::default();
+        let session = SourceSession::standard(None, &cancel).unwrap();
+        let source = super::REBUILD;
+        let checked = session
+            .compile_source(SourceFile::new("memory:///ordered-rebuild.kgr", source))
+            .unwrap();
+        let (verified, _) = export(&checked, ArtifactOptions::default().debuggable())
+            .unwrap()
+            .into_parts();
+        let body = verified
+            .program()
+            .functions
+            .iter()
+            .position(|f| f.identity.declaration.name() == Some("rebuild"))
+            .unwrap();
+        let writes: Vec<_> = verified
+            .instructions(FunctionRef::new(body))
+            .unwrap()
+            .iter()
+            .filter_map(|op| {
+                let Operands::StructFieldWrite { field, .. } = op.operands else {
+                    return None;
+                };
+                Some((op.start_pc, op.opcode, field))
+            })
+            .collect();
+        // Stop after both arrays have changed, before publishing the counts.
+        let [
+            (.., Opcode::SetStructFieldRef, 1),
+            (.., Opcode::SetStructFieldRef, 2),
+            (pc, Opcode::SetStructFieldScalar, 3),
+            (.., Opcode::SetStructFieldScalar, 5),
+            (.., Opcode::SetStructFieldScalar, 4),
+            (.., Opcode::SetStructFieldScalar, 6),
+        ] = writes[..]
+        else {
+            panic!("expected rows, buckets, used, indexed, length and revision: {writes:?}")
+        };
+        let program = portable::installation(Default::default(), &cancel)
+            .unwrap()
+            .into_engine()
+            .link(verified, &cancel)
+            .unwrap();
+        let mut actor = program.runtime(Default::default());
+        actor
+            .call(program.bind::<(), ()>("seed").unwrap(), ())
+            .unwrap();
+        let grow = program.bind::<(), ()>("grow").unwrap();
+        let mut target = None;
+        actor
+            .debug_sites(&cancel, |at, source, _| {
+                if at.body_index as usize == body && at.pc == pc {
+                    assert!(source.unwrap().uri.ends_with("/hash/ordered.kgr"));
+                    assert!(target.replace(at).is_none());
+                }
+            })
+            .unwrap();
+        let target = target.unwrap();
+        let endpoint = actor.listen_debugger();
+        endpoint.send(DebugCommand::Attach).unwrap();
+        endpoint
+            .send(DebugCommand::SetBreakpoints(vec![target]))
+            .unwrap();
+        thread::scope(|scope| {
+            let worker = scope.spawn(|| actor.call_with_cancel(grow, (), &cancel));
+            let event = loop {
+                if let Some(event) = endpoint.try_recv().unwrap() {
+                    break event;
+                }
+                assert!(!worker.is_finished(), "missed rebuild breakpoint");
+                thread::yield_now();
+            };
+            cancel.cancel();
+            let error = worker.join().unwrap().unwrap_err();
+            assert!(
+                matches!(event, DebugEvent::Stopped {site, reason: StopReason::Breakpoint, ..} if site == target)
+            );
+            assert_eq!(error.kind(), RuntimeErrorKind::Cancelled);
+            let site = error.location().unwrap();
+            assert_eq!(site.function().declaration.name(), Some("rebuild"));
+            assert_eq!(site.word_pc(), pc);
+        });
+        endpoint.close();
+        actor.collect_idle().unwrap();
+        actor
+            .call(program.bind::<(), ()>("old_entries").unwrap(), ())
+            .unwrap();
+        // A debugger abort need not restore the pending key. Exercise guarded
+        // access and fresh storage after unwinding, not transactional rollback.
+        actor
+            .call(program.bind::<(), ()>("reuse").unwrap(), ())
+            .unwrap();
+        actor.collect_idle().unwrap();
+    }
+}
+
+#[test]
+fn cooperative_cancellation_preserves_rebuild_contents_and_revision() {
+    if !EXECUTION_CANCELLATION {
+        return;
+    }
+    let cancel = CancellationToken::default();
+    let session = SourceSession::standard(None, &cancel).unwrap();
+    let image = build(&session, "memory:///ordered-rebuild.kgr", REBUILD);
+    let bytes = image.to_bytes(&cancel).unwrap();
+    let engine = portable::installation(Default::default(), &cancel)
+        .unwrap()
+        .into_engine();
+    for input in [image.into_parts().0, load(&bytes, &cancel)] {
+        let program = engine.link(input, &cancel).unwrap();
+        let mut actor = program.runtime(Default::default());
+        actor
+            .call(program.bind::<(), ()>("seed").unwrap(), ())
+            .unwrap();
+        let task = actor
+            .submit(program.bind_async::<(), ()>("grow_task").unwrap(), ())
+            .unwrap();
+        let mut edge = None;
+        let status = actor
+            .drive_observed(&mut |point| {
+                let op = point.opcode();
+                if matches!(op, Opcode::JumpBack | Opcode::JumpBackLong)
+                    || op.loop_control().is_some()
+                {
+                    let site = point.location(0).unwrap();
+                    if site.function().declaration.name() == Some("rebuild") {
+                        assert!(edge.replace(site).is_none());
+                        task.cancel();
+                    }
+                }
+            })
+            .unwrap();
+        assert_eq!(status, DriveStatus::Idle);
+        let edge = edge.expect("must cancel in private rebuild loop");
+        let outcome = task.outcome().unwrap();
+        let error = outcome.result().unwrap_err();
+        assert_eq!(error.kind(), Cancelled);
+        let site = error.location().unwrap();
+        assert_eq!(site.function(), edge.function());
+        assert_eq!(site.word_pc(), edge.word_pc());
+        actor.collect_idle().unwrap();
+        actor
+            .call(program.bind::<(), ()>("old_entries").unwrap(), ())
+            .unwrap();
+        let len = actor
+            .call(program.bind::<(), u64>("length").unwrap(), ())
+            .unwrap();
+        let value = actor
+            .call(program.bind::<(), i32>("value").unwrap(), ())
+            .unwrap();
+        let position = actor
+            .call(program.bind::<(), i32>("position").unwrap(), ())
+            .unwrap();
+        let at_end = actor
+            .call(program.bind::<(), bool>("at_end").unwrap(), ())
+            .unwrap();
+        actor
+            .call(program.bind::<(), ()>("cursor").unwrap(), ())
+            .unwrap();
+        assert_eq!((len, value, position, at_end), (6, -1, -1, false));
+        actor
+            .call(program.bind::<(), ()>("reuse").unwrap(), ())
+            .unwrap();
+    }
+}
+
 #[track_caller]
 fn failure(error: ExecutionError, kind: RuntimeErrorKind, message: &str) {
     assert_eq!(error.kind(), kind);
@@ -27,6 +211,14 @@ fn exercise(program: &Program, jit: bool, active: &Mutex<CancellationToken>) {
     let mut actor = program.runtime(Default::default());
     actor.start_backend_observation();
     actor.call(check, ()).unwrap();
+    let oversized = program.bind::<(bool,), ()>("oversized").unwrap();
+    for ordered in [false, true] {
+        failure(
+            actor.call(oversized, (ordered,)).unwrap_err(),
+            HostCallFailure,
+            "native call failed: collection index out of bounds",
+        );
+    }
     let invalidated = |error| {
         failure(
             error,

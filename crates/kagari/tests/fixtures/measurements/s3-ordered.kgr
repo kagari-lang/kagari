@@ -1,6 +1,6 @@
 use core::future::Future;
 
-use std::collections::{IndexMap, Map, MutableMap, MutableSet, OrderedSet, Set};
+use std::collections::{HashMap, IndexMap, Map, MutableMap, MutableSet, OrderedSet, Set};
 
 use std::hash::Hash;
 
@@ -133,8 +133,29 @@ fn interfaces() {
     assert(entries.next().is_none() && items.next().is_none());
 }
 
+pub fn oversized(ordered: bool) {
+    // One more live row than three quarters of the largest bucket array.
+    if ordered {
+        val map: IndexMap<i32, i32> = IndexMap::with_capacity(1610612737u64);
+        assert(map.is_empty());
+    } else {
+        val map: HashMap<i32, i32> = HashMap::with_capacity(1610612737u64);
+        assert(map.is_empty());
+    }
+}
+
 pub fn check() {
     verify([]);
+    val single: IndexMap<i32, i32> = IndexMap::with_capacity(1024);
+    for id in 0..32 {
+        assert(single.insert(id, id).is_none());
+        if id % 2 == 0 {
+            single.clear();
+        } else {
+            assert_eq(single.remove(id), Some(id));
+        }
+        assert(single.is_empty() && single.get(id).is_none());
+    }
     val numbers = IndexMap<u64, i32>::default();
     val distinct = OrderedSet<u64>::default();
     numbers[1] = 42;

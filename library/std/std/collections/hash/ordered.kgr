@@ -8,7 +8,7 @@ pub use self::map::{IndexMap, IndexMapIter};
 
 pub use self::set::{OrderedSet, OrderedSetIter};
 
-use super::{NO_BUCKET, bucket_count, hash_bucket};
+use super::{NO_BUCKET, bucket_count, hash_bucket, rebuild_size};
 
 use alloc::buffer::Guard;
 
@@ -158,13 +158,13 @@ impl<K, V> OrderedTable<K, V> where K: Eq + Hash {
             used += 1u64;
         }
         if used > self.rows.len() {
-            self.rebuild(hash, key, value);
-        } else {
-            val row = Some(Row<K, V> { hash, bucket, key, value });
-            self.rows[self.length] = row;
-            self.buckets[bucket] = (length + 1u64) as u32;
-            self.used = used;
+            self.rebuild(hash, key, value, revision);
+            return result;
         }
+        val row = Some(Row<K, V> { hash, bucket, key, value });
+        self.rows[self.length] = row;
+        self.buckets[bucket] = (length + 1u64) as u32;
+        self.used = used;
         self.indexed = length;
         self.length = length;
         self.revision = revision;
@@ -172,11 +172,8 @@ impl<K, V> OrderedTable<K, V> where K: Eq + Hash {
     }
 
     // Reinsert cached hashes into private storage, including the pending row.
-    fn rebuild(self, hash: i64, key: K, value: V) {
-        var size = self.buckets.len();
-        if self.length + 1u64 > size / 2u64 {
-            size *= 2u64;
-        }
+    fn rebuild(self, hash: i64, key: K, value: V, revision: u64) {
+        val size = rebuild_size(self.buckets.len(), self.length + 1u64);
         val buckets = [0u32; size];
         val rows: [Option<Row<K, V>>] = [None; size - size / 4u64];
         val mask = size - 1u64;
@@ -205,6 +202,9 @@ impl<K, V> OrderedTable<K, V> where K: Eq + Hash {
         self.rows = rows;
         self.buckets = buckets;
         self.used = index;
+        self.indexed = index;
+        self.length = index;
+        self.revision = revision;
     }
 
     fn remove(self, key: K, swap: bool) -> Option<V> {
@@ -240,7 +240,13 @@ impl<K, V> OrderedTable<K, V> where K: Eq + Hash {
         // No calls or back edges between moving rows and publishing the new
         // prefix. A failure in finish_index can only delay bucket repair.
         self.rows[last] = empty;
-        self.buckets[bucket] = 1u32;
+        if last == 0u64 && self.used == 1u64 {
+            // No tombstones remain to reset on the next insertion.
+            self.buckets[bucket] = 0u32;
+            self.used = 0u64;
+        } else {
+            self.buckets[bucket] = 1u32;
+        }
         self.indexed = indexed;
         self.length = last;
         self.revision = revision;
@@ -251,6 +257,10 @@ impl<K, V> OrderedTable<K, V> where K: Eq + Hash {
 
     fn clear(self) {
         self.guard.check_write();
+        if self.length == 1u64 {
+            self.erase(0u64, false);
+            return;
+        }
         val revision = self.next_revision();
         self.rows.fill(None);
         self.indexed = 0u64;
