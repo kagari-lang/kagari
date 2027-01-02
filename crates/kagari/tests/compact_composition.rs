@@ -40,6 +40,10 @@ mod compaction;
 mod ordering;
 
 #[cfg(feature = "stdlib")]
+#[path = "compact_composition/hash_layout.rs"]
+mod hash_layout;
+
+#[cfg(feature = "stdlib")]
 #[path = "compact_composition/domains.rs"]
 mod domains;
 

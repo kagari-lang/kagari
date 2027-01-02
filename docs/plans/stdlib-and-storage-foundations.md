@@ -56,8 +56,7 @@ library (`S1`–`S3`) plus reloadable ordinary domain packages (`S4`).
   detached async transfers reject Host proxies; no Rust loan crosses suspension.
 - **Deferred (reopen only on measured residual evidence):**
   - **`B3`** (mixed scalar+ref `value struct` inline storage & multi-root
-    transport): near-term path uses `value struct HashRow` on existing storage
-    (scalar → `Product`, mixed → `Ref` with 0-alloc shared carrier reads).
+    transport): keep [reference rows and dense indices](../performance/collections.md#hash-table-representation).
     Reopen only with working VM+JIT transport, non-`Struct` root validation,
     flattened `elem * ref_count + lane` GC slicing, exact mixed card-table
     addressing (cap 63/64/65/127/128/129), ARM64 interpreter dispatch and
@@ -69,15 +68,6 @@ library (`S1`–`S3`) plus reloadable ordinary domain packages (`S4`).
 
 
 ### Collection contracts & data-structure invariants (`C2`/`C3`, `S2`–`S4`)
-
-- **`HashTable` `ctrl: [u8]` (`C2`):** replaces `positions`/`slots` (`7m → 1m`:
-  `0x00` empty, `0x01` deleted, `0x80 | h7` occupied) with: (a) **mandatory
-  `revision` increment on every physical rebuild** (including same-size
-  compaction); (b) cancellation-safe reset (`rows.release` → immediate
-  `length = 0` + `revision` → lazy `ctrl.fill(0u8)` before next insert probes
-  when `used != 0`, plus $O(1)$ clear when `used == 1`); (c) full cached
-  `row.hash == hash` check preserved; (d) `table_eq` asymmetric reentrancy and
-  reload-selected `Hash`/`Eq` with cached-hash rebuilds preserved.
 
 - **Layout honesty:** `GROUP_WORDS = 3` (`SlotMap::Key(2)`, `Vec2(2)`, `Vec3(3)`, scalar `HashRow<i64, i64>(3)`);
   `Vec4`/`Quat`/`Mat3`/`Mat4` spill on VM and require VM+JIT benchmarks.
@@ -94,7 +84,6 @@ without bumping format or ABI versions.
 | Step | Scope | Key deliverables & exit criteria |
 | :-: | :--- | :--- |
 
-| **10** | **`HashMap` 2×2 trial (`C2` + `value HashRow`)** | Benchmark all 4 arms `{RefRow, value HashRow} × {dense positions/slots, ctrl:[u8]}` on VM+JIT, cancel off/on, collisions, 128-stride, tombstones, singleton erase/reinsert, sparse vs dense scans, rebuild peak quota and forced-GC release; land winning configuration(s). |
 | **11** | **Remaining `S2` micro-trials** | Measure `Vec`/`VecDeque` `0 → 4` initial growth, `hash_bucket` mixing and H2 extraction independently. Land only wins with clean negative controls. Do not reserve the input length for duplicate-heavy table constructors: it violates the existing [quota control](../../crates/kagari-stdlib/src/tests/execution/library_collections/array_constructors.rs). |
 | **12** | **`S3` tree fanout** | Select `B` empirically for [sorted collections](../spec/collection-access.md#sorted-maps-and-sets). Compare insert/delete, hits/misses and short/full ranges, including peak quota and GC; recheck split/merge witnesses at the chosen fanout. |
 | **13** | **`S4` [domain packages](../spec/packages.md#reloadable-domain-packages)** | Complete isolated [wide-value timing](../../benchmarks/README.md#domain-values) and compare build vs repeated [neighborhood queries](../performance/collections.md#spatial-neighborhood-selection) including the single-cell control. |

@@ -1293,6 +1293,24 @@ interpreted and JIT entries on the first warmup. Separate `jit-dump` runs
 report one `work` call (replays, other helpers, general Native calls,
 allocations, charged bytes, collections, copied bytes, Native leaf calls).
 
+### Hash layout
+
+Build [hash_layout](examples/hash_layout/main.rs) and its [fixture](tests/fixtures/hash-layout.kgr)
+with the four [storage baseline](#storage-baseline) feature combinations.
+Freeze each arm separately. Run B/B, then seven serial rotating rounds with
+matched cancellation order and `--reverse` on rounds 3, 4 and 7. Compare
+reference and value rows with either dense indices or control bytes.
+
+VM and eager JIT check direct and stripped calls against Rust oracles. Only
+stripped calls are sampled after three checked warmups. Each case has a fresh
+actor; each table call has its own slot. Setup, idle GC and key-indexed snapshots
+stay outside samples. Inserts include growth. Lookups use `n` hits then `n`
+misses (custom hashes `7` vs `7 + 128 * id`). Tombstones probe then refill the
+deleted even keys. Singleton cycles start with 12,288 entries reserved. Scans
+sum identical pairs without assuming order (192 vs 6,144 reserved). `array` is
+the non-table control. CSV uses the [sort](#vec-sort) metrics with keys
+`cancellation,backend,case,n` and identical batch sizes across arms.
+
 ### Storage baseline
 
 Build [storage_baseline](examples/storage_baseline/main.rs) with

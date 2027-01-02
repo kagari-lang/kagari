@@ -205,6 +205,39 @@ Each specialized call removed one allocation. All other diagnostic counts
 matched, including every `sort_by` control. The frozen Collections image
 changed from 30,676 to 30,675 bytes.
 
+## Hash table representation
+
+Keep reference rows and dense indices. [Four-arm measurements](../../benchmarks/README.md#hash-layout)
+against `3e915e7a0` used the storage machine, toolchain, locked Release profile,
+CPU 6 and default build jobs above, fresh target per arm then warm dependencies.
+Seven rotating rounds, mean process system load 26.27%. The initial identical
+control passed only 47/52 at 55.35% load. After 60 seconds of preflight at
+12.76%, a complete B/B passed 52/52 (maximum 1.0482). No samples were pooled.
+
+Warm stripped ratios (off/on) exclude compilation, linking and setup. Counts
+are separate `jit-dump` calls for 192 scalar inserts, not peak live bytes.
+
+| Row / index | JIT insert | VM sparse scan | JIT replays | Allocations / bytes | Cells over 1.05 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Reference / dense | 1 / 1 | 1 / 1 | 5 | 207 / 14,728 | baseline |
+| Reference / ctrl | 0.919 / 0.895 | 3.062 / 3.046 | 5 | 202 / 11,520 | 20/52 |
+| Value / dense | 9.124 / 8.739 | 1.306 / 1.259 | 569 | 398 / 28,520 | 27/52 |
+| Value / ctrl | 6.627 / 6.464 | 3.336 / 3.304 | 569 | 393 / 25,312 | 35/52 |
+
+Scanning controls instead of occupied indices scales with reserved buckets.
+Even reference/ctrl slowed all full-collision cases (1.052–1.066). Value rows
+added replay and allocation costs during growth. The value/dense JIT array
+control also reached 1.1495 with cancellation; do not attribute that drift
+to hash probes. Its work matched. Neither alternative warrants a contract
+change. Control-byte trials advanced revision on physical rebuild, retained
+full hashes and independent guards, and delayed clearing stale controls until
+insertion with a one-used-bucket shortcut. Dense reserve still preserves cursors.
+
+The [managed-row probe](../../crates/kagari/tests/fixtures/measurements/hash-layout.kgr)
+checks a failed 2,048-bucket rebuild with 32 KiB live in a 40 KiB heap,
+old cursor survival, then successful retry after clear and GC. At 48 KiB,
+forced GC leaves room for 36/44/40 KiB after erase/clear/singleton respectively.
+
 ## Spatial neighborhood selection
 
 The [spatial package](../spec/packages.md#reloadable-domain-packages) targets
