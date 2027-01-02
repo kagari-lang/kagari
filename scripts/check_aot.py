@@ -79,6 +79,8 @@ def write_wide_call_source(output: Path) -> None:
 
 
 def main() -> None:
+    if not __debug__:
+        raise RuntimeError("AOT verification requires Python assertions")
     if sys.platform != "win32":
         raise SystemExit("AOT deployment acceptance currently requires Windows x64 MSVC")
     run("cargo", "build", "--locked", "-p", "kagari-cli", "--bin", "kg", "--features", "aot", timeout=900)
@@ -143,6 +145,7 @@ def main() -> None:
         environment = os.environ.copy()
         environment["PATH"] = str(Path(os.environ["SystemRoot"]) / "System32")
         environment.pop("KAGARI_AOT_LINKER", None)
+        environment.pop("KAGARI_LLD_LINK", None)
         environment.pop("KAGARI_LLVM_BIN", None)
         host = str(ROOT / "target/debug/kagari-aot-consumer.exe")
         for path, flags, frames in [(bundle, [], 2), (static_bundle, ["--static"], 1)]:

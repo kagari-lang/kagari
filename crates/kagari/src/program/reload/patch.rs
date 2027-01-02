@@ -207,11 +207,7 @@ fn only_a_committed_binary_discards_replay_even_with_matching_source() -> Result
 fn a_new_receiver_and_the_retained_reader_share_their_generic_cell() -> Result<()> {
     let before = include_str!("../../../tests/fixtures/local-static-grant-before.kgr");
     let after = include_str!("../../../tests/fixtures/local-static-grant-after.kgr");
-    for (engine, jit) in [
-        (Engine::builder().build()?, false),
-        #[cfg(all(feature = "jit", not(target_family = "wasm")))]
-        (Engine::builder().with_jit(JitMode::Eager).build()?, true),
-    ] {
+    let exercise = |engine: Engine, jit: bool| -> Result<()> {
         let program = engine.compile(before)?;
         let run = program.bind::<(bool,), i32>("run")?;
         let check = |actor: &mut Runtime, use_new, expected| -> Result<()> {
@@ -235,7 +231,11 @@ fn a_new_receiver_and_the_retained_reader_share_their_generic_cell() -> Result<(
         program.reload_source(&after.replace("SAVED()", "SAVED() + 20"))?;
         check(&mut actor, false, 24)?;
         check(&mut program.actor(), false, 21)?;
-    }
+        Ok(())
+    };
+    exercise(Engine::builder().build()?, false)?;
+    #[cfg(all(feature = "jit", not(target_family = "wasm")))]
+    exercise(Engine::builder().with_jit(JitMode::Eager).build()?, true)?;
     Ok(())
 }
 

@@ -1,0 +1,16 @@
+use core::num as _;
+
+static var COUNT: i32 = 7;
+
+pub fn next() -> i32 {
+    COUNT += 1;
+    COUNT
+}
+
+fn root(x: f64) -> i32 {
+    x.sqrt() as i32
+}
+
+fn main() -> i32 {
+    next() + root(81.0)
+}

@@ -1,0 +1,48 @@
+use effect_probe::{Driver, cancel_here, drive};
+
+static val ALIAS: [i32] = [0];
+static var COMPLETED: i32 = 0;
+
+fn handoff(value: [i32]) -> [i32] {
+    val spare = [1; 12];
+    [value[0] + spare[0]]
+}
+
+pub fn descend(n: i32) -> i32 {
+    if n == 0 {
+        return 0;
+    }
+    val held = [n];
+    val answer = descend(n - 1);
+    answer + held[0]
+}
+
+pub fn inner(mode: i32) -> i32 {
+    ALIAS[0] += 1;
+    val total = descend(18);
+    if mode == 1 {
+        return total / (mode - 1);
+    }
+    if mode == 2 {
+        return cancel_here();
+    }
+    if mode == 3 {
+        val large = [mode; 65536];
+        return large[0];
+    }
+    total
+}
+
+pub fn outer(driver: Driver, mode: i32, seed: i32) -> i32 {
+    val sole = handoff([seed]);
+    val shared = ALIAS;
+    val before = shared[0];
+    val result = drive(driver, mode, seed);
+    val renewed = handoff([result]);
+    COMPLETED += 1;
+    sole[0] + renewed[0] + shared[0] - before
+}
+
+pub fn effects() -> i32 {
+    ALIAS[0] * 100 + COMPLETED
+}

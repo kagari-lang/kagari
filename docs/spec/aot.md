@@ -8,7 +8,7 @@ with JIT. No compiler is needed in the serving process.
 
 Offline compilation uses canonical call sites. In-process links between
 JIT entries, dynamic closure groups and the initial-image allocation leaf
-do not become DLL dependencies. Cranelift can emit Core-dependent entries
+do not become DLL dependencies. Both producers can emit Core-dependent entries
 for known installed operations. Link checks the actual installation before
 admitting these entries. Cranelift AOT shares checked field, array and enum operations,
 the executing literal table and exact fault and return PCs. Both
@@ -32,7 +32,7 @@ suspends nor replays in another backend.
   proceed to linking. Coverage includes synchronous functions,
   closures and managed operations supported by [JIT](jit.md).
 - `AotBackend::Llvm` builds a Static image using the pinned
-  [LLVM 23.x tools](../plans/llvm-aot.md#toolchain-and-target). Set
+  LLVM 23.x tools. Set
   `KAGARI_LLVM_BIN` to the directory containing opt, llc, llvm-remarkutil and
   llvm-mc. The scalar slice includes arithmetic, comparisons, branching,
   loops, selection and acyclic direct calls among local scalar bodies.
@@ -43,12 +43,26 @@ suspends nor replays in another backend.
   intermediate references in SSA. Exact struct, tuple and cell fields
   and fixed arrays support direct access. Constructors, array repeats,
   concatenation, literal and static loads and projected local effects
-  execute through Runtime at their original word PCs. Variant fields
-  still require interpreted bodies. A 64-bit host can emit Windows
+  execute through Runtime at their original word PCs. Mixed and boxed enum fields retry through
+  Runtime at the same PC on a failed tag guard. The continuation uses
+  refreshed banks and never replays earlier effects. Concrete instances
+  across modules use ordinary bodies. Runtime checks closure environments,
+  interface receivers, Host calls and allocation. Installed lowering covers
+  eligible length, buffer, paired integer, floating abs and sqrt operations.
+  Unsupported projections remain interpreted under partial coverage. A 64-bit host can emit Windows
   objects offline.
-  Only selected functions become DLL exports. The producer checks machine
+  Static images export only selected functions. The producer checks machine
   code, constants, unwind data, stack reports and any private probing helper
   against the linked DLL. Incomplete or inconsistent output fails the build.
+
+- `AotBackend::LlvmReloadable { packages }` uses the same tools and
+  coverage. With `None`, only Core, Alloc and Std are sealed. With
+  `Some(ids)`, only the listed script packages are writable. An empty list
+  seals every package. Duplicate, unknown and reserved IDs are rejected.
+  In general entries only sealed callees are available for private calls and
+  inlining. Mutable calls, including calls from retained closures and sealed
+  libraries, use Runtime at the original call PC. The installed directory
+  intersects patch authority with the deployment scope for every revision.
 
 The SDK invokes `lld-link` (or `KAGARI_AOT_LINKER`) with `/DLL`, `/NOENTRY`,
 `/NODEFAULTLIB`, `/TIMESTAMP:0` and a definition file. The PE timestamp is
@@ -74,7 +88,7 @@ and prepares an object or LLVM IR for the selected bodies. It returns `None`
 if none are eligible. Libraries can omit `main`. `has_normal_entry()`
 reports emission only. Use `AotPolicy::RequireEntry` at link to require an
 admitted compiled entry for this installation. `AotBuild::publish` links in a
-sibling staging directory and publishes only after all three bundle files are
+sibling staging directory and publishes only after all bundle files are
 complete. The destination must not exist. Failure or observed cancellation
 cleans up staging without replacing an existing bundle.
 
@@ -101,6 +115,35 @@ an entry requirement.
   the mounted execution route. Already admitted frames and retained closures
   keep their exact leases. Their ordinary inner calls still select the current
   implementation under the [reload contract](module-activation.md#live-installations-and-call-selection).
+
+### Native successors
+
+For an installation with reload evidence, capture `program.patch_predecessor()`
+and call `program.prepare_aot(expected, bundle, &cancel)` with a separately
+loaded, complete Reloadable bundle. Use `publish` or `publish_with_cancel` on
+the returned draft. Staging checks the expected digest. Publication checks
+the exact installation and revision again. Each full replacement derives
+a new predecessor with BLAKE3 context `kagari compact native publication step`
+over the old predecessor followed by the canonical bytecode publication
+digest, even if the bytecode is unchanged. Competing drafts cannot both
+commit. Admission failure, cancellation before commit and stale publication
+leave the installed program untouched.
+
+The full-image path supports implementation changes with the same package
+scope, arithmetic policy, entry, ordinary function identities, signatures,
+visibility and ordered module contracts. Function wires may move. The
+deployed declarations, layouts, providers, exports, vtables, lexical grants
+and lazy initialization recipes must still match. Sealed bodies keep the
+same resolved code and instruction boundaries. Existing static slots retain
+their first supplier, including for actors created after publication.
+A body-only bytecode patch can precede a full remount. Structural patch
+extensions outside the image contract preclude this form of replacement.
+`RequireEntry` checks the new normal entry after installed adapter filtering.
+
+Guarded scalar entries may use private mutable callees only for an exact
+current image. A retained closure computing `2 * damage(10)` still uses
+its saved multiplier when `damage` changes from adding one to adding three.
+It returns 22 on a pinned v1 actor and 26 after adoption.
 
 The immutable image and its library owner live with the exact code lease.
 Retained executions keep the library alive; the last owner releases it. No
@@ -160,12 +203,22 @@ outside the format.
 
 ## Bundle and trust contract
 
-A bundle contains `program.kbc`, `program.dll` and `native.kgm`. The manifest has
+A bundle contains `program.kbc`, `program.dll` and `native.kgm`. External
+project packages accompany the root in identity order as `dependency-0.kbc`,
+`dependency-1.kbc` and so on. When present, ASCII `kbcfiles` precedes the
+optional package allowlist and body table, followed by a nonzero little-endian
+u64 count and the exact 32-byte BLAKE3 digest of each companion. The loader
+verifies all packages together before loading machine code. The manifest has
 format/build and runtime/helper ABI identifiers, the fixed target, BLAKE3
 digests, the update mode, a `cancellation: bool` and a strictly ordered sparse
 body table. Hash the exact bytecode unchanged. Hash the ASCII mode name
 (`static` or `reloadable`), one zero byte and the exact DLL bytes in order.
-Changing the mode alone invalidates the image digest. The cancellation
+For an explicit Reloadable allowlist, insert ASCII `allowlist`, a zero byte,
+the little-endian u64 package count and each sorted UTF-8 ID prefixed by
+its little-endian u64 byte length before hashing the DLL bytes. Format 1
+places the same count and names after ASCII `packages` immediately before
+the body count. This marker cannot be a valid body count. Changing the
+mode or scope alone invalidates the image digest. The cancellation
 field records the producer's
 effective `EXECUTION_CANCELLATION` value. The loader must match it against its own
 effective value and reject a mismatch before opening the DLL, even if its hashes
@@ -174,12 +227,14 @@ and [pre-load policy check](../../crates/kagari/src/aot/compact.rs).
 Each record names a program-wide function slot, owning module, entry word PC,
 reported machine stack bound and emitted text size.
 
-Reloadable Cranelift images export a single read-only data symbol
+Reloadable images export a single read-only data symbol
 `kagari_entries`. It starts with an aligned little-endian u64 count
 followed by that many 16-byte records in manifest order. Each holds the
 u32 function slot, a u32 Core requirement (0 or 1) and the entry's
 64-bit pointer relocated by the OS. A hole takes no record. Object
-symbols stay local to the link. The manifest contains no pointers.
+symbols stay local to the link. LLVM checks every COFF address relocation,
+PE base relocation and linked target against the selected symbol and
+its frame evidence. The manifest contains no pointers.
 The trusted producer guarantees the data extent, alignment, lifetime
 and native entry ABI. Before mounting, the loader rejects a missing
 table, mismatched count or slot, invalid requirement or null entry.
@@ -190,9 +245,12 @@ omit dependent entries without that installation before checking
 required coverage. All imports still undergo normal authorization.
 Retained code uses that installation for its lifetime.
 
-Static LLVM images export `kagari_compact_<function>` by name and
-require every selected symbol. Their machine reconciliation uses
-the linked exports and remains subject to the PE export count.
+Static LLVM images export `kagari_compact_<function>` or
+`kagari_compact_<function>_core` for an installed dependency. The latter
+requirement propagates from callee to caller over emitted private calls
+before optimization, including calls subsequently inlined. Runtime-selected
+calls check the selected body independently. Static images require every selected
+symbol. Their machine reconciliation uses the linked exports and remains subject to the PE export count.
 
 The loader bounds reads
 and preflights the fixed-width body count against the remaining manifest

@@ -92,7 +92,7 @@ pub(super) fn owners<'a>(
             || !module.exports.is_empty()
             || !module.host_fields.is_empty();
         Rule::Link.require(
-            !writes || authority.writable(&module.identity),
+            !writes || base.writable(authority, &module.identity),
             "unauthorized module changes",
         )?;
         for (prefix, suffix) in [
@@ -110,7 +110,7 @@ pub(super) fn owners<'a>(
             patch
                 .modules
                 .get(grant.cell.owner.index())
-                .is_some_and(|part| authority.writable(&part.module.identity)),
+                .is_some_and(|part| base.writable(authority, &part.module.identity)),
             "unauthorized grant",
         )?;
     }

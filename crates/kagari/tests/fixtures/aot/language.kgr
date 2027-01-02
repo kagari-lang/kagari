@@ -1,0 +1,69 @@
+trait Read {
+    fn read(self) -> i32;
+}
+
+struct First {
+    val x: i32,
+}
+
+struct Second {
+    val x: i32,
+}
+
+impl Read for First {
+    fn read(self) -> i32 {
+        self.x + 1
+    }
+}
+
+impl Read for Second {
+    fn read(self) -> i32 {
+        self.x + 3
+    }
+}
+
+enum Event {
+    Small(i32),
+    Large([i32], i32),
+}
+
+fn unpack(event: Event) -> i32 {
+    match event {
+        Event::Small(n) => n,
+        Event::Large(xs, n) => xs[0] + n,
+    }
+}
+
+fn capture(value: Read, bias: i32) -> fn(i32) -> i32 {
+    |n: i32| value.read() + n + bias
+}
+
+fn apply<T>(f: fn(T) -> i32, x: T) -> i32 {
+    f(x)
+}
+
+pub fn run(first: bool, seed: i32) -> i32 {
+    val exact: Read = First { x: seed };
+    var value: Read = Second { x: seed };
+    if first {
+        value = exact;
+    }
+    val event = if first {
+        Event::Small(seed)
+    } else {
+        Event::Large([seed], 5)
+    };
+    apply(capture(value, 7), unpack(event)) + exact.read()
+}
+
+pub struct Summary {
+    pub val amount: i32,
+}
+
+pub fn summary(n: i32) -> Summary {
+    Summary { amount: run(true, n) }
+}
+
+pub fn amount(value: Summary) -> i32 {
+    value.amount
+}

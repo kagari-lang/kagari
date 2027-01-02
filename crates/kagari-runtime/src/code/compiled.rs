@@ -81,6 +81,14 @@ impl CompiledCode {
         matches!(self, Self::Jit(_))
     }
 
+    pub(crate) fn current_aot(&self, code: &MachineCode) -> bool {
+        matches!(
+            self,
+            Self::Aot(Some(mount))
+                if mount.updates == UpdateMode::Reloadable && Arc::ptr_eq(&mount.batch, &code.batch)
+        )
+    }
+
     pub(crate) fn requires_aot_entry(&self) -> bool {
         matches!(self, Self::Aot(Some(mount)) if mount.require_entry)
     }
@@ -179,8 +187,19 @@ impl CodePreparation<'_> {
             cancel,
             |product| {
                 let patchable = self.patchable();
-                let slots =
-                    || SlotPlan::new(product, patchable, providers.library_modules(), cancel);
+                let scope = match self {
+                    Self::Aot(Some(mount)) => Some(&mount.scope),
+                    _ => None,
+                };
+                let slots = || {
+                    SlotPlan::new(
+                        product,
+                        patchable,
+                        scope,
+                        providers.library_modules(),
+                        cancel,
+                    )
+                };
                 let project = || {
                     #[cfg(feature = "jit-call-controls")]
                     let _projection = timing::span("projection");
@@ -208,7 +227,7 @@ impl CodePreparation<'_> {
     }
 
     fn patchable(&self) -> bool {
-        !matches!(self, Self::Aot(Some(code)) if code.require_entry || code.updates == UpdateMode::Static)
+        !matches!(self, Self::Aot(Some(code)) if code.updates == UpdateMode::Static)
     }
 
     pub(super) fn native(&self) -> bool {
@@ -223,8 +242,11 @@ impl CodePreparation<'_> {
         cancel: &CancellationToken,
     ) -> Result<(CompiledCode, Option<Changes>), LinkError> {
         let (config, mode) = match self {
-            Self::Aot(mount) => {
-                if let Some(code) = &mount {
+            Self::Aot(mut mount) => {
+                if let Some(code) = &mut mount {
+                    Arc::get_mut(&mut code.batch)
+                        .expect("unpublished AOT batch")
+                        .bind_aot(link.slots);
                     for (i, unit) in link.units.iter().enumerate() {
                         poll(cancel)?;
                         if code.batch.image.entry(i).is_some() {

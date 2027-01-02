@@ -13,7 +13,7 @@ shipped behavior; [architecture](../architecture.md) and the
 | [Native execution](native-execution.md) | NA05–09 design, large-project acceptance and compiled async resumption. |
 | [Native workloads](native-workloads.md) | JIT/GC workload priorities (W1–W6) and measurement protocol. |
 | [Value layout](value-layout.md) | Remaining temporary-allocation, storage and transport decisions (Steps 24–26). |
-| [LLVM AOT](llvm-aot.md) | Static and reloadable LLVM deployment gates (LA02–LA09). |
+| [LLVM AOT](llvm-aot.md) | Optimization, platform and scaling gates (LA07–LA09). |
 | [Standard library](stdlib.md) | Everyday and application stdlib queue (SL04+) and [draft API notes](stdlib/io.md) (`stdlib/`). |
 | [Native providers](native-providers.md) | Provider preparation boundaries and bundled-image workflows. |
 | [Continuous verification](continuous-verification.md) | Differential fuzzing, soak and automated regression harness (CV01–CV06). |

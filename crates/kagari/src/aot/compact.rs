@@ -8,16 +8,20 @@ use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::{
     artifact::{ArtifactKind, CompactArtifact, MAX_ENVELOPE_BYTES},
     native::bundle,
+    verify::VerifiedCompactProgram,
 };
 use kagari_exec::{
     abi::native_call::EXECUTION_CANCELLATION,
     jit::{JitEntry, JitEntryFn, JitImage},
     native_bundle::{
         BYTECODE_FILE, IMAGE_FILE, MANIFEST_FILE, MAX_PE_IMAGE_BYTES, RELOADABLE_ROW_BYTES,
-        RELOADABLE_TABLE, UpdateMode, symbol,
+        RELOADABLE_TABLE, ReloadScope, UpdateMode, companion_file, static_symbol,
     },
 };
-use kagari_runtime::compact::{AotAdmissionError, Engine, Program};
+use kagari_runtime::compact::{
+    AotAdmissionError, Engine, Program, Update,
+    patch::{Error as PatchError, PatchBase},
+};
 use libloading::Library;
 use std::{fs::File, path::Path, slice, sync::Arc};
 
@@ -30,6 +34,7 @@ pub struct AotBundle {
     dependent: Vec<usize>,
     owner: Arc<LibraryOwner>,
     updates: UpdateMode,
+    scope: ReloadScope,
 }
 
 impl AotBundle {
@@ -60,11 +65,30 @@ impl AotBundle {
             ));
         }
         let directory = directory.canonicalize()?;
+        let deployment = verify_deployment(&directory, cancel)?;
+        check_cancel(cancel)?;
+        // SAFETY: metadata and both digests were checked; the caller guarantees
+        // that the same trusted image and dependencies remain at these paths.
+        let library = unsafe { load_library(&directory.join(IMAGE_FILE)) }
+            .map_err(|error| AotError(format!("open Compact DLL: {}", error.0)))?;
+        // SAFETY: the loaded library corresponds to this exact deployment.
+        unsafe { Self::resolve(deployment, library, cancel) }
+    }
+
+    /// # Safety
+    /// The library must implement all verified entries for this deployment
+    /// with the declared table extent, alignment and stack bounds.
+    unsafe fn resolve(
+        deployment: Deployment,
+        library: Library,
+        cancel: &CancellationToken,
+    ) -> Result<Self, AotError> {
         let Deployment {
             artifact,
             bodies,
             updates,
-        } = verify_deployment(&directory, cancel)?;
+            scope,
+        } = deployment;
         let count = artifact.program().program().functions.len();
         let mut entries = Vec::new();
         entries
@@ -72,10 +96,6 @@ impl AotBundle {
             .map_err(|_| AotError("cannot allocate native body table".into()))?;
         entries.resize_with(count, || None);
         check_cancel(cancel)?;
-        // SAFETY: metadata and both digests were checked; the caller guarantees
-        // that the same trusted image and dependencies remain at these paths.
-        let library = unsafe { load_library(&directory.join(IMAGE_FILE)) }
-            .map_err(|error| AotError(format!("open Compact DLL: {}", error.0)))?;
         let table = match updates {
             UpdateMode::Static => None,
             // SAFETY: the caller guarantees the trusted table layout and extent.
@@ -109,11 +129,24 @@ impl AotBundle {
                     AotError(format!("null native entry for body {}", body.function))
                 })?
             } else {
-                let name = symbol(body.function);
-                // SAFETY: the caller vouches for the static export's exact ABI and body.
-                *unsafe { library.get::<JitEntryFn>(name.as_bytes()) }.map_err(|error| {
-                    AotError(format!("resolve Compact body {}: {error}", body.function))
-                })?
+                // The trusted producer exports exactly one spelling. Never
+                // infer the dependency from an editable manifest row.
+                let resolve = |core| {
+                    let name = static_symbol(body.function, core);
+                    // SAFETY: the caller vouches for both static entry ABIs.
+                    unsafe { library.get::<JitEntryFn>(name.as_bytes()) }.map(|entry| *entry)
+                };
+                if let Ok(entry) = resolve(true) {
+                    dependent
+                        .try_reserve(1)
+                        .map_err(|e| AotError(e.to_string()))?;
+                    dependent.push(body.function as usize);
+                    entry
+                } else {
+                    resolve(false).map_err(|error| {
+                        AotError(format!("resolve Compact body {}: {error}", body.function))
+                    })?
+                }
             };
             // SAFETY: admission derived the map from this exact body at
             // original word PCs. The DLL exports no private leaf pointers.
@@ -134,6 +167,7 @@ impl AotBundle {
             dependent,
             owner: Arc::new(LibraryOwner { _library: library }),
             updates,
+            scope,
         })
     }
 
@@ -148,27 +182,43 @@ impl AotBundle {
         policy: AotPolicy,
         cancel: &CancellationToken,
     ) -> Result<Program, AotAdmissionError> {
-        let (program, _) = self.artifact.into_parts();
-        let mut entries = self.entries;
-        if !engine.has_bundled_core() {
-            for index in self.dependent {
-                entries[index] = None;
-            }
-        }
-        // SAFETY: the verified entries keep their DLL alive. Reloadable
-        // ordinary calls go through Runtime, so omitted bodies cannot be
-        // reached via a private edge from a surviving entry.
-        let image = unsafe { JitImage::new(entries, self.owner) };
+        let (program, image, updates, scope) = self.admit(engine.has_bundled_core());
         // SAFETY: load associated this image with this exact verifier seal.
         unsafe {
             engine.link_aot(
                 program,
                 image,
-                self.updates,
+                updates,
+                scope,
                 policy == AotPolicy::RequireEntry,
                 cancel,
             )
         }
+    }
+
+    pub(crate) fn prepare(
+        self,
+        base: PatchBase,
+        expected: [u8; 32],
+        cancel: &CancellationToken,
+    ) -> Result<Update, PatchError> {
+        let (product, image, updates, scope) = self.admit(base.has_bundled_core());
+        // SAFETY: the image is paired with its own seal and installation.
+        unsafe { base.prepare_aot(expected, product, image, updates, scope, cancel) }
+    }
+
+    fn admit(self, official: bool) -> (VerifiedCompactProgram, JitImage, UpdateMode, ReloadScope) {
+        let (program, _) = self.artifact.into_parts();
+        let mut entries = self.entries;
+        if !official {
+            for index in self.dependent {
+                entries[index] = None;
+            }
+        }
+        // SAFETY: the verified entries keep their DLL alive. The producer
+        // propagates installed dependencies through private calls.
+        let image = unsafe { JitImage::new(entries, self.owner) };
+        (program, image, self.updates, self.scope)
     }
 }
 
@@ -208,6 +258,7 @@ struct Deployment {
     artifact: CompactArtifact,
     bodies: Vec<bundle::VerifiedBody>,
     updates: UpdateMode,
+    scope: ReloadScope,
 }
 
 fn verify_deployment(directory: &Path, cancel: &CancellationToken) -> Result<Deployment, AotError> {
@@ -229,6 +280,7 @@ fn verify_deployment(directory: &Path, cancel: &CancellationToken) -> Result<Dep
     check_cancel(cancel)?;
     if image_digest(
         manifest.identity.updates,
+        &manifest.deployment.scope,
         File::open(directory.join(IMAGE_FILE))?,
         cancel,
     )? != manifest.deployment.image_digest
@@ -237,18 +289,35 @@ fn verify_deployment(directory: &Path, cancel: &CancellationToken) -> Result<Dep
             "bundle image is empty or its digest differs".into(),
         ));
     }
-    let artifact = CompactArtifact::from_bytes(&bytecode, cancel)
+    let mut files = Vec::new();
+    for (index, digest) in manifest.deployment.companions.iter().enumerate() {
+        check_cancel(cancel)?;
+        let bytes = read_bounded(
+            &directory.join(companion_file(index)),
+            MAX_ENVELOPE_BYTES,
+            cancel,
+        )?;
+        if hash(&bytes).as_bytes() != digest {
+            return Err(AotError("bundle companion digest mismatch".into()));
+        }
+        files.try_reserve(1).map_err(|e| AotError(e.to_string()))?;
+        files.push(bytes);
+    }
+    let dependencies: Vec<_> = files.iter().map(Vec::as_slice).collect();
+    let artifact = CompactArtifact::from_bytes_with_dependencies(&bytecode, &dependencies, cancel)
         .map_err(|error| AotError(error.to_string()))?;
     if artifact.kind() != ArtifactKind::Package {
         return Err(AotError("AOT bundle requires a bytecode package".into()));
     }
     let updates = manifest.identity.updates;
+    let scope = manifest.deployment.scope.clone();
     let bodies = bundle::verify_bodies(decoded, artifact.program(), cancel)
         .map_err(|error| AotError(error.to_string()))?;
     Ok(Deployment {
         artifact,
         bodies,
         updates,
+        scope,
     })
 }
 

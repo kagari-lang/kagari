@@ -96,15 +96,16 @@ impl Binary<'_> {
 
 impl Published {
     pub(crate) fn directory(&self) -> Result<&Directory, LinkError> {
-        self.change_inputs().map(|(directory, _)| directory)
+        self.check_updates()?;
+        match &self.reload.catalog {
+            Catalog::Installed(directory) => Ok(directory),
+            Catalog::Fixed { .. } => Err(LinkError::MissingReloadContract),
+        }
     }
 
     fn change_inputs(&self) -> Result<(&Directory, CodePreparation<'_>), LinkError> {
         let code = self.update_code()?;
-        match &self.reload.catalog {
-            Catalog::Installed(directory) => Ok((directory, code)),
-            Catalog::Fixed { .. } => Err(LinkError::MissingReloadContract),
-        }
+        Ok((self.directory()?, code))
     }
 
     pub(crate) fn prepare_change(
@@ -138,7 +139,7 @@ impl Published {
         self.link_change(verified, directory, code, cancel)
     }
 
-    fn link_change(
+    pub(super) fn link_change(
         &self,
         verified: VerifiedPatch,
         directory: &Directory,
@@ -159,7 +160,7 @@ impl Published {
             .checked_add(1)
             .ok_or(LinkError::IdentityExhausted)?;
         let dispatch = &self.revision.code;
-        let jit = &self.reload.jit;
+
         let mut named = HashSet::new();
         let mut addresses = dispatch.addresses.clone();
         let mut changes = self.revision.compiled.is_jit().then(ChangedFacts::default);
@@ -188,8 +189,12 @@ impl Published {
         let (mut parts, projection) = {
             #[cfg(feature = "jit-call-controls")]
             let _projection = timing::span("projection");
+            let (jit, aot) = match &code {
+                CodePreparation::Jit(jit) => (jit.projection(entry), None),
+                CodePreparation::Aot(mount) => (None, mount.as_ref().map(|m| &m.batch.image)),
+            };
             bodies
-                .prepare_for_link(jit.projection(entry), &named, cancel)
+                .prepare_for_link(jit, aot, &named, cancel)
                 .map_err(LinkError::from)?
         };
         let mut labels = Labels::collect(&mut parts.program, cancel)?;

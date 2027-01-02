@@ -5,6 +5,8 @@ use crate::abi::{
     version::{KAGARI_RUNTIME_ABI_VERSION, KAGARI_RUNTIME_HELPER_ABI_VERSION},
     wasm::Context,
 };
+use kagari_base::identity::PackageId;
+use std::sync::Arc;
 
 pub const MAGIC: [u8; 4] = *b"KGAO";
 pub const FORMAT: u16 = 1;
@@ -17,6 +19,11 @@ pub const MAX_STACK_BYTES: u32 = 8 * 1024 * 1024;
 pub const MANIFEST_FILE: &str = "native.kgm";
 pub const BYTECODE_FILE: &str = "program.kbc";
 pub const IMAGE_FILE: &str = "program.dll";
+
+/// Ordinals avoid resolving a package ID as a filesystem path.
+pub fn companion_file(index: usize) -> String {
+    format!("dependency-{index}.kbc")
+}
 
 /// One exact body of the digest-bound Compact program, not a dispatch slot.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -40,6 +47,20 @@ pub enum UpdateMode {
     Static,
     /// Ordinary calls select the adopted implementation.
     Reloadable,
+}
+
+/// Host authority for a reloadable deployment. Explicit IDs are strictly ordered.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct ReloadScope(pub Option<Arc<[PackageId]>>);
+
+impl ReloadScope {
+    pub fn writable(&self, package: &PackageId) -> bool {
+        !matches!(package.as_str(), "core" | "alloc" | "std")
+            && self
+                .0
+                .as_ref()
+                .is_none_or(|ids| ids.binary_search(package).is_ok())
+    }
 }
 
 /// Target-independent contracts and a sparse table in wire order.
@@ -96,6 +117,8 @@ impl NativeBody {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WindowsDeployment {
+    pub companions: Vec<[u8; 32]>,
+    pub scope: ReloadScope,
     pub target: String,
     pub image_digest: [u8; 32],
 }
@@ -117,6 +140,8 @@ impl NativeBundleManifest {
         Self {
             identity: BundleIdentity::new(build_contract, updates, bytecode_digest, bodies),
             deployment: WindowsDeployment {
+                companions: Vec::new(),
+                scope: ReloadScope::default(),
                 target: TARGET.into(),
                 image_digest: [0; 32],
             },
@@ -174,4 +199,13 @@ pub const RELOADABLE_ROW_BYTES: usize = 16;
 /// COFF body symbol and static LLVM export for a program-wide function slot.
 pub fn symbol(function: u32) -> String {
     format!("kagari_compact_{function}")
+}
+
+/// Bind an installed-operation requirement to the actual static DLL export.
+pub fn static_symbol(function: u32, requires_core: bool) -> String {
+    if requires_core {
+        format!("kagari_compact_{function}_core")
+    } else {
+        symbol(function)
+    }
 }

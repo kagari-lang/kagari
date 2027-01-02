@@ -1,7 +1,7 @@
 //! Prepare and atomically publish a trusted Windows x64 deployment bundle.
 use crate::aot::{AotError, BUILD_CONTRACT, check_cancel, image_digest, read_bounded};
 use blake3::hash;
-use kagari_base::cancellation::CancellationToken;
+use kagari_base::{cancellation::CancellationToken, identity::PackageId};
 use kagari_bytecode::{
     artifact::{ArtifactKind, CompactArtifact},
     native::{bundle, jit::project_image},
@@ -13,19 +13,18 @@ use kagari_codegen::{
 };
 use kagari_codegen_cranelift::CraneliftBackend;
 use kagari_codegen_llvm::{
-    Module, Unsupported, emit_ir,
+    Module, Unsupported, emit_ir, emit_reloadable,
     win64::{MachineOutput, tools},
 };
 use kagari_exec::{
     ids::FunctionRef,
     native_bundle::{
         BYTECODE_FILE, IMAGE_FILE, MANIFEST_FILE, NativeBody, NativeBundleManifest,
-        RELOADABLE_TABLE, UpdateMode, symbol,
+        RELOADABLE_TABLE, ReloadScope, UpdateMode, companion_file, static_symbol,
     },
 };
 use kagari_runtime::native::bundled::CompactProviders;
 use std::{
-    env,
     ffi::OsString,
     fs::{self, File},
     io::{BufWriter, Write},
@@ -36,18 +35,20 @@ use std::{
 };
 
 /// Producer and binding model for a Windows x64 bundle.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AotBackend {
     /// Reloadable, built on Windows x64 MSVC. The job limit includes the caller.
     Cranelift { jobs: NonZeroUsize },
     /// Static, built with the pinned external LLVM tools.
     Llvm,
+    /// Allow updates to all script packages or just these package IDs.
+    LlvmReloadable { packages: Option<Vec<String>> },
 }
 
 #[derive(Debug)]
 enum Product {
     Cranelift(NativeObjectProduct),
-    Llvm(Module),
+    Llvm(Module, ReloadScope),
 }
 
 #[derive(Debug)]
@@ -62,6 +63,7 @@ struct Export {
 pub struct AotBuild {
     product: Product,
     bytecode: Vec<u8>,
+    companions: Vec<Vec<u8>>,
     exports: Vec<Export>,
     has_normal_entry: bool,
 }
@@ -89,29 +91,29 @@ impl AotBuild {
         if projected.iter().all(Option::is_none) {
             return Ok(None);
         }
+        let mut dependent = Vec::new();
+        let core = CompactProviders::core(cancel).map_err(|e| AotError(e.to_string()))?;
+        let mut present = Vec::new();
+        present
+            .try_reserve(projected.len())
+            .map_err(|e| AotError(e.to_string()))?;
+        for (index, body) in projected.iter_mut().enumerate() {
+            check_cancel(cancel)?;
+            present.push(body.is_some());
+            if let Some(body) = body
+                && core
+                    .specialize_core_body(program, FunctionRef::new(index), body, cancel)
+                    .map_err(|e| AotError(e.to_string()))?
+            {
+                dependent
+                    .try_reserve(1)
+                    .map_err(|e| AotError(e.to_string()))?;
+                dependent.push(index);
+            }
+        }
+        drop(core);
         let product = match backend {
             AotBackend::Cranelift { jobs } => {
-                let mut dependent = Vec::new();
-                let core = CompactProviders::core(cancel).map_err(|e| AotError(e.to_string()))?;
-                let mut present = Vec::new();
-                present
-                    .try_reserve(projected.len())
-                    .map_err(|e| AotError(e.to_string()))?;
-                for (index, body) in projected.iter_mut().enumerate() {
-                    check_cancel(cancel)?;
-                    present.push(body.is_some());
-                    if let Some(body) = body
-                        && core
-                            .specialize_core_body(program, FunctionRef::new(index), body, cancel)
-                            .map_err(|e| AotError(e.to_string()))?
-                    {
-                        dependent
-                            .try_reserve(1)
-                            .map_err(|e| AotError(e.to_string()))?;
-                        dependent.push(index);
-                    }
-                }
-                drop(core);
                 let object = CraneliftBackend::for_aot()
                     .map_err(|error| AotError(error.to_string()))?
                     .emit_compact_object(projected, jobs, &dependent, cancel)
@@ -128,7 +130,24 @@ impl AotBuild {
                 let module =
                     emit_ir(&projected, Unsupported::Interpret, cancel).map_err(backend_error)?;
                 drop(projected);
-                Product::Llvm(module)
+                Product::Llvm(module, ReloadScope::default())
+            }
+            AotBackend::LlvmReloadable { packages } => {
+                let scope = ReloadScope(packages.map(|names| {
+                    let mut ids: Vec<_> = names.into_iter().map(PackageId::from).collect();
+                    ids.sort_unstable();
+                    ids.into()
+                }));
+                bundle::verify_scope(&scope, program, cancel)
+                    .map_err(|e| AotError(e.to_string()))?;
+                let mut sealed = Vec::with_capacity(projected.len());
+                for f in &program.program().functions {
+                    check_cancel(cancel)?;
+                    sealed.push(!scope.writable(f.identity.module().package()));
+                }
+                let module = emit_reloadable(&projected, &sealed, Unsupported::Interpret, cancel)
+                    .map_err(backend_error)?;
+                Product::Llvm(module, scope)
             }
         };
 
@@ -148,7 +167,7 @@ impl AotBuild {
             check_cancel(cancel)?;
             let selected = match &product {
                 Product::Cranelift(object) => object.bodies[index].is_some(),
-                Product::Llvm(module) => module.selected[index],
+                Product::Llvm(module, _) => module.selected[index],
             };
             if !selected {
                 continue;
@@ -167,12 +186,16 @@ impl AotBuild {
         if exports.is_empty() {
             return Ok(None);
         }
-        let bytecode = artifact
-            .to_bytes(cancel)
-            .map_err(|error| AotError(error.to_string()))?;
+        let mut files = artifact
+            .to_packages(cancel)
+            .map_err(|error| AotError(error.to_string()))?
+            .into_iter();
+        let bytecode = files.next().expect("root package").bytes;
+        let companions = files.map(|file| file.bytes).collect();
         Ok(Some(Self {
             product,
             bytecode,
+            companions,
             exports,
             has_normal_entry,
         }))
@@ -185,9 +208,9 @@ impl AotBuild {
     /// Link with `lld-link` (or `KAGARI_AOT_LINKER`) in a private staging directory.
     /// The destination must be absent; neither failure nor cancellation publishes a bundle.
     pub fn publish(self, destination: &Path, cancel: &CancellationToken) -> Result<(), AotError> {
-        let llvm = matches!(self.product, Product::Llvm(_));
+        let llvm = matches!(self.product, Product::Llvm(..));
         self.publish_with(destination, cancel, |work, probe, image| {
-            let linker = env::var_os("KAGARI_AOT_LINKER").unwrap_or_else(|| "lld-link".into());
+            let linker = tools::linker();
             if llvm {
                 tools::check_version(Path::new(&linker), cancel).map_err(backend_error)?;
             }
@@ -224,13 +247,20 @@ impl AotBuild {
             let mut definitions = BufWriter::new(File::create(work.join("program.def"))?);
             writeln!(definitions, "EXPORTS")?;
             match &self.product {
-                Product::Cranelift(_) => writeln!(definitions, "  {RELOADABLE_TABLE} DATA")?,
-                Product::Llvm(_) => {
+                Product::Llvm(module, _) if module.updates == UpdateMode::Static => {
                     for export in &self.exports {
                         check_cancel(cancel)?;
-                        writeln!(definitions, "  {}", symbol(export.function))?;
+                        writeln!(
+                            definitions,
+                            "  {}",
+                            static_symbol(
+                                export.function,
+                                module.requires_core[export.function as usize]
+                            )
+                        )?;
                     }
                 }
+                _ => writeln!(definitions, "  {RELOADABLE_TABLE} DATA")?,
             }
             definitions.flush()?;
             drop(definitions);
@@ -254,6 +284,15 @@ impl AotBuild {
                 *hash(&self.bytecode).as_bytes(),
                 bodies,
             );
+            for (index, bytes) in self.companions.into_iter().enumerate() {
+                check_cancel(cancel)?;
+                manifest
+                    .deployment
+                    .companions
+                    .push(*hash(&bytes).as_bytes());
+                fs::write(staging.join(companion_file(index)), bytes)?;
+            }
+            manifest.deployment.scope = linked.scope;
             manifest.deployment.image_digest = linked.digest;
             fs::write(staging.join(BYTECODE_FILE), &self.bytecode)?;
             let manifest = bundle::encode_manifest(&manifest, BUILD_CONTRACT)
@@ -272,6 +311,7 @@ impl AotBuild {
 }
 
 struct Linked {
+    scope: ReloadScope,
     updates: UpdateMode,
     evidence: Vec<Option<ObjectBody>>,
     digest: [u8; 32],
@@ -290,14 +330,24 @@ impl Product {
             link(work, probe, image)?;
             check_cancel(cancel)
         };
-        let (updates, evidence, digest) = match self {
+        let (updates, scope, evidence, digest) = match self {
             Product::Cranelift(object) => {
                 fs::write(work.join("program.obj"), object.bytes)?;
                 link_image(false)?;
-                let digest = image_digest(UpdateMode::Reloadable, File::open(image)?, cancel)?;
-                (UpdateMode::Reloadable, object.bodies, digest)
+                let digest = image_digest(
+                    UpdateMode::Reloadable,
+                    &ReloadScope::default(),
+                    File::open(image)?,
+                    cancel,
+                )?;
+                (
+                    UpdateMode::Reloadable,
+                    ReloadScope::default(),
+                    object.bodies,
+                    digest,
+                )
             }
-            Product::Llvm(module) => {
+            Product::Llvm(module, scope) => {
                 let emission = tools::compile(work, &module.ir, cancel).map_err(backend_error)?;
                 link_image(emission.probe_object.is_some())?;
                 let bytes = read_bounded(image, isize::MAX as u64, cancel)?;
@@ -307,13 +357,19 @@ impl Product {
                     dll: &bytes,
                     probe_object: emission.probe_object.as_deref(),
                 }
-                .reconcile(&module.selected, cancel)
+                .reconcile(
+                    module.updates,
+                    &module.selected,
+                    &module.requires_core,
+                    cancel,
+                )
                 .map_err(backend_error)?;
-                let digest = image_digest(UpdateMode::Static, bytes.as_slice(), cancel)?;
-                (UpdateMode::Static, bodies, digest)
+                let digest = image_digest(module.updates, &scope, bytes.as_slice(), cancel)?;
+                (module.updates, scope, bodies, digest)
             }
         };
         Ok(Linked {
+            scope,
             updates,
             evidence,
             digest,

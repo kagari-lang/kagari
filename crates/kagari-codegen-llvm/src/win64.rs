@@ -1,6 +1,7 @@
 //! Machine evidence for the offline scalar producer. Inputs must come
 //! from the same trusted LLVM invocation. These checks establish product
 //! correspondence, not the safety of arbitrary native code.
+mod table;
 mod text;
 pub mod tools;
 mod unwind;
@@ -8,7 +9,7 @@ mod unwind;
 use crate::{core_symbol, invalid};
 use kagari_base::cancellation::CancellationToken;
 use kagari_codegen::{compact::check_cancel, diagnostic::BackendCompileError, object::ObjectBody};
-use kagari_exec::native_bundle::symbol;
+use kagari_exec::native_bundle::{RELOADABLE_TABLE, UpdateMode, static_symbol};
 use object::{
     Architecture, Object, ObjectKind, pe,
     read::pe::{ExportTarget, PeFile64},
@@ -24,7 +25,7 @@ pub const STACK_PROBE: &str = include_str!("win64/chkstk.s");
 pub struct MachineOutput<'a> {
     pub object: &'a [u8],
     /// Output of llvm-remarkutil count by function and numeric argument,
-    /// filtered to prologepilog's StackSize analysis.
+    /// filtered to prolog-epilog's StackSize analysis.
     pub stack_sizes: &'a str,
     pub dll: &'a [u8],
     /// Separately assembled STACK_PROBE when referenced.
@@ -36,20 +37,27 @@ impl MachineOutput<'_> {
     /// Missing or extra output and unresolved stack use fail the whole build.
     pub fn reconcile(
         &self,
+        updates: UpdateMode,
         selected: &[bool],
+        requires_core: &[bool],
         cancel: &CancellationToken,
     ) -> Result<Vec<Option<ObjectBody>>, BackendCompileError> {
-        let evidence = self.inspect(selected, cancel);
+        let evidence = self.inspect(updates, selected, requires_core, cancel);
         check_cancel(cancel)?;
         evidence.map_err(|e| invalid(&e.to_string()))
     }
 
     fn inspect(
         &self,
+        updates: UpdateMode,
         selected: &[bool],
+        requires_core: &[bool],
         cancel: &CancellationToken,
     ) -> Inspection<Vec<Option<ObjectBody>>> {
         cancel.check().map_err(|_| "cancelled")?;
+        if selected.len() != requires_core.len() {
+            return Err("mismatched provider flags".into());
+        }
         let image = PeFile64::parse(self.dll)?;
         if image.architecture() != Architecture::X86_64
             || image.kind() != ObjectKind::Dynamic
@@ -85,6 +93,13 @@ impl MachineOutput<'_> {
             functions: text::functions(self.object, cancel)?,
             private: BTreeMap::new(),
         };
+        if updates == UpdateMode::Reloadable {
+            let start = exports.remove(RELOADABLE_TABLE).ok_or("missing table")?;
+            if !exports.is_empty() {
+                return Err("unexpected DLL exports".into());
+            }
+            exports = table::entries(self.object, &image, start, selected, requires_core, cancel)?;
+        }
         let mut results = Vec::with_capacity(selected.len());
         for (index, &emit) in selected.iter().enumerate() {
             cancel.check().map_err(|_| "cancelled")?;
@@ -92,7 +107,7 @@ impl MachineOutput<'_> {
                 results.push(None);
                 continue;
             }
-            let name = symbol(index.try_into()?);
+            let name = static_symbol(index.try_into()?, requires_core[index]);
             let (name, start) = exports
                 .remove_entry(name.as_str())
                 .ok_or_else(|| format!("missing DLL export {name}"))?;

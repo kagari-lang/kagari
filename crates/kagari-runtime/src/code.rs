@@ -121,6 +121,9 @@ pub enum LinkError {
     #[error("cannot prepare a bytecode-only update for an AOT-required entry")]
     RequiredAotUpdate,
 
+    #[error("invalid native successor: {0}")]
+    InvalidAotSuccessor(&'static str),
+
     #[error("a static AOT installation does not accept script updates")]
     StaticAotUpdate,
 

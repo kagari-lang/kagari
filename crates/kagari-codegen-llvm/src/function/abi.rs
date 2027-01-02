@@ -2,7 +2,7 @@
 //! internal return carries scalar bits and the return PC, or a trap
 //! origin and a flagged status. Scalar groups use a caller-owned area
 //! on both routes. Only the public entry appends a completion word.
-use super::{Function, width};
+use super::{Entry, Function, width};
 use crate::{core_symbol, invalid};
 use kagari_base::cancellation::CancellationToken;
 use kagari_codegen::{
@@ -15,9 +15,9 @@ use kagari_codegen::{
 };
 use kagari_exec::{
     abi::{native_call::JIT_STATUS_OK, representation::ValueType},
-    jit::{DirectCall, JitBody, JitSlot, JitTrapOrigin, JitVmCtx, ScalarSnapshot},
+    jit::{DirectCall, JitBody, JitCapacity, JitSlot, JitTrapOrigin, JitVmCtx, ScalarSnapshot},
     layout::transport::ScalarGroup,
-    native_bundle::symbol,
+    native_bundle::static_symbol,
 };
 use std::{
     fmt::{Display, Write},
@@ -98,12 +98,36 @@ impl<'a> Function<'a> {
         index: u32,
         cancel: &CancellationToken,
     ) -> Result<(), BackendCompileError> {
-        writeln!(
-            self.ir,
-            "\ndefine i32 @{}(ptr %ctx, ptr %incoming, ptr %out) nounwind uwtable {{",
-            symbol(index)
-        )
-        .unwrap();
+        if self.entry == Entry::General {
+            writeln!(
+                self.ir,
+                "\ndefine internal i32 @general_{index}(ptr %ctx, ptr %incoming, ptr %out) alwaysinline nounwind uwtable {{"
+            )
+            .unwrap();
+        } else {
+            writeln!(
+                self.ir,
+                "\ndefine i32 @{}(ptr %ctx, ptr %incoming, ptr %out) nounwind uwtable {{",
+                static_symbol(index, self.requires_core)
+            )
+            .unwrap();
+        }
+        if self.entry == Entry::Current {
+            let offset = offset_of!(JitVmCtx, capacity);
+            let current = JitCapacity::CURRENT.bits();
+            writeln!(
+                self.ir,
+                "guard:
+  %permission = getelementptr i8, ptr %ctx, i64 {offset}
+  %capacity = load i64, ptr %permission
+  %current = icmp eq i64 %capacity, {current}
+  br i1 %current, label %entry, label %general
+general:
+  %status_general = notail call i32 @general_{index}(ptr %ctx, ptr %incoming, ptr %out)
+  ret i32 %status_general"
+            )
+            .unwrap();
+        }
         let restarts = self.frame.has_restarts();
         let label = if restarts { "prologue" } else { "entry" };
         writeln!(self.ir, "{label}:").unwrap();
@@ -318,6 +342,7 @@ success:"
     pub(super) fn direct(
         &mut self,
         site: &DirectCall,
+        poll: bool,
         cancel: &CancellationToken,
     ) -> Result<(), BackendCompileError> {
         let pc = site.pc;
@@ -326,7 +351,7 @@ success:"
         if self.placement.physical {
             return self.runtime_call(pc, site.args, site.result, false, cancel);
         }
-        if let Some(site) = Poll::Call(pc).enabled() {
+        if poll && let Some(site) = Poll::Call(pc).enabled() {
             self.poll(format_args!("call{pc}"), site)?;
         }
         let child = child.ok_or_else(|| invalid("missing private LLVM callee"))?;

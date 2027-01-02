@@ -10,13 +10,16 @@ use kagari::engine::{
 };
 use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::{artifact::CompactArtifact, word::Opcode};
+use kagari_core_image::PAIR;
 use kagari_exec::{
     abi::native_call::{EXECUTION_CANCELLATION, JIT_STATUS_CANCELLED, JIT_STATUS_OK},
     ids::FunctionRef,
     jit::{JIT_STATUS_TAIL, JitBody, JitEntryFn, JitTrap, JitTrapOrigin, JitVmCtx, PollSite},
     native_bundle::symbol,
 };
-use kagari_runtime::{compact::ExecutionError, error::RuntimeErrorKind};
+use kagari_runtime::{
+    compact::ExecutionError, error::RuntimeErrorKind, native::bundled::installation::compact,
+};
 use kagari_source::source::SourceFile;
 use kagari_types::arithmetic::OverflowPolicy;
 use libloading::Library;
@@ -283,7 +286,11 @@ fn private_scalar_calls() {
             .position(|f| f.identity.declaration.name() == Some(name))
             .unwrap()
     };
-    assert!(!module.selected[wire("middle")]);
+    assert!(module.selected[wire("middle")]);
+    let mut sparse = bodies;
+    sparse[wire("middle")] = None;
+    let partial = emit_ir(&sparse, Unsupported::Interpret, &cancel).unwrap();
+    assert!(!partial.selected[wire("middle")] && partial.selected[wire("caller")]);
     for name in ["non_tail", "amplify", "caller"] {
         assert!(module.selected[wire(name)], "{name}");
     }
@@ -471,5 +478,104 @@ fn admitted_scalar_restarts() {
             (probe.count, probe.site),
             (1, PollSite::Instruction(pc).encode())
         );
+    }
+}
+
+#[path = "../../../crates/kagari/tests/support/llvm_reentry.rs"]
+mod reentry;
+
+#[test]
+#[ignore = "requires LLVM 23.x and lld-link"]
+fn nested_host_reentry_and_stack_exhaustion() {
+    reentry::exercise(windows::mount);
+}
+
+#[test]
+#[ignore = "requires LLVM 23.x and lld-link"]
+fn stripped_captured_generic_interface_and_mixed_enum() {
+    let cancel = CancellationToken::default();
+    let session = SourceSession::core(None, &cancel).unwrap();
+    let checked = session
+        .compile_source(SourceFile::new(
+            "memory:///language.kgr",
+            include_str!("../../../crates/kagari/tests/fixtures/aot/language.kgr"),
+        ))
+        .unwrap();
+    let bytes = source::export(&checked, Default::default())
+        .unwrap()
+        .to_bytes(&cancel)
+        .unwrap();
+    let load = || CompactArtifact::from_bytes(&bytes, &cancel).unwrap();
+    let engine = core_engine(&cancel).unwrap();
+    let vm = engine.link(load().into_parts().0, &cancel).unwrap();
+    let llvm = windows::mount(&engine, load(), &cancel);
+    for (program, native) in [(&vm, false), (&llvm, true)] {
+        let mut actor = program.runtime(Default::default());
+        let run = program.bind::<(bool, i32), i32>("run").unwrap();
+        let reflected = program.function("run").unwrap();
+        assert_eq!(reflected.params().len(), 2);
+        let summary = program.bind_struct::<(i32,)>("summary").unwrap();
+        let value = actor.call_struct(&summary, (11,)).unwrap();
+        actor.collect_idle().unwrap();
+        assert_eq!(
+            actor
+                .reflect_get_field::<i32>(&value, "amount", &cancel)
+                .unwrap(),
+            42
+        );
+        actor.start_backend_observation();
+        for first in [false, true] {
+            assert_eq!(
+                actor.call(run, (first, 10)).unwrap(),
+                if first { 39 } else { 46 }
+            );
+        }
+        let counts = actor.take_backend_observation().unwrap();
+        assert_eq!(counts.aot > 0, native, "{counts:?}");
+        assert_eq!(counts.interpreted > 0, !native, "{counts:?}");
+    }
+}
+
+#[test]
+#[ignore = "requires LLVM 23.x and lld-link"]
+fn installed_adapter_excludes_transitive_callers_for_a_different_core() {
+    let cancel = CancellationToken::default();
+    let session = SourceSession::core(None, &cancel).unwrap();
+    let checked = session
+        .compile_source(SourceFile::new(
+            "memory:///installed.kgr",
+            include_str!("../../../crates/kagari/tests/fixtures/aot/installed.kgr"),
+        ))
+        .unwrap();
+    let bytes = source::export(&checked, Default::default())
+        .unwrap()
+        .to_bytes(&cancel)
+        .unwrap();
+    let separate = CompactArtifact::from_bytes(PAIR.0, &cancel).unwrap();
+    let other = compact::install((&separate, PAIR.1), None, &cancel)
+        .unwrap()
+        .into_engine();
+    for (engine, expected) in [(other, 0), (core_engine(&cancel).unwrap(), 1)] {
+        let program = windows::mount(
+            &engine,
+            CompactArtifact::from_bytes(&bytes, &cancel).unwrap(),
+            &cancel,
+        );
+        let mut actor = program.runtime(Default::default());
+        assert_eq!(
+            actor
+                .run_entry_with_cancel(&cancel)
+                .unwrap()
+                .scalar::<i32>(),
+            Some(9)
+        );
+        assert_eq!(actor.aot_entries(), expected);
+        assert_eq!(
+            actor
+                .call(program.bind::<(i32,), i32>("plain").unwrap(), (1,))
+                .unwrap(),
+            2
+        );
+        assert_eq!(actor.aot_entries(), expected + 1);
     }
 }

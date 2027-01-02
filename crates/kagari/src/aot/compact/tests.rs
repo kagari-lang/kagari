@@ -36,7 +36,10 @@ use kagari_runtime::{
     error::RuntimeErrorKind,
 };
 use kagari_sema::db::SemanticDb;
-use kagari_source::source_database::{SourceDatabase, SourceLayer};
+use kagari_source::{
+    package::{PackageEnvironment, PackageScope},
+    source_database::{SourceDatabase, SourceLayer},
+};
 use std::{
     fs,
     num::NonZeroU64,
@@ -50,6 +53,19 @@ const MATH: &str = include_str!("../../../tests/fixtures/aot/math.kgr");
 const NOT_DLL: &[u8] = b"not an executable Windows image";
 
 fn compile(cancel: &CancellationToken) -> CompactArtifact {
+    compile_pair(ROOT, MATH, cancel)
+}
+
+fn compile_pair(root: &str, math: &str, cancel: &CancellationToken) -> CompactArtifact {
+    compile_modules(root, math, false, cancel)
+}
+
+fn compile_modules(
+    root: &str,
+    math: &str,
+    dependency: bool,
+    cancel: &CancellationToken,
+) -> CompactArtifact {
     let mut sources = SourceDatabase::default();
     sources
         .bind_module("root.kgr", ModuleIdentity::root("aot_fixture"))
@@ -57,18 +73,39 @@ fn compile(cancel: &CancellationToken) -> CompactArtifact {
     sources
         .bind_module(
             "math.kgr",
-            ModuleIdentity::new("aot_fixture", ["math"]).unwrap(),
+            if dependency {
+                ModuleIdentity::root("utility")
+            } else {
+                ModuleIdentity::new("aot_fixture", ["math"]).unwrap()
+            },
         )
         .unwrap();
     let root = sources
-        .set("root.kgr", ROOT.into(), SourceLayer::Base)
+        .set("root.kgr", root.into(), SourceLayer::Base)
         .unwrap();
     sources
-        .set("math.kgr", MATH.into(), SourceLayer::Base)
+        .set("math.kgr", math.into(), SourceLayer::Base)
         .unwrap();
-    let snapshot = SemanticDb::default()
-        .snapshot(sources.snapshot(), cancel)
-        .unwrap();
+    let mut snapshot = sources.snapshot();
+    if dependency {
+        snapshot = snapshot.with_packages(
+            PackageEnvironment::new(
+                [
+                    (
+                        "aot_fixture".into(),
+                        PackageScope {
+                            dependency_aliases: [("math".into(), "utility".into())].into(),
+                            ..Default::default()
+                        },
+                    ),
+                    ("utility".into(), PackageScope::default()),
+                ]
+                .into(),
+            )
+            .unwrap(),
+        );
+    }
+    let snapshot = SemanticDb::default().snapshot(snapshot, cancel).unwrap();
     let checked = snapshot.check_program(root, cancel).unwrap();
     let input = CheckedCompilation::from_program(&checked, cancel).unwrap();
     let mir = lower_program(&input, &MirLoweringOptions::default()).unwrap();
@@ -120,8 +157,13 @@ fn callee_metadata_is_rejected_with_both_digests_intact_before_opening_the_dll()
         *hash(&bytecode).as_bytes(),
         bodies,
     );
-    manifest.deployment.image_digest =
-        image_digest(manifest.identity.updates, NOT_DLL, &cancel).unwrap();
+    manifest.deployment.image_digest = image_digest(
+        manifest.identity.updates,
+        &manifest.deployment.scope,
+        NOT_DLL,
+        &cancel,
+    )
+    .unwrap();
     fs::write(directory.0.join(BYTECODE_FILE), &bytecode).unwrap();
     fs::write(directory.0.join(IMAGE_FILE), NOT_DLL).unwrap();
     write_manifest(&directory.0, &manifest);
@@ -564,3 +606,164 @@ fn native_cards_survive_quota_failure_and_tier_transition() {
     target_env = "msvc"
 ))]
 mod guarded_exports;
+
+#[cfg(all(
+    feature = "aot-build",
+    target_arch = "x86_64",
+    target_os = "windows",
+    target_env = "msvc"
+))]
+mod dll_reentry;
+
+#[cfg(feature = "aot-build")]
+#[test]
+#[ignore = "requires LLVM 23.x and lld-link"]
+fn static_llvm_package_cross_module_instance() {
+    let directory = TestDirectory::new();
+    let output = directory.0.join("bundle");
+    let cancel = CancellationToken::default();
+    let artifact = compile_pair(
+        include_str!("../../../tests/fixtures/aot/generic.kgr"),
+        include_str!("../../../tests/fixtures/aot/generic-math.kgr"),
+        &cancel,
+    );
+    AotBuild::prepare(artifact, AotBackend::Llvm, &cancel)
+        .unwrap()
+        .unwrap()
+        .publish(&output, &cancel)
+        .unwrap();
+    let verified = verify_deployment(&output, &cancel).unwrap();
+    assert_eq!(verified.bodies.len(), 2);
+    let engine = Engine::default();
+    #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    {
+        // SAFETY: freshly built private fixture.
+        let bundle = unsafe { super::AotBundle::load(&output, &cancel) }.unwrap();
+        let p = bundle
+            .link(&engine, AotPolicy::RequireEntry, &cancel)
+            .unwrap();
+        let mut actor = p.runtime(Default::default());
+        assert_eq!(
+            actor
+                .run_entry_with_cancel(&cancel)
+                .unwrap()
+                .scalar::<i32>(),
+            Some(42)
+        );
+        assert!(actor.aot_entries() > 0);
+    }
+    let p = engine
+        .link(verified.artifact.into_parts().0, &cancel)
+        .unwrap();
+    assert_eq!(
+        p.runtime(Default::default())
+            .run_entry_with_cancel(&cancel)
+            .unwrap()
+            .scalar::<i32>(),
+        Some(42)
+    );
+}
+
+#[cfg(feature = "aot-build")]
+#[test]
+#[ignore = "requires LLVM 23.x and lld-link"]
+fn reloadable_llvm_package_binds_scope_before_loading() {
+    let dir = TestDirectory::new();
+    let path = dir.0.join("bundle");
+    let cancel = CancellationToken::default();
+    let backend = AotBackend::LlvmReloadable {
+        packages: Some(vec!["aot_fixture".into()]),
+    };
+    AotBuild::prepare(compile(&cancel), backend, &cancel)
+        .unwrap()
+        .unwrap()
+        .publish(&path, &cancel)
+        .unwrap();
+    let verified = verify_deployment(&path, &cancel).unwrap();
+    assert_eq!(verified.updates, UpdateMode::Reloadable);
+    assert_eq!(verified.bodies.len(), 9);
+    assert_eq!(verified.scope.0.unwrap()[0].as_str(), "aot_fixture");
+    #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    {
+        // SAFETY: the producer just linked the immutable test image.
+        let bundle = unsafe { super::AotBundle::load(&path, &cancel) }.unwrap();
+        let p = bundle
+            .link(&Engine::default(), AotPolicy::AllowFallback, &cancel)
+            .unwrap();
+        let mut actor = p.runtime(Default::default());
+        assert_eq!(
+            actor
+                .run_entry_with_cancel(&cancel)
+                .unwrap()
+                .scalar::<i32>(),
+            Some(42)
+        );
+        assert_eq!(actor.aot_entries(), 6);
+    }
+    let raw = fs::read(path.join(MANIFEST_FILE)).unwrap();
+    let mut changed = bundle::decode_manifest(&raw, BUILD_CONTRACT)
+        .unwrap()
+        .metadata()
+        .clone();
+    changed.deployment.scope = Default::default();
+    write_manifest(&path, &changed);
+    assert!(
+        verify_deployment(&path, &cancel)
+            .err()
+            .unwrap()
+            .to_string()
+            .contains("digest differs")
+    );
+}
+
+#[cfg(all(
+    feature = "aot-build",
+    any(
+        target_os = "macos",
+        all(target_arch = "x86_64", target_os = "windows", target_env = "msvc")
+    )
+))]
+mod versions;
+
+#[cfg(feature = "aot-build")]
+#[test]
+#[ignore = "requires LLVM 23.x and lld-link"]
+fn reloadable_root_can_inline_a_sealed_dependency() {
+    let cancel = CancellationToken::default();
+    let directory = TestDirectory::new();
+    let root =
+        include_str!("../../../tests/fixtures/aot/generic.kgr").replace("crate::math", "math");
+    let math = include_str!("../../../tests/fixtures/aot/generic-math.kgr");
+    let input = compile_modules(&root, math, true, &cancel);
+    let draft = input.program().program();
+    let dependency = draft
+        .functions
+        .iter()
+        .position(|f| f.identity.module().package() == "utility")
+        .unwrap();
+    let build = AotBuild::prepare(
+        input,
+        AotBackend::LlvmReloadable {
+            packages: Some(vec!["aot_fixture".into()]),
+        },
+        &cancel,
+    )
+    .unwrap()
+    .unwrap();
+    assert!(build.test_ir().contains(&format!(
+        " = notail call fastcc {{i64, i64}} @kagari_core_{dependency}("
+    )));
+    assert!(!build.test_ir().contains("@general_"));
+    let path = directory.0.join("root");
+    build.publish(&path, &cancel).unwrap();
+    let deployment = verify_deployment(&path, &cancel).unwrap();
+    assert!(deployment.scope.writable(&"aot_fixture".into()));
+    assert!(!deployment.scope.writable(&"utility".into()));
+    fs::write(path.join("dependency-0.kbc"), b"changed").unwrap();
+    assert!(
+        verify_deployment(&path, &cancel)
+            .unwrap_err()
+            .0
+            .contains("companion digest mismatch")
+    );
+}

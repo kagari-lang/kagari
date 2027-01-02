@@ -3,6 +3,7 @@ mod abi;
 mod banks;
 mod dispatch;
 mod emit;
+mod installed;
 mod memory;
 mod runtime;
 
@@ -24,8 +25,8 @@ use kagari_codegen::{
 use kagari_exec::{
     abi::{native_call::JIT_STATUS_OK, representation::ValueType},
     jit::{
-        BlockParams, Home, JitBody, JitInstruction, JitTrap, JitVmCtx, PollSite, ScalarCondition,
-        ScalarOperand, ScalarTerminator,
+        BlockParams, FieldShape, Home, JitBody, JitInstruction, JitSlot, JitTrap, JitVmCtx,
+        PollSite, ScalarCondition, ScalarOperand, ScalarTerminator,
     },
     operations::LoopPredicate,
 };
@@ -36,6 +37,13 @@ use std::{
     fmt::{Display, Write},
     mem::offset_of,
 };
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Entry {
+    Public,
+    General,
+    Current,
+}
 
 pub(crate) struct Function<'a> {
     pub(crate) ir: &'a mut String,
@@ -50,7 +58,12 @@ pub(crate) struct Function<'a> {
     frame: Frame<'a>,
     bank_uses: usize,
     lengths: BTreeMap<u32, ScalarOperand>,
-    fresh: u32,
+    entry: Entry,
+    requires_core: bool,
+    // A recoverable field load gives its fast definition a private name.
+    // The continuation joins it with the refreshed Runtime bank value.
+    recovering: bool,
+    fresh: usize,
 }
 
 impl<'a> Function<'a> {
@@ -59,6 +72,8 @@ impl<'a> Function<'a> {
         index: u32,
         graph: &'a Graph<'_>,
         placement: Offline<'a>,
+        entry: Entry,
+        requires_core: bool,
         cancel: &CancellationToken,
     ) -> Result<bool, BackendCompileError> {
         let bodies = graph.bodies();
@@ -77,6 +92,9 @@ impl<'a> Function<'a> {
             frame: Frame::default(),
             bank_uses: 0,
             lengths: BTreeMap::new(),
+            entry,
+            requires_core,
+            recovering: false,
             fresh: 0,
         };
         if f.placement.core.is_some() {
@@ -139,11 +157,22 @@ impl<'a> Function<'a> {
             }
             f.ir.push_str(&body);
         }
-        f.ir.push_str(&f.data);
+        // General and current forms share the same immutable selection data.
+        if entry != Entry::Current {
+            f.ir.push_str(&f.data);
+        }
         if f.placement.core.is_some() {
             f.adapter(index, cancel)?;
         }
         Ok(f.floats)
+    }
+
+    // Labels and SSA names share one LLVM local namespace. A single
+    // bytecode operation may require several of each.
+    fn next_id(&mut self) -> usize {
+        let id = self.fresh;
+        self.fresh += 1;
+        id
     }
 
     fn scalar_home(&self, id: u32) -> Result<u16, BackendCompileError> {
@@ -190,6 +219,46 @@ impl<'a> Function<'a> {
             JitInstruction::Literal { pc, .. } | JitInstruction::StaticRoot { pc, .. } => {
                 self.effect(pc);
             }
+            JitInstruction::Allocate(ref allocation) => {
+                let site = allocation.site;
+                self.window_effect(site.pc as usize, site.args, cancel)?;
+            }
+            JitInstruction::Equal {
+                pc,
+                dst,
+                left,
+                right,
+                text,
+                invert,
+            } => {
+                if text {
+                    self.local_effect(
+                        pc,
+                        &[JitSlot::Root(left), JitSlot::Root(right)],
+                        JitSlot::Scalar(dst),
+                    )?;
+                } else {
+                    let lhs = self.load_root(left)?;
+                    let rhs = self.load_root(right)?;
+                    let pred = if invert { "ne" } else { "eq" };
+                    writeln!(self.ir, "  %v{dst} = icmp {pred} ptr {lhs}, {rhs}").unwrap();
+                }
+            }
+            JitInstruction::Primitive {
+                pc,
+                ref kind,
+                args,
+                result,
+            } => self.installed(pc, kind, args, result)?,
+            JitInstruction::Dispatch(ref group) => self.callback(group.call, cancel)?,
+            // Only a total private scalar decision can bypass the residual
+            // call. The successful expansion owns its separate poll.
+            JitInstruction::Probe {
+                ref call,
+                view: None,
+            } if !self.placement.physical && call.captures.is_none() => {
+                self.direct(call, false, cancel)?;
+            }
             JitInstruction::Construct(site) => {
                 self.window_effect(site.pc as usize, site.args, cancel)?;
             }
@@ -215,7 +284,12 @@ impl<'a> Function<'a> {
                 layout,
                 transfer,
                 ..
-            } => access::field(self, pc, receiver, layout, transfer)?,
+            } => {
+                self.recovering =
+                    matches!(layout.shape, FieldShape::Variant(_)) && !self.guards.selected(pc);
+                access::field(self, pc, receiver, layout, transfer)?;
+                self.recovering = false;
+            }
             JitInstruction::ProductArray {
                 pc,
                 receiver,
@@ -238,12 +312,11 @@ impl<'a> Function<'a> {
             JitInstruction::StageRoot { dst, src } => self.copy_root(dst, src)?,
             JitInstruction::Poll { pc } => {
                 if let Some(site) = Poll::Call(pc).enabled() {
-                    let n = self.fresh;
-                    self.fresh += 1;
+                    let n = self.next_id();
                     self.poll(format_args!("op{n}"), site)?;
                 }
             }
-            JitInstruction::Direct(ref site) => self.direct(site, cancel)?,
+            JitInstruction::Direct(ref site) => self.direct(site, true, cancel)?,
             JitInstruction::Call(site) => self.callback(site, cancel)?,
             _ => return Err(BackendCompileError::unsupported("LLVM operation")),
         }
@@ -429,3 +502,6 @@ pub(crate) fn operand(value: ScalarOperand) -> String {
         ScalarOperand::Immediate(bits) => bits.to_string(),
     }
 }
+
+#[cfg(test)]
+mod tests;

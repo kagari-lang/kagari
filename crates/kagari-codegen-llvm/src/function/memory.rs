@@ -1,5 +1,5 @@
 //! LLVM pointer formation, alias metadata and local recovery edges.
-use super::{Function, emit::Reg};
+use super::{Function, emit::Reg, width};
 use crate::invalid;
 use kagari_base::cancellation::CancellationToken;
 use kagari_codegen::{
@@ -11,9 +11,9 @@ use kagari_codegen::{
 };
 use kagari_exec::{
     abi::native_call::JIT_STATUS_INVALID_RUNTIME,
-    jit::{CallArgs, JitBody, JitSlot, JitVmCtx, ScalarOperand},
+    jit::{CallArgs, JitBanks, JitBody, JitSlot, JitVmCtx, ScalarOperand},
 };
-use std::{fmt::Write, mem::offset_of};
+use std::{fmt::Write, mem::offset_of, slice};
 
 fn metadata(area: Area) -> &'static str {
     match area {
@@ -37,16 +37,10 @@ impl Function<'_> {
         }
         self.tmp(0, format_args!("getelementptr i8, ptr {ptr}, i64 {offset}"))
     }
-
-    fn label(&mut self) -> u32 {
-        let n = self.fresh;
-        self.fresh += 1;
-        n
-    }
 }
 
 impl Memory for Function<'_> {
-    type Miss = u32;
+    type Miss = usize;
 
     fn body(&self) -> &JitBody {
         self.body
@@ -106,21 +100,18 @@ impl Memory for Function<'_> {
         })
     }
 
-    fn address(&mut self, pc: usize, base: Reg, start: i32, index: Reg, stride: usize) -> Reg {
+    fn address(&mut self, _: usize, base: Reg, start: i32, index: Reg, stride: usize) -> Reg {
         let ptr = self.pointer(base, start);
-        let address = Reg::address(pc);
         // Avoid ABI rounding of integer allocation sizes at odd byte strides.
         let ty = if stride.is_power_of_two() {
             format!("i{}", stride * 8)
         } else {
             format!("[{stride} x i8]")
         };
-        writeln!(
-            self.ir,
-            "  {address} = getelementptr {ty}, ptr {ptr}, i64 {index}"
+        self.tmp(
+            0,
+            format_args!("getelementptr {ty}, ptr {ptr}, i64 {index}"),
         )
-        .unwrap();
-        address
     }
 
     fn load(&mut self, ptr: Reg, load: Load) -> Reg {
@@ -144,7 +135,7 @@ impl Memory for Function<'_> {
     }
 
     fn when(&mut self, condition: Reg, _: bool, emit: impl FnOnce(&mut Self)) {
-        let n = self.label();
+        let n = self.next_id();
         writeln!(
             self.ir,
             "  br i1 {condition}, label %write{n}, label %done_write{n}\nwrite{n}:"
@@ -163,7 +154,7 @@ impl Memory for Function<'_> {
     }
 
     fn load_or(&mut self, condition: Reg, ptr: Reg, load: Load, other: Reg) -> Reg {
-        let n = self.label();
+        let n = self.next_id();
         writeln!(self.ir,"  br i1 {condition}, label %read{n}, label %skip{n}\nskip{n}:\n  br label %choose{n}\nread{n}:").unwrap();
         let raw = self.load(ptr, load);
         let word = self.resize(raw, 64, false);
@@ -174,12 +165,12 @@ impl Memory for Function<'_> {
         )
     }
 
-    fn cold(&mut self) -> u32 {
-        self.label()
+    fn cold(&mut self) -> usize {
+        self.next_id()
     }
 
-    fn require(&mut self, condition: Reg, miss: u32) {
-        let n = self.label();
+    fn require(&mut self, condition: Reg, miss: usize) {
+        let n = self.next_id();
         writeln!(
             self.ir,
             "  br i1 {condition}, label %accept{n}, label %miss{miss}\naccept{n}:"
@@ -189,12 +180,47 @@ impl Memory for Function<'_> {
 
     fn effect_at(
         &mut self,
-        miss: Recovery<u32>,
+        miss: Recovery<usize>,
         effect: Effect,
     ) -> Result<(), BackendCompileError> {
         match miss {
             Recovery::Always => self.local_effect(effect.pc, &effect.inputs, effect.output),
-            Recovery::Retry(_) => Err(BackendCompileError::unsupported("LLVM recoverable access")),
+            Recovery::Retry(n) => {
+                if !self.placement.physical || !self.recovering {
+                    return Err(invalid("recoverable field needs a physical frame"));
+                }
+                // All guards precede the transfer. A successful store on the
+                // fast edge skips Runtime entirely. Root results on both paths
+                // are already committed to their common physical home.
+                writeln!(
+                    self.ir,
+                    "  br label %hit_field{n}\nhit_field{n}:\n  br label %joined{n}\nmiss{n}:"
+                )
+                .unwrap();
+                self.local_effect(effect.pc, &effect.inputs, JitSlot::Empty)?;
+                let ids = match &effect.output {
+                    JitSlot::Scalar(id) => slice::from_ref(id),
+                    JitSlot::Group(ids, None) => ids.as_slice(),
+                    JitSlot::Root(_) | JitSlot::Empty => &[],
+                    JitSlot::Group(_, Some(_)) => return Err(invalid("mixed field result")),
+                };
+                for &id in ids {
+                    let home = self.scalar_home(id)?;
+                    let bank = self.bank(offset_of!(JitBanks, scalars));
+                    writeln!(self.ir,"  %recovered{id} = getelementptr i64, ptr %bank{bank}, i64 {home}\n  %raw{id} = load i64, ptr %recovered{id}, !tbaa !16").unwrap();
+                    let bits = width(self.carrier(id)?)?;
+                    if bits != 64 {
+                        writeln!(self.ir, "  %narrow{id} = trunc i64 %raw{id} to i{bits}").unwrap();
+                    }
+                }
+                writeln!(self.ir, "  br label %joined{n}\njoined{n}:").unwrap();
+                for &id in ids {
+                    let bits = width(self.carrier(id)?)?;
+                    let value = if bits == 64 { "raw" } else { "narrow" };
+                    writeln!(self.ir,"  %v{id} = phi i{bits} [ %fast{id}, %hit_field{n} ], [ %{value}{id}, %resumeeffect{} ]",effect.pc).unwrap();
+                }
+                Ok(())
+            }
             Recovery::Inactive(n) => {
                 writeln!(self.ir, "  br label %after{n}\nmiss{n}:").unwrap();
                 self.local_effect(effect.pc, &effect.inputs, JitSlot::Empty)?;

@@ -4,6 +4,7 @@
 mod directory;
 pub mod exports;
 mod grants;
+mod image;
 mod resolve;
 mod scope;
 mod tables;
@@ -28,8 +29,11 @@ use crate::{
 };
 use kagari_base::{cancellation::CancellationToken, identity::ModuleIdentity};
 use kagari_exec::{
-    exec_types::ConcreteFunctionIdentity, ids::FunctionRef, jit::JitBody,
+    exec_types::ConcreteFunctionIdentity,
+    ids::FunctionRef,
+    jit::{JitBody, JitImage},
     layout::storage::StorageLayouts,
+    native_bundle::ReloadScope,
 };
 use kagari_types::{
     arithmetic::OverflowPolicy,
@@ -167,6 +171,8 @@ pub enum Error {
 /// owners and shared index roots, never the byte stream or any body.
 #[derive(Debug, Clone)]
 pub struct Directory {
+    scope: Option<ReloadScope>,
+    image: Option<Arc<image::Contract>>,
     predecessor: [u8; 32],
     overflow: OverflowPolicy,
     contracts: Contracts,
@@ -240,16 +246,17 @@ impl VerifiedPatchBodies {
 
     /// Bind once using patch-local function indices, including installed
     /// references. The installer marks inherited callable entries that need the declared ABI.
-    /// Always derive VM roots, projecting native bodies only for JIT execution.
+    /// Derive VM roots and prepare the requested JIT or mounted AOT projection.
     pub fn prepare_for_link(
         self,
         jit: Option<ProjectionRequest>,
+        aot: Option<&JitImage>,
         named: &HashSet<FunctionRef>,
         cancel: &CancellationToken,
     ) -> Result<(VerifiedCompactParts, ProjectionFacts), ProjectionError> {
         self.verified
             .prepare_for_link(self.has_buffer, jit.is_some(), named, cancel, |product| {
-                ProjectionFacts::prepare(product, jit, None, cancel)
+                ProjectionFacts::prepare(product, jit, aot, cancel)
             })
     }
 }
@@ -257,6 +264,7 @@ impl VerifiedPatchBodies {
 /// Private successor roots sharing unchanged contracts with the pinned base.
 #[derive(Debug)]
 pub struct Extension {
+    preserve_image: bool,
     base: [u8; 32],
     next: [u8; 32],
     records: Records,
@@ -341,11 +349,26 @@ impl Directory {
             (digest()?, records()?)
         };
         Ok(Some(Self {
+            scope: None,
+            image: None,
             predecessor,
             overflow: program.overflow,
             contracts,
             storage: verified.storage_layouts().clone(),
         }))
+    }
+
+    /// Narrow the authority of both binary and checked patch verification.
+    fn with_scope(mut self, scope: ReloadScope) -> Self {
+        self.scope = Some(scope);
+        self
+    }
+
+    fn writable(&self, authority: &impl Authority, owner: &ModuleIdentity) -> bool {
+        self.scope
+            .as_ref()
+            .is_none_or(|scope| scope.writable(owner.package()))
+            && authority.writable(owner)
     }
 
     pub fn predecessor(&self) -> [u8; 32] {
@@ -383,6 +406,9 @@ impl Directory {
     ) -> Result<(), Error> {
         Rule::Update.require(self.predecessor == extension.base, "stale patch")?;
         check(cancel)?;
+        if !extension.preserve_image {
+            self.image = None;
+        }
         self.contracts.installed = extension.records;
         self.storage = extension.storage;
         self.predecessor = extension.next;

@@ -214,6 +214,10 @@ impl<K: Clone + Hash + Eq, V: Clone> Applications<K, V> {
 }
 
 impl Records {
+    pub(super) fn slot_count(&self) -> usize {
+        self.slots
+    }
+
     pub(super) fn contract(&self, id: &ConcreteFunctionIdentity) -> Option<&Contract> {
         self.functions.get(&id.declaration)?.get(id)
     }

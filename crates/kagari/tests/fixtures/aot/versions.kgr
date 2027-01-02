@@ -1,0 +1,31 @@
+use core::future::Future;
+
+pub fn damage(x: i32) -> i32 {
+    x + 1
+}
+
+pub struct Saved {
+    val callback: fn() -> i32,
+}
+
+impl Saved {
+    pub fn read(self) -> i32 {
+        (self.callback)()
+    }
+}
+
+pub fn save(factor: i32) -> Saved {
+    Saved { callback: || factor * damage(10) }
+}
+
+pub async fn delayed() -> i32 {
+    100 + damage(10)
+}
+
+pub async fn consume(input: Future<i32>) -> i32 {
+    input.await
+}
+
+fn main() -> i32 {
+    damage(10)
+}

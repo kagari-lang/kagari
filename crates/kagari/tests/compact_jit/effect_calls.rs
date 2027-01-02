@@ -1,4 +1,9 @@
+#[path = "../support/driver.rs"]
+mod driver;
+
 mod script_failure;
+
+use driver::{Driver, host_contract, native_declaration};
 
 use super::{
     compile, counted_entries, function_ref, instructions, link_jit, opcode_pc, release_lowering,
@@ -13,29 +18,15 @@ use kagari::{
         with_jit,
     },
 };
-use kagari_base::{
-    cancellation::CancellationToken,
-    identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId},
-};
+use kagari_base::{cancellation::CancellationToken, identity::ModuleIdentity};
 use kagari_bytecode::{
     native::jit,
     verify::VerifiedCompactProgram,
     word::{Opcode, Operands},
 };
 use kagari_exec::{
-    abi::native_call::EXECUTION_CANCELLATION,
-    declarations::{
-        FnDecl, NativeDeclaration, TypeDeclaration, TypeDef, TypeDefKind,
-        callable::CallableImplementation,
-        executable::ExecutableModule,
-        host::{
-            HostCallPolicy, HostFunctionEffects, HostPassingStyle, HostReflectionPolicy,
-            HostTypeOwnership, HostTypePolicy,
-        },
-    },
-    ids::FunctionRef,
-    jit::JitInstruction,
-    native_import::binding_id,
+    abi::native_call::EXECUTION_CANCELLATION, declarations::executable::ExecutableModule,
+    ids::FunctionRef, jit::JitInstruction,
 };
 use kagari_runtime::{
     compact::{
@@ -52,10 +43,6 @@ use kagari_source::{
 };
 #[cfg(feature = "stdlib")]
 use kagari_stdlib::{io, portable};
-use kagari_types::{
-    declaration::{FnSignatureCore, Param},
-    ty::Ty,
-};
 use std::{
     panic::{AssertUnwindSafe, catch_unwind, panic_any},
     ptr, slice,
@@ -73,39 +60,6 @@ const CLOSURE_V2: &str = include_str!("../fixtures/embedding/jit/j05-closure-v2.
 const STATICS: &str = include_str!("../fixtures/embedding/jit/j05-statics.kgr");
 const DYNAMIC: &str = include_str!("../../../../benchmarks/suites/matched/micro_ops/dynamic.kgr");
 const VALUES: &str = include_str!("../../../../benchmarks/suites/matched/micro_ops/values.kgr");
-
-fn native_declaration(
-    owner: &ModuleIdentity,
-    name: &str,
-    args: &[(&str, Ty)],
-    host_policy: Option<HostCallPolicy>,
-) -> NativeDeclaration {
-    let declaration = binding_id(owner, name).unwrap();
-    NativeDeclaration {
-        declaration: declaration.clone(),
-        function: FnDecl {
-            signature: FnSignatureCore {
-                name: name.into(),
-                params: args
-                    .iter()
-                    .map(|(name, ty)| Param {
-                        name: (*name).into(),
-                        ty: ty.clone(),
-                        mutable: false,
-                    })
-                    .collect(),
-                generic_params: vec![],
-                bounds: vec![],
-                return_type: i32::ty(),
-            },
-            implementation: CallableImplementation::Native(declaration),
-            host_policy,
-            method_policy: Default::default(),
-        },
-        callable_requirements: vec![],
-        concrete_result: None,
-    }
-}
 
 fn compile_with_provider(
     session: SourceSession,
@@ -154,17 +108,6 @@ fn compile_with_provider(
         .unwrap_or_else(|error| panic!("check {uri}: {error:?}"));
     prepare(&checked, &release_lowering(cancel))
         .unwrap_or_else(|error| panic!("prepare {uri}: {error}"))
-}
-
-struct Driver;
-
-impl HostDeclaration for Driver {
-    fn declaration() -> DefinitionId {
-        DefinitionId::root(ModuleIdentity::root("effect_probe"))
-            .unwrap()
-            .child(DefinitionKind::HostType, "Driver", 0)
-            .unwrap()
-    }
 }
 
 struct DriverState {
@@ -310,57 +253,6 @@ pub(super) fn unused_host_engine(cancel: &CancellationToken) -> Engine {
     )
     .unwrap();
     engine
-}
-
-fn host_contract() -> ExecutableModule {
-    let declaration = Driver::declaration();
-    let owner = declaration.module();
-    ExecutableModule {
-        identity: owner.clone(),
-        native_declarations: vec![
-            native_declaration(
-                owner,
-                "drive",
-                &[
-                    ("driver", HostRoot::<Driver, Declared>::ty()),
-                    ("mode", i32::ty()),
-                    ("seed", i32::ty()),
-                ],
-                Some(HostCallPolicy {
-                    passing: vec![
-                        HostPassingStyle::UniqueBorrow,
-                        HostPassingStyle::Owned,
-                        HostPassingStyle::Owned,
-                    ],
-                    effects: HostFunctionEffects {
-                        may_trap: true,
-                        may_allocate: true,
-                        may_call_host_services: true,
-                        may_mutate_host_state: true,
-                        ..Default::default()
-                    },
-                }),
-            ),
-            native_declaration(owner, "cancel_here", &[], None),
-            native_declaration(owner, "caller_pc", &[], None),
-        ],
-        host_schemas: vec![TypeDeclaration {
-            declaration,
-            definition: TypeDef {
-                name: "Driver".into(),
-                kind: TypeDefKind::Host(HostTypePolicy {
-                    ownership: HostTypeOwnership::HostRoot,
-                    reflection: HostReflectionPolicy::Metadata,
-                }),
-                generic_params: vec![],
-                bounds: vec![],
-                fields: vec![],
-                variants: vec![],
-            },
-        }],
-        native_storage: vec![],
-        host_fields: vec![],
-    }
 }
 
 #[test]

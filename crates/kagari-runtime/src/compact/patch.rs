@@ -3,7 +3,14 @@
 use super::{LinkError, Update};
 use crate::code::{Published, patch::Binary};
 use kagari_base::{cancellation::CancellationToken, identity::ModuleIdentity};
-use kagari_bytecode::patch::{self, Authority, Directory, Patch};
+use kagari_bytecode::{
+    patch::{self, Authority, Directory, Patch},
+    verify::VerifiedCompactProgram,
+};
+use kagari_exec::{
+    jit::JitImage,
+    native_bundle::{ReloadScope, UpdateMode},
+};
 use std::collections::HashSet;
 use thiserror::Error;
 
@@ -21,6 +28,31 @@ pub struct PatchBase(pub(crate) Published);
 impl PatchBase {
     pub fn directory(&self) -> Result<&Directory, LinkError> {
         self.0.directory()
+    }
+
+    /// Provider selection is inherited from the pinned installation.
+    pub fn has_bundled_core(&self) -> bool {
+        self.0.has_bundled_core()
+    }
+
+    /// Stage a complete verified replacement without changing the installation.
+    ///
+    /// # Safety
+    /// The image must implement this exact verified product, mode and scope,
+    /// uphold the synchronous ABI and stack bounds, and own its code for the
+    /// duration of every derived lease. Filter installed adapters first.
+    pub unsafe fn prepare_aot(
+        self,
+        expected: [u8; 32],
+        product: VerifiedCompactProgram,
+        image: JitImage,
+        updates: UpdateMode,
+        scope: ReloadScope,
+        cancel: &CancellationToken,
+    ) -> Result<Update, Error> {
+        self.0
+            .native_change(expected, product, image, updates, scope, cancel)
+            .map(Update)
     }
 
     /// Admit a compiler-authored change. The Host provides independent

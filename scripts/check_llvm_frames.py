@@ -55,6 +55,52 @@ def machine_code(text: str) -> bytes:
     return code
 
 
+def stack_size(remarks: str, name: str) -> int:
+    # LLVM emits a tagged YAML document per remark. Only consume the
+    # simple scalar fields in the StackSize record for this control.
+    records = [
+        record for record in re.split(r"(?m)^---", remarks)
+        if re.search(r"(?m)^Name:[ \t]+StackSize\s*$", record)
+        and capture(r"^Pass:[ \t]+(\S+)$", record) == "prolog-epilog"
+    ]
+    if len(records) != 1 or capture(r"^Function:[ \t]+(\w+)$", records[0]) != name:
+        raise ValueError(f"expected one StackSize for {name}")
+    return int(capture(r"NumStackBytes:\s+'(\d+)'", records[0]))
+
+
+def check_probe(code: bytes) -> None:
+    # Interpret the actual AMD64 leaf bytes. Reject any instruction
+    # outside this subset, including writes to RAX or RSP.
+    for size in (4095, 4096, 4097, 3 * 4096, 5 * 4096 + 37):
+        top = 0x100000000
+        rsp = top - 8
+        assert code.startswith(bytes.fromhex("4c8d542408 4d89d3 4929c3"))
+        r10 = rsp + 8
+        r11 = r10 - size
+        pc = 11
+        touches = []
+        for _ in range(64):
+            if code.startswith(b"\x49\x81\xea", pc):
+                r10 -= int.from_bytes(code[pc + 3:pc + 7], "little", signed=True)
+                pc += 7
+            elif code.startswith(b"\x4d\x39\xda\x76", pc):
+                pc += 5
+                if r10 <= r11:
+                    pc += int.from_bytes(code[pc - 1:pc], "little", signed=True)
+            elif code.startswith(b"\xeb", pc):
+                pc += 2 + int.from_bytes(code[pc + 1:pc + 2], "little", signed=True)
+            elif code[pc:pc + 3] in (b"\x41\x84\x02", b"\x41\x84\x03"):
+                touches.append(r10 if code[pc + 2] == 2 else r11)
+                pc += 3
+            else:
+                assert code[pc:] == b"\xc3"
+                break
+        else:
+            raise ValueError("stack probe did not return")
+        assert touches == [top - n for n in range(4096, size, 4096)] + [top - size]
+        assert rsp + 8 - size == touches[-1]
+
+
 def frame(assembly: str, info: str, large: bool) -> int:
     # Independent oracle for these four controls only. Do not use this
     # instruction subset as a general-purpose stack verifier.
@@ -95,10 +141,7 @@ define i32 @{name}(ptr %c, ptr %in, ptr %out) nounwind uwtable {{
         "-function-sections", "-filetype=obj", f"-pass-remarks-output={report}",
         "-pass-remarks-filter=prolog-epilog", optimized, "-o", obj)
     elapsed = time.perf_counter() - start
-    remarks = report.read_text()
-    assert capture(r"^Function:\s+(\w+)$", remarks) == name
-    assert capture(r"^Name:\s+(\w+)$", remarks) == "StackSize"
-    stack = int(capture(r"NumStackBytes:\s+'(\d+)'", remarks))
+    stack = stack_size(report.read_text(), name)
     asm = run(tools["llvm-objdump"], "-dr", obj)
     headers = run(tools["llvm-readobj"], "--symbols", "--unwind", obj)
     code = machine_code(asm)
@@ -132,6 +175,7 @@ define i32 @{name}(ptr %c, ptr %in, ptr %out) nounwind uwtable {{
         helper = run(tools["llvm-objdump"], "-dr", probe)
         assert "IMAGE_REL_" not in helper
         helper_code = machine_code(helper)
+        check_probe(helper_code)
         link.append(probe)
     else:
         assert "IMAGE_REL_" not in asm

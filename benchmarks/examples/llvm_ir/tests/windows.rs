@@ -1,20 +1,25 @@
 //! Cross-target object and linked evidence. Only load the scalar fixture.
 use kagari_base::cancellation::CancellationToken;
+use kagari_bytecode::{artifact::CompactArtifact, native::jit::project_image};
 use kagari_codegen_llvm::{
-    Module,
+    Module, Unsupported, emit_ir,
     win64::{MachineOutput, tools},
 };
-use kagari_exec::native_bundle::symbol;
+use kagari_exec::{
+    abi::native::NativeCodeOwner,
+    ids::FunctionRef,
+    jit::{JitEntry, JitEntryFn, JitImage},
+    native_bundle::{UpdateMode, static_symbol},
+};
+use kagari_runtime::compact::{CompactProviders, Engine, Program};
 use libloading::Library;
-use std::{env, fs, path::Path, process::Command};
+use std::{env, fs, path::Path, process::Command, sync::Arc};
 
 fn tool(dir: &Path, name: &str, args: &[&str]) -> Vec<u8> {
     let bin = env::var_os("KAGARI_LLVM_BIN").expect("path to LLVM 23.x bin");
     let default = Path::new(&bin).join(name);
     let path = if name == "lld-link" {
-        env::var_os("KAGARI_LLD_LINK")
-            .map(Into::into)
-            .unwrap_or(default)
+        tools::linker()
     } else {
         default
     };
@@ -61,7 +66,12 @@ pub(super) fn compile(
         .iter()
         .enumerate()
         .filter(|(_, selected)| **selected)
-        .map(|(wire, _)| format!("/export:{}", symbol(wire as u32)))
+        .map(|(wire, _)| {
+            format!(
+                "/export:{}",
+                static_symbol(wire as u32, module.requires_core[wire])
+            )
+        })
         .collect();
     let args: Vec<_> = exports.iter().map(String::as_str).collect();
     let emission = build(dir, &module.ir, &args, cancel);
@@ -72,7 +82,14 @@ pub(super) fn compile(
         stack_sizes: &emission.stack_sizes,
         probe_object: emission.probe_object.as_deref(),
     };
-    let evidence = output.reconcile(&module.selected, cancel).unwrap();
+    let evidence = output
+        .reconcile(
+            module.updates,
+            &module.selected,
+            &module.requires_core,
+            cancel,
+        )
+        .unwrap();
     let bounds = evidence
         .into_iter()
         .map(|entry| {
@@ -135,6 +152,39 @@ define internal fastcc i32 @kagari_core_1(ptr %callback) nounwind noinline uwtab
   ret i32 %z
 }
 "#;
+    let table = format!(
+        "{ir}\n@kagari_entries = constant {{i64, i32, i32, ptr}} {{i64 1, i32 1, i32 0, ptr @kagari_compact_1}}, align 8\n"
+    );
+    for fixed in [false, true] {
+        let mut args = vec!["/export:kagari_entries,DATA"];
+        if fixed {
+            args.push("/fixed");
+        }
+        let linked = build(dir, &table, &args, &cancel);
+        let bytes = fs::read(dir.join("scalar.dll")).unwrap();
+        let out = MachineOutput {
+            object: &linked.object,
+            dll: &bytes,
+            stack_sizes: &linked.stack_sizes,
+            probe_object: linked.probe_object.as_deref(),
+        };
+        let result = out.reconcile(UpdateMode::Reloadable, &selected, &[false; 3], &cancel);
+        if fixed {
+            assert!(
+                result.unwrap_err().diagnostics[0]
+                    .message
+                    .contains("base relocations")
+            );
+        } else {
+            let rows = result.unwrap();
+            assert!(rows[0].is_none() && rows[2].is_none());
+            assert_eq!(rows[1].unwrap().stack_bytes, 40 + 8192 + 40 + 24);
+            assert!(
+                out.reconcile(UpdateMode::Reloadable, &selected, &[true; 3], &cancel)
+                    .is_err()
+            );
+        }
+    }
     let args = ["/export:kagari_compact_1"];
     let emission = build(dir, ir, &args, &cancel);
     let sizes = emission.stack_sizes;
@@ -146,7 +196,9 @@ define internal fastcc i32 @kagari_core_1(ptr %callback) nounwind noinline uwtab
         stack_sizes: &sizes,
         probe_object: Some(&probe),
     };
-    let evidence = output.reconcile(&selected, &cancel).unwrap();
+    let evidence = output
+        .reconcile(UpdateMode::Static, &selected, &[false; 3], &cancel)
+        .unwrap();
     assert!(evidence[0].is_none() && evidence[2].is_none());
     // Wrapper: 40 bytes including home space. Core: 8192 + 40.
     // Two saved return addresses and one more for the callback.
@@ -161,7 +213,7 @@ define internal fastcc i32 @kagari_core_1(ptr %callback) nounwind noinline uwtab
             stack_sizes: report,
             ..output
         }
-        .reconcile(&selected, &cancel)
+        .reconcile(UpdateMode::Static, &selected, &[false; 3], &cancel)
         .unwrap_err();
         assert!(error.diagnostics[0].message.contains(expected), "{error:?}");
     }
@@ -175,8 +227,79 @@ define internal fastcc i32 @kagari_core_1(ptr %callback) nounwind noinline uwtab
             dll: &other,
             ..output
         }
-        .reconcile(&selected, &cancel)
+        .reconcile(UpdateMode::Static, &selected, &[false; 3], &cancel)
         .unwrap_err();
         assert!(error.diagnostics[0].message.contains(expected), "{error:?}");
+    }
+}
+
+#[derive(Debug)]
+struct Owner {
+    _library: Library,
+}
+
+impl NativeCodeOwner for Owner {}
+
+pub(super) fn mount(
+    engine: &Engine,
+    artifact: CompactArtifact,
+    cancel: &CancellationToken,
+) -> Program {
+    let dir = tempfile::tempdir_in(concat!(env!("CARGO_MANIFEST_DIR"), "/../target")).unwrap();
+    let (verified, source) = artifact.into_parts();
+    assert!(source.is_none());
+    let mut bodies = project_image(&verified, cancel).unwrap();
+    let providers = CompactProviders::core(cancel).unwrap();
+    for (i, body) in bodies.iter_mut().enumerate() {
+        if let Some(body) = body {
+            providers
+                .specialize_core_body(&verified, FunctionRef::new(i), body, cancel)
+                .unwrap();
+        }
+    }
+    let module = emit_ir(&bodies, Unsupported::Reject, cancel).unwrap();
+    let (library, bounds, _) = compile(dir.path(), &module, cancel);
+    let entries = bounds
+        .into_iter()
+        .enumerate()
+        .map(|(index, bound)| {
+            bound
+                .filter(|_| !module.requires_core[index] || engine.has_bundled_core())
+                .map(|bound| {
+                    let roots = bodies[index]
+                        .as_ref()
+                        .unwrap()
+                        .ssa
+                        .local_roots
+                        .as_ref()
+                        .map(|r| r.map.clone());
+                    // SAFETY: fixed small test functions, with no stack allocations except
+                    // scalar spills and call arguments. Reserve 32 KiB per host invocation
+                    // independently of the checked Win64 bound on the other target.
+                    unsafe {
+                        let entry = *library
+                            .get::<JitEntryFn>(
+                                static_symbol(index as u32, module.requires_core[index]).as_bytes(),
+                            )
+                            .unwrap();
+                        JitEntry::new(entry, (32 * 1024).max(bound as usize), 1)
+                            .with_linkage(roots, None)
+                    }
+                })
+        })
+        .collect();
+    // SAFETY: the library owns the entries for this exact verified fixture.
+    unsafe {
+        let image = JitImage::new(entries, Arc::new(Owner { _library: library }));
+        engine
+            .link_aot(
+                verified,
+                image,
+                UpdateMode::Static,
+                Default::default(),
+                false,
+                cancel,
+            )
+            .unwrap()
     }
 }

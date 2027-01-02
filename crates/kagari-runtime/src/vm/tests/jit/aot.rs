@@ -4,7 +4,7 @@ use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::{
     native::jit::project,
     patch::{Function, Part, Patch},
-    program::contract::BodyRole,
+    program::contract::{BodyRole, ExportTarget},
     verify::VerifiedCompactProgram,
 };
 use kagari_exec::{
@@ -14,7 +14,7 @@ use kagari_exec::{
         CallArgs, DirectCall, Home::Scalar, JitBlock, JitEntry, JitEntryFn, JitImage,
         JitInstruction, JitSlot, JitTargets, JitVmCtx, NativeSsa, ScalarSnapshot, ScalarTerminator,
     },
-    native_bundle::UpdateMode,
+    native_bundle::{ReloadScope, UpdateMode},
 };
 
 use crate::compact::patch::Error;
@@ -77,17 +77,26 @@ fn image(
     include_entry: bool,
 ) -> JitImage {
     let cancel = CancellationToken::default();
+    checked_image::<42, 7>(product, owner, include_entry, &cancel)
+}
+
+fn checked_image<const MAIN: u64, const OTHER: u64>(
+    product: &VerifiedCompactProgram,
+    owner: Arc<StaticCode>,
+    include_entry: bool,
+    cancel: &CancellationToken,
+) -> JitImage {
     let mut entries: Vec<_> = (0..product.program().functions.len())
         .map(|_| None)
         .collect();
     for (index, body) in product.program().functions.iter().enumerate() {
         let (bits, entry): (_, JitEntryFn) = match (body.identity.declaration.name(), body.role) {
-            (Some("main"), BodyRole::Ordinary) if include_entry => (Some(42), constant::<42>),
-            (Some("other"), BodyRole::Ordinary) => (Some(7), constant::<7>),
+            (Some("main"), BodyRole::Ordinary) if include_entry => (Some(MAIN), constant::<MAIN>),
+            (Some("other"), BodyRole::Ordinary) => (Some(OTHER), constant::<OTHER>),
             (_, BodyRole::Captured) => (None, call_other),
             _ => continue,
         };
-        let projected = project(product, FunctionRef::new(index), &cancel).unwrap();
+        let projected = project(product, FunctionRef::new(index), cancel).unwrap();
         assert_eq!((projected.param_count, projected.outgoing_scalars), (0, 0));
         assert_eq!((projected.ref_count, projected.outgoing_refs), (0, 0));
         assert!(projected.refs.is_empty());
@@ -153,7 +162,7 @@ fn aot_required_mount_checks_the_exact_entry_and_rejects_raw_updates() {
     // SAFETY: this image contains no machine code; Runtime must reject its table.
     let wrong_size = unsafe { JitImage::new(Vec::new(), Arc::new(StaticCode)) };
     assert!(
-        matches!(unsafe { engine.link_aot(verified, wrong_size, UpdateMode::Reloadable, false, &cancel) },
+        matches!(unsafe { engine.link_aot(verified, wrong_size, UpdateMode::Reloadable, Default::default(), false, &cancel) },
         Err(AotAdmissionError::BodyTableSize { expected: count, actual: 0 }) if count == expected)
     );
 
@@ -163,7 +172,16 @@ fn aot_required_mount_checks_the_exact_entry_and_rejects_raw_updates() {
     let no_main = image(&verified, owner, false);
     // SAFETY: `image` checks the populated entries against this exact seal.
     assert!(matches!(
-        unsafe { engine.link_aot(verified, no_main, UpdateMode::Reloadable, true, &cancel) },
+        unsafe {
+            engine.link_aot(
+                verified,
+                no_main,
+                UpdateMode::Reloadable,
+                Default::default(),
+                true,
+                &cancel,
+            )
+        },
         Err(AotAdmissionError::WrongEntry)
     ));
     assert!(rejected.upgrade().is_none());
@@ -171,10 +189,18 @@ fn aot_required_mount_checks_the_exact_entry_and_rejects_raw_updates() {
     let verified = product(&cancel);
     let native = image(&verified, Arc::new(StaticCode), true);
     // SAFETY: `image` checks the populated entries against this exact seal.
-    let program =
-        unsafe { engine.link_aot(verified, native, UpdateMode::Reloadable, true, &cancel) }
-            .unwrap()
-            .into_shared();
+    let program = unsafe {
+        engine.link_aot(
+            verified,
+            native,
+            UpdateMode::Reloadable,
+            Default::default(),
+            true,
+            &cancel,
+        )
+    }
+    .unwrap()
+    .into_shared();
     assert_eq!(Arc::strong_count(&unrelated_jit), 2);
     let named = program.bind::<(), i32>("other").unwrap();
     let mut actor = program.runtime(RuntimeLimits::default());
@@ -201,7 +227,7 @@ fn aot_required_mount_checks_the_exact_entry_and_rejects_raw_updates() {
         "return must not poll cancellation"
     );
 
-    assert!(program.patch_predecessor().is_none());
+    assert!(program.patch_predecessor().is_some());
     assert!(matches!(
         program
             .patch_base()
@@ -235,10 +261,18 @@ fn aot_fallback_scheduler_interprets_each_entered_frame() {
         .prepare(&bodies, JitTargets::Eager(bodies.len()), &cancel)
         .unwrap();
     // SAFETY: the shim verified the exact projected leaf, and main has no machine entry.
-    let program =
-        unsafe { Engine::default().link_aot(verified, native, UpdateMode::Static, false, &cancel) }
-            .unwrap()
-            .into_shared();
+    let program = unsafe {
+        Engine::default().link_aot(
+            verified,
+            native,
+            UpdateMode::Static,
+            Default::default(),
+            false,
+            &cancel,
+        )
+    }
+    .unwrap()
+    .into_shared();
     assert!(program.patch_predecessor().is_none());
     assert!(matches!(
         program
@@ -290,14 +324,15 @@ fn aot_fallback_scheduler_interprets_each_entered_frame() {
 #[test]
 fn aot_fallback_patch_keeps_the_retained_closure_calling_the_current_slot() {
     let cancel = CancellationToken::default();
-    let product = product(&cancel);
+    let verified = product(&cancel);
     let owner = Arc::new(StaticCode);
     let retired = Arc::downgrade(&owner);
-    let native = image(&product, owner, false);
+    let native = image(&verified, owner, false);
     let base = Published::link_aot(
-        product,
+        verified,
         native,
         UpdateMode::Reloadable,
+        Default::default(),
         false,
         Bindings::default(),
         &cancel,
@@ -328,11 +363,32 @@ fn aot_fallback_patch_keeps_the_retained_closure_calling_the_current_slot() {
         source_manifest: draft.source_manifest,
         ..Patch::default()
     };
+    let fixed = product(&cancel);
+    let empty = image(&fixed, Arc::new(StaticCode), true);
+    let sealed = Published::link_aot(
+        fixed,
+        empty,
+        UpdateMode::Reloadable,
+        ReloadScope(Some(Arc::from([]))),
+        false,
+        Bindings::default(),
+        &cancel,
+    )
+    .unwrap();
     let successor = {
         let base = publication.committed();
         let bytes = patch
             .encode(base.directory().unwrap().predecessor(), &cancel)
             .unwrap();
+        let allowed = HashSet::from([module.identity.clone()]);
+        let denied = Binary {
+            base: &sealed,
+            owners: &allowed,
+        }
+        .prepare(&bytes, &cancel);
+        assert!(
+            matches!(denied,Err(Error::Patch(ref error)) if error.to_string().contains("unauthorized function owner"))
+        );
         Binary {
             base: &base,
             owners: &HashSet::from([module.identity]),
@@ -377,4 +433,116 @@ fn aot_fallback_patch_keeps_the_retained_closure_calling_the_current_slot() {
     // SAFETY: the VM is idle and the replacement closure remains rooted.
     unsafe { vm.heap.collect(&[]) }.unwrap();
     assert!(retired.upgrade().is_none());
+}
+
+fn reordered<const MAIN: u64, const OTHER: u64>(
+    reverse: bool,
+    cancel: &CancellationToken,
+) -> VerifiedCompactProgram {
+    let source = include_str!("../../../../tests/fixtures/aot-remap.kgr")
+        .replace("    7", &format!("    {OTHER}"))
+        .replace("42", &MAIN.to_string());
+    let mut draft = compile_draft(URI, &source, cancel);
+    if reverse {
+        assert_eq!(draft.functions.len(), 2);
+        draft.functions.swap(0, 1);
+        let flip = |id: &mut FunctionRef| *id = FunctionRef::new(1 - id.index());
+        flip(draft.entry.as_mut().unwrap());
+        for export in &mut draft.modules[0].exports {
+            if let ExportTarget::Function(id) = &mut export.target {
+                flip(id);
+            }
+        }
+    }
+    VerifiedCompactProgram::new(draft, cancel).unwrap()
+}
+
+#[test]
+fn aot_required_native_successor_remaps_entry_and_preserves_exact_actor_leases() {
+    let c = CancellationToken::default();
+    let start = |scope| {
+        let input = reordered::<42, 7>(false, &c);
+        let image = image(&input, Arc::new(StaticCode), true);
+        // SAFETY: checked_image confirms every shim against the verified body.
+        unsafe { Engine::default().link_aot(input, image, UpdateMode::Reloadable, scope, true, &c) }
+            .unwrap()
+            .into_shared()
+    };
+    let program = start(ReloadScope::default());
+    let sealed = start(ReloadScope(Some(Arc::from([]))));
+    let old = program.patch_predecessor().unwrap();
+    let mut actor = program.runtime(Default::default());
+    let mut lag = program.fixed_runtime(Default::default());
+    let other = program.bind::<(), i32>("other").unwrap();
+    let candidate = |include| {
+        let input = reordered::<73, 9>(true, &c);
+        let owner = Arc::new(StaticCode);
+        let lease = Arc::downgrade(&owner);
+        let code = checked_image::<73, 9>(&input, owner, include, &c);
+        (input, code, lease)
+    };
+    for (target, required, scope) in [
+        (&sealed, true, ReloadScope(Some(Arc::from([])))),
+        (&program, false, ReloadScope::default()),
+    ] {
+        let (input, code, lease) = candidate(required);
+        // SAFETY: the verified shims implement the candidate, including its wire permutation.
+        let result = unsafe {
+            target
+                .patch_base()
+                .prepare_aot(old, input, code, UpdateMode::Reloadable, scope, &c)
+        };
+        if required {
+            assert!(
+                matches!(result,Err(Error::Patch(ref e)) if e.to_string().contains("sealed implementation"))
+            );
+        } else {
+            assert!(matches!(
+                result,
+                Err(Error::Link(LinkError::InvalidAotSuccessor(
+                    "missing required entry"
+                )))
+            ));
+        }
+        assert!(lease.upgrade().is_none());
+        assert_eq!(target.patch_predecessor(), Some(old));
+    }
+    let (input, code, lease) = candidate(true);
+    // SAFETY: candidate validates this exact wire permutation.
+    let change = unsafe {
+        program.patch_base().prepare_aot(
+            old,
+            input,
+            code,
+            UpdateMode::Reloadable,
+            Default::default(),
+            &c,
+        )
+    }
+    .unwrap();
+    program.publish(change).unwrap();
+    assert_eq!(lag.run_entry().unwrap().scalar::<i32>(), Some(42));
+    assert_eq!(actor.run_entry().unwrap().scalar::<i32>(), Some(73));
+    assert_eq!(actor.call(other, ()).unwrap(), 9);
+    assert_eq!(actor.aot_entries(), 2);
+    let input = reordered::<66, 4>(false, &c);
+    let code = checked_image::<66, 4>(&input, Arc::new(StaticCode), true, &c);
+    // SAFETY: all populated bodies match their new wire positions.
+    let next = unsafe {
+        program.patch_base().prepare_aot(
+            program.patch_predecessor().unwrap(),
+            input,
+            code,
+            UpdateMode::Reloadable,
+            Default::default(),
+            &c,
+        )
+    }
+    .unwrap();
+    program.publish(next).unwrap();
+    assert!(lease.upgrade().is_some());
+    assert_eq!(actor.call(other, ()).unwrap(), 4);
+    assert_eq!(actor.run_entry().unwrap().scalar::<i32>(), Some(66));
+    assert_eq!(actor.aot_entries(), 4);
+    assert!(lease.upgrade().is_none());
 }

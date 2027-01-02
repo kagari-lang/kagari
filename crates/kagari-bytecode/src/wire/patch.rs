@@ -81,6 +81,19 @@ pub(crate) fn base(
     emit::canonical(Canonical::Publication(verified), cancel)
 }
 
+/// A full native replacement is a publication step even when its canonical
+/// bytecode is unchanged. Bind the predecessor to prevent an ABA match.
+pub(crate) fn replacement(
+    predecessor: [u8; 32],
+    verified: &VerifiedCompactProgram,
+    cancel: &CancellationToken,
+) -> Result<[u8; 32], Error> {
+    let mut hash = Hasher::new_derive_key("kagari compact native publication step");
+    hash.update(&predecessor);
+    hash.update(&base(verified, cancel)?);
+    Ok(hash.finalize().into())
+}
+
 fn digest(
     core: &[u8],
     predecessor: [u8; 32],

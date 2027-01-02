@@ -18,8 +18,10 @@ Core, Alloc and Std definitions and implementations, Rust Native providers,
 Host registrations and Rust layouts. Upgrading this infrastructure requires
 a new installation. Host state can still change and capabilities can expire.
 Every other script package, including third-party dependencies and shared
-business libraries, follows the same compatible publication rules. There is
-no package annotation, manifest switch or per-dependency opt-out.
+business libraries, follows the same compatible publication rules by default.
+An offline host may narrow [Reloadable AOT](aot.md#supported-deployment)
+to an explicit package allowlist for that installation. A sealed dependency
+cannot be patched. Its callbacks into mutable packages still select current code.
 
 This boundary applies to source, package graphs, applications and native
 successors. Live interpreter and JIT actors follow their installation. Static AOT

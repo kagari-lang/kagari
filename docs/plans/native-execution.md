@@ -13,8 +13,8 @@ acceptance, not new LLVM delivery or a collector rewrite.
   nor [reload](#hot-reload-acceptance) controls close the integrated gates.
 - **Next evidence:** follow the [next-machine protocol](native-workloads.md#research-protocol-for-the-next-machine)
   on W6 before adopting new recovery, object motion or promotion rules.
-- **Independent delivery:** [LLVM LA02](llvm-aot.md#implementation-and-evidence)
-  owns Windows DLL delivery; [NA06](#na06-llvm-integration) protects the existing
+- **Independent delivery:** [LLVM AOT](../spec/aot.md)
+  defines Windows DLL delivery and [NA06](#na06-llvm-integration) protects the existing
   LLVM subset; [NA08](#async-native-lowering) is separate from synchronous J07.
 
 ## Compact JIT coverage before 04
@@ -232,10 +232,10 @@ and [codegen review](../review/codegen.md#intrinsic-and-offline-call-checks)).
 
 ### NA06 LLVM integration
 
-Keep the [existing LLVM subset](llvm-aot.md#implementation-and-evidence) working
+Keep the [existing LLVM subset](../spec/aot.md#supported-deployment) working
 whenever shared `NativeSsa`, physical scheduling, layouts, roots or call
 contracts change; regressions block the NA checkpoint. Preserve mixed
-native/interpreted root handoff ([LA04](llvm-aot.md#la04-collection-across-an-interpreted-caller)).
+native/interpreted root handoff ([admission](../architecture/native.md#admission-and-publication)).
 Additional LLVM coverage, deployment and performance belong to LA; CG proposals
 remain [deferred](proposals/shared-codegen.md).
 

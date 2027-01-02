@@ -6,7 +6,10 @@ pub use compact::AotBundle;
 use crate::{Engine, Program, Result as SdkResult};
 use blake3::Hasher;
 use kagari_base::cancellation::CancellationToken;
-use kagari_exec::{abi::native::NativeCodeOwner, native_bundle::UpdateMode};
+use kagari_exec::{
+    abi::native::NativeCodeOwner,
+    native_bundle::{ReloadScope, UpdateMode},
+};
 use libloading::Library;
 use std::{
     fs::File,
@@ -45,6 +48,7 @@ impl NativeCodeOwner for LibraryOwner {}
 /// Bind the deployment assumption to the exact DLL before opening it.
 pub(crate) fn image_digest(
     updates: UpdateMode,
+    scope: &ReloadScope,
     mut image: impl Read,
     cancel: &CancellationToken,
 ) -> Result<[u8; 32], AotError> {
@@ -53,6 +57,15 @@ pub(crate) fn image_digest(
         UpdateMode::Static => b"static\0",
         UpdateMode::Reloadable => b"reloadable\0",
     });
+    if let Some(ids) = &scope.0 {
+        digest.update(b"allowlist\0");
+        digest.update(&(ids.len() as u64).to_le_bytes());
+        for id in ids.iter() {
+            check_cancel(cancel)?;
+            digest.update(&(id.as_str().len() as u64).to_le_bytes());
+            digest.update(id.as_str().as_bytes());
+        }
+    }
     let mut seen = false;
     let mut buffer = [0; 32 * 1024];
     loop {

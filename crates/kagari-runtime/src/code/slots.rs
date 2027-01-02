@@ -9,7 +9,7 @@ use kagari_bytecode::{
     verify::{VerifiedCompactProgram, VerifyError},
     wire::CompactCodecError,
 };
-use kagari_exec::ids::FunctionRef;
+use kagari_exec::{ids::FunctionRef, native_bundle::ReloadScope};
 
 use super::{
     ActiveSlot, BodyIndex, BodyRef, Catalog, ClosureTarget, Labels, LinkError, SlotPlan, Unit,
@@ -20,17 +20,23 @@ impl SlotPlan {
     pub(super) fn new(
         product: &VerifiedCompactProgram,
         patchable: bool,
+        scope: Option<&ReloadScope>,
         libraries: Option<&HashSet<ModuleIdentity>>,
         cancel: &CancellationToken,
     ) -> Result<Self, LinkError> {
         let directory = if patchable {
-            Directory::for_installation(product, libraries, cancel).map_err(
-                |error| match error {
+            Directory::for_installation(product, libraries, cancel)
+                .and_then(|directory| match (directory, scope) {
+                    (Some(directory), Some(scope)) => {
+                        directory.mount(product, scope.clone(), cancel).map(Some)
+                    }
+                    (directory, _) => Ok(directory),
+                })
+                .map_err(|error| match error {
                     Error::Codec(CompactCodecError::Cancelled)
                     | Error::Verify(VerifyError::Cancelled) => LinkError::Cancelled,
                     error => LinkError::PatchDirectory(Box::new(error)),
-                },
-            )?
+                })?
         } else {
             None
         };
