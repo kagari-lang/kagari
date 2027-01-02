@@ -66,40 +66,40 @@ default-members = [
 resolver = "3"
 
 [workspace.package]
-version = "0.1.0-alpha.1"
+version = "0.1.0"
 edition = "2024"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/kagari-lang/kagari"
 
 [workspace.dependencies]
-kagari-core-image = { version = "=0.1.0-alpha.1", path = "crates/kagari-core-image" }
-kagari-core-source = { version = "=0.1.0-alpha.1", path = "library/core" }
-kagari-std-source = { version = "=0.1.0-alpha.1", path = "library/std", default-features = false }
-kagari-std-profile = { version = "=0.1.0-alpha.1", path = "library/std-profile" }
+kagari-core-image = { version = "=0.1.0", path = "crates/kagari-core-image" }
+kagari-core-source = { version = "=0.1.0", path = "library/core" }
+kagari-std-source = { version = "=0.1.0", path = "library/std", default-features = false }
+kagari-std-profile = { version = "=0.1.0", path = "library/std-profile" }
 kagari-analyzer = { path = "crates/kagari-analyzer" }
-kagari-format = { version = "=0.1.0-alpha.1", path = "crates/kagari-format" }
-kagari-lint = { version = "=0.1.0-alpha.1", path = "crates/kagari-lint" }
-kagari-codegen = { version = "=0.1.0-alpha.1", path = "crates/kagari-codegen" }
-kagari-exec = { version = "=0.1.0-alpha.1", path = "crates/kagari-exec" }
-kagari-types = { version = "=0.1.0-alpha.1", path = "crates/kagari-types" }
-kagari-stdlib = { version = "=0.1.0-alpha.1", path = "crates/kagari-stdlib", default-features = false }
-kagari-base = { version = "=0.1.0-alpha.1", path = "crates/kagari-base" }
-kagari-source = { version = "=0.1.0-alpha.1", path = "crates/kagari-source" }
-kagari-package = { version = "=0.1.0-alpha.1", path = "crates/kagari-package" }
-kagari = { version = "=0.1.0-alpha.1", path = "crates/kagari", default-features = false }
-kagari-hir = { version = "=0.1.0-alpha.1", path = "crates/kagari-hir" }
+kagari-format = { version = "=0.1.0", path = "crates/kagari-format" }
+kagari-lint = { version = "=0.1.0", path = "crates/kagari-lint" }
+kagari-codegen = { version = "=0.1.0", path = "crates/kagari-codegen" }
+kagari-exec = { version = "=0.1.0", path = "crates/kagari-exec" }
+kagari-types = { version = "=0.1.0", path = "crates/kagari-types" }
+kagari-stdlib = { version = "=0.1.0", path = "crates/kagari-stdlib", default-features = false }
+kagari-base = { version = "=0.1.0", path = "crates/kagari-base" }
+kagari-source = { version = "=0.1.0", path = "crates/kagari-source" }
+kagari-package = { version = "=0.1.0", path = "crates/kagari-package" }
+kagari = { version = "=0.1.0", path = "crates/kagari", default-features = false }
+kagari-hir = { version = "=0.1.0", path = "crates/kagari-hir" }
 kagari-reflect = { path = "crates/kagari-reflect" }
-kagari-sema = { version = "=0.1.0-alpha.1", path = "crates/kagari-sema" }
-kagari-mir = { version = "=0.1.0-alpha.1", path = "crates/kagari-mir" }
-kagari-bytecode = { version = "=0.1.0-alpha.1", path = "crates/kagari-bytecode" }
-kagari-image-data = { version = "=0.1.0-alpha.1", path = "crates/kagari-image-data" }
-kagari-compiler = { version = "=0.1.0-alpha.1", path = "crates/kagari-compiler", default-features = false }
-kagari-codegen-cranelift = { version = "=0.1.0-alpha.1", path = "crates/kagari-codegen-cranelift" }
-kagari-codegen-llvm = { version = "=0.1.0-alpha.1", path = "crates/kagari-codegen-llvm" }
-kagari-runtime = { version = "=0.1.0-alpha.1", path = "crates/kagari-runtime" }
-kagari-dap = { version = "=0.1.0-alpha.1", path = "crates/kagari-dap" }
-kagari-derive = { version = "=0.1.0-alpha.1", path = "crates/kagari-derive" }
-kagari-syntax = { version = "=0.1.0-alpha.1", path = "crates/kagari-syntax" }
+kagari-sema = { version = "=0.1.0", path = "crates/kagari-sema" }
+kagari-mir = { version = "=0.1.0", path = "crates/kagari-mir" }
+kagari-bytecode = { version = "=0.1.0", path = "crates/kagari-bytecode" }
+kagari-image-data = { version = "=0.1.0", path = "crates/kagari-image-data" }
+kagari-compiler = { version = "=0.1.0", path = "crates/kagari-compiler", default-features = false }
+kagari-codegen-cranelift = { version = "=0.1.0", path = "crates/kagari-codegen-cranelift" }
+kagari-codegen-llvm = { version = "=0.1.0", path = "crates/kagari-codegen-llvm" }
+kagari-runtime = { version = "=0.1.0", path = "crates/kagari-runtime" }
+kagari-dap = { version = "=0.1.0", path = "crates/kagari-dap" }
+kagari-derive = { version = "=0.1.0", path = "crates/kagari-derive" }
+kagari-syntax = { version = "=0.1.0", path = "crates/kagari-syntax" }
 cranelift-codegen = "0.139.1"
 cranelift-frontend = "0.139.1"
 cranelift-jit = "0.139.1"
