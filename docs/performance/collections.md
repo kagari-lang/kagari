@@ -113,6 +113,40 @@ Separate export medians (off/on) were 145.66/150.92 ms initially and
 stripped VM load/link took 2.58–2.70 vs 2.56–2.66 ms, eager Cranelift
 84.38–102.70 vs 84.54–102.72 ms. None enter the warm ratios.
 
+### Combined collection controls
+
+`f2022e3bd` against the frozen controls below, using the [same machine and
+protocol](#pre-collection-comparison), fresh locked Release snapshot and
+warm dependencies for subsequent builds. Seven alternating pairs per cell,
+51,744 stripped warm batches, no exclusions. Direct and stripped results
+were checked separately. The Vec trials use identical harnesses and fixtures
+on the candidate and the frozen pre-optimization control.
+
+| Workload | Control | Mean system load | Cells ≤ 1.05 | Median paired ratios |
+|---|---|---:|---:|---|
+| Storage | `c94e3cafa` | 27.46% | 119/120 | Overall median 0.9975; maximum 1.0576 |
+| Repeated reservation | `c94e3cafa` | 19.92% | 8/8 | 4,096 items: VM 0.2814–0.3332, JIT 0.0054–0.0077 |
+| Vec compaction | `3e915e7a0` | 31.77% | 28/28 | `retain` 0.2274–0.7831, `dedup` 0.1884–0.7713; build ≤ 1.0291 |
+| Vec ordering | `3e915e7a0` | 24.17% | 180/180 | Natural/keyed medians 0.6744/0.7730; comparator ≤ 1.0180 |
+
+All 120 storage work vectors matched in both dev and Release diagnostics.
+All 64 build and comparator controls matched their original counts. The
+24 compactions saved two allocations and 1,048,592 B each; the 120 natural
+and keyed sorts saved one allocation and 16 B each.
+
+The storage exception was cancellation-on JIT `fixed` with a registered
+but unused Host: 1,830 → 1,951 ns marginal medians, 1.0576 median of pairs.
+As in the [reservation control](#geometric-sequence-reservation), the 528 B
+body matched byte for byte, including both call-free loops. VCode matched;
+`jit-dump` entry page offsets moved from `0x370` to `0xd30`. Separate
+publication probes without counters showed `0x0b0` → `0xaf0`, zero
+relocations and the same bytes. Treat this as a placement exception, not a
+passing ratio. Timing alone cannot separate address effects from scheduling;
+the sibling CPU averaged 8.32% utilization. Export medians (off/on) rose
+from 157/154 to 213/219 ms; stripped VM load/link rose from 2.7–2.8 to
+3.4–3.5 ms and eager JIT from 90.7–107.9 to 91.6–110.4 ms. These setup costs
+are outside the warm comparison.
+
 ### Geometric sequence reservation
 
 `1d4b6e514` versus `c94e3cafa`, same locked Release settings, hardware,
