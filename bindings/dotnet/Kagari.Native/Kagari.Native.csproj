@@ -1,0 +1,19 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <IsPackable>true</IsPackable>
+    <IsAotCompatible>true</IsAotCompatible>
+    <NativeAssets Condition="'$(NativeAssets)' == ''">$(MSBuildThisFileDirectory)runtimes</NativeAssets>
+  </PropertyGroup>
+  <ItemGroup>
+    <None Remove="$(NativeAssets)/**/*" />
+    <None Include="$(NativeAssets)/**/*" Pack="true" PackagePath="runtimes/%(RecursiveDir)" />
+    <None Condition="'$(KagariLibrary)' != ''" Include="$(KagariLibrary)" Pack="true" PackagePath="runtimes/$(KagariRid)/native/" />
+  </ItemGroup>
+  <Target Name="CheckNativePackage" BeforeTargets="GenerateNuspec">
+    <ItemGroup>
+      <NativePlugin Include="$(NativeAssets)/*/native/*" />
+    </ItemGroup>
+    <Error Condition="'$(KagariLibrary)' == '' and '@(NativePlugin)' == ''" Text="Supply NativeAssets containing RID/native libraries or KagariLibrary and KagariRid." />
+    <Error Condition="'$(KagariLibrary)' != '' and ('$(KagariRid)' == '' or !Exists('$(KagariLibrary)'))" Text="Supply an existing KagariLibrary and matching KagariRid." />
+  </Target>
+</Project>

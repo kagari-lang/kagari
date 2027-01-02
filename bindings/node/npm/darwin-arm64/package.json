@@ -1,0 +1,14 @@
+{
+  "name": "@kagari/darwin-arm64",
+  "version": "0.1.0",
+  "main": "kagari.node",
+  "files": [
+    "kagari.node"
+  ],
+  "os": [
+    "darwin"
+  ],
+  "cpu": [
+    "arm64"
+  ]
+}

@@ -1,0 +1,28 @@
+[workspace]
+resolver = "3"
+
+[package]
+name = "kagari-node"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[features]
+default = ["source", "jit", "stdlib", "cancellation"]
+source = ["kagari/source"]
+jit = ["kagari/jit"]
+stdlib = ["kagari/stdlib"]
+cancellation = ["kagari/cancellation"]
+
+[dependencies]
+kagari = { path = "../../crates/kagari", default-features = false }
+napi = { version = "3", features = ["napi8"] }
+napi-derive = "3"
+parking_lot = "0.12"
+scoped-tls-hkt = "0.1"
+
+[build-dependencies]
+napi-build = "2"

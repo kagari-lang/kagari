@@ -1,0 +1,32 @@
+cmake_minimum_required(VERSION 3.20)
+project(Kagari LANGUAGES CXX)
+include(GNUInstallDirs)
+
+set(KAGARI_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/../..")
+set(KAGARI_CAPI_INCLUDE "${KAGARI_ROOT}/crates/kagari-capi/include")
+set(KAGARI_CAPI_DIR "${KAGARI_ROOT}/target/debug" CACHE PATH "Directory containing the Cargo library")
+option(KAGARI_STATIC "Link the Rust static library instead of the dynamic library" OFF)
+option(KAGARI_TESTS "Build the live C++20 host suite (requires capi_artifacts)" OFF)
+include(KagariConfig.cmake)
+
+install(DIRECTORY include/ DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
+install(FILES "${KAGARI_CAPI_INCLUDE}/kagari.h" DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
+install(FILES KagariConfig.cmake DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/Kagari)
+
+if(KAGARI_TESTS)
+    enable_testing()
+    add_executable(kagari_cpp_tests tests/main.cpp)
+    target_link_libraries(kagari_cpp_tests PRIVATE Kagari::Kagari)
+    if(MSVC)
+        target_compile_options(kagari_cpp_tests PRIVATE /W4 /WX /permissive-)
+    else()
+        target_compile_options(kagari_cpp_tests PRIVATE -Wall -Wextra -Werror)
+    endif()
+    if(WIN32 AND NOT KAGARI_STATIC)
+        add_custom_command(TARGET kagari_cpp_tests POST_BUILD
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different "${KAGARI_CAPI_DIR}/kagari_capi.dll"
+                    "$<TARGET_FILE_DIR:kagari_cpp_tests>" VERBATIM)
+    endif()
+    add_test(NAME cpp-host COMMAND kagari_cpp_tests WORKING_DIRECTORY "${KAGARI_ROOT}")
+    set_tests_properties(cpp-host PROPERTIES TIMEOUT 90)
+endif()

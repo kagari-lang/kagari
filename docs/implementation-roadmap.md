@@ -364,6 +364,7 @@ full workspace tests and platform/feature/backend matrices belong to CI:
 | Gate | Coverage still required in CI |
 | --- | --- |
 | Rust & distribution | Full workspace, structure, `rustfmt`, Clippy, ignored formatter/syntax inventories, async example, isolated/source-disabled SDK consumers, CLI with/without JIT. |
+| [Foreign SDKs](plans/proposals/ffi.md) | `FFI00–02c` (89 C11 exports) and `FFI03–08b` implemented in-tree. Verify Linux/macOS sanitizers and leak detection, Unity IL2CPP/stripping, macOS Native and iOS XCFramework, Android device execution and platform packages. |
 | Compact & language | Independent Compact production/editing/Chapter 14 without source; full language inventory on VM + stripped actual JIT. |
 | Core, registration & derive | Zero-provider and frontend-free consumers, all bundled pairs (`std-log`), LF/CRLF, malformed proofs, derive `compact-jit`, `windows-aot`, site checks. |
 | Native & GC | Windows x64 compiler-free DLLs, macOS arm64 & Linux x64 JIT, pinned Miri (including BX01 loans; timed-out cases unverified), GC stress, sanitizers. |
@@ -405,7 +406,6 @@ for full entry criteria:
 | [Debugger extensions](plans/proposals/debugger.md), [observability](plans/proposals/runtime-observability.md), [reflection](plans/proposals/reflection.md) | Keep `D03` Tier 2 evaluation and `D04` mixed JIT deferred; separate observability, CT3/Serde and RF access. |
 | Fixed-size value arrays & async/Host extensions | Specify length-in-type copy cost (keeping shared arrays); keep TaskScope/async closures/generated views separate. |
 | [Bytecode protection](plans/proposals/bytecode-protection.md) · BP01–05 | Host owns sealing/opening while preserving independent verification, cancellation and reload. |
-| [Transient scripts](plans/proposals/transient-scripts.md) · TS01–05 | Separate overlay lifetime from global publication; wait for checked symbols without syntax replay. |
-| [C ABI / FFI & Foreign SDKs](plans/proposals/ffi.md) · FFI00–08b | `FFI00–02c` shipped (89-export C11 ABI); `FFI03–08b` queued for C/C++20, C#/Unity, Python (`PyO3`), TS/Node (`napi-rs`), Go, Java 22+ FFM (`FFI08a`), and Kotlin Multiplatform (`FFI08b`: JVM FFM, Native `cinterop`, Android JNI AAR). |
+| [Transient scripts](plans/proposals/transient-scripts.md) · TS01–05 | Non-published `KBCE/KTRN` units attached via `Selection` leases (no runtime escape DFS or visibility bypass); stage fixed-template Std specialization and `.kmeta` input separately. |
 | [WebAssembly deployment (Tier 1)](plans/proposals/wasm-backend.md) · WA07b–08 | Async lowering and platform coverage for the [Wasm backend](spec/codegen-backend.md#browser-wasm-jit). |
 | [Standalone JVM bytecode backend (Tier 3)](plans/proposals/jvm-backend.md) · JV00–06 | Pure-JVM `.class`/`.jar` target from verified Compact with thin `kagari-jvm-runtime.jar` and `invokedynamic` reload; explicitly decoupled from Rust host stack, JNI, and per-actor byte quotas. |

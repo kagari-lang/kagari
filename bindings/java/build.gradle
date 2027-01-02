@@ -1,0 +1,41 @@
+plugins { id 'java-library' }
+
+group = 'dev.kagari'
+layout.buildDirectory = file('../../target/java/build')
+repositories { mavenCentral() }
+dependencies {
+    testImplementation 'org.junit.jupiter:junit-jupiter-api:5.13.1'
+    testRuntimeOnly 'org.junit.jupiter:junit-jupiter-engine:5.13.1'
+    testRuntimeOnly 'org.junit.platform:junit-platform-launcher:1.13.1'
+}
+
+tasks.withType(JavaCompile).configureEach {
+    options.release = 22
+    options.encoding = 'UTF-8'
+}
+
+apply from: 'header.gradle'
+
+// Use separate JVMs: an FFM symbol lookup belongs to just one ABI profile.
+['full', 'minimal'].each { profile ->
+    tasks.register("${profile}Test", Test) {
+        testClassesDirs = sourceSets.test.output.classesDirs
+        classpath = sourceSets.test.runtimeClasspath
+        useJUnitPlatform()
+        jvmArgs '--enable-native-access=ALL-UNNAMED'
+        def library = file(providers.gradleProperty("${profile}Library").getOrElse(
+            "../../target/bindings/${profile}/${System.mapLibraryName('kagari_capi')}"))
+        inputs.file(library)
+        inputs.dir('../../target/ffi01')
+        inputs.dir('../../crates/kagari-capi/tests/fixtures')
+        systemProperty 'kagari.library', library.absolutePath
+        systemProperty 'kagari.profile', profile
+        systemProperty 'java.io.tmpdir', temporaryDir.absolutePath
+        testLogging { events 'passed', 'skipped', 'failed'; exceptionFormat = 'full' }
+    }
+}
+test {
+    // Lifecycle only; the two profile tasks above run the suite.
+    dependsOn fullTest, minimalTest
+    exclude '**/*'
+}

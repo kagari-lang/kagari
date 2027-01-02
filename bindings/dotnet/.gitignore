@@ -1,0 +1,11 @@
+bin/
+obj/
+.vs/
+*.user
+*.nupkg
+TestResults/
+/Unity/Runtime/
+/Unity/Editor/
+*.dll
+*.so
+*.dylib

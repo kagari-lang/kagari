@@ -1,0 +1,13 @@
+[workspace]
+
+[package]
+name = "kagari-dotnet-bindgen"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+csbindgen = "=1.9.8"
+syn = { version = "2", features = ["full", "visit-mut"] }
+quote = "1"
+regex = "1"

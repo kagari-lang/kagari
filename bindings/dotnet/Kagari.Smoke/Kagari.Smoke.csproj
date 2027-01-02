@@ -1,0 +1,14 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <PublishAot Condition="'$(UnityCore)' == ''">true</PublishAot>
+    <DefineConstants Condition="'$(UnityCore)' != ''">$(DefineConstants);UNITY_5_3_OR_NEWER</DefineConstants>
+    <IlcTreatWarningsAsErrors>true</IlcTreatWarningsAsErrors>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Condition="'$(UnityCore)' == ''" Include="../Kagari.Net/Kagari.Net.csproj" />
+    <ProjectReference Condition="'$(UnityCore)' != ''" Include="../Unity/Kagari.Unity.csproj" />
+    <Reference Condition="'$(UnityCore)' != ''" Include="UnityEngine.CoreModule" HintPath="$(UnityCore)" Private="false" />
+    <ProjectReference Include="../Kagari.Generators/Kagari.Generators.csproj" OutputItemType="Analyzer" ReferenceOutputAssembly="false" />
+  </ItemGroup>
+</Project>

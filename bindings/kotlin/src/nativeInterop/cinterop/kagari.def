@@ -1,0 +1,4 @@
+headers = kagari.h
+headerFilter = kagari.h
+package = kagari.capi
+linkerOpts.mingw_x64 = -lkernel32 -lntdll -luserenv -lws2_32 -ldbghelp -lsynchronization

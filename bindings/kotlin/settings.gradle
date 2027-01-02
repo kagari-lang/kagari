@@ -1,0 +1,10 @@
+pluginManagement {
+    repositories {
+        mavenCentral()
+        google { content { includeGroupByRegex 'com\\.android.*'; includeGroupByRegex 'androidx.*'; includeGroup 'com.google.testing.platform' } }
+        gradlePluginPortal()
+    }
+}
+rootProject.name = 'kagari-kotlin'
+include ':kagari-java'
+project(':kagari-java').projectDir = file('../java')

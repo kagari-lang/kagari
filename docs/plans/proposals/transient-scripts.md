@@ -1,137 +1,273 @@
 # Transient scripts for targeted actor repair
 
 **Unstarted proposal, TS01–TS05.** The [roadmap](../../implementation-roadmap.md)
-owns activation. No overlay format, visibility override, per-call limit
-switch, SDK entry or CLI command below is an installed contract. The
+owns activation. No delivery tag, verification entry, runtime limit switch, SDK
+API or CLI command below is an installed contract. The
 [temporary program design](../../architecture.md#temporary-scripts-on-an-actor)
-is a different proposal: ordinary independent programs with public game
-contracts, separate statics and retained callbacks. Do not combine their
-privileges or lifetime assumptions implicitly.
+is a separate proposal: independent programs with separate statics and
+publication histories. Do not mix their privileges or lifetime rules.
 
-## Operation and lifetime
+## Positioning and lifetime
 
-Suppose a published fix prevents a quest from becoming stuck but one
-player still needs repair. The host selects that player's existing actor,
-passes its rooted player and a quest ID to a typed repair entry, and
-records the result. The entry checks current state, grants the missing
-item and calls the game's recalculation method. It uses that actor's game
-cells and services. It must not change the installation epoch, extend game
-publication demands or run on unrelated actors. Unlike a [REPL](repl.md),
-there is no accumulated session. Unlike [reload](../../architecture/runtime/reload.md),
-the repair does not replace the game's entry points.
+A transient script is an independently verified, **non-published execution unit**
+attached to an explicitly selected, committed installation. It runs on an
+existing actor against that actor's live game state and authorized services—for
+example, inspecting player inventory, repairing stuck quest state and invoking
+the game's `recalc_stats()` method—without restarting the server, creating a
+second actor, advancing the installation `epoch`, scheduling JIT compilation for
+transient code, or deploying source to production.
 
-Completed writes survive cancellation, a later trap or script retirement.
-Use a game transaction for atomic repair and recheck state after a wait.
-Inspection discipline, authorization, audit and transport belong to the host;
-no inferred purity policy or general security bypass is proposed.
+Unlike a [REPL](repl.md), there is no accumulated session state. Unlike
+[reload](../../architecture/runtime/reload.md), a transient script never
+replaces game declarations, mutates `Published`, writes to `active_funcs`,
+allocates shared closure tags or adds future publication obligations to the
+game.
 
-The overlay model permits local helpers, closures, types and synchronous or
-async entries. It would prohibit overlay statics, global impls and escape of
-local types, closures or Futures into game storage, results or independent
-work. A locally awaited Future may keep the overlay alive while parked. The
-host can reuse a linked overlay for a batch, but every call must validate its
-own actor and roots. Release invocation owners on return, trap, cancellation
-and unwind. Dropping a host handle must never invalidate a live frame.
+### One-shot submission, lease-backed retirement
 
-## Deployment
+Rather than proving that no transient closure, Future or local value can ever
+escape into the game heap via runtime escape DFS or write barriers, transient
+scripts reuse Kagari's existing **`Selection` (`BodyRef`/`Arc<Unit>` +
+`Arc<Descriptors>`) lease and GC reclamation model**:
 
-Use one verified executable route for both inputs:
+- **No runtime escape DFS:** transient code may freely construct local
+  closures, helpers, `struct`/`value struct`/`enum` types and `Future`s,
+  including passing local closures to standard collections (`retain`,
+  `sort_by`, etc.).
+- **Honest retirement semantics:** transient scripts guarantee **one-shot
+  submission and invocation**, not forced reclamation of every escaped effect on
+  return. Dropping `TransientProgram` releases the host's entry handle; active
+  frames, escaped closures, cold `Future`s, queued tasks and parked frames keep
+  their exact `Selection` alive until unreachable and collected by GC.
+- **No automatic rollback:** completed writes survive trap, OOM, cancellation or
+  retirement, matching [failure semantics](../../spec/failure-semantics.md). Use
+  dry-run queries or explicit game transactions for atomic repair.
+- **Host governance:** authorization, signing, audit logging and limiting which
+  game APIs accept long-lived callbacks or tasks remain the host's
+  responsibility. Existing Host proxy, scoped-borrow and callback-retention
+  checks remain unchanged.
 
-- **Option A, TS01–04:** compile against matching source in a source-backed
-  service or offline operations tool. A production `.kapp` server receives
-  only approved bytes. Verify and link independently; never import source
-  analysis into Runtime. An offline artifact can be inspected, authenticated
-  under [Host-owned protection](bytecode-protection.md) and fanned
-  out to multiple servers. Authorization does not replace verification.
-- **Option B, TS05:** defer a `.kmeta` input until checked symbols and all
-  required generic evidence are available without upstream syntax replay.
-  Do not reconstruct a Sema database from a stripped [application](../../spec/artifacts.md):
-  concrete layouts and instantiated bodies do not recover generic definitions
-  or complete re-export scopes. Change only compiler input, not execution.
+## Static and verification contracts
 
-## Decisions required before implementation
+Both Sema and the source-free bytecode verifier enforce these independent
+contracts:
 
-1. **Access and specialization.** The overlay sketch considered a default-off
-   `bypass_visibility` and overlay-local compilation of missing game generic
-   instances. Neither follows from Host approval of a file. Reconcile with
-   [declared access](../../spec/security.md#language-and-interface-contracts) and
-   independent linking, which grants no private access and permits only
-   already available concrete game applications. Without explicit authority
-   reject private demands and missing applications. Never suppress a source
-   diagnostic as a substitute for independent verification. Preserve type,
-   mutability, provider, generation and loan checks on every route.
-2. **Escape proof.** An entry signature or a bit on a freshly allocated
-   closure cannot exclude later escape through cells, collections, interface
-   boxes, Native storage, callbacks or captured aliases. Check the reachable
-   graph at writes and transfer, including the Future passed to `spawn`.
-   There is no special spawn opcode. Account for roots, queued work, retained
-   leases and deferred GC before promising retirement. If escape is admitted,
-   the exact code, captures and provider contracts must remain live instead.
-3. **Artifact identity.** `TransientOverlay`, `KPAT` and `.kpatch` are sketch
-   names, not a reservation or a new interpretation of a publication patch.
-   Settle framing and collision rules with the [artifact owner](../../spec/artifacts.md)
-   and specify independent rejection rules before changing the reader.
-4. **Limits.** The sketch proposes tighter per-call stack and managed storage
-   limits. Define interaction with existing live charge, nested calls, waits
-   and restoration on all exits first. Keep [execution cancellation](../../spec/execution.md#opt-in-execution-cancellation)
-   feature-dependent. Never promise that a token alone stops a blocking call.
+1. **No new `static` cells or initializer recipes:** transient scripts may read
+   and write existing `pub static` cells according to declared mutability, never
+   extend `StaticCells`.
+2. **No `impl` declarations:** transient scripts cannot declare inherent or
+   trait implementations on game or local types.
+3. **No new dynamic interface applications or views:** as an independent
+   verification rule (not merely a consequence of forbidding `impl`), the
+   delivered artifact cannot require any uninstalled `InterfaceTables` view,
+   definition or application (for example, boxing `Vec<LocalRow>` into a new
+   `MutableList<LocalRow>` fails verification). Calls against already-installed
+   interface views and applications remain allowed.
+4. **No visibility bypass:** `bypass_visibility` is explicitly rejected.
+   Transient scripts respect declared `Visibility::Public`, `val`/`var`,
+   `readonly` and Host access contracts. Unexposed state is inspected via game
+   query methods or explicit debugging APIs, not by bypassing
+   [declared access](../../spec/security.md#language-and-interface-contracts) or
+   [runtime reflection](../../spec/reflection.md).
+5. **No game mutations:** transient scripts cannot replace game bodies, exports,
+   providers or installed dependency edges.
+6. **Closed host-facing entry signatures:** every transient entry's parameter
+   and return types must recursively resolve to built-ins, Host types,
+   registered Records or already-installed public game types (checked through
+   arrays, tuples, generic arguments, `Option`/`Result`, function types,
+   `Future`/`Task` outputs, interface associated types and Record fields). Local
+   nominal types stay internal to transient code and do not enter public
+   reflection directories or Record/Serde schemas.
+
+### Tiered generic and collection support
+
+- **Core tier (TS01–TS04):** transient code can call any already-installed
+  concrete game or Std generic application (e.g. `Vec<u64>`, `Vec<Item>`,
+  `HashMap<u64, i64>`) alongside local types, arrays (`[LocalRow]`), tuples,
+  closures and helpers. Missing fixed generic instantiations are rejected.
+- **Fixed-template specialization extension:** statically instantiated private
+  Std specializations over local types (e.g. `Vec<LocalRow>`, `for row in rows`,
+  `rows.sort_by(...)`, `HashMap<u64, LocalRow>`, without creating new dynamic
+  interface applications) require **independent installation-side fixed-template
+  authorization** covering the entire transitive closure (e.g. `HashTable`,
+  `HashRow`, `Buffer<HashRow<...>>`, `Option<...>` and private helpers). An
+  untrusted transient artifact claiming to belong to `std` never grants Std
+  module privileges on its own.
+
+## Runtime ownership and execution
+
+Each linked `TransientProgram` owns:
+
+- A unique `image_id` (`NEXT_IMAGE_ID`), inherited target `lineage_id`, and the
+  committed `link_epoch` of the base revision at link time.
+- A **per-link local declaration identity domain** so two transient links
+  declaring same-named `LocalRow` structs with different fields remain strictly
+  distinct across `DefinitionId`, `Ty`, layouts, signatures and debug metadata.
+- Immutable transient `Arc<Unit>` code DAGs and an extended `Arc<Descriptors>`
+  (building persistently on the base installation's `AggregateContracts` and
+  `StorageLayouts`).
+
+### Key runtime invariants
+
+1. **Pure-metadata `Descriptors` and code-owned Native calls:** `Descriptors`
+   must remain free of executable owners (consistent with
+   [R13](../../review.md#r13--type-and-layout-provenance-retains-retired-code)).
+   Transient Native bindings live on the code side in a shared immutable
+   `Arc<LocalNativeCalls>` referenced by transient `PreparedFunc` bodies—never
+   appended to the game's `NativeDispatch` or `retained_members`. Native call
+   lookup selects its table by **call-site origin**: transient bodies'
+   `CallNative` reads `LocalNativeCalls`, while game bodies, installed
+   `InterfaceTarget::Native`, reflection handles and generated-code slots keep
+   reading `Revision::native_call`.
+2. **Scoped layout resolution:** every frame-local or native Product/aggregate
+   layout index must resolve in the `Descriptors` environment that produced it
+   (`resolved(frame).descriptors` or the bound native environment), never by
+   falling back to the game's current `ProgramImage` descriptors (which can
+   assign the same Product index to an unrelated type after a reload). Ordinary
+   GC objects do not carry `Arc<Descriptors>`; standalone host/Watch/reflection
+   handles that could outlive code leases must either reject transient-layout
+   exports or retain pure metadata explicitly without pinning executable units.
+3. **Separate game vs transient call targets:**
+   - Calls to installed game functions bind to lineage-stable `FunctionRef`
+     slots and resolve through the actor's adopted `active_funcs` (following
+     compatible game reloads per
+     [call selection](../../spec/module-activation.md#live-installations-and-call-selection)).
+   - Transient-to-transient calls (recursion, mutual recursion, local function
+     values) use verified exact local targets (reusing `CallHelper` for
+     same-module private helpers, zero-capture exact closures for local function
+     values, and explicit `KTRN` local-call verification where cross-module
+     static specialization applies). Taking a function value of a game function
+     lacking `named_callable` ABI emits a transient forwarding closure rather
+     than expanding game publication obligations.
+4. **Interpreter-only transient bodies:** transient bodies stay
+   `BodyAddress::Vm` with `closure_tag = 0` (per-object callable lease) and are
+   excluded from Cranelift JIT, LLVM AOT and Wasm compilation/dispatch queues.
+   Installed game callees invoked from transient frames continue following their
+   normal VM/JIT/AOT policy.
+5. **String literal reclamation:** transient outer entry checks
+   `heap.literal_collection_due()` so repeated transient runs with distinct
+   string literals on a long-lived actor without game reloads still reclaim
+   retired literal leases.
+
+## Deployment, linking and guardrails
+
+### Delivery format (`KBCE` / `KTRN`) and read-only `Directory`
+
+Transient artifacts use a dedicated delivery tag (`KTRN`, distinct from `KAPP`,
+`KPKG`, `KLIB`, `KSYS` and incremental `Patch`) inside the existing `KBCE`
+envelope and ISA 2 word grammar:
+
+- Carries overflow policy, optional `base_predecessor`, explicit external
+  requirements (module/callable/type/layout/static/folded-constant/interface/
+  Native/Host identities—never live slots or pointers), local declarations and
+  layouts, local bodies, typed entry directory and optional Debug/Source tools
+  (section `03` forbidden).
+- Ordinary application, package and patch loaders reject `KTRN`; the transient
+  loader rejects non-`KTRN` inputs.
+- Verification reuses the installation's `patch::Directory` through a dedicated
+  read-only `VerifiedTransient` entry point—producing no patch `Extension`, no
+  writable game owners and no directory mutations. Production `.kapp` servers
+  require no source or compiler, only a retained link directory (installations
+  without one fail explicitly with `MissingLinkDirectory`).
+
+### Matching, authority and deployment matrix
+
+- **Link matching modes:** `Requirements` (default: verifies all external
+  requirements, including folded constants) and `ExactAtLink` (additionally
+  requires `base_predecessor` equality at link time). Both remain usable across
+  subsequent compatible game reloads after linking.
+- **Explicit `TransientAuthority`:** passed by the host at link time to select
+  which already-installed (including `dormant`) providers and fixed-template
+  authorizations the transient unit may bind. `TransientAuthority` never
+  registers new services, mutates the game dependency graph, bypasses
+  visibility or trusts declarations embedded in `KTRN`. `Buffer<T>` and
+  `Task` natives still require active `ManagedStorage` and `task_storage` facts
+  on the installation.
+- **Per-call admission:** every invocation validates `actor.lineage ==
+  transient.lineage`, `actor.adopted_epoch >= transient.link_epoch` (protecting
+  older `fixed_actor` instances and pending Future epoch checks), entry
+  signature, argument/Root actor ownership and Host borrow state. One linked
+  `TransientProgram` can be reused across batches of compatible actors.
+- **Execution-mode matrix:** supported on Interpreter, JIT and Reloadable AOT
+  (`AllowFallback` with a link directory). Initial scope rejects Static AOT,
+  AOT `RequireEntry` and directory-free installations.
+
+### Guardrails: cancellation and synchronous `TransientLimits`
+
+- **Cooperative cancellation:** transient entries take an explicit
+  `CancellationToken` under
+  [opt-in cancellation](../../spec/execution.md#opt-in-execution-cancellation).
+  Tokens cannot preempt blocking Rust native callbacks or guarantee hard
+  wall-time deadlines.
+- **Synchronous `TransientLimits` (tighten-only, outer entry only):**
+  - `max_stack_bytes`: preserves committed `Scratch` capacity accounting;
+    computed before selecting `Scratch` so oversized idle `dedicated` scratch
+    resets cleanly.
+  - `max_additional_heap_bytes`: scoped production helper on `GcHeap` computing
+    `effective_max = current_max.min(occupied_at_entry.saturating_add(headroom))`
+    before any allocation or native activation, bounding **peak live occupancy
+    headroom** (space freed by GC stays reusable, not cumulative allocation) and
+    restoring `current_max` via RAII on return, trap, cancellation and unwind.
+  - Synchronous Host reentry inherits the active transient limits without
+    resetting scratch or heap baselines; terminal faults remain sticky.
+- **Async scope:** async entries and independently spawned tasks (as well as
+  escaped closures invoked later by the game) use the actor's `RuntimeLimits`
+  and their own `CancellationToken` rather than throttling the whole actor's
+  shared heap while parked.
 
 ## Stages and acceptance
 
-### TS01. Source and declarations
+### TS01. Source checking and local identity
 
-Sema checks the entry against the selected game's contract. Keep helper
-specializations local. Reject disallowed statics, impls, escaping types and
-unauthorized private references. Check synchronous and async examples,
-including ordinary Host/record inputs and a local helper called by a callback.
-Do not create a second evaluator.
+Check transient modules against a source-backed game contract. Enforce no
+`static`, no `impl`, no private access, recursive entry-type closure, local
+declaration identity isolation and local call lowering. Validate synchronous and
+async entries (including Host/Record inputs and closures passed to installed
+collections).
 
-### TS02. Portable overlay
+### TS02. Portable `KBCE/KTRN` format and read-only verification
 
-Compiler lowering would emit existing [Compact operations](../../spec/bytecode.md),
-local layouts, functions, constants, typed entries and optional debug data.
-Record the overflow policy and exact external requirements: module and
-callable identities with applications and signatures, nominal layouts and
-variant ordinals, static type and mutability, interface tables, Native imports
-and Host fields. Never serialize live actor indices or pointers.
+Define `KTRN` framing, external requirement records (including folded constants)
+and local call verification rules. Implement `Directory`-backed read-only
+`VerifiedTransient` admission and `TransientAuthority` checks without source.
+Cover malformed framing, forged requirements, attempted `impl`/new interface
+applications, unauthorized dormant providers, missing `Buffer`/`Task` storage
+and escaping entry signatures.
 
-Bytecode must check framing, arithmetic, allocation and structural restrictions
-independently, including bank types, windows, CFG, layouts and access for all
-local bodies. Exercise malformed requirements, escaping entries, forged calls
-and wrong carriers without source. A trusted compiler is not an admission proof.
+### TS03. Runtime linking, execution and lifecycle
 
-### TS03. Runtime linking and retirement
+Split into two verifiable checkpoints:
 
-Bind to an explicitly selected installation and committed base. Compare
-requirements against its checked providers, slots and layouts. A `TransientLease`
-would hold relocated overlay code without publishing it. Recheck the adopted
-base on outer entry. Body-only game updates should remain usable. Reject stale
-requirements before script effects; test mismatched inputs independently of
-changes already rejected by ordinary publication.
+- **TS03-A (Synchronous core):** route local layout queries through
+  `resolved(frame).descriptors`, attach code-owned `Arc<LocalNativeCalls>` by
+  call-site origin, link `TransientProgram` with zero `epoch`/JIT mutation and
+  verify local recursion, same-name `LocalRow` isolation, Product-index
+  collision across reloads and overlapping Native slot ordinals.
+- **TS03-B (Escapes, async, reload and limits):** verify `closure_tag = 0`
+  fallback when passed to JIT-compiled game code, `CallbackRoot` survival across
+  GC and reload, cold/parked `Future` resumption across reload, parameterized
+  async entry admission, `fixed_actor` epoch rejection, `literal_collection_due`
+  reclamation, synchronous `TransientLimits` (oversized idle `Scratch`, GC
+  headroom reuse, reentry propagation, unwind restoration) and
+  [R13](../../review.md#r13--type-and-layout-provenance-retains-retired-code)
+  1/16/128-cycle retirement checks confirming `Weak<Unit>` release without
+  metadata holders reopening execution.
 
-Use existing Scratch, [call handoff](../../architecture/runtime/calls.md) and the
-[actor driver](../../architecture/runtime.md#owned-task-driving). Interpret overlay
-bodies without scheduling their compilation. Eligible game callees can use
-native code. Ordinary calls use the adopted image; an existing closure or
-Future still uses its exact selection. Force GC and synchronous reentry from
-a game callee. Verify parked roots, once-only resumption, blocked escape,
-scoped Host cleanup and actor reuse after cancellation or exhaustion. Require
-no epoch change and no overlay JIT work.
+### TS04. SDK, offline workflow and fixed-template extension
 
-### TS04. SDK and deployment checks
+Expose compile/export, offline requirement inspection,
+`Program::link_transient_bytes`, `Requirements`/`ExactAtLink`,
+`TransientAuthority`, batch multi-actor execution and cross-actor Root
+rejection. Verify identical `KTRN` bytes across source-started and
+compiler-free `.kapp` servers (plus optional [Host-owned
+protection](bytecode-protection.md)). Add installation-backed fixed-template
+authorization for first-use Std specializations (`Vec<LocalRow>`,
+`HashMap<u64, LocalRow>`, `for`, `sort_by`) as a separately gated extension on
+top of the core tier.
 
-Proposed operations: compile or prepare against source, inspect external
-requirements offline, `Program::link_transient_bytes`, bind typed,
-scoped or async entries, then call on the selected `Runtime`. Reuse existing
-conversion and cancellation paths. Compare the same bytes on source-started
-and compiler-free servers. Check targeted repair, batch reuse across actors,
-foreign roots, stale base rejection, completed effects and final lease release.
-The proposed `kg patch build` and inspection flow depend on TS02 naming and
-Host authorization decisions.
+### TS05. Checked symbol input (`.kmeta`)
 
-### TS05. Checked symbol input
-
-Only after the symbol provider can establish the same declarations and
-applications, compare source and metadata compilation against identical
-requirements, diagnostics and admission. Require the unchanged TS02 reader
-and TS03 execution path; missing evidence must fail before delivery.
+Once library-unit metadata establishes full declarations and template evidence
+without upstream syntax replay, allow offline transient compilation from
+[`.kmeta`](../../spec/artifacts.md#compiler-inputs) matching the deployed
+`.kapp`, reusing the unchanged TS02 format and TS03 runtime path.

@@ -1,0 +1,25 @@
+[workspace]
+resolver = "3"
+
+[package]
+name = "kagari-python"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[lib]
+name = "_native"
+crate-type = ["cdylib"]
+
+[features]
+default = ["source", "jit", "stdlib", "cancellation"]
+source = ["kagari/source"]
+jit = ["kagari/jit"]
+stdlib = ["kagari/stdlib"]
+cancellation = ["kagari/cancellation"]
+
+[dependencies]
+kagari = { path = "../../crates/kagari", default-features = false }
+parking_lot = { version = "0.12", features = ["arc_lock", "send_guard"] }
+pyo3 = { version = "0.27", features = ["abi3-py311", "extension-module"] }
+scoped-tls-hkt = "0.1"

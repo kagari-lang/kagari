@@ -1,0 +1,25 @@
+{
+  "name": "kagari",
+  "version": "0.1.0",
+  "description": "Kagari scripting SDK for Node.js and Bun",
+  "main": "index.js",
+  "types": "index.d.ts",
+  "files": ["index.js", "index.d.ts", "providers.js", "types.js", "native.js"],
+  "scripts": {
+    "build": "node scripts/build.js",
+    "test": "node test/suite.js",
+    "typecheck": "tsc --noEmit --strict --target es2022 --module nodenext test/types.ts",
+    "smoke": "node scripts/smoke.js"
+  },
+  "optionalDependencies": {
+    "@kagari/win32-x64-msvc": "0.1.0",
+    "@kagari/win32-arm64-msvc": "0.1.0",
+    "@kagari/darwin-arm64": "0.1.0",
+    "@kagari/darwin-x64": "0.1.0",
+    "@kagari/linux-x64-gnu": "0.1.0",
+    "@kagari/linux-arm64-gnu": "0.1.0",
+    "@kagari/linux-x64-musl": "0.1.0",
+    "@kagari/linux-arm64-musl": "0.1.0"
+  },
+  "devDependencies": {"typescript": "~5.9.3", "@types/node": "^22.20.0"}
+}

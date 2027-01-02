@@ -184,14 +184,15 @@ def check_semantic_feature_boundaries(output: Path, *, jobs: int = 1) -> None:
 
 def read_feature_graph(
     output: Path, label: str, package: str | None, features: tuple[str, ...], *,
-    target: str = "all", edges: str = "normal,build,features",
+    target: str = "all", edges: str = "normal,build,features", workspace: Path = ROOT,
 ) -> dict[str, set[str]]:
     # No package selector resolves default-members together, including feature unification.
     selection = ["-p", package] if package is not None else []
     graph = subprocess.check_output([
-        "cargo", "tree", "--locked", "--offline", *selection, *features, "--target", target,
+        "cargo", "tree", "--locked", *(["--offline"] if workspace == ROOT else []),
+        *selection, *features, "--target", target,
         "--edges", edges, "--prefix", "none", "--format", "{p}|{f}",
-    ], cwd=ROOT, env=quiet_cargo_env(), text=True, timeout=120)
+    ], cwd=workspace, env=quiet_cargo_env(), text=True, timeout=120)
     (output / f"{label}-graph.log").write_text(graph)
     enabled: dict[str, set[str]] = {}
     for line in graph.splitlines():
@@ -418,12 +419,35 @@ def check_executable_boundaries(output: Path = OUTPUT, *, jobs: int = 1) -> set[
     return source
 
 
+def check_direct_binding(output: Path, language: str, bridge: str, source: set[str]) -> None:
+    directory = ROOT / "bindings" / language
+    manifest = json.loads(subprocess.check_output([
+        "cargo", "metadata", "--locked", "--format-version", "1", "--no-deps",
+    ], cwd=directory, text=True))
+    binding, = manifest["packages"]
+    direct = [d for d in binding["dependencies"] if d["name"].startswith("kagari")]
+    assert [(d["name"], d["uses_default_features"]) for d in direct] == [("kagari", False)]
+    assert Path(direct[0]["path"]) == ROOT / "crates" / "kagari"
+    for profile, flags in (("minimal", ("--no-default-features",)), ("full", ())):
+        graph = read_feature_graph(output, f"{language}-{profile}", binding["name"], flags, workspace=directory)
+        assert bridge in graph and "kagari-capi" not in graph, (language, profile)
+        expected = {"source", "stdlib", "jit", "cancellation"} if profile == "full" else set()
+        assert graph["kagari"] & {"source", "stdlib", "jit", "cancellation", "default"} == expected
+        if profile == "minimal":
+            assert not graph.keys() & (source | {"kagari-compiler", "kagari-stdlib", "cranelift-jit"})
+    print(f"Isolated {language} minimal and full SDK graphs pass", flush=True)
+
+
 def check_crate_boundaries(output: Path = OUTPUT, *, jobs: int = 1) -> None:
     source = check_executable_boundaries(output, jobs=jobs)
     metadata = json.loads(subprocess.check_output([
         "cargo", "metadata", "--locked", "--offline", "--format-version", "1", "--no-deps",
     ], cwd=ROOT, text=True))
     workspace = {item["name"]: item for item in metadata["packages"]}
+    # Foreign bindings and their generators have separate toolchains and lockfiles.
+    bindings = ROOT / "bindings"
+    for item in workspace.values():
+        assert not Path(item["manifest_path"]).is_relative_to(bindings), item["name"]
     check_dap_boundary(output, workspace)
 
     check_shared_layer_boundaries(output, workspace, jobs=jobs)
@@ -436,6 +460,9 @@ def check_crate_boundaries(output: Path = OUTPUT, *, jobs: int = 1) -> None:
             output, f"{package}-default-native", package, edges="normal,build", features=(),
         )
         assert not graph & wasm, (package, graph & wasm)
+        assert not graph & {"csbindgen", "pyo3", "pyo3-ffi", "napi", "napi-sys", "napi-build"}, package
+    check_direct_binding(output, "python", "pyo3", source)
+    check_direct_binding(output, "node", "napi", source)
     print("Default CLI, SDK, C API and Runtime graphs exclude Wasm producers and engines", flush=True)
     backends = {"kagari-codegen-cranelift", "kagari-codegen-llvm", "kagari-codegen-wasm"}
     compiling = backends | {"kagari-mir", "kagari-compiler", "kagari-codegen"}

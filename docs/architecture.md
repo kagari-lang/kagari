@@ -752,7 +752,7 @@ Current linking does **not** attach an independent program to an existing
 actor. The [public-contract proposal](spec/bytecode.md#references-to-an-installed-program)
 would need an explicit target installation, checked public applications, separate
 statics and publication histories, and retention for escaped work. It differs
-from the [restricted repair overlay](plans/proposals/transient-scripts.md). Neither is a
+from the [transient script proposal](plans/proposals/transient-scripts.md). Neither is a
 privileged execution mode or a way to roll back completed writes.
 
 ## Source tools

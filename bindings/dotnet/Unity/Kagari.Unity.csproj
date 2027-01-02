@@ -1,0 +1,20 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>netstandard2.1</TargetFramework>
+    <DefineConstants>$(DefineConstants);UNITY_5_3_OR_NEWER</DefineConstants>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+    <Upm>$(ArtifactsPath)/upm</Upm>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../Kagari.Native/NativeMethods.g.cs;../Kagari.Net/*.cs;UnityProfile.cs" />
+    <Reference Include="UnityEngine.CoreModule" HintPath="$(UnityCore)" Private="false" />
+    <ProjectReference Include="../Kagari.Generators/Kagari.Generators.csproj" ReferenceOutputAssembly="false" OutputItemType="Analyzer" />
+  </ItemGroup>
+  <Target Name="StageUpm" AfterTargets="Build">
+    <Error Condition="!Exists('$(KagariLibrary)')" Text="Set KagariLibrary to a native plugin for the target platform." />
+    <Copy SourceFiles="package.json;link.xml" DestinationFolder="$(Upm)" />
+    <Copy SourceFiles="$(TargetPath)" DestinationFolder="$(Upm)/Runtime" />
+    <Copy SourceFiles="$(KagariLibrary)" DestinationFolder="$(Upm)/Runtime/Plugins/$(PluginPlatform)" />
+    <Copy SourceFiles="$(ArtifactsPath)/bin/Kagari.Generators/$([System.String]::Copy('$(Configuration)').ToLowerInvariant())/Kagari.Generators.dll;Kagari.Generators.dll.meta" DestinationFolder="$(Upm)/Editor" />
+  </Target>
+</Project>
