@@ -460,8 +460,9 @@ def check_crate_boundaries(output: Path = OUTPUT, *, jobs: int = 1) -> None:
             output, f"{package}-default-native", package, edges="normal,build", features=(),
         )
         assert not graph & wasm, (package, graph & wasm)
-        assert not graph & {"csbindgen", "pyo3", "pyo3-ffi"}, package
+        assert not graph & {"csbindgen", "pyo3", "pyo3-ffi", "napi", "napi-sys", "napi-build"}, package
     check_direct_binding(output, "python", "pyo3", source)
+    check_direct_binding(output, "node", "napi", source)
     print("Default CLI, SDK, C API and Runtime graphs exclude Wasm producers and engines", flush=True)
     backends = {"kagari-codegen-cranelift", "kagari-codegen-llvm", "kagari-codegen-wasm"}
     compiling = backends | {"kagari-mir", "kagari-compiler", "kagari-codegen"}

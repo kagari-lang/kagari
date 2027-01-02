@@ -1,0 +1,14 @@
+{
+  "name": "@kagari/win32-x64-msvc",
+  "version": "0.1.0",
+  "main": "kagari.node",
+  "files": [
+    "kagari.node"
+  ],
+  "os": [
+    "win32"
+  ],
+  "cpu": [
+    "x64"
+  ]
+}
