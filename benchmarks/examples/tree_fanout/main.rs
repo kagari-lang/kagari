@@ -1,7 +1,4 @@
 //! Compare identical operations on separately generated Collections images.
-use std::env;
-#[cfg(not(feature = "jit-dump"))]
-use std::time::Instant;
 
 use kagari::{
     JitMode,
@@ -11,6 +8,7 @@ use kagari::{
     },
 };
 use kagari_base::cancellation::CancellationToken;
+use kagari_bench::storage;
 use kagari_bytecode::artifact::CompactArtifact;
 use kagari_exec::abi::native_call::EXECUTION_CANCELLATION;
 use kagari_runtime::compact::Program;
@@ -74,7 +72,7 @@ fn exercise(program: &Program, jit: bool, sample: bool, reverse: bool) {
     let insert = program.bind::<(i32,), i32>("insert").unwrap();
     let sum = N * (N + 1) / 2;
     let scan = (0..N).map(|x| 3 * x + 1).sum::<i32>();
-    let mut cases = [
+    let cases = [
         ("insert", N),
         ("erase", sum),
         ("hits", sum),
@@ -82,10 +80,7 @@ fn exercise(program: &Program, jit: bool, sample: bool, reverse: bool) {
         ("short", scan),
         ("full", scan),
     ];
-    if reverse {
-        cases.reverse();
-    }
-    for (name, expected) in cases {
+    for (name, expected) in storage::ordered(cases, reverse) {
         let entry = program.bind::<(i32,), i32>(name).unwrap();
         let mut actor = program.runtime(Default::default());
         let label = format!("{EXECUTION_CANCELLATION},{backend},{name},{N}");
@@ -94,7 +89,7 @@ fn exercise(program: &Program, jit: bool, sample: bool, reverse: bool) {
         } else if cfg!(feature = "jit-dump") {
             4
         } else {
-            14
+            3 + storage::SAMPLES
         };
         #[cfg(not(feature = "jit-dump"))]
         let mut times = Vec::new();
@@ -111,11 +106,7 @@ fn exercise(program: &Program, jit: bool, sample: bool, reverse: bool) {
             #[cfg(feature = "jit-dump")]
             let (result, work) = measure_invocation(|| actor.call(entry, (N,)).unwrap());
             #[cfg(not(feature = "jit-dump"))]
-            let (result, ns) = {
-                let start = Instant::now();
-                let result = actor.call(entry, (N,)).unwrap();
-                (result, start.elapsed().as_nanos())
-            };
+            let (result, timing) = storage::timed(|| actor.call(entry, (N,)).unwrap());
             assert_eq!(result, expected, "{label}");
             if i == 0 {
                 let entries = actor.take_backend_observation().unwrap();
@@ -124,28 +115,15 @@ fn exercise(program: &Program, jit: bool, sample: bool, reverse: bool) {
             }
             if i >= 3 {
                 #[cfg(feature = "jit-dump")]
-                {
-                    let w = work.unwrap();
-                    println!(
-                        "work,{label},{},{},{},{},{}",
-                        w.call_replays,
-                        w.native_calls,
-                        w.allocations,
-                        w.allocated_bytes,
-                        w.collections
-                    );
-                }
+                storage::work(&label, work.unwrap());
                 #[cfg(not(feature = "jit-dump"))]
-                {
-                    println!("batch,{label},1,{ns}");
-                    times.push(ns);
-                }
+                times.push(timing.report(&label, 1));
             }
         }
         #[cfg(not(feature = "jit-dump"))]
         if sample {
             times.sort_unstable();
-            println!("time,{label},{}", times[5]);
+            println!("time,{label},{}", times[storage::SAMPLES / 2]);
         }
     }
     #[cfg(feature = "jit-dump")]
@@ -186,7 +164,7 @@ fn run(sample: bool, reverse: bool) {
 }
 
 fn main() {
-    run(true, env::args_os().any(|a| a == "--reverse"));
+    run(true, storage::reverse());
 }
 
 #[test]

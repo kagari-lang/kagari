@@ -1271,6 +1271,54 @@ boundaries. The SDK `vec` and `hash` checks use 64 elements and discard timing.
 Standalone runtime and stdlib probes save `metadata.json` and `stdout.log`
 under `target/bench/runs/`; they do not produce paired gate reports.
 
+### Paired storage measurements
+
+Use [storage_pair.py](tools/storage_pair.py) with frozen timing executables
+built as in [storage baseline](#storage-baseline). It runs the storage and
+collection examples below, including `product_access` and `domain_values`.
+All accept `--reverse` to reverse backend and workload order; dependent steps
+(e.g. build before query, Product reads before changing-seed writes) stay in
+order. `domain_values` also accepts `--spatial` together with `--reverse`.
+Every `batch` row ends in `calls,wall_ns,cpu_ns` after cancellation and the
+workload key. Thread CPU time is optional (empty when unavailable) and is
+only diagnostic. Wall time covers the complete batch.
+
+```sh
+uv run python benchmarks/tools/storage_pair.py storage_baseline --bb --off B/off.exe --on B/on.exe --out target/bench/storage-bb
+uv run python benchmarks/tools/storage_pair.py storage_baseline --off A/off.exe B/off.exe --on A/on.exe B/on.exe --out target/bench/storage-ab
+```
+
+Use a new directory per run. `--off` and `--on` select cancellation policies;
+supply at least one and use both for acceptance. For spatial measurements use
+`domain_values --spatial` with the corresponding executables. The driver saves
+`metadata.json` (machine, binary hashes and process schedule), each process's
+raw CSV and stderr, and `summary.csv` with per-round ratios. Exit codes: 0 for
+all timing limits met, 1 for an over-limit ratio, 2 for invalid data, arguments
+or execution failure. A timing pass alone is not acceptance.
+
+Apply these gates in order, comparing only matched conditions:
+
+1. **Correctness and protocol.** Check source and stripped results against the
+   workload oracle and confirm backend selection. Match inputs, harness,
+   toolchain, machine, profile, features, build parallelism, cache state,
+   warmups, batch sizes and GC policy across arms; vary only the change under
+   test. Separate build, load and warm execution. The operator builds and
+   freezes binaries, pins processes and records these conditions and system
+   load. The driver checks the workload population, paired order, cancellation,
+   call counts and eleven samples per key.
+2. **Deterministic work.** In separate diagnostic builds require exact parity
+   on negative controls for replays, Native calls, allocations, charged bytes
+   and GC counts. Explain intended target changes independently. A faster wall
+   time cannot excuse extra work on a control.
+3. **Timing.** First run same-binary B/B. Then run A/B serially for seven
+   rounds, alternating A→B with B→A and off→on with on→off. Reverse workload
+   order in rounds 3, 4 and 7. For each key and policy divide B's median batch
+   wall time by A's within each round. Require the median of those seven ratios
+   to be ≤1.05, without rounding or dropping samples. Do not divide historical
+   medians. If work and hot machine code are identical and address drift alone
+   is demonstrated, document that attribution separately; the driver never
+   changes the raw verdict.
+
 ### Domain values
 
 Run `cargo run --locked -p kagari-bench --example domain_values --features jit-dump`
@@ -1307,8 +1355,8 @@ The [fixture](tests/fixtures/tree-fanout.kgr) permutes 1,024 even keys with
 strides 313 (insert) and 157 (erase, hits and odd-key misses). Compare 128
 eight-record ranges with a full traversal. Check direct and stripped inputs;
 time only stripped calls after three warmups, excluding setup and idle GC.
-Each `batch` gives cancellation, backend, case, size, calls (one) and wall
-nanoseconds. Take the median of eleven. Separate `jit-dump` runs report
+Each `batch` gives cancellation, backend, case, size, calls (one), wall
+nanoseconds and optional thread CPU nanoseconds. Take the median of eleven. Separate `jit-dump` runs report
 `work` and bisect the insert-then-erase heap limit on fresh actors. `quota`
 gives cancellation, backend, failing and passing KiB, then GC count at the
 passing limit. Verify both endpoints, not just an estimated live size.
@@ -1361,10 +1409,25 @@ Build [product_access](examples/product_access/main.rs) with the same features.
 Compare each 1,000-access invocation to zero accesses using `jit-dump`, not
 wall time, to distinguish normal JIT from forced general entries. Validate
 source and stripped layouts, backend and every field. Ordinary Release builds
-also report stripped `batch` rows (calls and total wall ns after the workload
-key). Take eleven batches of 1,024 calls for narrow normal JIT and 32 otherwise;
+also report stripped `batch` rows (calls, total wall ns and optional thread
+CPU ns). Take eleven batches of 1,024 calls for narrow normal JIT and 32 otherwise;
 use seven serial processes per policy. Read checks and the final readback of
-each changing-seed write batch are outside the timer.
+each changing-seed write batch are outside the timer. Keep natural GC across
+batches; do not insert idle collection between probes.
+
+### Sequence reserve
+
+Build with `cargo build --locked --release -p kagari-bench --example sequence_reserve`
+and use `storage_pair.py sequence_reserve` with the same feature combinations
+and pairing rules as [storage baseline](#storage-baseline). The [fixture](../crates/kagari/tests/fixtures/measurements/sequence-reserve.kgr)
+repeatedly reserves one element in both a Vec and a VecDeque before pushing at
+opposite ends. `copied(n)` sums the live length at each capacity change **per
+container**, not the combined total. Both capacity equality and all contents
+are checked inside the call. Check `n - 1` for 1,024 and 4,096 elements on
+direct and stripped inputs. Time only stripped calls: three warmups then eleven
+batches of 2 VM or 32 eager JIT calls, reusing the actor with natural GC. The
+key is `backend,copied,n`; diagnostic builds report one warm `work` call with
+the [sort](#vec-sort) counters.
 
 ### Storage baseline
 

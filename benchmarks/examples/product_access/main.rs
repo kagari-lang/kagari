@@ -1,7 +1,5 @@
 //! One Buffer access per iteration. Compare N against zero within each route;
 //! Runtime transfers are not themselves counts of installed operations.
-#[cfg(not(feature = "jit-dump"))]
-use std::time::Instant;
 
 use kagari::{
     JitMode,
@@ -11,6 +9,7 @@ use kagari::{
     },
 };
 use kagari_base::cancellation::CancellationToken;
+use kagari_bench::storage;
 use kagari_bytecode::{artifact::CompactArtifact, verify::VerifiedCompactProgram};
 use kagari_exec::{abi::native_call::EXECUTION_CANCELLATION, heap::ArrayKind};
 #[cfg(feature = "jit-dump")]
@@ -92,7 +91,7 @@ fn checksum(n: i32, seed: i32) -> i32 {
     (0..n).map(|i| i + seed).sum()
 }
 
-fn exercise(program: &Program, input: &str, jit: bool, general: bool) {
+fn exercise(program: &Program, input: &str, jit: bool, general: bool, sample: bool, reverse: bool) {
     let route = if general {
         "general"
     } else if jit {
@@ -100,7 +99,7 @@ fn exercise(program: &Program, input: &str, jit: bool, general: bool) {
     } else {
         "vm"
     };
-    for width in WIDTHS {
+    for width in storage::ordered(WIDTHS, reverse) {
         let read = program
             .bind::<(i32, i32), i32>(&format!("read{width}"))
             .unwrap();
@@ -139,38 +138,37 @@ fn exercise(program: &Program, input: &str, jit: bool, general: bool) {
                 "{label},write,{n}"
             );
         }
+        if !sample || input != "stripped" {
+            continue;
+        }
         #[cfg(not(feature = "jit-dump"))]
-        if input == "stripped" {
+        {
             let calls = if jit && !general && width <= 3 {
                 1024
             } else {
                 32
             };
-            let mut sums = vec![0; calls];
-            for _ in 0..11 {
-                let start = Instant::now();
-                for result in &mut sums {
-                    *result = actor.call(read, (N, seed)).unwrap();
-                }
-                let elapsed = start.elapsed().as_nanos();
-                assert!(sums.iter().all(|&sum| sum == checksum(N, seed)));
-                println!("batch,{label},read,{N},{calls},{elapsed}");
-            }
-            for _ in 0..11 {
-                let start = Instant::now();
-                for _ in 0..calls {
-                    seed += 1;
-                    actor.call(write, (N, seed)).unwrap();
-                }
-                let elapsed = start.elapsed().as_nanos();
+            storage::checked(
+                &format!("{label},read,{N}"),
+                calls,
+                checksum(N, seed),
+                || actor.call(read, (N, seed)).unwrap(),
+            );
+            storage::batches(&format!("{label},write,{N}"), calls, || {
+                let ((), sample) = storage::timed(|| {
+                    for _ in 0..calls {
+                        seed += 1;
+                        actor.call(write, (N, seed)).unwrap();
+                    }
+                });
                 assert_eq!(actor.call(read, (N, seed)).unwrap(), checksum(N, seed));
-                println!("batch,{label},write,{N},{calls},{elapsed}");
-            }
+                sample
+            });
         }
     }
 }
 
-fn main() {
+fn run(sample: bool, reverse: bool) {
     let cancel = CancellationToken::default();
     let checked = SourceSession::standard(None, &cancel)
         .unwrap()
@@ -188,7 +186,7 @@ fn main() {
     );
     #[cfg(not(feature = "jit-dump"))]
     println!("kind,{header}");
-    for jit in [false, true] {
+    for jit in [reverse, !reverse] {
         let engine = portable::installation(Default::default(), &cancel)
             .unwrap()
             .into_engine();
@@ -205,10 +203,19 @@ fn main() {
         for (input, product) in [("source", direct), ("stripped", stripped)] {
             verify_layouts(&product);
             let program = engine.link(product, &cancel).unwrap();
-            exercise(&program, input, jit, false);
+            exercise(&program, input, jit, jit && reverse, sample, reverse);
             if jit {
-                exercise(&program, input, jit, true);
+                exercise(&program, input, jit, !reverse, sample, reverse);
             }
         }
     }
+}
+
+fn main() {
+    run(true, storage::reverse());
+}
+
+#[test]
+fn source_and_stripped_product_routes() {
+    run(false, true);
 }

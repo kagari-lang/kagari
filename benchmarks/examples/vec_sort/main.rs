@@ -1,7 +1,4 @@
 //! Matched Vec sorts on independent inputs. Only stripped calls are sampled.
-use std::env;
-#[cfg(not(feature = "jit-dump"))]
-use std::time::Instant;
 
 use kagari::{
     JitMode,
@@ -11,19 +8,16 @@ use kagari::{
     },
 };
 use kagari_base::cancellation::CancellationToken;
-#[cfg(not(feature = "jit-dump"))]
-use kagari_base::observe::thread_cpu_ns;
+use kagari_bench::storage;
 use kagari_bytecode::artifact::CompactArtifact;
 use kagari_exec::abi::native_call::EXECUTION_CANCELLATION;
-#[cfg(feature = "jit-dump")]
-use kagari_runtime::compact::jit::measure_invocation;
 use kagari_runtime::compact::{Program, Runtime, TypedFunc};
 use kagari_source::source::SourceFile;
 use kagari_stdlib::portable;
 
 const SOURCE: &str = include_str!("../../tests/fixtures/vec-sort.kgr");
 // Length, VM calls, eager JIT calls. Never calibrate the two revisions separately.
-const SIZES: [(i32, u64, u64); 5] = [
+const SIZES: [(i32, usize, usize); 5] = [
     (2, 512, 2048),
     (8, 128, 512),
     (16, 64, 256),
@@ -41,68 +35,24 @@ struct Batch {
 }
 
 impl Batch {
-    fn prepare(&mut self, count: u64) {
+    fn prepare(&mut self, count: usize) {
+        let count = count as u64;
         self.actor
             .call(self.prepare, (self.input.clone(), count))
             .unwrap();
         self.actor.collect_idle().unwrap();
     }
 
-    fn invoke(&mut self, slot: u64) {
+    fn invoke(&mut self, slot: usize) {
+        let slot = slot as u64;
         self.actor.call(self.entry, (slot,)).unwrap();
     }
 
-    fn check(&mut self, label: &str, count: u64) {
-        for slot in 0..count {
-            let actual = self.actor.call(self.snapshot, (slot,)).unwrap();
-            assert_eq!(actual, self.expected, "{label} slot {slot}");
-        }
+    fn check(&mut self, label: &str, slot: usize, (): ()) {
+        let slot = slot as u64;
+        let actual = self.actor.call(self.snapshot, (slot,)).unwrap();
+        assert_eq!(actual, self.expected, "{label} slot {slot}");
     }
-}
-
-#[cfg(not(feature = "jit-dump"))]
-fn measure(label: &str, batch: &mut Batch, count: u64) {
-    let mut samples = [(0, None); 11];
-    for (wall, cpu) in &mut samples {
-        batch.prepare(count);
-        let before = thread_cpu_ns();
-        let start = Instant::now();
-        for slot in 0..count {
-            batch.invoke(slot);
-        }
-        *wall = start.elapsed().as_nanos();
-        *cpu = before
-            .zip(thread_cpu_ns())
-            .and_then(|(a, b)| b.checked_sub(a));
-        batch.check(label, count);
-    }
-    for (wall, cpu) in samples {
-        let cpu = cpu.map(|ns| ns.to_string()).unwrap_or_default();
-        println!("batch,{label},{count},{wall},{cpu}");
-    }
-    samples.sort_unstable_by_key(|s| s.0);
-    let count = u128::from(count);
-    println!("time,{label},{}", (samples[5].0 + count / 2) / count);
-}
-
-#[cfg(feature = "jit-dump")]
-fn measure(label: &str, batch: &mut Batch, count: u64) {
-    assert_eq!(count, 1);
-    batch.prepare(1);
-    let ((), work) = measure_invocation(|| batch.invoke(0));
-    batch.check(label, 1);
-    let work = work.unwrap();
-    println!(
-        "work,{label},{},{},{},{},{},{},{},{}",
-        work.call_replays,
-        work.helpers - work.call_replays,
-        work.native_calls,
-        work.allocations,
-        work.allocated_bytes,
-        work.collections,
-        work.copied_bytes,
-        work.leaves
-    );
 }
 
 fn exercise(program: &Program, jit: bool, sample: bool, reverse: bool) {
@@ -148,18 +98,24 @@ fn exercise(program: &Program, jit: bool, sample: bool, reverse: bool) {
         batch.actor.start_backend_observation();
         batch.invoke(0);
         let counts = batch.actor.take_backend_observation().unwrap();
-        assert_eq!(counts.aot, 0);
-        assert_eq!(counts.jit > 0, jit, "{label} {counts:?}");
-        assert!(counts.jit + counts.interpreted > 0);
-        batch.check(&label, 1);
+        storage::check_backend(&label, counts, jit);
+        batch.check(&label, 0, ());
         if sample {
             println!("entries,{label},{},{}", counts.interpreted, counts.jit);
             for _ in 1..3 {
                 batch.prepare(1);
                 batch.invoke(0);
-                batch.check(&label, 1);
+                batch.check(&label, 0, ());
             }
-            measure(&label, &mut batch, count);
+            storage::slots(
+                &label,
+                &mut batch,
+                count,
+                Batch::prepare,
+                Batch::invoke,
+                Batch::check,
+                true,
+            );
         }
     }
 }
@@ -198,7 +154,7 @@ fn run(sample: bool, reverse: bool) {
 }
 
 fn main() {
-    run(true, env::args_os().any(|arg| arg == "--reverse"));
+    run(true, storage::reverse());
 }
 
 #[test]

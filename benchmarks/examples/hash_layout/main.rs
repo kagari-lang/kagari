@@ -1,7 +1,4 @@
 //! Matched hash layout controls. Only stripped calls contribute samples.
-use std::env;
-#[cfg(not(feature = "jit-dump"))]
-use std::time::Instant;
 
 use kagari::{
     JitMode,
@@ -11,12 +8,9 @@ use kagari::{
     },
 };
 use kagari_base::cancellation::CancellationToken;
-#[cfg(not(feature = "jit-dump"))]
-use kagari_base::observe::thread_cpu_ns;
+use kagari_bench::storage;
 use kagari_bytecode::artifact::CompactArtifact;
 use kagari_exec::abi::native_call::EXECUTION_CANCELLATION;
-#[cfg(feature = "jit-dump")]
-use kagari_runtime::compact::jit::measure_invocation;
 use kagari_runtime::compact::{Program, Runtime, TypedFunc};
 use kagari_source::source::SourceFile;
 use kagari_stdlib::portable;
@@ -126,54 +120,6 @@ impl Batch {
     }
 }
 
-#[cfg(not(feature = "jit-dump"))]
-fn measure(label: &str, batch: &mut Batch, count: usize) {
-    let mut results = vec![0; count];
-    let mut samples = [(0, None); 11];
-    for (wall, cpu) in &mut samples {
-        batch.prepare(count);
-        let before = thread_cpu_ns();
-        let start = Instant::now();
-        for (slot, result) in results.iter_mut().enumerate() {
-            *result = batch.invoke(slot);
-        }
-        *wall = start.elapsed().as_nanos();
-        *cpu = before
-            .zip(thread_cpu_ns())
-            .and_then(|(a, b)| b.checked_sub(a));
-        for (slot, &result) in results.iter().enumerate() {
-            batch.check(label, slot, result);
-        }
-    }
-    for (wall, cpu) in samples {
-        let cpu = cpu.map(|ns| ns.to_string()).unwrap_or_default();
-        println!("batch,{label},{count},{wall},{cpu}");
-    }
-    samples.sort_unstable_by_key(|s| s.0);
-    let count = count as u128;
-    println!("time,{label},{}", (samples[5].0 + count / 2) / count);
-}
-
-#[cfg(feature = "jit-dump")]
-fn measure(label: &str, batch: &mut Batch, count: usize) {
-    assert_eq!(count, 1);
-    batch.prepare(1);
-    let (result, work) = measure_invocation(|| batch.invoke(0));
-    batch.check(label, 0, result);
-    let work = work.unwrap();
-    println!(
-        "work,{label},{},{},{},{},{},{},{},{}",
-        work.call_replays,
-        work.helpers - work.call_replays,
-        work.native_calls,
-        work.allocations,
-        work.allocated_bytes,
-        work.collections,
-        work.copied_bytes,
-        work.leaves
-    );
-}
-
 fn exercise(program: &Program, jit: bool, sample: bool, reverse: bool) {
     let backend = if jit { "jit" } else { "vm" };
     let mut workloads = cases();
@@ -196,9 +142,7 @@ fn exercise(program: &Program, jit: bool, sample: bool, reverse: bool) {
         batch.actor.start_backend_observation();
         let result = batch.invoke(0);
         let counts = batch.actor.take_backend_observation().unwrap();
-        assert_eq!(counts.aot, 0, "{label}");
-        assert_eq!(counts.jit > 0, jit, "{label} {counts:?}");
-        assert!(counts.interpreted + counts.jit > 0, "{label}");
+        storage::check_backend(&label, counts, jit);
         batch.check(&label, 0, result);
         if sample {
             println!("entries,{label},{},{}", counts.interpreted, counts.jit);
@@ -207,7 +151,15 @@ fn exercise(program: &Program, jit: bool, sample: bool, reverse: bool) {
                 let result = batch.invoke(0);
                 batch.check(&label, 0, result);
             }
-            measure(&label, &mut batch, count);
+            storage::slots(
+                &label,
+                &mut batch,
+                count,
+                Batch::prepare,
+                Batch::invoke,
+                Batch::check,
+                true,
+            );
         } else {
             let result = batch.invoke(1);
             batch.check(&label, 1, result);
@@ -248,7 +200,7 @@ fn run(sample: bool, reverse: bool) {
 }
 
 fn main() {
-    run(true, env::args_os().any(|arg| arg == "--reverse"));
+    run(true, storage::reverse());
 }
 
 #[test]

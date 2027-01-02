@@ -2,7 +2,7 @@
 mod host;
 mod products;
 
-use std::{env, sync::Arc, time::Instant};
+use std::{sync::Arc, time::Instant};
 
 use kagari::{
     JitMode,
@@ -12,8 +12,7 @@ use kagari::{
     },
 };
 use kagari_base::cancellation::CancellationToken;
-#[cfg(not(feature = "jit-dump"))]
-use kagari_base::observe::thread_cpu_ns;
+use kagari_bench::storage;
 use kagari_bytecode::artifact::CompactArtifact;
 use kagari_exec::abi::native_call::EXECUTION_CANCELLATION;
 #[cfg(feature = "jit-dump")]
@@ -52,47 +51,11 @@ fn batch_size(jit: bool, name: &str) -> usize {
     if jit { native } else { vm }
 }
 
-#[cfg(not(feature = "jit-dump"))]
-fn measure(label: &str, expected: i32, count: usize, mut invoke: impl FnMut() -> i32) {
-    let mut results = vec![0; count];
-    let mut samples = [(0, None); 11];
-    for (wall, cpu) in &mut samples {
-        let before = thread_cpu_ns();
-        let start = Instant::now();
-        for result in &mut results {
-            *result = invoke();
-        }
-        *wall = start.elapsed().as_nanos();
-        *cpu = before
-            .zip(thread_cpu_ns())
-            .and_then(|(a, b)| b.checked_sub(a));
-        for &result in &results {
-            assert_eq!(result, expected, "{label}");
-        }
-    }
-    for (wall, cpu) in samples {
-        let cpu = cpu.map(|ns| ns.to_string()).unwrap_or_default();
-        println!("batch,{label},{count},{wall},{cpu}");
-    }
-    samples.sort_unstable_by_key(|s| s.0);
-    let count = count as u128;
-    println!("time,{label},{}", (samples[5].0 + count / 2) / count);
-}
-
 #[cfg(feature = "jit-dump")]
 fn measure(label: &str, expected: i32, invoke: impl FnMut() -> i32) {
     let (result, work) = measure_invocation(invoke);
     assert_eq!(result, expected, "{label}");
-    let work = work.unwrap();
-    println!(
-        "work,{label},removed,{},{},{},{},{},{}",
-        work.call_replays,
-        work.helpers - work.call_replays,
-        work.native_calls,
-        work.allocations,
-        work.allocated_bytes,
-        work.collections
-    );
+    storage::collection_work(&format!("{label},removed"), work.unwrap(), false);
 }
 
 fn exercise(
@@ -127,9 +90,7 @@ fn exercise(
             actor.start_backend_observation();
             assert_eq!(actor.call(entry, (n,)).unwrap(), *expected, "{label}");
             let counts = actor.take_backend_observation().unwrap();
-            assert_eq!(counts.aot, 0);
-            assert_eq!(counts.jit > 0, jit, "{label} {counts:?}");
-            assert!(counts.jit + counts.interpreted > 0);
+            storage::check_backend(&label, counts, jit);
             if sample {
                 println!("entries,{label},{},{}", counts.interpreted, counts.jit);
                 let mut invoke = || actor.call(entry, (n,)).unwrap();
@@ -137,7 +98,7 @@ fn exercise(
                     assert_eq!(invoke(), *expected, "{label}");
                 }
                 #[cfg(not(feature = "jit-dump"))]
-                measure(&label, *expected, batch_size(jit, name), invoke);
+                storage::checked(&label, batch_size(jit, name), *expected, invoke);
                 #[cfg(feature = "jit-dump")]
                 measure(&label, *expected, invoke);
             }
@@ -192,7 +153,7 @@ fn run(n: i32, sample: bool, reverse: bool) {
 }
 
 fn main() {
-    run(N, true, env::args_os().any(|arg| arg == "--reverse"));
+    run(N, true, storage::reverse());
 }
 
 #[cfg(not(feature = "jit-dump"))]
@@ -203,7 +164,7 @@ fn fixed_batches_cover_every_workload() {
             let count = batch_size(jit, &name);
             assert!(count > 0);
             let mut calls = 0;
-            measure(&name, expected, count, || {
+            storage::checked(&name, count, expected, || {
                 calls += 1;
                 expected
             });
