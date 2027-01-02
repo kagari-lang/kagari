@@ -3,6 +3,8 @@ name = "kagari-dap"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
+description = "Debug Adapter Protocol server for Kagari"
 
 [dependencies]
 kagari-runtime = { workspace = true, features = ["debugger"] }

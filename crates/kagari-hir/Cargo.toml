@@ -3,6 +3,8 @@ name = "kagari-hir"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
+description = "High-level intermediate representation for Kagari"
 
 [features]
 test-support = []

@@ -6,7 +6,7 @@ description: 从源码构建 kg 命令行工具并验证开发环境。
 import { Steps } from '@astrojs/starlight/components';
 import { source, zhPage } from '@site/links.mjs';
 
-Kagari 目前直接从 Git 仓库源码构建。请**不要**运行 `cargo install kagari-cli`——crates.io 上的占位包尚不是可用的工具链版本。
+Rust SDK 的包名为 `kagari`，命令行工具包 `kagari-cli` 安装的命令为 `kg`。0.1 版在 crates.io 发布后，可分别使用 `cargo add kagari@0.1` 和 `cargo install --locked kagari-cli --version 0.1`。在此之前，请从源码构建，占位包不提供实际功能。
 
 ## 环境要求
 

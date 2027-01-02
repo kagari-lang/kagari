@@ -110,7 +110,8 @@ shared sink taking the borrowed message and the suffix (`""` or `"\\n"`).
 Building with an output sink requires I/O. Its default sink writes to stdout.
 `with_json_limits` sets the adapter's byte limits. The selected documents,
 aliases, prelude and installed bindings agree for checking and linking.
-Each group has a [verified product and map](../../crates/kagari-stdlib/image).
+Each group has a [verified product](../../crates/kagari-image-data/image) and a
+[matching selector map](../../crates/kagari-stdlib/image).
 Products may import records from Core/Alloc or another selected group. The
 engine still validates the required bindings against this installation.
 

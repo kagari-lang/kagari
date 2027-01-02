@@ -3,6 +3,8 @@ name = "kagari-lint"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
+description = "Lint rules for Kagari programs"
 
 [dependencies]
 kagari-base.workspace = true

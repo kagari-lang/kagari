@@ -3,6 +3,8 @@ name = "kagari-exec"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
+description = "Executable contracts and calling conventions for Kagari"
 
 [features]
 default = []

@@ -38,9 +38,11 @@ test('product commands have explicit budgets inside the 16-minute aggregate, rel
 test('product freshness hashes the bundled Core and Std image pairs', async () => {
   const { files } = await productInputs({});
   for (const name of [
-    'crates/kagari-core-image/core.kbc', 'crates/kagari-core-image/core.map',
-    ...['collections', 'math', 'json', 'random', 'debug', 'io'].flatMap((group) =>
-      ['kbc', 'map'].map((suffix) => `crates/kagari-stdlib/image/${group}.${suffix}`)),
+    'crates/kagari-image-data/image/core.kbc', 'crates/kagari-core-image/core.map',
+    ...['collections', 'math', 'json', 'random', 'debug', 'log', 'io'].flatMap((group) => [
+      `crates/kagari-image-data/image/${group}.kbc`,
+      `crates/kagari-stdlib/image/${group}.map`,
+    ]),
   ]) {
     assert.equal(files[name], sha256(await readFile(join(repositoryRoot, name))), name);
   }

@@ -3,6 +3,8 @@ name = "kagari-bytecode"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
+description = "Compact bytecode representation, codec and verifier for Kagari"
 
 [features]
 

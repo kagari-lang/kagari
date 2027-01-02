@@ -175,17 +175,20 @@ The loader opens the canonical image path with DLL-directory/System32 search
 flags; it does not discover DLLs in the current directory. Deploy replacements
 at distinct immutable paths.
 
-## Unpublished build compatibility
+## Build compatibility
 
-The SDK loader and producer check the format, ABI and build fingerprint. The
-fingerprint hashes normalized sources, the Core binding map, Cargo manifests and the workspace
-lockfile that define the executable/compiler/runtime/SDK contract. Ordinary
-changes invalidate disposable development bundles rather than requiring an ABI
-identifier bump. Old Poll-bearing images and native products must be regenerated,
-not accepted as legacy inputs. Building the AOT SDK currently needs the workspace
-checkout for the fingerprint inputs. Loader-only builds do not compile or link the compiler
-crates; deployed binaries need no checkout. Registry publication will require
-an explicit packaged fingerprint contract.
+The SDK loader and producer check the format, ABI and build fingerprint. A
+workspace build hashes normalized sources, the Core binding map, Cargo manifests
+and the workspace lockfile that define the executable/compiler/runtime/SDK
+contract. Registry packages use a separate fingerprint domain covering the SDK
+version, normalized package manifest (including exact internal dependencies),
+SDK sources and build script. Published versions are immutable; replacing a
+pinned crate locally requires rebuilding both sides from the workspace.
+
+Use the same release for producer and loader. Do not mix workspace and packaged
+bundles. Regenerate stale native products rather than accepting legacy inputs.
+Loader-only builds do not compile or link the compiler crates. Packaged builds
+and deployed binaries need no checkout.
 
 ## CLI and verification
 

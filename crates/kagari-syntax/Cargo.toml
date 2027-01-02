@@ -3,6 +3,8 @@ name = "kagari-syntax"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
+description = "Lossless syntax trees and parser for Kagari"
 
 [dependencies]
 kagari-source.workspace = true

@@ -705,7 +705,10 @@ fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
 """)
     standard = {"collections", "math", "json", "random", "debug", "io"}
     groups = standard | {"log"}
-    image_dir = ROOT / "crates/kagari-stdlib/image"
+    image_dirs = {
+        "kbc": ROOT / "crates/kagari-image-data/image",
+        "map": ROOT / "crates/kagari-stdlib/image",
+    }
     binary = ROOT / "target/debug" / ("kagari-std-consumer.exe" if os.name == "nt" else "kagari-std-consumer")
     args = ["--offline", "--manifest-path", str(manifest)]
     run = ["cargo", "run", *args, "--target-dir", str(ROOT / "target")]
@@ -731,7 +734,7 @@ fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
                        cwd=ROOT, check=True)
         subprocess.run([*run, "--locked", "--features", feature, "--", str(artifact)], cwd=ROOT, check=True)
         executable = binary.read_bytes()
-        for extension in ("kbc", "map"):
+        for extension, image_dir in image_dirs.items():
             embedded = {group for group in groups if (image_dir / f"{group}.{extension}").read_bytes() in executable}
             assert embedded == expected, (feature, extension, embedded, expected)
         print(f"{feature}: stripped artifact execution and embedded provider inventory pass", flush=True)

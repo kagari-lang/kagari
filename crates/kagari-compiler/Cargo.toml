@@ -3,6 +3,8 @@ name = "kagari-compiler"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
+description = "Kagari compiler and bytecode emission"
 
 [features]
 default = ["source"]
@@ -40,6 +42,7 @@ required-features = ["source"]
 postcard = { workspace = true, features = ["alloc"] }
 kagari-core-source.workspace = true
 kagari-std-source = { workspace = true, features = ["full"] }
-kagari-runtime.workspace = true
-kagari-stdlib = { workspace = true, features = ["full"] }
+# Path-only test dependencies keep the reverse compiler edges out of registry packages.
+kagari-runtime = { path = "../kagari-runtime" }
+kagari-stdlib = { path = "../kagari-stdlib", features = ["full"] }
 rstest.workspace = true

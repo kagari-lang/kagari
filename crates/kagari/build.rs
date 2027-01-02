@@ -1,4 +1,4 @@
-//! Track example discovery and unpublished-workspace contracts for persisted code.
+//! Track example discovery and build contracts for persisted code.
 #[cfg(any(feature = "aot-load", feature = "source"))]
 use blake3::Hasher;
 #[cfg(any(feature = "aot-load", feature = "source"))]
@@ -64,33 +64,43 @@ fn main() {
 #[cfg(any(feature = "aot-load", feature = "source"))]
 fn fingerprint(contract: &str, additional: &[&str]) {
     let manifest = PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").expect("manifest"));
-    let root = manifest
-        .parent()
-        .expect("crates")
-        .parent()
-        .expect("workspace");
-    let mut paths = vec![
-        root.join("Cargo.toml"),
-        root.join("Cargo.lock"),
-        root.join("crates/kagari-core-image/core.map"),
-        manifest.join("build.rs"),
-    ];
-    for name in [
-        "kagari-base",
-        "kagari-exec",
-        "kagari-types",
-        "kagari-bytecode",
-        "kagari-mir",
-        "kagari-compiler",
-        "kagari",
-    ]
-    .into_iter()
-    .chain(additional.iter().copied())
-    {
-        let dir = root.join("crates").join(name);
-        paths.push(dir.join("Cargo.toml"));
-        collect(&dir.join("src"), &mut paths);
-    }
+    // Cargo normalizes the published manifest, including exact internal versions.
+    // Registry consumers need neither a workspace nor the producer-only backends.
+    let packaged = manifest.join("Cargo.toml.orig").is_file();
+    let (root, mut paths) = if packaged {
+        let mut paths = vec![manifest.join("Cargo.toml"), manifest.join("build.rs")];
+        collect(&manifest.join("src"), &mut paths);
+        (manifest.as_path(), paths)
+    } else {
+        let root = manifest
+            .parent()
+            .expect("crates")
+            .parent()
+            .expect("workspace");
+        let mut paths = vec![
+            root.join("Cargo.toml"),
+            root.join("Cargo.lock"),
+            root.join("crates/kagari-core-image/core.map"),
+            manifest.join("build.rs"),
+        ];
+        for name in [
+            "kagari-base",
+            "kagari-exec",
+            "kagari-types",
+            "kagari-bytecode",
+            "kagari-mir",
+            "kagari-compiler",
+            "kagari",
+        ]
+        .into_iter()
+        .chain(additional.iter().copied())
+        {
+            let dir = root.join("crates").join(name);
+            paths.push(dir.join("Cargo.toml"));
+            collect(&dir.join("src"), &mut paths);
+        }
+        (root, paths)
+    };
     paths.sort();
     let mut hash = if contract == "KAGARI_NATIVE_BUILD_CONTRACT" {
         Hasher::new_derive_key("kagari unpublished native build contract")
@@ -99,6 +109,10 @@ fn fingerprint(contract: &str, additional: &[&str]) {
         hash.update(env::var("TARGET").expect("target triple").as_bytes());
         hash
     };
+    if packaged {
+        hash.update(b"kagari registry package\0");
+        hash.update(env!("CARGO_PKG_VERSION").as_bytes());
+    }
     for path in paths {
         println!("cargo:rerun-if-changed={}", path.display());
         let name = path
