@@ -89,7 +89,10 @@ pub async fn interrupt(merge: bool) {
 }
 
 pub fn attempt(mode: i32) {
-    if mode == 3 {
+    if mode == 4 {
+        FAULT = 1;
+        TREE.get(key(5));
+    } else if mode == 3 {
         TREE.range(Bounds {});
     } else {
         FAULT = mode;

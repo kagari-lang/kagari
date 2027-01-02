@@ -231,21 +231,62 @@ impl<K, V> Tree<K, V> where K: Ord {
         lo
     }
 
+    fn boundary(slots: Buffer<Node<K, V>>, bound: Bound<K>, upper: bool) -> u64 {
+        match bound {
+            Included(key) => Tree::partition(slots, key, upper),
+            Excluded(key) => Tree::partition(slots, key, !upper),
+            Unbounded => if upper {
+                slots.capacity()
+            } else {
+                0u64
+            },
+        }
+    }
+
+    // Separators are subtree maxima. A gap at the start of a leaf can
+    // still have a predecessor in the nearest skipped subtree.
+    fn search(self, bound: Bound<K>, upper: bool) -> Option<Node<K, V>> {
+        var page = self.root?;
+        var prior: Option<Node<K, V>> = None;
+        loop {
+            val slots = page.children.unwrap();
+            val n = slots.capacity();
+            val slot = Tree::boundary(slots, bound, upper);
+            if slots.read(0u64).children.is_none() {
+                if !upper {
+                    if slot == n {
+                        return None;
+                    }
+                    return Some(slots.read(slot));
+                }
+                if slot > 0u64 {
+                    return Some(slots.read(slot - 1u64));
+                }
+                var previous = prior?;
+                while val Some(children) = previous.children {
+                    previous = children.read(children.capacity() - 1u64);
+                }
+                return Some(previous);
+            }
+            val next = if slot == n {
+                n - 1u64
+            } else {
+                slot
+            };
+            if upper && next > 0u64 {
+                prior = Some(slots.read(next - 1u64));
+            }
+            page = slots.read(next);
+        }
+    }
+
     fn gap(self, bound: Bound<K>, upper: bool) -> Option<Path<K, V>> {
         var page = self.root?;
         var parent: Option<Path<K, V>> = None;
         loop {
             val slots = page.children.unwrap();
             val n = slots.capacity();
-            var slot = match bound {
-                Included(key) => Tree::partition(slots, key, upper),
-                Excluded(key) => Tree::partition(slots, key, !upper),
-                Unbounded => if upper {
-                    n
-                } else {
-                    0u64
-                },
-            };
+            var slot = Tree::boundary(slots, bound, upper);
             if slots.read(0u64).children.is_none() {
                 return Some(Path<K, V> { page, slot, parent });
             }
@@ -285,8 +326,15 @@ impl<K, V> Tree<K, V> where K: Ord {
     }
 
     fn get(self, key: K) -> Option<V> {
-        val (_, found) = self.locate(key);
-        found?.value
+        self.guard.probe();
+        var result: Option<V> = None;
+        if val Some(item) = self.search(Included(key), false) {
+            if val Equal = item.key.cmp(key) {
+                result = item.value;
+            }
+        }
+        self.guard.leave();
+        result
     }
 
     fn insert(self, key: K, value: V) -> Option<V> {
@@ -331,24 +379,21 @@ impl<K, V> Tree<K, V> where K: Ord {
         self.publish(None, 0u64);
     }
 
-    fn edge(self, last: bool, pop: bool) -> Option<Path<K, V>> {
-        if pop {
-            self.guard.check_write();
-        } else {
-            self.guard.check_read();
-        }
+    fn pop_path(self, last: bool) -> Option<Path<K, V>> {
+        self.guard.check_write();
         self.position(Unbounded, last)
     }
 
     fn bound(self, bound: Bound<K>, upper: bool) -> Option<Node<K, V>> {
         self.guard.probe();
-        val path = self.position(bound, upper);
+        val item = self.search(bound, upper);
         self.guard.leave();
-        Some(path?.item())
+        item
     }
 
     fn open(self) -> Cursor<K, V> {
-        val path = self.edge(false, false);
+        self.guard.check_read();
+        val path = self.position(Unbounded, false);
         Cursor<K, V> { tree: self, revision: self.revision, path, last: None, fused: false }
     }
 
@@ -359,16 +404,20 @@ impl<K, V> Tree<K, V> where K: Ord {
         var path = self.position(lower, false);
         var last: Option<Node<K, V>> = None;
         if val Some(start) = path {
-            if val Some(end) = self.position(upper, true) {
-                val item = end.item();
-                if val Greater = start.item().key.cmp(item.key) {
-                    path = None;
-                } else {
-                    last = Some(item);
-                }
-            } else {
-                path = None;
-            }
+            match upper {
+                Unbounded => (),
+                _ => {
+                    if val Some(item) = self.search(upper, true) {
+                        if val Greater = start.item().key.cmp(item.key) {
+                            path = None;
+                        } else {
+                            last = Some(item);
+                        }
+                    } else {
+                        path = None;
+                    }
+                },
+            };
         }
         self.guard.leave();
         Cursor<K, V> { tree: self, revision: self.revision, path, last, fused: false }
@@ -408,6 +457,7 @@ impl<K, V> Cursor<K, V> where K: Ord {
     }
 
     fn finish(self) {
+        self.last = None;
         self.fused = true;
     }
 }

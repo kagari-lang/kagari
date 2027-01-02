@@ -8,7 +8,7 @@ use core::cmp::Ord;
 
 use core::iter::{FromIterator, Iterable, Iterator};
 
-use core::ops::{Bound, Index, IndexSet, RangeBounds};
+use core::ops::{Bound, Index, IndexSet, RangeBounds, Unbounded};
 
 use core::option::{Option, Some, None};
 
@@ -84,31 +84,29 @@ impl<K, V> BTreeMap<K, V> where K: Ord {
 
     /// Returns the pair with the least key, or `None` if empty.
     pub fn first(self) -> Option<(K, V)> {
-        self.edge(false, false)
+        self.lower_bound(Unbounded)
     }
 
     /// Returns the pair with the greatest key, or `None` if empty.
     pub fn last(self) -> Option<(K, V)> {
-        self.edge(true, false)
+        self.upper_bound(Unbounded)
     }
 
     /// Removes and returns the pair with the least key, or `None` if empty.
     pub fn pop_first(self) -> Option<(K, V)> {
-        self.edge(false, true)
+        self.pop_edge(false)
     }
 
     /// Removes and returns the pair with the greatest key, or `None` if empty.
     pub fn pop_last(self) -> Option<(K, V)> {
-        self.edge(true, true)
+        self.pop_edge(true)
     }
 
-    fn edge(self, last: bool, pop: bool) -> Option<(K, V)> {
-        val path = self.tree.edge(last, pop)?;
+    fn pop_edge(self, last: bool) -> Option<(K, V)> {
+        val path = self.tree.pop_path(last)?;
         val node = path.item();
         val result = Some((node.key, node.value.unwrap()));
-        if pop {
-            self.tree.erase(path);
-        }
+        self.tree.erase(path);
         result
     }
 

@@ -8,7 +8,7 @@ use core::cmp::Ord;
 
 use core::iter::{FromIterator, Iterable, Iterator};
 
-use core::ops::{Bound, RangeBounds};
+use core::ops::{Bound, RangeBounds, Unbounded};
 
 use core::option::{Option, Some, None};
 
@@ -77,30 +77,28 @@ impl<T> BTreeSet<T> where T: Ord {
 
     /// Returns the least member, or `None` if empty.
     pub fn first(self) -> Option<T> {
-        self.edge(false, false)
+        self.lower_bound(Unbounded)
     }
 
     /// Returns the greatest member, or `None` if empty.
     pub fn last(self) -> Option<T> {
-        self.edge(true, false)
+        self.upper_bound(Unbounded)
     }
 
     /// Removes and returns the least member, or `None` if empty.
     pub fn pop_first(self) -> Option<T> {
-        self.edge(false, true)
+        self.pop_edge(false)
     }
 
     /// Removes and returns the greatest member, or `None` if empty.
     pub fn pop_last(self) -> Option<T> {
-        self.edge(true, true)
+        self.pop_edge(true)
     }
 
-    fn edge(self, last: bool, pop: bool) -> Option<T> {
-        val path = self.tree.edge(last, pop)?;
+    fn pop_edge(self, last: bool) -> Option<T> {
+        val path = self.tree.pop_path(last)?;
         val result = Some(path.item().key);
-        if pop {
-            self.tree.erase(path);
-        }
+        self.tree.erase(path);
         result
     }
 

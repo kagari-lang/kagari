@@ -38,11 +38,11 @@ fn tree_guards_and_unpublished_paths_survive_interruption() {
         let invalidate = program.bind::<(i32,), ()>("invalidate").unwrap();
         let stale = program.bind::<(), ()>("stale").unwrap();
         actor.start_backend_observation();
-        for mode in 1..=3 {
+        for mode in 1..=4 {
             let merge = mode == 2;
             actor.call(prepare, (merge,)).unwrap();
             let error = actor.call(attempt, (mode,)).unwrap_err();
-            let (kind, message) = if mode == 1 {
+            let (kind, message) = if mode == 1 || mode == 4 {
                 (ScriptPanic, "script panic: tree comparison")
             } else {
                 (
@@ -59,9 +59,11 @@ fn tree_guards_and_unpublished_paths_survive_interruption() {
             let error = actor.call(stale, ()).unwrap_err();
             assert_eq!(error.kind(), HostCallFailure);
             assert_eq!(error.to_string(), INVALIDATED);
-            let error = actor.call(invalidate, (mode - 1,)).unwrap_err();
-            assert_eq!(error.kind(), HostCallFailure);
-            assert_eq!(error.to_string(), INVALIDATED);
+            if mode <= 3 {
+                let error = actor.call(invalidate, (mode - 1,)).unwrap_err();
+                assert_eq!(error.kind(), HostCallFailure);
+                assert_eq!(error.to_string(), INVALIDATED);
+            }
         }
         let counts = actor.take_backend_observation().unwrap();
         assert_eq!(counts.jit > 0, jit, "{counts:?}");

@@ -773,7 +773,10 @@ See [Host interop](../spec/host-interop.md#function-registration).
 
 [Sorted collections](../spec/collection-access.md#sorted-maps-and-sets) use
 Script B+ trees, not Runtime comparators. As in [Rust's ordered map](https://doc.rust-lang.org/std/collections/struct.BTreeMap.html),
-a cursor keeps its descent path. Instead of mutating borrowed nodes across
+a cursor keeps its starting descent path. Read-only searches do not build
+paths: an upper bound remembers the nearest skipped left subtree for a
+predecessor across pages. An unbounded range end needs neither a search nor
+a comparison. Instead of mutating borrowed nodes across
 fallible calls, edits copy the path and at most one neighbor per level.
 Each Buffer holds contiguous children in ascending order, indexed by their
 maximum keys. With [B = 24](../performance/collections.md#tree-fanout),

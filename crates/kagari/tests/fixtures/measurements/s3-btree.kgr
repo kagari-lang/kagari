@@ -92,6 +92,11 @@ fn comparison_free_pulls() {
         assert(members.insert(item));
     }
     COMPARISONS = 0;
+    val all = table.range(..);
+    val (_, first) = all.next().unwrap();
+    assert_eq(first, -66);
+    assert(members.range(..).next().unwrap().id == 66);
+    assert_eq(COMPARISONS, 0);
     val entries = table.range(key(60)..key(5));
     assert(COMPARISONS > 0);
     COMPARISONS = 0;
@@ -148,6 +153,24 @@ fn limits(
     assert(members.lower_bound(bound) == lower && members.upper_bound(bound) == upper);
     assert(table.lower_bound(bound) == lower.map(|id| (id, -id)));
     assert(table.upper_bound(bound) == upper.map(|id| (id, -id)));
+}
+
+fn across_leaves() {
+    val table: BTreeMap<i32, i32> = BTreeMap::new();
+    val members: BTreeSet<i32> = BTreeSet::new();
+    assert(table.first().is_none() && members.last().is_none());
+    for id in 0..49 {
+        table[id] = -id;
+        members.insert(id);
+    }
+    // Ascending insertion splits the first page into 24 and 25 records.
+    limits(table, members, Excluded(24), Some(25), Some(23));
+    limits(table, members, Included(24), Some(24), Some(24));
+    limits(table, members, Excluded(0), Some(1), None);
+    limits(table, members, Excluded(48), None, Some(47));
+    interval(table, members, 22..24, [22, 23]);
+    assert_eq(table.first(), Some((0, 0)));
+    assert_eq(table.last(), Some((48, -48)));
 }
 
 fn ranges() {
@@ -288,6 +311,7 @@ fn rebalance() {
 pub fn check() {
     interfaces();
     comparison_free_pulls();
+    across_leaves();
     ranges();
     rebalance();
 }
