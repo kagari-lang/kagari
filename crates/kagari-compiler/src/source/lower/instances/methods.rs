@@ -264,7 +264,7 @@ impl InstancePlanner<'_> {
         }
         let implementation = self.implementation_method(method, &interface, &receiver, bounds)?;
         if let Some(protocol) = protocol
-            && protocol.equality_protocol()
+            && protocol.structural_protocol()
             && (matches!(receiver.kind(), TyKind::Builtin(_) | TyKind::Tuple(_))
                 || matches!(receiver.kind(), TyKind::Enum(nominal) if member_comparison(&nominal.declaration)))
             && implementation.is_none()
@@ -382,9 +382,6 @@ impl InstancePlanner<'_> {
             )),
             Some(Protocol::Ord) => {
                 MethodOperation::Call(CallTarget::RuntimePrimitive(RuntimePrimitive::ValueCmp))
-            }
-            Some(Protocol::Debug) => {
-                MethodOperation::Call(CallTarget::RuntimePrimitive(RuntimePrimitive::ValueDebug))
             }
             Some(Protocol::Display) => {
                 MethodOperation::Call(CallTarget::RuntimePrimitive(RuntimePrimitive::ValueDisplay))

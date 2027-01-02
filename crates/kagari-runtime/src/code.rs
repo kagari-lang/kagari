@@ -1,7 +1,7 @@
 //! Private linking of verified KBC2 bodies into immutable execution images.
 
 use std::{
-    collections::{BTreeMap, HashMap, HashSet},
+    collections::{HashMap, HashSet},
     mem,
     sync::{Arc, OnceLock, atomic::AtomicU64},
 };
@@ -22,7 +22,6 @@ use kagari_bytecode::{
     },
     word::{
         CompactOp, DecodedInstruction, Opcode, Operands,
-        formatting::BuiltinFormat,
         hashing::HashInput,
         read::{Extension, Lanes, PreparedInstruction},
     },
@@ -806,7 +805,6 @@ pub(super) struct PreparedFunc {
     aggregate_sites: Box<[AggregateSite]>,
     numeric_sites: Box<[ScalarOperation]>,
     hash_plans: Box<[Option<HashPlan>]>,
-    structural_debug: Box<[(u32, Ty)]>,
     /// Sorted by local, excluding ordinary reference arrays. Reads and
     /// writes carry their compact table index in the prepared record.
     storage_sites: Box<[StorageSite]>,
@@ -832,7 +830,6 @@ impl PreparedFunc {
         let entry_pc = closure.map_or(0, |entry| entry.entry_pc());
         let mut aggregate_sites = Vec::new();
         let mut hash_plans = Vec::new();
-        let mut structural_debug = BTreeMap::new();
         let mut storage = StorageSites::default();
         let mut closure_sites = Vec::new();
         let interface_calls = body
@@ -936,14 +933,6 @@ impl PreparedFunc {
                     ) =>
                 {
                     *last = CompactOp(host_fields.link(field, &link.linked.host));
-                }
-                Operands::Abc { b, c, .. }
-                    if instruction.opcode == Opcode::FormatBuiltin
-                        && BuiltinFormat::decode(c) == Some(BuiltinFormat::StructuralDebug) =>
-                {
-                    structural_debug
-                        .entry(b)
-                        .or_insert_with(|| body.refs[b as usize].semantic_type().clone());
                 }
                 Operands::Abc { b, c, .. }
                     if instruction.opcode == Opcode::HashValue
@@ -1054,7 +1043,6 @@ impl PreparedFunc {
             aggregate_sites: aggregate_sites.into_boxed_slice(),
             numeric_sites,
             hash_plans: hash_plans.into_boxed_slice(),
-            structural_debug: structural_debug.into_iter().collect(),
             storage_sites,
             closure_sites: closure_sites.into_boxed_slice(),
             interface_calls,
@@ -1067,14 +1055,6 @@ impl PreparedFunc {
             host_fields: host_fields.finish(),
         };
         Ok(prepared)
-    }
-
-    pub(super) fn debug_operand(&self, source: u32) -> &Ty {
-        let index = self
-            .structural_debug
-            .binary_search_by_key(&source, |(slot, _)| *slot)
-            .expect("checked structural Debug input");
-        &self.structural_debug[index].1
     }
 
     pub(super) fn hash_plan(&self, source: u32) -> &HashPlan {

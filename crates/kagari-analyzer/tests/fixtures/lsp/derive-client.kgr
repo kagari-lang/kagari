@@ -9,7 +9,7 @@ fn read(value: Key<i32, bool>) -> i64 {
     value.hash()
 }
 
-fn automatic(value: Key<fn() -> i32, bool>) {
+fn derived_debug(value: Key<i32, fn() -> i32>) {
     value.debug();
 }
 

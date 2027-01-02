@@ -44,6 +44,59 @@ fn check_applications(catalog: &CatalogView<'_>, cases: &[(&str, Protocol, bool)
 }
 
 #[test]
+fn explicit_debug_is_contagious_and_rejects_opaque_fallbacks() {
+    let text = include_str!("../../../../tests/fixtures/analysis/derive_bounds/explicit_debug.kgr");
+    let (project, id) = project_with(text);
+    let file = project.module(id).unwrap();
+    let cancel = CancellationToken::default();
+    let errors = file.signature_diagnostics(&cancel).unwrap();
+    assert_eq!(errors.len(), 1, "{errors:?}");
+    let start = text.find("val plain: Plain").unwrap() + "val plain: ".len();
+    assert_eq!(
+        errors[0].span,
+        Some(Span::new(start, start + "Plain".len()))
+    );
+    assert!(matches!(
+        errors[0].kind,
+        DiagnosticKind::InvalidDerive { .. }
+    ));
+
+    let aggregates = file.aggregates(&cancel).unwrap();
+    let catalog = aggregates.scope(&cancel).unwrap();
+    check_applications(
+        &catalog,
+        &[
+            ("prim", Protocol::Debug, true),
+            ("arr_good", Protocol::Debug, true),
+            ("arr_plain", Protocol::Debug, false),
+            ("opt_good", Protocol::Debug, true),
+            ("opt_plain", Protocol::Debug, false),
+            ("res_good", Protocol::Debug, true),
+            ("res_plain", Protocol::Debug, false),
+            ("tuple_good", Protocol::Debug, true),
+            ("tuple_plain", Protocol::Debug, false),
+            ("range_good", Protocol::Debug, true),
+            ("range_plain", Protocol::Debug, false),
+            ("wrap_good", Protocol::Debug, true),
+            ("wrap_plain", Protocol::Debug, false),
+            ("wrap_fn", Protocol::Debug, false),
+            ("plain", Protocol::Debug, false),
+            ("plain_val", Protocol::Debug, false),
+            ("plain_enum", Protocol::Debug, false),
+            ("closure", Protocol::Debug, false),
+            ("host", Protocol::Debug, true),
+            ("plain_host", Protocol::Debug, false),
+            ("tuple_host", Protocol::Debug, true),
+            ("tuple_plain_host", Protocol::Debug, false),
+            ("opt_host", Protocol::Debug, true),
+            ("opt_plain_host", Protocol::Debug, false),
+            ("arr_host", Protocol::Debug, true),
+            ("arr_plain_host", Protocol::Debug, false),
+        ],
+    );
+}
+
+#[test]
 fn derived_bounds_follow_the_member_type_and_the_requested_protocol() {
     let text = include_str!("../../../../tests/fixtures/analysis/derive_bounds/generic.kgr");
     let (project, id) = project_with(text);

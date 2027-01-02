@@ -36,7 +36,6 @@ use kagari_types::ty::{NominalTy, Ty};
 use std::{cell::OnceCell, collections::HashSet};
 
 pub(crate) struct TraitDispatch {
-    pub(crate) owner: BodyOwner,
     pub(crate) interface: NominalTy,
     pub(crate) receiver: Ty,
 }
@@ -626,11 +625,10 @@ impl<'a> FileQueries<'a> {
                             callee_span,
                             &facts.aggregates.trait_method(&method)?.declaration,
                             receiver.and_then(|receiver| {
-                                let HirOwner::Body(owner) = id.owner() else {
+                                let HirOwner::Body(_) = id.owner() else {
                                     return None;
                                 };
                                 Some(TraitDispatch {
-                                    owner,
                                     interface,
                                     receiver,
                                 })

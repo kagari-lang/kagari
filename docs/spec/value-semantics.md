@@ -463,11 +463,9 @@ safepoints; JIT-ineligible paths use the interpreter.
 
 A [value struct](syntax.md#value-structs) has no identity. Both `===`
 and `!==` are errors, even for a boxed or empty value. An ordinary
-all-`val` struct still has identity. Neither form implicitly supplies
-PartialEq, Eq or Hash. Both support opaque automatic Debug (`Name { .. }`)
-when no applicable handwritten or derived method takes precedence.
-Existing implementation selection and
-[derive obligations](traits.md#derived-implementations) apply.
+all-`val` struct still has identity. Neither form implicitly supplies PartialEq, Eq, Hash or Debug. Use an
+explicit implementation or `#[derive(Debug)]` under the usual
+[derive obligations](traits.md#derived-implementations).
 
 Bindings, reads, assignments, arguments, returns, iteration, patterns
 and aggregate construction take shallow snapshots without user code.
@@ -979,8 +977,9 @@ There is no enumeration, comparison, normalization or user constructor.
 Equal and reversed endpoints, floats including NaN, strings and objects
 without comparison are valid. Ordinary containment and `!` rules apply:
 `Range<!>` has no value, while `RangeFull` has one. Ranges have no identity
-and no implicit equality or hash; even `(..) === (..)` is invalid. Automatic
-Debug prints the opaque struct form, e.g. `Range { .. }` for `1..3`.
+and no implicit equality or hash; even `(..) === (..)` is invalid. All six
+Core range structs derive conditional `Debug` when their endpoint type
+implements `Debug` (e.g. `Range { start: 1, end: 3 }` for `1..3`).
 
 `lo()..=hi()` evaluates `lo()` then `hi()`, once each, like
 `core::ops::RangeInclusive { start: lo(), end: hi() }`. A trap or early

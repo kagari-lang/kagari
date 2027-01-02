@@ -4,7 +4,11 @@ use super::{Vec, VecIter};
 
 use alloc::buffer::Guard;
 
+use alloc::string::{String, StringBuilder};
+
 use core::cmp::{Less, Ord};
+
+use core::fmt::Debug;
 
 use core::iter::{FromIterator, Iterable, Iterator};
 
@@ -213,5 +217,24 @@ impl<T> Iterable for BinaryHeapIter<T> {
 
     fn iter(self) -> Self {
         self
+    }
+}
+
+impl<T> Debug for BinaryHeap<T> where T: Ord + Debug {
+    fn debug(self) -> String {
+        val cursor = self.iter();
+        val output = StringBuilder::new();
+        output.push_str("BinaryHeap(");
+        var first = true;
+        while val Some(item) = cursor.next() {
+            val text = item.debug();
+            if !first {
+                output.push_str(", ");
+            }
+            first = false;
+            output.push_str(text);
+        }
+        output.push_str(")");
+        output.to_string()
     }
 }

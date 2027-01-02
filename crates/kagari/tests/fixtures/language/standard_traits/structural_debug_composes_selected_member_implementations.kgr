@@ -1,0 +1,107 @@
+use core::cmp::Ordering;
+
+use core::ops::{Bound, ControlFlow, Included, Unbounded};
+
+use std::collections::{BTreeMap, BTreeSet, BinaryHeap, BitSet, IndexMap, OrderedSet};
+
+use std::fmt::Debug;
+
+struct Tag {
+    val label: String,
+}
+
+impl Debug for Tag {
+    fn debug(self) -> String {
+        val label = self.label;
+        "custom({label})"
+    }
+}
+
+#[derive(Debug)]
+value struct Point {
+    val x: i32,
+    val y: i32,
+}
+
+fn format<T: Debug>(x: T) -> String {
+    (x,).debug()
+}
+
+fn main() -> i32 {
+    val tag = Tag { label: "ok" };
+    val nested: Option<Option<i32>> = Some(Some(42));
+    val missing: Option<String> = None;
+    val present = Some("ok");
+    val empty_view: Debug = missing;
+    val nested_view: Debug = nested;
+    val array_view: Debug = [42, 7];
+    val custom_view: Debug = tag;
+    if empty_view.debug() != "Option::None" ||
+        nested_view.debug() != "Option::Some(Option::Some(42))" ||
+        array_view.debug() != "[42, 7]" ||
+        custom_view.debug() != "custom(ok)" {
+        return 2;
+    }
+    if (nested, missing, present).debug() !=
+        "(Option::Some(Option::Some(42)), Option::None, Option::Some(\"ok\"))" {
+        return 1;
+    }
+    val empty_arr: [i32] = [];
+    if empty_arr.debug() != "[]" || [[1, 2], [3]].debug() != "[[1, 2], [3]]" {
+        return 3;
+    }
+    val point = Point { x: 3, y: 4 };
+    val vec = Vec::from([point]);
+    if Some(vec).debug() != "Option::Some([Point {{ x: 3, y: 4 }}])" {
+        return 4;
+    }
+    val ok_arr: Result<[Point], String> = Ok([point]);
+    val err_arr: Result<[Point], String> = Err("bad");
+    if ok_arr.debug() != "Result::Ok([Point {{ x: 3, y: 4 }}])" ||
+        err_arr.debug() != "Result::Err(\"bad\")" {
+        return 5;
+    }
+    val tuple_nested = (1, [2, 3], Some(point));
+    if tuple_nested.debug() != "(1, [2, 3], Option::Some(Point {{ x: 3, y: 4 }}))" {
+        return 6;
+    }
+    val bound_inc: Bound<i32> = Included(5);
+    val bound_unb: Bound<i32> = Unbounded;
+    val cf: ControlFlow<String, i32> = ControlFlow::Break("stop");
+    if Ordering::Less.debug() != "Ordering::Less" ||
+        bound_inc.debug() != "Bound::Included(5)" ||
+        bound_unb.debug() != "Bound::Unbounded" ||
+        cf.debug() != "ControlFlow::Break(\"stop\")" {
+        return 7;
+    }
+    if (1..3).debug() != "Range {{ start: 1, end: 3 }}" ||
+        (1..=3).debug() != "RangeInclusive {{ start: 1, end: 3 }}" ||
+        (1..).debug() != "RangeFrom {{ start: 1 }}" ||
+        (..3).debug() != "RangeTo {{ end: 3 }}" ||
+        (..=3).debug() != "RangeToInclusive {{ end: 3 }}" ||
+        (..).debug() != "RangeFull {{}}" {
+        return 8;
+    }
+    val bmap = BTreeMap<i32, Point>::from_iter([(2, point), (1, Point { x: 1, y: 2 })]);
+    val bset = BTreeSet<i32>::from_iter([3, 1, 2]);
+    val imap = IndexMap<i32, i32>::from_iter([(20, 2), (10, 1)]);
+    val oset = OrderedSet<i32>::from_iter([20, 10]);
+    val heap = BinaryHeap<i32>::from_iter([1, 5, 3]);
+    val bits = BitSet::new();
+    bits.insert(3);
+    bits.insert(1);
+    if bmap.debug() != "BTreeMap(1: Point {{ x: 1, y: 2 }}, 2: Point {{ x: 3, y: 4 }})" ||
+        bset.debug() != "BTreeSet(1, 2, 3)" ||
+        imap.debug() != "IndexMap(20: 2, 10: 1)" ||
+        oset.debug() != "OrderedSet(20, 10)" ||
+        heap.debug() != "BinaryHeap(5, 1, 3)" ||
+        bits.debug() != "BitSet(1, 3)" {
+        return 9;
+    }
+    if Some(tag).debug() != "Option::Some(custom(ok))" ||
+        [tag].debug() != "[custom(ok)]" ||
+        format(tag) != "(custom(ok),)" {
+        return 10;
+    }
+    42
+}

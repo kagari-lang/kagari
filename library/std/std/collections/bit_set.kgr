@@ -4,6 +4,10 @@ use super::{FUSED_INDEX, sequence::sequence_capacity};
 
 use alloc::buffer::Buffer;
 
+use alloc::string::{String, StringBuilder};
+
+use core::fmt::Debug;
+
 use core::iter::{Iterable, Iterator};
 
 use core::option::{Option, Some, None};
@@ -201,5 +205,23 @@ impl Iterable for BitSetIter {
 
     fn iter(self) -> Self {
         self
+    }
+}
+
+impl Debug for BitSet {
+    fn debug(self) -> String {
+        val cursor = self.iter();
+        val output = StringBuilder::new();
+        output.push_str("BitSet(");
+        var first = true;
+        while val Some(item) = cursor.next() {
+            if !first {
+                output.push_str(", ");
+            }
+            first = false;
+            output.push_str(item.debug());
+        }
+        output.push_str(")");
+        output.to_string()
     }
 }

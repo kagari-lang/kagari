@@ -2,9 +2,13 @@
 
 use super::OrderedTable;
 
+use alloc::string::{String, StringBuilder};
+
 use crate::collections::{FUSED_INDEX, Map, MutableMap};
 
 use core::cmp::Eq;
+
+use core::fmt::Debug;
 
 use core::hash::Hash;
 
@@ -265,5 +269,35 @@ impl<K, V> FromIterator<(K, V)> for IndexMap<K, V> where K: Eq + Hash {
 impl<K, V> core::default::Default for IndexMap<K, V> where K: Eq + Hash {
     fn default() -> Self {
         IndexMap::new()
+    }
+}
+
+impl<K, V> Debug for IndexMap<K, V> where K: Eq + Hash + Debug, V: Debug {
+    fn debug(self) -> String {
+        val table = self.table;
+        if table.len() == 0u64 {
+            return "IndexMap()";
+        }
+        val revision = table.revision;
+        val output = StringBuilder::new();
+        var index = 0u64;
+        while index < table.checked_length(revision) {
+            val row = table.row(index);
+            // Key formatting can overwrite this entry or remove it entirely.
+            val value = row.value;
+            val key_text = row.key.debug();
+            val value_text = value.debug();
+            if index == 0u64 {
+                output.push_str("IndexMap(");
+            } else {
+                output.push_str(", ");
+            }
+            output.push_str(key_text);
+            output.push_str(": ");
+            output.push_str(value_text);
+            index += 1u64;
+        }
+        output.push_str(")");
+        output.to_string()
     }
 }

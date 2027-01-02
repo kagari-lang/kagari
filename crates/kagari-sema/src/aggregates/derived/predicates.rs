@@ -30,10 +30,7 @@ use kagari_hir::{
     imports::declared::DeriveRequest,
 };
 use kagari_source::diagnostic::{Diagnostic, DiagnosticKind};
-use kagari_types::{
-    language::Protocol,
-    ty::{GenericParam, NominalTy, Ty, TyKind},
-};
+use kagari_types::ty::{GenericParam, NominalTy, Ty, TyKind};
 use std::{
     collections::{BTreeMap, VecDeque, btree_map::Entry},
     mem, slice,
@@ -202,14 +199,7 @@ impl AggregateCatalog {
             cancel.check()?;
             for &index in &component {
                 for member in mem::take(&mut members[index]) {
-                    member.collect(
-                        index,
-                        &groups,
-                        &mut callers,
-                        &mut bounds[index],
-                        headers[index].request.protocol,
-                        cancel,
-                    )?;
+                    member.collect(index, &groups, &mut callers, &mut bounds[index], cancel)?;
                 }
             }
             if component.iter().any(|&i| !callers[i].is_empty()) {
@@ -281,14 +271,7 @@ impl Header<'_> {
         let mut callers = [Vec::new()];
         let mut bounds = Inferred::default();
         for member in members {
-            member.collect(
-                0,
-                &[0],
-                &mut callers,
-                &mut bounds,
-                self.request.protocol,
-                cancel,
-            )?;
+            member.collect(0, &[0], &mut callers, &mut bounds, cancel)?;
         }
         // Only parameter edges can permute the same set of arguments.
         // Leave constructors and their growth diagnostics to the full graph.
@@ -489,7 +472,6 @@ impl Member {
         groups: &[usize],
         callers: &mut [Vec<Edge>],
         bounds: &mut Inferred,
-        protocol: Protocol,
         cancel: &CancellationToken,
     ) -> Result<(), Cancelled> {
         let mut recursive = vec![false; self.goals.len()];
@@ -514,8 +496,7 @@ impl Member {
         for (index, goal) in self.goals.into_iter().enumerate() {
             cancel.check()?;
             if !recursive[index] {
-                if (index == 0
-                    || protocol != Protocol::Debug && goal.parents.iter().any(|&p| recursive[p]))
+                if (index == 0 || goal.parents.iter().any(|&p| recursive[p]))
                     && open(&goal.ty, &goal.required)
                 {
                     bounds
@@ -642,10 +623,7 @@ fn propagate(
     for &index in component {
         cancel.check()?;
         let inferred = &bounds[index];
-        // A nominal Debug member always has its automatic fallback. Check
-        // specialization growth above, but never require its explicit method.
         if !callers[index].is_empty()
-            && headers[index].request.protocol != Protocol::Debug
             && inferred.len() <= ImplementationSearchLimits::PROOF.max_checks
         {
             if pending.try_reserve(inferred.len()).is_err() {

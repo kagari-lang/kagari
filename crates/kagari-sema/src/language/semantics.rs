@@ -147,7 +147,7 @@ pub(crate) fn select_intrinsic_application(
         }
         applied.associated_types.insert(member.clone(), output);
     } else if !applied_shape(kind, requested, receiver, catalog, || {
-        if kind.equality_protocol() {
+        if kind.structural_protocol() {
             catalog.standard_protocol_holds(kind, receiver, bounds, cancel)
         } else {
             intrinsic_shape_holds(kind, receiver, Some(catalog), bounds, cancel)
@@ -274,7 +274,7 @@ pub fn intrinsic_holds(
             })
         });
     }
-    if protocol.equality_protocol()
+    if protocol.structural_protocol()
         && let Some(catalog) = catalog
     {
         return catalog.standard_protocol_holds(protocol, ty, bounds, cancel);
@@ -373,12 +373,6 @@ fn intrinsic_shape_holds(
                     return false;
                 }
             }
-            TyKind::Enum(_) | TyKind::Host(_) if protocol == Protocol::Debug => {}
-            TyKind::NativeObject(_)
-            | TyKind::Struct(_)
-            | TyKind::ValueStruct(_)
-            | TyKind::Array(_)
-                if protocol == Protocol::Debug => {}
             TyKind::Tuple(elements) if protocol != Protocol::Display => {
                 pending.extend(elements.iter().cloned().map(|ty| (ty, depth + 1)))
             }

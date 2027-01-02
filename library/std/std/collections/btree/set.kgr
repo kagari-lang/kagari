@@ -2,9 +2,13 @@
 
 use super::{Tree, Cursor};
 
+use alloc::string::{String, StringBuilder};
+
 use crate::collections::{Set, MutableSet};
 
 use core::cmp::Ord;
+
+use core::fmt::Debug;
 
 use core::iter::{FromIterator, Iterable, Iterator};
 
@@ -205,5 +209,24 @@ impl<T> FromIterator<T> for BTreeSet<T> where T: Ord {
 impl<T> core::default::Default for BTreeSet<T> where T: Ord {
     fn default() -> Self {
         BTreeSet::new()
+    }
+}
+
+impl<T> Debug for BTreeSet<T> where T: Ord + Debug {
+    fn debug(self) -> String {
+        val cursor = self.iter();
+        val output = StringBuilder::new();
+        output.push_str("BTreeSet(");
+        var first = true;
+        while val Some(item) = cursor.next() {
+            val text = item.debug();
+            if !first {
+                output.push_str(", ");
+            }
+            first = false;
+            output.push_str(text);
+        }
+        output.push_str(")");
+        output.to_string()
     }
 }

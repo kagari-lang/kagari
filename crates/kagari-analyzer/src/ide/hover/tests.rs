@@ -71,14 +71,17 @@ fn derived_methods_follow_the_request_across_revisions_and_keep_the_supplier_dis
                 .contains("Returns this value's hash code")
         );
         assert_eq!(docs.declaration.name, "hash");
-        let fallback = queries
-            .definition_location(client, CLIENT.find("debug()").unwrap(), &cancel)
+        let debug_start = text.find("Debug").unwrap();
+        let debug_site = view
+            .source(model)
+            .unwrap()
+            .span(Span::new(debug_start, debug_start + 5))
+            .unwrap();
+        let derived_debug = queries
+            .definition_at(client, CLIENT.find("debug()").unwrap(), &cancel)
             .unwrap()
             .unwrap();
-        assert_eq!(
-            view.source(fallback.file).unwrap().name(),
-            "kagari-core:///core/fmt.kgr"
-        );
+        assert_eq!(derived_debug.origin, debug_site);
         let supplier = queries
             .definition_location(model, start, &cancel)
             .unwrap()

@@ -402,9 +402,10 @@ impl<'a> CatalogView<'a> {
         budget.depth += 1;
         let result = (|| {
             if matches!(
-                (ty).kind(),
+                ty.kind(),
                 TyKind::Array(_)
                     | TyKind::Trait(_)
+                    | TyKind::Host(_)
                     | TyKind::NativeObject(_)
                     | TyKind::Struct(_)
                     | TyKind::ValueStruct(_)
@@ -423,8 +424,8 @@ impl<'a> CatalogView<'a> {
                     }
                 }
             }
-            if protocol.equality_protocol() {
-                return self.comparison_default(
+            if protocol.structural_protocol() {
+                return self.structural_default(
                     protocol,
                     ty,
                     visiting,
@@ -446,9 +447,9 @@ impl<'a> CatalogView<'a> {
         result
     }
 
-    // Visit actual payload requirements in declaration order. A Core enum with
-    // an explicit comparison can lose its default even for a different protocol.
-    fn comparison_default(
+    // Visit payload requirements in declaration order. An explicit PartialEq
+    // on a Core enum suppresses its structural Eq and Hash defaults.
+    fn structural_default(
         &self,
         protocol: Protocol,
         ty: &Ty,
@@ -866,7 +867,7 @@ impl<'a> CatalogView<'a> {
             let intrinsic = if protocol.iteration() {
                 self.receiver_view(trait_type, receiver, &mut visiting, budget)?
                     .is_some()
-            } else if protocol.equality_protocol()
+            } else if protocol.structural_protocol()
                 && trait_type.arguments.is_empty()
                 && trait_type.associated_types.is_empty()
             {
@@ -974,11 +975,11 @@ impl<'a> CatalogView<'a> {
         }
         if let Some(protocol) = Protocol::from_definition(&required.declaration) {
             if required.arguments.is_empty() && required.associated_types.is_empty() {
-                // Structural equality needs checked overrides and core enum payloads.
+                // Structural protocols need checked overrides and core enum payloads.
                 if self.standard_holds(protocol, actual, visiting, budget)? {
                     return Ok(true);
                 }
-                if protocol.equality_protocol() {
+                if protocol.structural_protocol() {
                     return Ok(false);
                 }
             }

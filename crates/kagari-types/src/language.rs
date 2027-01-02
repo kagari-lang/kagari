@@ -224,8 +224,10 @@ impl Protocol {
         )
     }
 
-    pub fn equality_protocol(self) -> bool {
-        matches!(self, Self::PartialEq | Self::Eq | Self::Hash)
+    /// Protocols supplied by builtin scalars, conditional tuple/core-enum
+    /// composition, and explicit or derived implementations.
+    pub fn structural_protocol(self) -> bool {
+        matches!(self, Self::PartialEq | Self::Eq | Self::Hash | Self::Debug)
     }
 }
 
