@@ -247,7 +247,7 @@ static void binding(KagariSharedProgram *p, KagariRuntime *rt) {
     EXPECT(KAGARI_ERR_BIND, kagari_program_bind_func(p, text("absent"), KAGARI_CALL_SYNC, NULL, &out, &err));
     CHECK(!out);
     EXPECT(KAGARI_ERR_UNSUPPORTED, kagari_program_try_bind_func(p, name, KAGARI_CALL_ASYNC, NULL, &out, &err));
-    EXPECT(KAGARI_ERR_UNSUPPORTED, kagari_program_bind_func(p, name, KAGARI_CALL_SCOPED, NULL, &out, &err));
+    EXPECT(KAGARI_ERR_BIND, kagari_program_bind_func(p, name, KAGARI_CALL_SCOPED, NULL, &out, &err));
     CHECK(!out);
     INVALID(kagari_program_bind_func(p, name, UINT32_MAX, NULL, &out, &err));
     uint32_t param = KAGARI_VAL_BOOL;
@@ -269,9 +269,9 @@ static void binding(KagariSharedProgram *p, KagariRuntime *rt) {
     INVALID(kagari_runtime_call(rt, fn, &arg, 1, NULL, NULL, &err));
     CHECK(kagari_runtime_call(rt, fn, NULL, 1, NULL, &arg, NULL) == KAGARI_ERR_INVALID_ARGUMENT);
     arg.tag = KAGARI_VAL_HOST_OBJ;
-    rejected(rt, fn, &arg, 1, NULL, KAGARI_ERR_UNSUPPORTED);
+    rejected(rt, fn, &arg, 1, NULL, KAGARI_ERR_INVALID_STATE);
     arg.tag = KAGARI_VAL_CALLBACK;
-    rejected(rt, fn, &arg, 1, NULL, KAGARI_ERR_UNSUPPORTED);
+    rejected(rt, fn, &arg, 1, NULL, KAGARI_ERR_INVALID_STATE);
     arg.tag = UINT32_MAX;
     rejected(rt, fn, &arg, 1, NULL, KAGARI_ERR_INVALID_ARGUMENT);
     arg.tag = KAGARI_VAL_I32;
@@ -652,7 +652,7 @@ static void providers(bool source) {
     KagariModuleBuilder *module = kagari_module_builder_new(text("game"));
     CHECK(b && module);
     uint32_t string_type = KAGARI_TYPE_STRING;
-    KagariFnDesc desc = {text("decorate"), {&string_type, 1, string_type}, KAGARI_EFFECT_CONTEXT};
+    KagariFnDesc desc = {text("decorate"), {&string_type, 1, string_type}, KAGARI_EFFECT_CONTEXT, NULL, 0};
     desc.effects = UINT32_MAX;
     INVALID(kagari_module_add_fn(module, &desc, decorate, &provider, drop_provider, &err));
     desc.effects = KAGARI_EFFECT_CONTEXT;
@@ -877,6 +877,10 @@ static void sources(KagariEngine *engine, KagariSharedProgram *loaded, uint32_t 
     release_file(src);
 }
 
+#include "host.h"
+#include "array.h"
+#include "callbacks.h"
+
 int main(void) {
     CHECK(kagari_abi_version() == KAGARI_CAPI_ABI_VERSION && KAGARI_CAPI_ABI_VERSION == 1);
     uint32_t caps = kagari_capabilities();
@@ -885,7 +889,12 @@ int main(void) {
 #endif
     std_selection(caps);
     providers(false);
-    if (caps & KAGARI_CAP_SOURCE) providers(true);
+    if (caps & KAGARI_CAP_SOURCE) {
+        providers(true);
+        host_objects();
+        array_loans();
+        retained_callbacks();
+    }
     KagariEngine *configured = build(caps);
     packages(configured);
     kagari_engine_free(configured);

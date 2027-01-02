@@ -6,6 +6,27 @@
 [[exceptions]]
 path = "crates/kagari-runtime/src/compact.rs"
 rule = "reexport-whitelist"
+declaration = "pub use crate::{ api::runtime::dynamic::host::{DynamicHostRoot, DynamicHostTypeId, DynamicRegisteredHost}, host::binding::DynamicHostField, native::binding::host::DynamicHostMethod, };"
+reason = "Descriptor-based Host registration and invocation expose installed authority and loans without exporting runtime storage."
+evidence = "docs/spec/host-interop.md"
+
+[[exceptions]]
+path = "crates/kagari/src/lib.rs"
+rule = "reexport-whitelist"
+declaration = "pub use kagari_runtime::compact::{DynamicHostRoot, DynamicHostTypeId, DynamicRegisteredHost};"
+reason = "Dynamic callers need installation-bound Host types, durable registrations and rooted proxies."
+evidence = "docs/spec/host-interop.md"
+
+[[exceptions]]
+path = "crates/kagari/src/advanced.rs"
+rule = "reexport-whitelist"
+declaration = "pub use kagari_runtime::compact::{DynamicHostField, DynamicHostMethod};"
+reason = "Foreign providers install checked field and method adapters through the public SDK."
+evidence = "docs/spec/host-interop.md"
+
+[[exceptions]]
+path = "crates/kagari-runtime/src/compact.rs"
+rule = "reexport-whitelist"
 declaration = "pub use crate::{ api::{ engine::{ Engine, registration::{HostPackage, InstallError}, }, program::{AsyncFunc, BindError, Program, ScopedFunc, SharedProgram, TypedFunc, Update}, runtime::{ Outcome, Runtime, Task, completion::Completion, conversion::{BorrowRoot, CallParameters, CallResult, Root, SnapshotRoot}, diagnostics::ConversionStage, dynamic::{Func, ValType, Value}, entry::{EntryFailure, EntryOutcome, EntryTask, EntryValue}, }, value::{ CallbackRoot, FutureRoot, Parameter, Parameters, StringRoot, TaskScopeRoot, ValueType, }, }, code::{LinkError, aot::AotAdmissionError, symbols::ErrorSource}, host::{HostError, HostFault, HostFieldBinding, HostSchema, HostType}, native::{ binding::{ Managed, ManagedOutput, MutableReceiver, NativeArray, NativeFault, NativeFn, NativeLinkFault, NativeLoanFn, NativeRef, PendingNative, SharedReceiver, storage::NativeStorageFault, typed, }, bundled::CompactProviders, managed::{ManagedType, ModuleRelative, NativeIdentity, NativeTarget}, payload::NativeData, shared::{SharedField, SharedType, Snapshot, projection::SnapshotFields}, }, scalar::{ArrayElement, Scalar}, vm::{ ExecutionError, Location, RuntimeLimits, backtrace::{ErrorFrame, ErrorTrace}, driver::{DriveStatus, TaskScope}, native::NativeCtx, watchdog::Watchdog, }, };"
 reason = "The SDK shares Runtime actors, typed and dynamic handles, conversion stages and explicit roots. SDK value tests and direct Runtime consumers use checked call and Host/Native installation contracts without exposing raw bank coordinates, heap slots or registries."
 evidence = "docs/architecture/runtime.md"

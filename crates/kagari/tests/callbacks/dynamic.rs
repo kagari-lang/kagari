@@ -1,12 +1,12 @@
-use std::{num::NonZeroU64, sync::Arc};
+use std::{num::NonZeroU64, slice, sync::Arc};
 
 use kagari::{
     CallbackRoot, Engine, NativeCtx, NativeFault, RuntimeErrorKind, RuntimeLimits, ValType, Value,
-    advanced::{CancellationToken, ConversionLimits, StringRoot},
+    advanced::{CancellationToken, ConversionLimits, ConversionStage, StringRoot},
 };
 use kagari_runtime::compact::gc_stress::Schedule;
 
-use super::{retain, stripped};
+use super::{Player, V1, V2, retain, stripped, take};
 
 const TEXT: &str = "rooted across callbacks and collection 🐈";
 
@@ -119,6 +119,245 @@ fn dynamic_types_and_string_leases_survive_stripped_linking_and_gc() -> kagari::
     drop(sibling);
     drop(actor);
     assert!(lifetime.upgrade().is_none());
+    Ok(())
+}
+
+#[test]
+fn retained_callbacks_follow_closure_and_named_reload_rules() -> kagari::Result<()> {
+    let generated = ValType::callback(&[ValType::I32], &ValType::I32).unwrap();
+    let named = ValType::callback(&[], &ValType::I32).unwrap();
+    assert!(ValType::callback(slice::from_ref(&generated), &ValType::I32).is_none());
+    assert!(ValType::callback(&[], &named).is_none());
+    let program = Engine::builder()
+        .module("app", |m| {
+            assert!(
+                m.dynamic_func("bad", &[], named.clone(), |_, _| Ok(Value::Unit))
+                    .is_err()
+            );
+            m.dynamic_func(
+                "register",
+                &[
+                    ValType::I32,
+                    ValType::String,
+                    generated.clone(),
+                    ValType::Bool,
+                    named.clone(),
+                ],
+                ValType::Unit,
+                |cx, args| {
+                    let [
+                        Value::I32(7),
+                        Value::StringRoot(label),
+                        hook,
+                        Value::Bool(true),
+                        read,
+                    ] = args
+                    else {
+                        panic!("unexpected arguments: {args:?}")
+                    };
+                    assert_eq!(cx.dynamic_string(label)?, "score");
+                    retain(cx, (hook.clone(), read.clone()))?;
+                    Ok(Value::Unit)
+                },
+            )
+        })?
+        .build()?
+        .compile(V1)?;
+    let install = program.bind::<(i32,), ()>("install")?;
+    let mut actor = program.actor_with_data(None::<(Value, Value)>);
+    let token = CancellationToken::default();
+    let args = [Value::I32(4)];
+    actor.call(install, (3,))?;
+    let (old, read) = take::<(Value, Value)>(&mut actor);
+    assert_eq!(old.ty(), generated);
+    assert_eq!(read.ty(), named);
+    actor.collect_idle()?;
+    assert_eq!(
+        program
+            .actor()
+            .call_dynamic_callback(&old, &args, &token)
+            .unwrap_err()
+            .kind(),
+        RuntimeErrorKind::StaleHandle
+    );
+    assert_eq!(
+        actor
+            .call_dynamic_callback(&old, &[], &token)
+            .unwrap_err()
+            .kind(),
+        RuntimeErrorKind::ArgumentCountMismatch {
+            expected: 1,
+            actual: 0
+        }
+    );
+    assert_eq!(
+        actor
+            .call_dynamic_callback(&old, &[Value::U32(4)], &token)
+            .unwrap_err()
+            .kind(),
+        RuntimeErrorKind::ArgumentTypeMismatch {
+            index: 0,
+            expected: ValType::I32,
+            actual: ValType::U32
+        }
+    );
+    assert_eq!(
+        actor
+            .call_dynamic_callback(&Value::Unit, &[], &token)
+            .unwrap_err()
+            .kind(),
+        RuntimeErrorKind::InvalidHandle
+    );
+    let cancelled = CancellationToken::default();
+    cancelled.cancel();
+    assert_eq!(
+        actor
+            .call_dynamic_callback(&old, &args, &cancelled)
+            .unwrap_err()
+            .kind(),
+        RuntimeErrorKind::Cancelled
+    );
+    assert_eq!(actor.call(program.bind::<(), i32>("calls")?, ())?, 0);
+    assert!(matches!(
+        actor.call_dynamic_callback(&old, &args, &token)?,
+        Value::I32(11)
+    ));
+    program.reload_source(V2)?;
+    assert!(matches!(
+        actor.call_dynamic_callback(&old, &args, &token)?,
+        Value::I32(12)
+    ));
+    assert!(matches!(
+        actor.call_dynamic_callback(&read, &[], &token)?,
+        Value::I32(2)
+    ));
+    actor.call(install, (3,))?;
+    let (new, _) = take::<(Value, Value)>(&mut actor);
+    actor.collect_idle()?;
+    assert!(matches!(
+        actor.call_dynamic_callback(&new, &args, &token)?,
+        Value::I32(22)
+    ));
+    assert!(matches!(
+        actor.call_dynamic_callback(&old, &args, &token)?,
+        Value::I32(12)
+    ));
+    Ok(())
+}
+
+#[test]
+fn rooted_callback_results_survive_reentry_and_collection() -> kagari::Result<()> {
+    let hook = ValType::callback(&[ValType::String], &ValType::String).unwrap();
+    let engine = Engine::builder()
+        .module("app", |m| {
+            m.dynamic_func(
+                "invoke",
+                &[hook.clone(), ValType::String],
+                ValType::String,
+                |cx, args| {
+                    let [callback, Value::StringRoot(input)] = args else {
+                        panic!("unexpected arguments: {args:?}")
+                    };
+                    if cx.dynamic_string(input)? == "limit" {
+                        let error = cx.call_dynamic_callback(callback, &[Value::String("too long".into())]).unwrap_err();
+                        assert!(matches!(error, NativeFault::Execution(e) if e.kind() == RuntimeErrorKind::ResourceLimitExceeded));
+                        return Ok(Value::StringRoot(input.clone()));
+                    }
+                    let result = cx.call_dynamic_callback(callback, &args[1..])?;
+                    let Value::StringRoot(text) = &result else {
+                        panic!("expected rooted result")
+                    };
+                    assert_eq!(cx.dynamic_string(text)?, "hello 🐈");
+                    Ok(result)
+                },
+            )
+        })?
+        .with_conversion_limits(ConversionLimits {
+            max_string_bytes: 6,
+            ..Default::default()
+        })
+        .build()?;
+    let bytes = stripped(
+        &engine,
+        "memory:///dynamic-root.kgr",
+        include_str!("../fixtures/sdk/callbacks/dynamic-root.kgr"),
+    )?;
+    let program = engine.load_bytes(&bytes)?;
+    let make = program.function("make")?;
+    let apply = program.function("apply")?;
+    make.check_signature(&[ValType::String], &hook)?;
+    apply.check_signature(&[hook, ValType::String], &ValType::String)?;
+    let mut actor = program.actor();
+    actor.set_gc_stress(Schedule::Every(NonZeroU64::MIN));
+    let callback = actor.call_dynamic(&make, &[Value::String("hello ".into())])?;
+    actor.collect_idle()?;
+    let token = CancellationToken::default();
+    let failure = actor
+        .call_dynamic_rooted_with_cancel(
+            &apply,
+            &[callback.clone(), Value::String("limit".into())],
+            &token,
+        )
+        .unwrap_err();
+    assert_eq!(failure.kind(), RuntimeErrorKind::ResourceLimitExceeded);
+    assert_eq!(
+        failure.conversion_stage(),
+        Some(ConversionStage::Input { index: 0 })
+    );
+    // The result is larger than the copy limit and must stay rooted on both paths.
+    let nested = actor.call_dynamic_rooted_with_cancel(
+        &apply,
+        &[callback.clone(), Value::String("🐈".into())],
+        &token,
+    )?;
+    actor.collect_idle()?;
+    let Value::StringRoot(result) = actor.call_dynamic_callback(&callback, &[nested], &token)?
+    else {
+        panic!("expected rooted result")
+    };
+    drop(callback);
+    actor.collect_idle()?;
+    assert_eq!(actor.borrow(&result)?, "hello hello 🐈");
+    assert!(actor.gc_stress_statistics().unwrap().completed > 0);
+    Ok(())
+}
+
+#[test]
+fn scoped_capture_never_reaches_a_dynamic_provider() -> kagari::Result<()> {
+    let program = Engine::builder()
+        .module("app", |m| {
+            m.host_type::<Player>()?;
+            m.dynamic_func(
+                "register",
+                &[ValType::callback(&[], &ValType::I32).unwrap()],
+                ValType::Unit,
+                |cx, args| {
+                    retain(cx, args[0].clone())?;
+                    Ok(Value::Unit)
+                },
+            )
+        })?
+        .build()?
+        .compile(include_str!("../fixtures/sdk/callbacks/scoped.kgr"))?;
+    let escape = program.bind_scoped::<Player, (), ()>("escape")?;
+    let snapshot = program.bind_scoped::<Player, (), ()>("snapshot")?;
+    let mut actor = program.actor_with_data(None::<Value>);
+    let mut player = Player { hp: 43 };
+    let error = actor.scope_host(&escape, &mut player, ()).unwrap_err();
+    assert_eq!(error.kind(), RuntimeErrorKind::HostCallFailure);
+    assert_eq!(
+        error.to_string(),
+        "scoped Host capability cannot be retained"
+    );
+    assert_eq!(player.hp, 42);
+    assert!(actor.actor_data::<Option<Value>>().unwrap().is_none());
+    actor.scope_host(&snapshot, &mut player, ())?;
+    let hook = take::<Value>(&mut actor);
+    actor.collect_idle()?;
+    assert!(matches!(
+        actor.call_dynamic_callback(&hook, &[], &CancellationToken::default())?,
+        Value::I32(42)
+    ));
     Ok(())
 }
 

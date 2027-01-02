@@ -30,7 +30,7 @@ use crate::{
     code::Bindings,
     host::{
         HostBindings, HostFault, HostField, HostFieldBinding, HostSchema, HostType,
-        binding::{FieldCarrier, matches_sdk_declaration},
+        binding::{DynamicHostField, FieldCarrier, matches_sdk_declaration},
     },
     native::{
         binding::{
@@ -332,6 +332,26 @@ impl<'a> HostPackage<'a> {
             .expect("indexed Host type has a registry")
             .install_type::<T>((*declaration).clone())
             .map_err(|source| host_error(id, source))
+    }
+
+    /// Install a descriptor-selected Host schema without indexing by Rust type.
+    pub fn bind_dynamic_host<T: Any + Send>(
+        &mut self,
+        id: &DefinitionId,
+        fields: Vec<DynamicHostField<T>>,
+    ) -> Result<(), InstallError> {
+        self.bind_type::<T>(id)?;
+        for field in fields {
+            let field_id = id
+                .child(DefinitionKind::Field, field.name(), 0)
+                .ok()
+                .and_then(|id| HostFieldRef::new(id).ok())
+                .ok_or_else(|| host_error(id, HostFault::InvalidField))?;
+            field
+                .bind(self.field_registry(&field_id)?, &field_id)
+                .map_err(|source| host_error(field_id.field(), source))?;
+        }
+        Ok(())
     }
 
     /// Install the payload and its derived adapters for this authorized declaration.

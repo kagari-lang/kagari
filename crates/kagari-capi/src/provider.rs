@@ -6,10 +6,10 @@ use crate::{
         run, slice, text,
     },
     program::KagariSignatureDesc,
-    runtime::{ForeignActorData, KagariDropFn, next_id},
-    value::{KagariRoot, KagariVal, Lease, Roots, provider_type},
+    runtime::{ActorState, KagariDropFn, next_id},
+    value::{KAGARI_VAL_CALLBACK, KagariRoot, KagariVal, Lease, Roots, provider_type},
 };
-use kagari::{ModuleBuilder, NativeCtx, NativeFault, NativeModule, Value};
+use kagari::{ModuleBuilder, NativeCtx, NativeFault, NativeModule, ValType, Value};
 use std::{
     cell::Cell,
     ffi::c_void,
@@ -34,6 +34,9 @@ pub struct KagariFnDesc {
     pub name: KagariSlice,
     pub signature: KagariSignatureDesc,
     pub effects: u32,
+    /// Exact signatures in CALLBACK parameter order; no nested callbacks.
+    pub callbacks: *const KagariSignatureDesc,
+    pub callback_count: usize,
 }
 
 /// Arguments, temporary roots and ctx are borrowed only during this callback on
@@ -108,11 +111,28 @@ pub unsafe extern "C" fn kagari_module_add_fn(
         }
         let name = unsafe { text(desc.name)? };
         let sig = &desc.signature;
+        let mut callbacks = unsafe { slice(desc.callbacks, desc.callback_count)? }.iter();
         let params = unsafe { slice(sig.params, sig.param_count)? }
             .iter()
-            .copied()
-            .map(provider_type)
+            .map(|&code| {
+                if code != KAGARI_VAL_CALLBACK {
+                    return provider_type(code);
+                }
+                let cb = callbacks
+                    .next()
+                    .ok_or_else(|| Failure::invalid("missing callback signature"))?;
+                let args = unsafe { slice(cb.params, cb.param_count)? }
+                    .iter()
+                    .copied()
+                    .map(provider_type)
+                    .collect::<Result<Vec<_>>>()?;
+                ValType::callback(&args, &provider_type(cb.return_type)?)
+                    .ok_or_else(|| Failure::invalid("invalid callback signature"))
+            })
             .collect::<Result<Vec<_>>>()?;
+        if callbacks.next().is_some() {
+            return Err(Failure::invalid("extra callback signature"));
+        }
         let result = provider_type(sig.return_type)?;
         let owner = Arc::new(Provider {
             data: userdata,
@@ -165,7 +185,6 @@ fn with_context<T>(
     let _restore = Restore(ACTIVE.take());
     // SAFETY: only invoke installs a frame. The matching ID on this thread proves
     // it is still in scope. Removing it excludes nested access until f returns.
-
     f(unsafe { &mut *frame.cast::<Frame<'_, '_, '_>>() })
 }
 
@@ -223,11 +242,66 @@ pub extern "C" fn kagari_ctx_actor_data(ctx: *mut KagariNativeCtx) -> *mut c_voi
         with_context(ctx, |frame| {
             Ok(frame
                 .cx
-                .actor_data::<ForeignActorData>()
+                .actor_data::<ActorState>()
                 .map_err(native_error)?
+                .foreign
                 .data)
         })
         .unwrap_or_default()
+    })
+}
+
+/// Promote a temporary, parkable callback or string lease to the owning actor.
+/// The result is released with kagari_root_drop after the outer call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn kagari_ctx_root_retain(
+    ctx: *mut KagariNativeCtx,
+    root: KagariRoot,
+    out_root: *mut KagariRoot,
+    out_err: *mut *mut KagariError,
+) -> KagariStatus {
+    run(unsafe { errors(out_err) }, || {
+        let out = unsafe { required(out_root)? };
+        with_context(ctx, |frame| {
+            let lease = frame.roots.get(root)?.clone();
+            let state = frame
+                .cx
+                .actor_data_mut::<ActorState>()
+                .map_err(native_error)?;
+            *out = state.roots.insert(lease)?;
+            Ok(())
+        })
+    })
+}
+
+/// Reenter synchronously using callback-local handles. Results are temporary.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn kagari_ctx_call_callback(
+    ctx: *mut KagariNativeCtx,
+    callback: KagariRoot,
+    args: *const KagariVal,
+    argc: usize,
+    out_ret: *mut KagariVal,
+    out_err: *mut *mut KagariError,
+) -> KagariStatus {
+    run(unsafe { errors(out_err) }, || {
+        let out = unsafe { required(out_ret)? };
+        with_context(ctx, |frame| {
+            let Lease::Callback(value) = frame.roots.get(callback)? else {
+                return Err(Failure::invalid("expected callback root"));
+            };
+            let args = unsafe { frame.roots.arguments(slice(args, argc)?, frame.cx.cancel()) }
+                .inspect_err(|_| {
+                    // Cancellation observed while decoding must also terminate the outer call.
+                    let _ = frame.cx.dynamic_check_cancel();
+                })?;
+            let result = frame
+                .cx
+                .call_dynamic_callback(value, &args)
+                .map_err(native_error)?;
+            *out = frame.roots.encode(result)?;
+            Ok(())
+        })
     })
 }
 

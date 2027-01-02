@@ -1,6 +1,9 @@
 //! Runtime pointers are opaque, never-reused keys, not addresses. A stale C
 //! token therefore needs no dereference, even after the actor has been freed.
 
+mod array;
+mod host;
+
 use crate::{
     abi::{
         Failure, KAGARI_ERR_BIND, KAGARI_ERR_INVALID_STATE, KAGARI_ERR_PANIC,
@@ -8,7 +11,7 @@ use crate::{
         Result, errors, guard, owned, read, required, run, slice, text, token,
     },
     engine::KagariRuntimeLimits,
-    program::{KagariFunc, KagariSharedProgram},
+    program::{KAGARI_CALL_SYNC, KagariFunc, KagariSharedProgram},
     value::{KagariRoot, KagariVal, Lease, Roots},
 };
 use kagari::{
@@ -49,9 +52,29 @@ impl Drop for ForeignActorData {
     }
 }
 
+pub(crate) struct ActorState {
+    pub(crate) roots: Roots,
+    pub(crate) foreign: ForeignActorData,
+}
+
 struct Actor {
-    roots: Roots,
     vm: Runtime,
+}
+
+impl Actor {
+    fn roots(&self) -> &Roots {
+        &self
+            .vm
+            .actor_data::<ActorState>()
+            .expect("installed actor state")
+            .roots
+    }
+
+    fn state(&mut self) -> &mut ActorState {
+        self.vm
+            .actor_data_mut::<ActorState>()
+            .expect("installed actor state")
+    }
 }
 
 type Actors = HashMap<usize, Arc<Mutex<Actor>>>;
@@ -103,9 +126,12 @@ pub unsafe extern "C" fn kagari_program_create_runtime(
         let Some(id) = next_id() else {
             return ptr::null_mut();
         };
-        let data = ForeignActorData {
-            data: optional_actor_data,
-            release: None,
+        let data = ActorState {
+            roots: Roots::new(id as u64),
+            foreign: ForeignActorData {
+                data: optional_actor_data,
+                release: None,
+            },
         };
         let vm = match (fixed_revision, limits) {
             (false, None) => program.0.actor_with_data(data),
@@ -115,19 +141,12 @@ pub unsafe extern "C" fn kagari_program_create_runtime(
                 .0
                 .fixed_actor_with_limits_and_data((*limits).into(), data),
         };
-        let mut actor = Actor {
-            roots: Roots::new(id as u64),
-            vm,
-        };
+        let mut actor = Actor { vm };
         let mut directory = ACTORS.write().unwrap_or_else(|e| e.into_inner());
         if directory.try_reserve(1).is_err() {
             return ptr::null_mut();
         }
-        actor
-            .vm
-            .actor_data_mut::<ForeignActorData>()
-            .expect("installed actor data")
-            .release = drop_actor_data;
+        actor.state().foreign.release = drop_actor_data;
         directory.insert(id, Arc::new(Mutex::new(actor)));
         ptr::without_provenance_mut(id)
     })
@@ -143,11 +162,7 @@ pub unsafe extern "C" fn kagari_runtime_set_actor_data(
 ) -> KagariStatus {
     run(unsafe { errors(out_err) }, || {
         with_actor(rt, |actor| {
-            let slot = actor
-                .vm
-                .actor_data_mut::<ForeignActorData>()
-                .expect("installed actor data");
-            *slot = ForeignActorData {
+            actor.state().foreign = ForeignActorData {
                 data: actor_data,
                 release: drop_actor_data,
             };
@@ -187,6 +202,12 @@ pub unsafe extern "C" fn kagari_runtime_call(
         with_actor(rt, |actor| {
             // SAFETY: input records and handles remain immutable throughout the call.
             let (func, args, cancel) = unsafe { (read(func)?, slice(args, argc)?, token(cancel)) };
+            if func.1 != KAGARI_CALL_SYNC {
+                return Err(Failure::new(
+                    KAGARI_ERR_BIND,
+                    "expected a synchronous binding",
+                ));
+            }
             if args.len() != func.0.params().len() {
                 return Err(Failure::invalid("argument count mismatch"));
             }
@@ -205,12 +226,38 @@ pub unsafe extern "C" fn kagari_runtime_call(
             for (value, arg) in values.iter_mut().zip(args) {
                 cancel.check().map_err(Error::from)?;
                 // SAFETY: caller initializes the member corresponding to each tag.
-                *value = unsafe { actor.roots.decode(arg)? };
+                *value = unsafe { actor.roots().decode(arg)? };
             }
             let result = actor
                 .vm
                 .call_dynamic_rooted_with_cancel(&func.0, values, &cancel)?;
-            *out = actor.roots.encode(result)?;
+            *out = actor.state().roots.encode(result)?;
+            Ok(())
+        })
+    })
+}
+
+/// Invoke a retained callback on its actor, adopting any compatible publication.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn kagari_runtime_call_callback(
+    rt: *mut KagariRuntime,
+    callback: KagariRoot,
+    args: *const KagariVal,
+    argc: usize,
+    cancel: *const KagariCancel,
+    out_ret: *mut KagariVal,
+    out_err: *mut *mut KagariError,
+) -> KagariStatus {
+    run(unsafe { errors(out_err) }, || {
+        let out = unsafe { required(out_ret)? };
+        with_actor(rt, |actor| {
+            let Lease::Callback(callback) = actor.roots().get(callback)?.clone() else {
+                return Err(Failure::invalid("expected callback root"));
+            };
+            let cancel = unsafe { token(cancel) };
+            let args = unsafe { actor.roots().arguments(slice(args, argc)?, &cancel)? };
+            let result = actor.vm.call_dynamic_callback(&callback, &args, &cancel)?;
+            *out = actor.state().roots.encode(result)?;
             Ok(())
         })
     })
@@ -236,7 +283,7 @@ pub unsafe extern "C" fn kagari_runtime_run_entry(
                 .vm
                 .entry_dynamic_rooted(&result, &cancel)?
                 .ok_or_else(|| Failure::new(KAGARI_ERR_UNSUPPORTED, "unsupported entry result"))?;
-            *out = actor.roots.encode(value)?;
+            *out = actor.state().roots.encode(value)?;
             *flag = failed;
             Ok(())
         })
@@ -256,14 +303,14 @@ pub unsafe extern "C" fn kagari_struct_get_field(
     run(unsafe { errors(out_err) }, || {
         let out = unsafe { required(out_val)? };
         with_actor(rt, |actor| {
-            let Lease::Struct(receiver) = actor.roots.get(root)? else {
+            let Lease::Struct(receiver) = actor.roots().get(root)?.clone() else {
                 return Err(Failure::invalid("expected struct root"));
             };
             // SAFETY: caller retains the name bytes through this read.
             let name = unsafe { text(field_name)? };
             let value = actor
                 .vm
-                .get_struct_field_dynamic_rooted(receiver, name, &CancellationToken::default())
+                .get_struct_field_dynamic_rooted(&receiver, name, &CancellationToken::default())
                 .map_err(|error| match error {
                     ReflectionAccessError::Fault(fault) => Failure::from(fault),
                     ReflectionAccessError::Missing => {
@@ -277,7 +324,7 @@ pub unsafe extern "C" fn kagari_struct_get_field(
                     }
                     _ => Failure::invalid(error.to_string()),
                 })?;
-            *out = actor.roots.encode(value)?;
+            *out = actor.state().roots.encode(value)?;
             Ok(())
         })
     })
@@ -293,7 +340,8 @@ pub unsafe extern "C" fn kagari_root_clone(
     run(unsafe { errors(out_err) }, || {
         let out = unsafe { required(out_copy)? };
         with_actor(rt, |actor| {
-            *out = actor.roots.insert(actor.roots.get(root)?.clone())?;
+            let roots = &mut actor.state().roots;
+            *out = roots.insert(roots.get(root)?.clone())?;
             Ok(())
         })
     })
@@ -301,7 +349,9 @@ pub unsafe extern "C" fn kagari_root_clone(
 
 #[unsafe(no_mangle)]
 pub extern "C" fn kagari_root_drop(rt: *mut KagariRuntime, root: KagariRoot) -> KagariStatus {
-    run(None, || with_actor(rt, |actor| actor.roots.remove(root)))
+    run(None, || {
+        with_actor(rt, |actor| actor.state().roots.remove(root))
+    })
 }
 
 #[unsafe(no_mangle)]
@@ -315,7 +365,7 @@ pub unsafe extern "C" fn kagari_string_new(
         let out = unsafe { required(out_root)? };
         with_actor(rt, |actor| {
             let root = actor.vm.root_string(unsafe { text(string)? })?;
-            *out = actor.roots.insert(Lease::String(root))?;
+            *out = actor.state().roots.insert(Lease::String(root))?;
             Ok(())
         })
     })
@@ -331,7 +381,7 @@ pub unsafe extern "C" fn kagari_string_copy(
     run(unsafe { errors(out_err) }, || {
         let out = unsafe { required(out_bytes)? };
         with_actor(rt, |actor| {
-            let Lease::String(root) = actor.roots.get(root)? else {
+            let Lease::String(root) = actor.roots().get(root)? else {
                 return Err(Failure::invalid("expected string root"));
             };
             *out = owned(KagariBytes(actor.vm.borrow(root)?.as_bytes().to_vec()));

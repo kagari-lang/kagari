@@ -74,6 +74,10 @@
 
 #define KAGARI_ERR_VERIFY 5
 
+#define KAGARI_HOST_SHARED 0
+
+#define KAGARI_HOST_UNIQUE 1
+
 #define KAGARI_JIT_EAGER 1
 
 #define KAGARI_JIT_OFF 0
@@ -95,6 +99,8 @@
 #define KAGARI_STD_MATH (1 << 1)
 
 #define KAGARI_STD_RANDOM (1 << 2)
+
+#define KAGARI_TYPE_ARRAY 18
 
 /**
  * Signature only. String and struct values both travel as KAGARI_VAL_ROOT.
@@ -147,20 +153,26 @@ typedef struct KagariError KagariError;
 
 typedef struct KagariFunc KagariFunc;
 
+/**
+ * Bound to one program installation, including its compatible reloads.
+ */
+typedef struct KagariHostTypeId KagariHostTypeId;
+
 typedef struct KagariModuleBuilder KagariModuleBuilder;
 
 typedef struct KagariNativeCtx KagariNativeCtx;
 
 typedef struct KagariPreparedUpdate KagariPreparedUpdate;
 
+/**
+ * A revocation token, independent of all script proxies. Free it even after
+ * removal. Freeing the token alone does not remove the object.
+ */
+typedef struct KagariRegisteredHost KagariRegisteredHost;
+
 typedef struct KagariRuntime KagariRuntime;
 
 typedef struct KagariSharedProgram KagariSharedProgram;
-
-typedef struct KagariSlice {
-  const uint8_t *ptr;
-  size_t len;
-} KagariSlice;
 
 typedef uint32_t KagariStatus;
 
@@ -170,28 +182,19 @@ typedef struct KagariRoot {
   uint32_t generation;
 } KagariRoot;
 
-typedef struct KagariRuntimeLimits {
-  size_t max_stack_bytes;
-  size_t max_heap_bytes;
-} KagariRuntimeLimits;
+typedef uint32_t KagariValTag;
 
 /**
- * Use scalar tags or KAGARI_TYPE_STRING / KAGARI_TYPE_STRUCT, never KAGARI_VAL_ROOT.
- * The struct carrier does not override the exact nominal type checked at invocation.
+ * Arguments: userdata, read-only data, writable data, element count.
+ * Only the selected pointer is non-NULL; never dereference it at count zero.
+ * Do not retain either pointer, unwind or longjmp through the callback.
  */
-typedef struct KagariSignatureDesc {
-  const uint32_t *params;
-  size_t param_count;
-  uint32_t return_type;
-} KagariSignatureDesc;
+typedef KagariStatus (*KagariArrayVisitor)(void*, const void*, void*, size_t);
 
-typedef struct KagariFnDesc {
-  struct KagariSlice name;
-  struct KagariSignatureDesc signature;
-  uint32_t effects;
-} KagariFnDesc;
-
-typedef uint32_t KagariValTag;
+typedef struct KagariSlice {
+  const uint8_t *ptr;
+  size_t len;
+} KagariSlice;
 
 typedef union KagariPayload {
   int64_t i64;
@@ -211,6 +214,32 @@ typedef struct KagariVal {
   union KagariPayload as;
 } KagariVal;
 
+typedef struct KagariRuntimeLimits {
+  size_t max_stack_bytes;
+  size_t max_heap_bytes;
+} KagariRuntimeLimits;
+
+/**
+ * Use scalar tags, HOST_OBJ, CALLBACK or KAGARI_TYPE_* codes, never KAGARI_VAL_ROOT.
+ * The struct carrier does not override the exact nominal type checked at invocation.
+ */
+typedef struct KagariSignatureDesc {
+  const uint32_t *params;
+  size_t param_count;
+  uint32_t return_type;
+} KagariSignatureDesc;
+
+typedef struct KagariFnDesc {
+  struct KagariSlice name;
+  struct KagariSignatureDesc signature;
+  uint32_t effects;
+  /**
+   * Exact signatures in CALLBACK parameter order; no nested callbacks.
+   */
+  const struct KagariSignatureDesc *callbacks;
+  size_t callback_count;
+} KagariFnDesc;
+
 /**
  * Arguments, temporary roots and ctx are borrowed only during this callback on
  * this thread. Initialize the tagged result on success. A non-null error must
@@ -226,6 +255,59 @@ typedef KagariStatus (*KagariHostFn)(void*,
 typedef void (*KagariDropFn)(void*);
 
 /**
+ * The first argument is the borrowed payload, writable only for UNIQUE.
+ */
+typedef KagariStatus (*KagariHostMethodFn)(void*, const struct KagariVal*, size_t, struct KagariVal*);
+
+typedef struct KagariHostMethodDesc {
+  struct KagariSlice receiver;
+  struct KagariSlice name;
+  /**
+   * Excludes the leading receiver.
+   */
+  struct KagariSignatureDesc signature;
+  uint32_t access;
+  KagariHostMethodFn invoke;
+} KagariHostMethodDesc;
+
+/**
+ * All object callbacks are synchronous and non-reentrant. Never unwind,
+ * longjmp, save a receiver/argument pointer or access a shared receiver mutably.
+ * Only scalar values travel through these callbacks (also Unit for methods).
+ */
+typedef KagariStatus (*KagariHostGetFn)(const void*, struct KagariVal*);
+
+/**
+ * Validate without mutating the receiver. Write owned preparation state to
+ * out_prepared. Non-null state is passed to drop_prepared (if supplied)
+ * on failure, cancellation or after commit.
+ */
+typedef KagariStatus (*KagariHostPrepareFn)(const void*, struct KagariVal, void**);
+
+/**
+ * Infallibly publish a prepared change. The preparation state is borrowed.
+ */
+typedef void (*KagariHostCommitFn)(void*, void*);
+
+typedef struct KagariFieldDesc {
+  struct KagariSlice name;
+  uint32_t value_type;
+  KagariHostGetFn get;
+  /**
+   * For a readonly field leave prepare, commit and drop_prepared NULL.
+   */
+  KagariHostPrepareFn prepare;
+  KagariHostCommitFn commit;
+  KagariDropFn drop_prepared;
+} KagariFieldDesc;
+
+typedef struct KagariHostTypeDesc {
+  struct KagariSlice name;
+  const struct KagariFieldDesc *fields;
+  size_t field_count;
+} KagariHostTypeDesc;
+
+/**
  * Package ID is opaque, not a path. Zero segments denotes its root module.
  */
 typedef struct KagariModuleIdentity {
@@ -239,6 +321,19 @@ extern "C" {
 #endif // __cplusplus
 
 uint32_t kagari_abi_version(void);
+
+/**
+ * Visit a fixed numeric array once. Kind must be its exact numeric KAGARI_VAL_* tag.
+ * The runtime remains busy even for empty arrays. A non-OK visitor status becomes
+ * KAGARI_ERR_HOST_CALLBACK; writes already made remain visible.
+ */
+KagariStatus kagari_array_with_slice(struct KagariRuntime *rt,
+                                     struct KagariRoot root,
+                                     KagariValTag kind,
+                                     bool writable,
+                                     KagariArrayVisitor visitor,
+                                     void *userdata,
+                                     struct KagariError **out_err);
 
 void kagari_bytes_free(struct KagariBytes *bytes);
 
@@ -258,7 +353,26 @@ uint32_t kagari_capabilities(void);
 
 void *kagari_ctx_actor_data(struct KagariNativeCtx *ctx);
 
+/**
+ * Reenter synchronously using callback-local handles. Results are temporary.
+ */
+KagariStatus kagari_ctx_call_callback(struct KagariNativeCtx *ctx,
+                                      struct KagariRoot callback,
+                                      const struct KagariVal *args,
+                                      size_t argc,
+                                      struct KagariVal *out_ret,
+                                      struct KagariError **out_err);
+
 bool kagari_ctx_is_cancelled(struct KagariNativeCtx *ctx);
+
+/**
+ * Promote a temporary, parkable callback or string lease to the owning actor.
+ * The result is released with kagari_root_drop after the outer call.
+ */
+KagariStatus kagari_ctx_root_retain(struct KagariNativeCtx *ctx,
+                                    struct KagariRoot root,
+                                    struct KagariRoot *out_root,
+                                    struct KagariError **out_err);
 
 KagariStatus kagari_ctx_set_error(struct KagariNativeCtx *ctx, struct KagariSlice message);
 
@@ -374,6 +488,8 @@ uint32_t kagari_func_param_type(const struct KagariFunc *func, size_t index);
  */
 uint32_t kagari_func_return_type(const struct KagariFunc *func);
 
+void kagari_host_type_id_free(struct KagariHostTypeId *id);
+
 /**
  * On success the provider owns userdata until its last user drops. The host
  * guarantees concurrent use and destruction on any thread. Descriptors are copied.
@@ -384,6 +500,22 @@ KagariStatus kagari_module_add_fn(struct KagariModuleBuilder *module,
                                   void *userdata,
                                   KagariDropFn drop_userdata,
                                   struct KagariError **out_err);
+
+/**
+ * Register a checked shared or unique method. No NativeCtx or actor reentry
+ * is available during payload access. Parameter and result tags are exact.
+ */
+KagariStatus kagari_module_add_host_method(struct KagariModuleBuilder *module,
+                                           const struct KagariHostMethodDesc *desc,
+                                           struct KagariError **out_err);
+
+/**
+ * Copy a nominal declaration and its adapters. Callbacks must remain valid
+ * for the lifetime of all users of the installed provider, on any actor thread.
+ */
+KagariStatus kagari_module_add_host_type(struct KagariModuleBuilder *module,
+                                         const struct KagariHostTypeDesc *desc,
+                                         struct KagariError **out_err);
 
 void kagari_module_builder_free(struct KagariModuleBuilder *module);
 
@@ -400,6 +532,14 @@ KagariStatus kagari_program_bind_func(const struct KagariSharedProgram *program,
                                       const struct KagariSignatureDesc *expected_sig,
                                       struct KagariFunc **out_func,
                                       struct KagariError **out_err);
+
+/**
+ * Resolve a fully qualified declaration such as game::Player in this program.
+ */
+KagariStatus kagari_program_bind_host_type(const struct KagariSharedProgram *program,
+                                           struct KagariSlice path,
+                                           struct KagariHostTypeId **out_type,
+                                           struct KagariError **out_err);
 
 struct KagariSharedProgram *kagari_program_clone(const struct KagariSharedProgram *program);
 
@@ -453,6 +593,8 @@ KagariStatus kagari_program_try_bind_func(const struct KagariSharedProgram *prog
                                           struct KagariFunc **out_func,
                                           struct KagariError **out_err);
 
+void kagari_registered_host_free(struct KagariRegisteredHost *registration);
+
 KagariStatus kagari_root_clone(struct KagariRuntime *rt,
                                struct KagariRoot root,
                                struct KagariRoot *out_copy,
@@ -469,9 +611,65 @@ KagariStatus kagari_runtime_call(struct KagariRuntime *rt,
                                  struct KagariError **out_err);
 
 /**
+ * Invoke a retained callback on its actor, adopting any compatible publication.
+ */
+KagariStatus kagari_runtime_call_callback(struct KagariRuntime *rt,
+                                          struct KagariRoot callback,
+                                          const struct KagariVal *args,
+                                          size_t argc,
+                                          const struct KagariCancel *cancel,
+                                          struct KagariVal *out_ret,
+                                          struct KagariError **out_err);
+
+/**
+ * Exclusively lend a non-null payload for one synchronous KAGARI_CALL_SCOPED
+ * activation. The bound signature includes the receiver; args excludes it.
+ * The payload must satisfy the bound type's callback contract and must not
+ * alias any registered payload. No destructor is run. The loan cannot escape.
+ */
+KagariStatus kagari_runtime_call_scoped(struct KagariRuntime *rt,
+                                        const struct KagariFunc *func,
+                                        const struct KagariHostTypeId *id,
+                                        void *payload,
+                                        const struct KagariVal *args,
+                                        size_t argc,
+                                        const struct KagariCancel *cancel,
+                                        struct KagariVal *out_ret,
+                                        struct KagariError **out_err);
+
+/**
  * Free only while idle. Active runtimes cannot be destroyed by nested callbacks.
  */
 void kagari_runtime_free(struct KagariRuntime *rt);
+
+/**
+ * On success transfer exclusive ownership until removal or shutdown. The
+ * object must satisfy this exact declaration's callback contract. Both it and
+ * its destructor must be safe to move to any thread owning the actor.
+ * Use service handles for thread-affine objects. On failure retain ownership.
+ */
+KagariStatus kagari_runtime_register_host(struct KagariRuntime *rt,
+                                          const struct KagariHostTypeId *id,
+                                          void *payload,
+                                          KagariDropFn drop_payload,
+                                          struct KagariRegisteredHost **out_registration,
+                                          struct KagariError **out_err);
+
+/**
+ * Immediately revoke existing proxies. The token remains caller-owned.
+ */
+KagariStatus kagari_runtime_remove_host(struct KagariRuntime *rt,
+                                        const struct KagariRegisteredHost *registration,
+                                        struct KagariError **out_err);
+
+/**
+ * The new proxy travels as KAGARI_VAL_HOST_OBJ. Dropping it never revokes
+ * the registration. Each proxy is independently owned by the caller.
+ */
+KagariStatus kagari_runtime_root_host(struct KagariRuntime *rt,
+                                      const struct KagariRegisteredHost *registration,
+                                      struct KagariRoot *out_root,
+                                      struct KagariError **out_err);
 
 /**
  * Unwraps one outer Core Result. Err is normal completion with the flag set.

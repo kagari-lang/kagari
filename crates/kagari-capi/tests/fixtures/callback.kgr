@@ -1,0 +1,35 @@
+use alloc::string::String;
+
+use core::cmp::PartialOrd;
+
+use game::visit;
+
+fn version() -> i32 {
+    1
+}
+
+fn descend(n: i32) -> i32 {
+    if n <= 0 {
+        return 0;
+    }
+    descend(n - 1) + 1
+}
+
+pub fn run(depth: i32) -> i32 {
+    val prefix = "retained";
+    visit(
+        |n| {
+            var i = 0;
+            var text = prefix;
+            while i < 5000 {
+                text = prefix + "!";
+                i += 1;
+            }
+            if text == "retained!" {
+                return 10 + version() + descend(n);
+            }
+            0
+        },
+        depth,
+    )
+}

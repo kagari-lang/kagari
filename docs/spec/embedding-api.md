@@ -46,8 +46,8 @@ fn add(program: &Program, actor: &mut Runtime) -> kagari::Result<()> {
 }
 ```
 
-Dynamic calls support unit, exact scalar types, strings and actor-local struct
-roots. `Value::StringRoot` passes an existing actor string as input without
+Dynamic calls support unit, exact scalar types, strings and actor-local struct,
+Host, synchronous callback and fixed numeric array roots. `Value::StringRoot` passes an existing actor string as input without
 copying its text. `call_dynamic` and `call_dynamic_with_cancel` return owned
 `Value::String` results subject to conversion limits. `call_dynamic_rooted_with_cancel`
 and `entry_dynamic_rooted` instead return the original string as an actor-local
@@ -135,7 +135,8 @@ for header, export, static-link and dynamic host checks.
 ### Dynamic providers
 
 `ModuleBuilder::dynamic_func` accepts exact `ValType` descriptors for unit,
-scalars and strings. It uses the same conservative effects as `func_with_ctx`
+scalars, strings and synchronous callback inputs over those built-ins. It uses
+the same conservative effects as `func_with_ctx`
 and requires no source parser. String arguments are actor-local leases. Rust
 callbacks may return a lease from this actor or an owned string.
 
@@ -147,6 +148,28 @@ the invoking thread during that call. Use context helpers, not the active runtim
 handle, to inspect actor data, create or copy strings, or observe cancellation.
 `kagari_ctx_set_error` records a Host failure. Returning success cannot override
 observed cancellation, stack exhaustion, allocation failure or resource limits.
+
+`KagariFnDesc.callbacks` supplies one exact signature per callback parameter,
+in order. `kagari_ctx_call_callback` reenters on the active publication using
+callback-local roots. `kagari_ctx_root_retain` promotes a parkable argument to
+an independently owned actor handle. `kagari_runtime_call_callback` adopts the
+current publication: the retained body stays pinned but ordinary inner calls
+use current implementations. Closures carrying scoped capabilities cannot be
+retained. Release actor handles with `kagari_root_drop`.
+
+`ModuleBuilder::dynamic_host_type` declares nominal types. Bind a qualified
+name with `Program::dynamic_host_type` or `kagari_program_bind_host_type` for
+one installation. The schema and installation, not the payload type, authorize
+registration. A durable registration outlives its proxies; removal revokes all
+aliases. Foreign payloads and destructors must be movable between actor threads.
+A scoped binding lends the leading Host argument exclusively for one synchronous
+call without transfer of ownership. Methods and field callbacks cannot reenter;
+scalar writes prepare under shared access and commit only after revalidation.
+
+`kagari_array_with_slice` lends one exact numeric array to a synchronous visitor.
+Only the selected read or write pointer is valid during the visit. The actor
+rejects reentry and conflicting loans even for empty arrays. Visitor failure
+does not undo writes.
 
 ## Build features and installation
 

@@ -9,14 +9,15 @@ pub(crate) mod reload;
 use self::debug::Server;
 #[cfg(feature = "source")]
 use crate::engine::source::replay::SourceState;
-use crate::{Engine, Result, Runtime, RuntimeLimits};
+use crate::{Engine, Error, Result, Runtime, RuntimeLimits, module};
+use kagari_base::identity::DefinitionKind;
 #[cfg(all(feature = "debug-server", not(target_family = "wasm")))]
 use kagari_bytecode::source_package::SourcePackage;
 use kagari_exec::exports::path::PublicPathError;
 use kagari_runtime::compact::{
     self, AsyncFunc, AsyncStructMethod, BindError, CallParameters, CallResult, ConversionLimits,
-    Func, FunctionMetadata, ScopedFunc, StructField, StructFunc, StructMethod, TypeMetadata,
-    TypeMetadataError, TypedFunc, ValueType,
+    DynamicHostTypeId, Func, FunctionMetadata, ScopedFunc, StructField, StructFunc, StructMethod,
+    TypeMetadata, TypeMetadataError, TypedFunc, ValueType,
 };
 use kagari_types::ty::Ty;
 #[cfg(any(
@@ -205,6 +206,18 @@ impl Program {
         path: &str,
     ) -> Result<ScopedFunc<T, A, R>> {
         Ok(self.inner.bind_scoped_from_signature(path)?)
+    }
+
+    /// Bind a qualified Host declaration (e.g. `game::Player`) to this installation.
+    /// Several declarations may use the same Rust payload type.
+    pub fn dynamic_host_type<T: Any + Send>(&self, path: &str) -> Result<DynamicHostTypeId<T>> {
+        let (module, name) = path
+            .rsplit_once("::")
+            .ok_or(Error::Bind(BindError::Missing))?;
+        let id = module::owner(module)?
+            .child(DefinitionKind::HostType, name, 0)
+            .map_err(|_| Error::Bind(BindError::Missing))?;
+        Ok(self.inner.dynamic_host_type(&id)?)
     }
 
     /// Bind a dynamic call and inspect its supported signature.

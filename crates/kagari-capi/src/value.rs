@@ -2,8 +2,8 @@
 
 use crate::abi::{Failure, KAGARI_ERR_INVALID_STATE, KAGARI_ERR_UNSUPPORTED, Result};
 use kagari::{
-    ValType, Value,
-    advanced::{StringRoot, StructRoot},
+    Error, ValType, Value,
+    advanced::{CancellationToken, StringRoot, StructRoot},
 };
 
 pub type KagariValTag = u32;
@@ -26,6 +26,7 @@ pub const KAGARI_VAL_CALLBACK: u32 = 15;
 /// Signature only. String and struct values both travel as KAGARI_VAL_ROOT.
 pub const KAGARI_TYPE_STRING: u32 = 16;
 pub const KAGARI_TYPE_STRUCT: u32 = 17;
+pub const KAGARI_TYPE_ARRAY: u32 = 18;
 
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
@@ -81,7 +82,7 @@ pub(crate) fn provider_type(code: u32) -> Result<ValType> {
         KAGARI_VAL_F64 => ValType::F64,
         KAGARI_VAL_CHAR => ValType::Char,
         KAGARI_TYPE_STRING => ValType::String,
-        KAGARI_TYPE_STRUCT | KAGARI_VAL_HOST_OBJ | KAGARI_VAL_CALLBACK => {
+        KAGARI_TYPE_STRUCT | KAGARI_TYPE_ARRAY | KAGARI_VAL_HOST_OBJ | KAGARI_VAL_CALLBACK => {
             return Err(Failure::new(
                 KAGARI_ERR_UNSUPPORTED,
                 "unsupported provider carrier",
@@ -108,6 +109,9 @@ pub(crate) fn type_code(ty: &ValType) -> u32 {
         ValType::Char => KAGARI_VAL_CHAR,
         ValType::String => KAGARI_TYPE_STRING,
         ValType::Struct(_) => KAGARI_TYPE_STRUCT,
+        ValType::Host(_) => KAGARI_VAL_HOST_OBJ,
+        ValType::Callback(_) => KAGARI_VAL_CALLBACK,
+        ValType::Array(_) => KAGARI_TYPE_ARRAY,
     }
 }
 
@@ -115,6 +119,9 @@ pub(crate) fn type_code(ty: &ValType) -> u32 {
 pub(crate) enum Lease {
     String(StringRoot),
     Struct(StructRoot),
+    Host(Value),
+    Callback(Value),
+    Array(Value),
 }
 
 struct Slot {
@@ -188,6 +195,23 @@ impl Roots {
         Ok(())
     }
 
+    pub(crate) unsafe fn arguments(
+        &self,
+        inputs: &[KagariVal],
+        cancel: &CancellationToken,
+    ) -> Result<Vec<Value>> {
+        let mut values = Vec::new();
+        values
+            .try_reserve_exact(inputs.len())
+            .map_err(|_| Failure::invalid("too many arguments"))?;
+        for arg in inputs {
+            cancel.check().map_err(Error::from)?;
+            // SAFETY: each input is initialized according to its tag.
+            values.push(unsafe { self.decode(arg)? });
+        }
+        Ok(values)
+    }
+
     pub(crate) unsafe fn decode(&self, input: &KagariVal) -> Result<Value> {
         if input.reserved != 0 {
             return Err(Failure::invalid("nonzero reserved bits"));
@@ -220,15 +244,15 @@ impl Roots {
                         .and_then(char::from_u32)
                         .ok_or_else(|| Failure::invalid("invalid Unicode scalar"))?,
                 ),
-                KAGARI_VAL_ROOT => match self.get(data.root)? {
-                    Lease::String(root) => Value::StringRoot(root.clone()),
-                    Lease::Struct(root) => Value::Struct(root.clone()),
-                },
-                KAGARI_VAL_HOST_OBJ | KAGARI_VAL_CALLBACK => {
-                    return Err(Failure::new(
-                        KAGARI_ERR_UNSUPPORTED,
-                        "Host and callback values are not yet supported",
-                    ));
+                KAGARI_VAL_ROOT | KAGARI_VAL_HOST_OBJ | KAGARI_VAL_CALLBACK => {
+                    match (input.tag, self.get(data.root)?) {
+                        (KAGARI_VAL_ROOT, Lease::String(root)) => Value::StringRoot(root.clone()),
+                        (KAGARI_VAL_ROOT, Lease::Struct(root)) => Value::Struct(root.clone()),
+                        (KAGARI_VAL_ROOT, Lease::Array(v))
+                        | (KAGARI_VAL_HOST_OBJ, Lease::Host(v))
+                        | (KAGARI_VAL_CALLBACK, Lease::Callback(v)) => v.clone(),
+                        _ => return Err(Failure::invalid("root kind does not match tag")),
+                    }
                 }
                 _ => return Err(Failure::invalid("unknown value tag")),
             }
@@ -262,6 +286,9 @@ impl Roots {
             }
             Value::StringRoot(root) => return self.root_value(Lease::String(root)),
             Value::Struct(root) => return self.root_value(Lease::Struct(root)),
+            Value::Array(_) => return self.root_value(Lease::Array(value)),
+            Value::Host(_) => out.r#as.root = self.insert(Lease::Host(value))?,
+            Value::Callback(_) => out.r#as.root = self.insert(Lease::Callback(value))?,
         }
         Ok(out)
     }

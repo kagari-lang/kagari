@@ -7,7 +7,7 @@ use smallvec::SmallVec;
 
 use crate::{
     api::{
-        runtime::dynamic::{ValType, Value},
+        runtime::dynamic::{ValType, Value, callback::DynamicCallbackRoot},
         value::StringRoot,
     },
     native::{
@@ -20,8 +20,7 @@ use crate::{
 use super::{ArgumentCursor, callback};
 
 impl Callback {
-    /// Bind a synchronous provider over built-in values. Struct layouts require
-    /// installation-specific evidence and are not provider descriptors.
+    /// Bind a synchronous provider over built-in values and direct script callback parameters.
     pub fn dynamic(
         params: &[ValType],
         result: ValType,
@@ -33,7 +32,7 @@ impl Callback {
         let signature = Signature {
             params: params
                 .iter()
-                .map(ValType::provider_type)
+                .map(ValType::provider_param)
                 .collect::<Option<_>>()?,
             result: result.provider_type()?,
         };
@@ -44,21 +43,23 @@ impl Callback {
             args.try_reserve_exact(signature.params.len())
                 .map_err(|_| Fault::AllocationFailure)?;
             for ty in &signature.params {
-                let TyKind::Builtin(kind) = ty.kind() else {
-                    return Err(Fault::InvalidEntry.into());
-                };
-                args.push(match kind {
-                    BuiltinType::Unit => {
+                args.push(match ty.kind() {
+                    TyKind::Function { .. } => {
+                        let input = cursor.reference::<DynamicCallbackRoot>(&cx);
+                        Value::Callback(DynamicCallbackRoot::new(ty, cx.root_argument(&input)?)?)
+                    }
+                    TyKind::Builtin(BuiltinType::Unit) => {
                         cursor.scalar::<()>(&cx)?;
                         Value::Unit
                     }
-                    BuiltinType::String => {
+                    TyKind::Builtin(BuiltinType::String) => {
                         let input = cursor.reference::<StringRoot>(&cx);
                         Value::StringRoot(StringRoot(cx.root_argument(&input)?))
                     }
-                    _ => ValType::builtin(*kind)
+                    TyKind::Builtin(kind) => ValType::builtin(*kind)
                         .map_err(|_| Fault::InvalidEntry)?
                         .decode_scalar(cursor.scalar_bits(&cx))?,
+                    _ => return Err(Fault::InvalidEntry.into()),
                 });
             }
             let output = invoke(&mut cx, &args)?;

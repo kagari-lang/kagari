@@ -7,10 +7,10 @@ use crate::{
         KagariCancel, KagariError, KagariSlice, KagariStatus, Result, bytes, free, guard, owned,
         read, required, run, slice, text,
     },
-    value::{KAGARI_TYPE_STRING, KAGARI_TYPE_STRUCT, KAGARI_VAL_CHAR, KAGARI_VAL_UNIT, type_code},
+    value::{KAGARI_TYPE_ARRAY, KAGARI_VAL_CHAR, KAGARI_VAL_HOST_OBJ, KAGARI_VAL_UNIT, type_code},
 };
 use kagari::{
-    Error, Func, Program,
+    Error, Func, Program, ValType,
     advanced::{
         BindError, MAX_IDENTITY_PATH_BYTES, MAX_IDENTITY_PATH_SEGMENTS, ModuleIdentity,
         PreparedUpdate,
@@ -26,7 +26,7 @@ pub struct KagariSharedProgram(pub(crate) Program);
 
 pub struct KagariPreparedUpdate(PreparedUpdate);
 
-pub struct KagariFunc(pub(crate) Func);
+pub struct KagariFunc(pub(crate) Func, pub(crate) u32);
 
 /// Package ID is opaque, not a path. Zero segments denotes its root module.
 #[repr(C)]
@@ -36,7 +36,7 @@ pub struct KagariModuleIdentity {
     pub segment_count: usize,
 }
 
-/// Use scalar tags or KAGARI_TYPE_STRING / KAGARI_TYPE_STRUCT, never KAGARI_VAL_ROOT.
+/// Use scalar tags, HOST_OBJ, CALLBACK or KAGARI_TYPE_* codes, never KAGARI_VAL_ROOT.
 /// The struct carrier does not override the exact nominal type checked at invocation.
 #[repr(C)]
 pub struct KagariSignatureDesc {
@@ -228,11 +228,11 @@ unsafe fn bind(
         )
     };
     match call_kind {
-        KAGARI_CALL_SYNC => {}
-        KAGARI_CALL_ASYNC | KAGARI_CALL_SCOPED => {
+        KAGARI_CALL_SYNC | KAGARI_CALL_SCOPED => {}
+        KAGARI_CALL_ASYNC => {
             return Err(Failure::new(
                 KAGARI_ERR_UNSUPPORTED,
-                "async and scoped bindings are not yet supported",
+                "async bindings are not yet supported",
             ));
         }
         _ => return Err(Failure::invalid("unknown call kind")),
@@ -244,7 +244,7 @@ unsafe fn bind(
         if !params.iter().chain([&signature.return_type]).all(|&code| {
             matches!(
                 code,
-                KAGARI_VAL_UNIT..=KAGARI_VAL_CHAR | KAGARI_TYPE_STRING | KAGARI_TYPE_STRUCT
+                KAGARI_VAL_UNIT..=KAGARI_VAL_CHAR | KAGARI_VAL_HOST_OBJ..=KAGARI_TYPE_ARRAY
             )
         }) {
             return Err(Failure::invalid("unknown signature type code"));
@@ -270,7 +270,10 @@ unsafe fn bind(
     {
         return Err(Error::from(BindError::Signature).into());
     }
-    *out = owned(KagariFunc(func));
+    if call_kind == KAGARI_CALL_SCOPED && !matches!(func.params().first(), Some(ValType::Host(_))) {
+        return Err(Error::from(BindError::Signature).into());
+    }
+    *out = owned(KagariFunc(func, call_kind));
     Ok(())
 }
 

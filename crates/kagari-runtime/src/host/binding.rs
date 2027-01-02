@@ -23,7 +23,8 @@ use kagari_types::{
 };
 
 use crate::{
-    host::{HostError, HostField},
+    api::runtime::dynamic::{ValType, Value},
+    host::{Getter, HostError, HostField, Prepare},
     scalar::{self, Scalar},
 };
 
@@ -342,6 +343,91 @@ impl<T: Any + Send, V: FieldCarrier> HostFieldBinding<T, V> {
                 }) as Box<ErasedPrepare>
             }),
         }
+    }
+}
+
+/// A descriptor-backed scalar or owned String field. Getters and preparation
+/// borrow shared state; only an accepted commit receives exclusive access.
+pub struct DynamicHostField<T> {
+    name: String,
+    ty: ValType,
+    get: Box<Getter<T, Value>>,
+    prepare: Option<Box<Prepare<T, Value>>>,
+}
+
+impl<T: Any + Send> DynamicHostField<T> {
+    pub fn new(
+        name: impl Into<String>,
+        ty: ValType,
+        get: impl Fn(&T) -> Result<Value, HostError> + Send + Sync + 'static,
+    ) -> Self {
+        Self {
+            name: name.into(),
+            ty,
+            get: Box::new(get),
+            prepare: None,
+        }
+    }
+
+    /// Preparation may fail, but must not mutate the target. The resulting
+    /// action must be infallible, non-reentrant and safe to drop uncommitted.
+    pub fn with_setter<C: FnOnce(&mut T) + 'static>(
+        mut self,
+        prepare: impl Fn(&T, Value) -> Result<C, HostError> + Send + Sync + 'static,
+    ) -> Self {
+        self.prepare = Some(Box::new(move |value, next| {
+            Ok(Box::new(prepare(value, next)?))
+        }));
+        self
+    }
+
+    pub(crate) fn name(&self) -> &str {
+        &self.name
+    }
+
+    pub fn definition(&self) -> Option<FieldDef> {
+        if self.ty == ValType::Unit {
+            return None;
+        }
+        Some(FieldDef {
+            host_policy: Some(HostFieldPolicy { readable: true }),
+            visibility: Visibility::Public,
+            name: self.name.clone(),
+            ty: self.ty.provider_type()?,
+            mutable: self.prepare.is_some(),
+        })
+    }
+
+    pub(crate) fn bind(
+        self,
+        bindings: &mut HostBindings,
+        id: &HostFieldRef,
+    ) -> Result<(), HostFault> {
+        let Self {
+            ty, get, prepare, ..
+        } = self;
+        // Dispatch once at installation. The typed adapter then validates the
+        // exact schema and all incoming bits before invoking user preparation.
+        macro_rules! bind {
+            ($($tag:ident),+) => {
+                match ty {
+                    $(ValType::$tag => {
+                        let mut binding = HostFieldBinding::new(move |owner| match get(owner)? {
+                            Value::$tag(value) => Ok(value),
+                            _ => Err(HostError::new("Host field result type mismatch")),
+                        });
+                        if let Some(prepare) = prepare {
+                            binding = binding.with_setter(move |owner, value| prepare(owner, Value::$tag(value)));
+                        }
+                        bindings.bind_field(id, binding)
+                    },)+
+                    _ => Err(HostFault::UnsupportedFieldType),
+                }
+            };
+        }
+        bind!(
+            I8, I16, I32, I64, U8, U16, U32, U64, F32, F64, Bool, Char, String
+        )
     }
 }
 

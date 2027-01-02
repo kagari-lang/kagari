@@ -894,11 +894,13 @@ fn dynamic_rejection_precedes_script_effects_and_the_handle_remains_reusable() -
         .compile(include_str!("fixtures/sdk/values/effects.kgr"))?;
     let add = program.function("add")?;
     assert!(matches!(
-        program.function("snapshot"),
+        program.function("non_numeric"),
         Err(Error::Bind(BindError::Signature))
     ));
     let calls = program.bind::<(), i32>("calls")?;
     let mut actor = program.actor();
+    let snapshot = actor.call_dynamic(&program.function("snapshot")?, &[])?;
+    assert_eq!(actor.borrow_dynamic_array::<i32>(&snapshot)?, &[0]);
     assert_eq!(
         actor
             .call_dynamic(&add, &[Value::I32(1)])

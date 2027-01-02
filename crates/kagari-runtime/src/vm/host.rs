@@ -51,8 +51,17 @@ pub(super) fn validate_sdk_host_result<T: HostType>(
     access: Option<&HostAccess<'_>>,
     root: &TypedRoot,
 ) -> Result<(), Fault> {
+    validate_host_result(heap, access, root, sdk_host_schema::<T>(image)?.ty())
+}
+
+fn validate_host_result(
+    heap: &GcHeap,
+    access: Option<&HostAccess<'_>>,
+    root: &TypedRoot,
+    expected: &Ty,
+) -> Result<(), Fault> {
     let slot = heap.root_slot(root.root())?;
-    if root.ty() != sdk_host_schema::<T>(image)?.ty() {
+    if root.ty() != expected {
         return Err(HostFault::SchemaMismatch.into());
     }
     // SAFETY: the checked actor-local root stays live throughout this non-collecting read.
@@ -69,6 +78,22 @@ pub(super) fn validate_sdk_host_result<T: HostType>(
 impl Vm {
     pub(crate) fn sdk_host_schema<T: HostType>(&self) -> Result<&Arc<HostSchema>, Fault> {
         sdk_host_schema::<T>(&self.view.revision)
+    }
+
+    pub(crate) fn check_host_lineage(&self, lineage: u64) -> Result<(), Fault> {
+        if self.view.revision.code.lineage_id() != lineage {
+            return Err(Fault::StaleImage);
+        }
+        Ok(())
+    }
+
+    pub(crate) fn check_dynamic_host(&mut self, root: &TypedRoot, ty: &Ty) -> Result<(), Fault> {
+        validate_host_result(
+            &self.heap,
+            self.host.as_mut().map(|host| host.access()).as_ref(),
+            root,
+            ty,
+        )
     }
 
     pub(crate) fn registered_receiver(

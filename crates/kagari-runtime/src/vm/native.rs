@@ -32,6 +32,7 @@ use crate::{
         runtime::{
             completion::{Completion, PendingValue},
             conversion::{CallParameters, CallResult, invoke_callback},
+            dynamic::{Value as DynamicValue, callback},
         },
         value::{CallbackRoot, NativeRoot, StringRoot},
     },
@@ -258,6 +259,25 @@ impl<'call, 'vm> NativeCtx<'call, 'vm> {
                 execution,
                 callback,
                 inputs,
+                execution.cancel,
+                Execution::reenter_callback,
+            )
+        })
+    }
+
+    /// Invoke a dynamic callback in this turn, keeping string results rooted.
+    /// Terminal failures remain sticky even if the provider returns success.
+    pub fn call_dynamic_callback(
+        &mut self,
+        callback: &DynamicValue,
+        args: &[DynamicValue],
+    ) -> Result<DynamicValue, NativeFault> {
+        self.execution.with_reentry_result(|execution| {
+            execution.check_cancel()?;
+            callback::invoke(
+                execution,
+                callback,
+                args,
                 execution.cancel,
                 Execution::reenter_callback,
             )

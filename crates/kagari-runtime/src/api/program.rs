@@ -7,7 +7,7 @@ mod reflection_tests;
 
 use std::{any::Any, marker::PhantomData, sync::Arc};
 
-use kagari_base::cancellation::CancellationToken;
+use kagari_base::{cancellation::CancellationToken, identity::definition::DefinitionId};
 use kagari_exec::exports::path::PublicPathError;
 use kagari_types::{
     arithmetic::OverflowPolicy,
@@ -29,10 +29,10 @@ use crate::{
 use crate::compact::patch::PatchBase;
 
 use super::{
-    runtime::dynamic::Func,
     runtime::{
         Runtime,
         conversion::{CallParameters, CallResult},
+        dynamic::{Func, host::DynamicHostTypeId},
         reflection::{StructField, StructFieldBindError},
     },
     value::{FutureRoot, ValueType},
@@ -310,6 +310,14 @@ impl SharedProgram {
         let mut vm = Vm::dedicated(self.publication.snapshot(), limits);
         vm.actor_data = ActorData::new(data);
         Runtime::new(vm)
+    }
+
+    /// Select an exact Host declaration in this installation, not by payload type.
+    pub fn dynamic_host_type<T: Any + Send>(
+        &self,
+        id: &DefinitionId,
+    ) -> Result<DynamicHostTypeId<T>, BindError> {
+        DynamicHostTypeId::bind(&self.publication.committed(), id)
     }
 
     /// Resolve the entry and its signature in one committed publication.

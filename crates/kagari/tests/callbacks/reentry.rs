@@ -8,7 +8,7 @@ use std::{
 
 use kagari::{
     CallbackRoot, Engine, NativeCtx, NativeFault, NativeRef, Program, RuntimeErrorKind,
-    RuntimeLimits,
+    RuntimeLimits, ValType, Value,
     advanced::{CancellationToken, ConversionLimits, ConversionStage},
 };
 use kagari_runtime::compact::gc_stress::Schedule;
@@ -130,8 +130,29 @@ fn attempt(
     depth: i32,
     hook: CallbackRoot<(i32,), i32>,
 ) -> Result<i32, NativeFault> {
+    attempt_with(cx, depth, |cx, n| cx.call_callback(&hook, (n,)))
+}
+
+fn attempt_dynamic(cx: &mut NativeCtx<'_, '_>, args: &[Value]) -> Result<Value, NativeFault> {
+    let [Value::I32(depth), hook] = args else {
+        panic!("unexpected arguments: {args:?}")
+    };
+    attempt_with(cx, *depth, |cx, n| {
+        let Value::I32(result) = cx.call_dynamic_callback(hook, &[Value::I32(n)])? else {
+            panic!("unexpected dynamic result")
+        };
+        Ok(result)
+    })
+    .map(Value::I32)
+}
+
+fn attempt_with(
+    cx: &mut NativeCtx<'_, '_>,
+    depth: i32,
+    invoke: impl Fn(&mut NativeCtx<'_, '_>, i32) -> Result<i32, NativeFault>,
+) -> Result<i32, NativeFault> {
     let swallowed = cx.actor_data::<Arc<AtomicBool>>()?.clone();
-    let result = cx.call_callback(&hook, (depth,));
+    let result = invoke(cx, depth);
     if depth == 0 {
         return result;
     }
@@ -146,7 +167,7 @@ fn attempt(
     assert_eq!(error.kind(), expected);
     // A healthy retry must not run, even before the provider returns its fake success.
     assert!(
-        matches!(cx.call_callback(&hook, (0,)), Err(NativeFault::Execution(prior)) if Arc::ptr_eq(&error, &prior))
+        matches!(invoke(cx, 0), Err(NativeFault::Execution(prior)) if Arc::ptr_eq(&error, &prior))
     );
     swallowed.store(true, Ordering::Relaxed);
     Ok(999)
@@ -154,9 +175,29 @@ fn attempt(
 
 #[test]
 fn a_provider_cannot_swallow_cancellation_or_stack_exhaustion() -> kagari::Result<()> {
+    check_terminal_reentry(false)
+}
+
+#[test]
+fn dynamic_callback_reentry_cannot_swallow_cancellation_or_stack_exhaustion() -> kagari::Result<()>
+{
+    check_terminal_reentry(true)
+}
+
+fn check_terminal_reentry(dynamic: bool) -> kagari::Result<()> {
     let program = Engine::builder()
         .module("app", |m| {
-            m.func_with_ctx("attempt", attempt)?;
+            if dynamic {
+                let hook = ValType::callback(&[ValType::I32], &ValType::I32).unwrap();
+                m.dynamic_func(
+                    "attempt",
+                    &[ValType::I32, hook],
+                    ValType::I32,
+                    attempt_dynamic,
+                )?;
+            } else {
+                m.func_with_ctx("attempt", attempt)?;
+            }
             m.func("stop", |token: &CancellationToken| {
                 token.cancel();
                 token.check()?;

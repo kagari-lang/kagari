@@ -1,0 +1,52 @@
+use game::{Actor, Meter};
+
+pub fn update(owner: Actor, amount: i32) -> i32 {
+    owner.hp = amount;
+    owner.add(2);
+    owner.read()
+}
+
+pub fn read(owner: Actor) -> i32 {
+    owner.hp
+}
+
+pub fn other(owner: Meter) -> i32 {
+    owner.read()
+}
+
+pub fn pair(a: Actor, b: Actor) -> Actor {
+    a.add(1);
+    b
+}
+
+pub fn escape(owner: Actor) -> Actor {
+    owner
+}
+
+pub fn capture(owner: Actor) -> i32 {
+    val read = || owner.hp;
+    read()
+}
+
+async fn later(owner: Actor) -> i32 {
+    owner.hp
+}
+
+pub fn suspend(owner: Actor) -> i32 {
+    val pending = later(owner);
+    owner.hp
+}
+
+struct Holder<T> {
+    val value: T,
+}
+
+pub fn store(owner: Actor) -> i32 {
+    val holder = Holder { value: owner };
+    holder.value.hp
+}
+
+pub fn trap(owner: Actor, divisor: i32) -> i32 {
+    owner.add(1);
+    owner.hp / divisor
+}

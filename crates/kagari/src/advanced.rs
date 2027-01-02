@@ -31,6 +31,7 @@ pub use kagari_runtime::compact::{
     SnapshotRoot, StringRoot, StructBindError, StructField, StructFieldBindError, StructFunc,
     StructMethod, StructRoot, TaskScopeRoot, TypeMetadata, TypeMetadataError, UniqueHost, Watchdog,
 };
+pub use kagari_runtime::compact::{DynamicHostField, DynamicHostMethod};
 #[cfg(feature = "debugger")]
 pub use kagari_runtime::debugger::{
     Breakpoint, BreakpointRule, BreakpointTarget, DebugBodyLifetime, DebugCommand, DebugEndpoint,

@@ -50,6 +50,12 @@ pub use crate::{
 pub use crate::vm::debug::{DebugPoint, DebugSite, DebugTarget, Step, StepMode, WatchValue};
 
 pub use crate::{
+    api::runtime::dynamic::host::{DynamicHostRoot, DynamicHostTypeId, DynamicRegisteredHost},
+    host::binding::DynamicHostField,
+    native::binding::host::DynamicHostMethod,
+};
+
+pub use crate::{
     api::value::{Declared, HostRoot, NativeRoot, RegisteredHost},
     native::binding::host::{Host, HostDeclaration, HostFn, HostOutput, SharedHost, UniqueHost},
     vm::native::host::HostCtx,

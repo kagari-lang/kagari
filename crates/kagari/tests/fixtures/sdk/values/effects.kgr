@@ -19,3 +19,7 @@ pub fn add(a: i32, b: i32) -> i32 {
 pub fn snapshot() -> [i32] {
     [CALLS]
 }
+
+pub fn non_numeric() -> [bool] {
+    [true]
+}

@@ -1,7 +1,16 @@
 pub(crate) mod batch;
 pub(crate) mod loans;
 
-use std::{any::Any, cell::Cell, marker::PhantomData, mem, sync::Arc};
+use std::{
+    any::Any,
+    cell::Cell,
+    marker::PhantomData,
+    mem,
+    panic::{AssertUnwindSafe, catch_unwind},
+    sync::Arc,
+};
+
+use crate::task::discard_panic;
 
 use kagari_base::cancellation::CancellationToken;
 use kagari_exec::abi::native_call::EXECUTION_CANCELLATION;
@@ -238,6 +247,18 @@ impl HostStore {
     }
 }
 
+impl Drop for HostStore {
+    fn drop(&mut self) {
+        // A panicking destructor must not strand later registrations or
+        // cause a double panic during actor teardown.
+        for slot in self.slots.drain(..) {
+            if let Err(panic) = catch_unwind(AssertUnwindSafe(|| drop(slot))) {
+                discard_panic(panic);
+            }
+        }
+    }
+}
+
 impl<'scope> HostAccess<'scope> {
     /// A new store has no reachable proxies. Slots are never removed, even
     /// after revocation, and only outer actor ingress can issue a first
@@ -427,8 +448,8 @@ impl<'scope> HostAccess<'scope> {
         Ok(())
     }
 
-    /// The reservation and exclusive store borrow keep both capabilities live
-    /// through commit; preparation cannot reenter or change the store.
+    /// Reject conflicts before invoking user code. Preparation borrows shared
+    /// state only; dropping the action on cancellation releases its resources.
     fn set_field(
         &mut self,
         handle: HostHandle,
@@ -442,14 +463,18 @@ impl<'scope> HostAccess<'scope> {
         if let FieldValue::Ref(value) = &next {
             self.validate_ref(value, field)?;
         }
-        let entry = self.store.entry_mut(handle)?;
+        let entry = self.store.entry(handle)?;
         entry.check_binding(field)?;
         let prepare = field.prepare.as_ref().ok_or(HostFault::Readonly)?;
+        entry.borrow.get().acquire(handle, HostBorrow::Unique)?;
+        let commit =
+            entry.with_shared(handle, self.scoped.as_ref(), |value| prepare(value, next))?;
+        if EXECUTION_CANCELLATION {
+            cancel.check().map_err(|_| HostFault::Cancelled)?;
+        }
+        let entry = self.store.entry_mut(handle)?;
+        entry.check_binding(field)?;
         entry.with_unique(handle, self.scoped.as_mut(), |value| {
-            let commit = prepare(&*value, next)?;
-            if EXECUTION_CANCELLATION {
-                cancel.check().map_err(|_| HostFault::Cancelled)?;
-            }
             commit(value);
             Ok(())
         })

@@ -12,15 +12,21 @@ use kagari_exec::declarations::{
     host::{HostFunctionEffects, HostPassingStyle},
 };
 use kagari_types::{
+    callable::Signature,
     scalar::BuiltinType,
     ty::{Ty, TyKind},
 };
 
 use crate::{
-    api::value::{Declared, RegisteredHost},
+    api::{
+        runtime::dynamic::{ValType, Value},
+        value::{Declared, RegisteredHost},
+    },
     host::{HostBindings, HostBorrow, HostHandle},
+    native::provider::{Callback, HostInputs},
     scalar::Scalar,
     vm::{
+        Fault,
         conversion::types::ValueEncode,
         native::{NativeCtx, host::HostCtx},
     },
@@ -28,10 +34,97 @@ use crate::{
 
 use super::{
     Adapter, Arguments, BoundThunk, NativeBindings, NativeFault, NativeInvoker, NativeLinkFault,
-    NativeOutput, NativeRef, ResultEncoding,
+    NativeOutput, NativeRef, NativeValue, ResultEncoding,
+    arguments::ArgumentCursor,
     carrier::{NativeReturn, Output, Parameter, Parameters},
     signature,
 };
+
+type ReadMethod<T> = dyn Fn(&T, &[Value]) -> Result<Value, NativeFault> + Send + Sync;
+type WriteMethod<T> = dyn Fn(&mut T, &[Value]) -> Result<Value, NativeFault> + Send + Sync;
+
+/// A non-reentrant receiver adapter. Argument conversion precedes the loan;
+/// result conversion follows it. Neither callback can retain the receiver.
+pub enum DynamicHostMethod<T> {
+    Shared(Box<ReadMethod<T>>),
+    Unique(Box<WriteMethod<T>>),
+}
+
+impl<T: Any + Send> DynamicHostMethod<T> {
+    /// Prepare an exact method descriptor for the SDK's module installer.
+    pub fn callback(
+        self,
+        id: DefinitionId,
+        params: &[ValType],
+        result: ValType,
+    ) -> Option<Callback> {
+        if params.len() > 16 {
+            return None;
+        }
+        let mut types = vec![Ty::host(id)];
+        for param in params {
+            types.push(param.provider_type()?);
+        }
+        let signature = Signature {
+            params: types,
+            result: result.provider_type()?,
+        };
+        let mut passing = vec![HostPassingStyle::Owned; signature.params.len()];
+        passing[0] = match self {
+            Self::Shared(_) => HostPassingStyle::SharedBorrow,
+            Self::Unique(_) => HostPassingStyle::UniqueBorrow,
+        };
+        let inputs = HostInputs::Loans {
+            method: true,
+            payloads: vec![(0, TypeId::of::<T>())],
+        };
+        let params = params.to_vec();
+        let thunk: Arc<BoundThunk> = Arc::new(move |mut cx, bases| {
+            let mut cursor = ArgumentCursor::new(bases);
+            let index = cursor.next_reference();
+            let mut args = Vec::new();
+            args.try_reserve_exact(params.len())
+                .map_err(|_| Fault::AllocationFailure)?;
+            for ty in &params {
+                args.push(match ty {
+                    ValType::Unit => {
+                        cursor.scalar::<()>(&cx)?;
+                        Value::Unit
+                    }
+                    ValType::String => {
+                        let input = cursor.reference(&cx);
+                        Value::String(cx.decode_value(&input)?)
+                    }
+                    _ => ty.decode_scalar(cursor.scalar_bits(&cx))?,
+                });
+            }
+            let (receiver, _) = cx.host_receiver(index)?;
+            let output = match &self {
+                Self::Shared(call) => receiver.read::<T, _>(|value| call(value, &args)),
+                Self::Unique(call) => receiver.write::<T, _>(|value| call(value, &args)),
+            }
+            .map_err(Fault::from)??;
+            if output.ty() != result {
+                return Err(NativeFault::Failed("Host method result type mismatch"));
+            }
+            Ok(NativeOutput::Value(match output {
+                Value::String(text) => NativeValue::Managed(cx.dynamic_string_new(&text)?.0),
+                value => NativeValue::Scalar(
+                    value
+                        .scalar_bits()
+                        .ok_or(NativeFault::Failed("expected owned Host method result"))?,
+                ),
+            }))
+        });
+        Some(Callback::host(
+            signature,
+            passing,
+            inputs,
+            Default::default(),
+            thunk,
+        ))
+    }
+}
 
 /// The exact script declaration, independent of the Rust payload type.
 pub trait HostDeclaration: 'static {

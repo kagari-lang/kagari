@@ -1,5 +1,9 @@
 //! Dynamic invocation of verified synchronous exports.
 
+pub mod array;
+pub mod callback;
+pub mod host;
+
 use smallvec::SmallVec;
 use std::{fmt, sync::Arc};
 
@@ -19,6 +23,7 @@ use crate::{
     },
 };
 
+use self::{array::DynamicArrayRoot, callback::DynamicCallbackRoot, host::DynamicHostRoot};
 use super::{Runtime, conversion::Prepared, diagnostics::ConversionStage, reflection::StructRoot};
 
 /// Stable named entry and checked value descriptors. Does not pin a body.
@@ -46,8 +51,11 @@ impl Func {
         signature: &'a Signature,
     ) -> Result<Self, BindError> {
         let bind = |ty: &'a Ty| {
-            if let TyKind::Builtin(kind) = ty.kind() {
-                return Ok((ValType::builtin(*kind)?, None));
+            if let Some(descriptor) = ValType::direct(ty) {
+                return Ok((descriptor, None));
+            }
+            if host::is_host(program, ty) {
+                return Ok((ValType::Host(ty.clone()), None));
             }
             let layout = program.exported_layout(ty).ok_or(BindError::Signature)?;
             Ok((ValType::Struct(ty.clone()), Some(layout)))
@@ -88,16 +96,19 @@ impl Func {
 
 macro_rules! dynamic_values {
     ($($tag:ident($rust:ty)),+ $(,)?) => {
-        /// One exact dynamic type. Struct descriptors include all type arguments.
+        /// One exact dynamic type, including type arguments and callback signatures.
         #[derive(Debug, Clone, PartialEq, Eq)]
         pub enum ValType {
             Unit,
             $($tag,)+
             String,
             Struct(Ty),
+            Host(Ty),
+            Array(Ty),
+            Callback(Ty),
         }
 
-        /// Owned dynamic data or an opaque lease on an actor's string or struct.
+        /// Owned dynamic data or an opaque lease on an actor-local value.
         #[derive(Clone, Debug)]
         pub enum Value {
             Unit,
@@ -106,6 +117,9 @@ macro_rules! dynamic_values {
             /// Actor-local string input or rooted result, without copying the text.
             StringRoot(StringRoot),
             Struct(StructRoot),
+            Host(DynamicHostRoot),
+            Array(DynamicArrayRoot),
+            Callback(DynamicCallbackRoot),
         }
 
         impl ValType {
@@ -114,7 +128,7 @@ macro_rules! dynamic_values {
                     Self::Unit => BuiltinType::Unit,
                     $(Self::$tag => BuiltinType::$tag,)+
                     Self::String => BuiltinType::String,
-                    Self::Struct(_) => return None,
+                    Self::Struct(_) | Self::Host(_) | Self::Array(_) | Self::Callback(_) => return None,
                 };
                 Some(Ty::builtin(kind))
             }
@@ -144,6 +158,9 @@ macro_rules! dynamic_values {
                     $(Self::$tag(_) => ValType::$tag,)+
                     Self::String(_) | Self::StringRoot(_) => ValType::String,
                     Self::Struct(root) => ValType::Struct(root.ty().clone()),
+                    Self::Host(root) => ValType::Host(root.ty().clone()),
+                    Self::Array(root) => ValType::Array(root.ty().clone()),
+                    Self::Callback(root) => ValType::Callback(root.ty().clone()),
                 }
             }
 
@@ -164,6 +181,9 @@ macro_rules! dynamic_values {
                         .map(Prepared::Owned).map_err(|e| ConversionStage::Input {index}.failure(e)),
                     Self::StringRoot(root) => Argument::Ref(&root.0),
                     Self::Struct(root) => Argument::Ref(root.checked_root(vm)?),
+                    Self::Host(root) => Argument::Ref(root.checked_root(vm)?),
+                    Self::Array(root) => Argument::Ref(root.checked_root(vm)?),
+                    Self::Callback(root) => Argument::Ref(root.checked_root(vm)?),
                 };
                 Ok(Prepared::Direct(direct))
             }
@@ -186,6 +206,17 @@ dynamic_values!(
     F64(f64),
 );
 
+impl ValType {
+    fn direct(ty: &Ty) -> Option<Self> {
+        match ty.kind() {
+            TyKind::Builtin(kind) => Self::builtin(*kind).ok(),
+            TyKind::Function { .. } if callback::supported(ty) => Some(Self::Callback(ty.clone())),
+            _ if array::is_numeric_array(ty) => Some(Self::Array(ty.clone())),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
 pub(super) enum StringOutput {
     Owned,
@@ -201,10 +232,10 @@ impl Value {
         strings: StringOutput,
         cancel: &CancellationToken,
     ) -> Result<Option<Self>, Fault> {
-        let ty = match ty.kind() {
-            TyKind::Builtin(kind) => ValType::builtin(*kind).ok(),
+        let ty = ValType::direct(ty).or_else(|| match ty.kind() {
+            TyKind::Host(_) => Some(ValType::Host(ty.clone())),
             _ => layout.map(|_| ValType::Struct(ty.clone())),
-        };
+        });
         let Some(ty) = ty else {
             if let Returned::Ref(root) = value {
                 vm.heap.root_slot(root.root())?;
@@ -234,6 +265,16 @@ impl Value {
                 .decode_value(root, vm.conversion_limits, cancel)
                 .map(Self::String)
                 .map_err(|e| ConversionStage::Output.failure(e)),
+            (ValType::Host(ty), Returned::Ref(root)) => {
+                DynamicHostRoot::new(vm, ty, root).map(Self::Host)
+            }
+            (ValType::Array(ty), Returned::Ref(root)) => {
+                DynamicArrayRoot::new(vm, ty, root).map(Self::Array)
+            }
+            (ValType::Callback(ty), Returned::Ref(root)) => {
+                vm.heap.root_slot(root.root())?;
+                DynamicCallbackRoot::new(ty, root).map(Self::Callback)
+            }
             (ValType::Struct(_), Returned::Ref(root)) => {
                 let layout = layout.ok_or(Fault::InvalidEntry)?;
                 StructRoot::new(vm, layout, root).map(Self::Struct)
@@ -297,39 +338,13 @@ impl Runtime {
         let limits = self.vm.conversion_limits;
         self.with_execution_cancel(cancel, |vm, cancel| {
             let slot = vm.select_named(&function.entry, cancel)?;
-            if args.len() != function.params.len() {
-                return Err(Fault::ArgumentCountMismatch {
-                    expected: function.params.len(),
-                    actual: args.len(),
-                }
-                .into());
-            }
-            for (index, (arg, expected)) in args.iter().zip(function.params()).enumerate() {
-                let actual = arg.ty();
-                if &actual != expected {
-                    return Err(Fault::ArgumentTypeMismatch {
-                        index,
-                        expected: expected.clone(),
-                        actual,
-                    }
-                    .into());
-                }
-            }
-            // Keep the common short argument list inline. Both buffers spill
-            // fallibly, and all temporary roots outlive the borrowed arguments.
-            let mut prepared = SmallVec::<[Prepared<'_>; 4]>::new();
-            prepared
-                .try_reserve_exact(args.len())
-                .map_err(|_| Fault::AllocationFailure)?;
-            for (index, arg) in args.iter().enumerate() {
-                prepared.push(arg.prepare(vm, limits, cancel, index)?);
-            }
-            let mut arguments = SmallVec::<[Argument<'_>; 4]>::new();
-            arguments
-                .try_reserve_exact(args.len())
-                .map_err(|_| Fault::AllocationFailure)?;
-            arguments.extend(prepared.iter().map(Prepared::argument));
-            let value = vm.run_current(slot, &arguments, cancel)?;
+            let value = invoke_checked(
+                vm,
+                function.params().iter().cloned().map(Ok),
+                args,
+                |vm, arg, index| arg.prepare(vm, limits, cancel, index),
+                |vm, arguments| vm.run_current(slot, arguments, cancel),
+            )?;
             Value::decode(
                 vm,
                 &function.result,
@@ -341,4 +356,46 @@ impl Runtime {
             .map_err(Into::into)
         })
     }
+}
+
+fn invoke_checked<'a, C>(
+    cx: &mut C,
+    params: impl ExactSizeIterator<Item = Result<ValType, Fault>>,
+    args: &'a [Value],
+    mut prepare: impl FnMut(&mut C, &'a Value, usize) -> Result<Prepared<'a>, Fault>,
+    run: impl FnOnce(&mut C, &[Argument<'_>]) -> Result<Returned, ExecutionError>,
+) -> Result<Returned, ExecutionError> {
+    if args.len() != params.len() {
+        return Err(Fault::ArgumentCountMismatch {
+            expected: params.len(),
+            actual: args.len(),
+        }
+        .into());
+    }
+    for (index, (arg, expected)) in args.iter().zip(params).enumerate() {
+        let expected = expected?;
+        let actual = arg.ty();
+        if actual != expected {
+            return Err(Fault::ArgumentTypeMismatch {
+                index,
+                expected,
+                actual,
+            }
+            .into());
+        }
+    }
+    // Both buffers spill fallibly, and all temporary roots outlive the borrowed arguments.
+    let mut prepared = SmallVec::<[Prepared<'_>; 4]>::new();
+    prepared
+        .try_reserve_exact(args.len())
+        .map_err(|_| Fault::AllocationFailure)?;
+    for (index, arg) in args.iter().enumerate() {
+        prepared.push(prepare(cx, arg, index)?);
+    }
+    let mut arguments = SmallVec::<[Argument<'_>; 4]>::new();
+    arguments
+        .try_reserve_exact(args.len())
+        .map_err(|_| Fault::AllocationFailure)?;
+    arguments.extend(prepared.iter().map(Prepared::argument));
+    run(cx, &arguments)
 }
