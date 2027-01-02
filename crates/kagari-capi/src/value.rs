@@ -1,6 +1,6 @@
 //! Checked C carriers. Tags describe storage only; SDK leases retain type authority.
 
-use crate::abi::{Failure, KAGARI_ERR_INVALID_STATE, KAGARI_ERR_UNSUPPORTED, Result};
+use crate::abi::{Failure, KAGARI_ERR_INVALID_STATE, KAGARI_ERR_UNSUPPORTED, KagariSlice, Result};
 use kagari::{
     Error, ValType, Value,
     advanced::{CancellationToken, StringRoot, StructRoot},
@@ -27,6 +27,8 @@ pub const KAGARI_VAL_CALLBACK: u32 = 15;
 pub const KAGARI_TYPE_STRING: u32 = 16;
 pub const KAGARI_TYPE_STRUCT: u32 = 17;
 pub const KAGARI_TYPE_ARRAY: u32 = 18;
+/// Async provider argument only: borrowed UTF-8 bytes, valid until callback return.
+pub const KAGARI_VAL_BYTES: u32 = 19;
 
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
@@ -44,6 +46,7 @@ pub union KagariPayload {
     pub f32: f32,
     pub f64: f64,
     pub root: KagariRoot,
+    pub bytes: KagariSlice,
 }
 
 impl Default for KagariPayload {

@@ -1,0 +1,18 @@
+use alloc::string::String;
+
+use core::future::Future;
+
+use service::{number, request, signal};
+
+pub fn cold(text: String) -> Future<String> {
+    request(-8i8, text, (), '猫', 18446744073709551615u64)
+}
+
+pub async fn receive(input: Future<String>) -> String {
+    input.await
+}
+
+pub async fn run() -> i32 {
+    signal().await;
+    number().await
+}

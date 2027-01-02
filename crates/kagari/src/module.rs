@@ -31,9 +31,9 @@ use kagari_exec::declarations::{
 };
 use kagari_runtime::{
     compact::{
-        self, CompactProviders, DynamicHostField, DynamicHostMethod, HostFn, HostPackage, HostType,
-        InstallError, NativeCtx, NativeData, NativeFault, RecordDefinition, SnapshotFields,
-        ValType, Value,
+        self, CompactProviders, DynamicCompletion, DynamicHostField, DynamicHostMethod, HostFn,
+        HostPackage, HostType, InstallError, NativeCtx, NativeData, NativeFault, RecordDefinition,
+        SnapshotFields, ValType, Value,
     },
     native::{
         managed::{NativeIdentity, native_type},
@@ -235,6 +235,27 @@ impl ModuleBuilder {
         callback: impl IntoCallback<Pending, A>,
     ) -> Result<()> {
         self.callback(CallbackMode::Pending, None, name, callback)
+    }
+
+    /// Register a cold Future with an exact built-in signature. The first drive
+    /// passes owned values (including `Value::String`), a producer cancellation
+    /// token and an exclusive endpoint. Actor-local leases are not supported.
+    pub fn dynamic_pending_func(
+        &mut self,
+        name: &str,
+        params: &[ValType],
+        result: ValType,
+        callback: impl Fn(Vec<Value>, CancellationToken, DynamicCompletion) + Send + Sync + 'static,
+    ) -> Result<()> {
+        let operation = Callback::dynamic_pending(params, result, callback).ok_or_else(|| {
+            Error::Configuration(format!("unsupported dynamic pending signature for {name}"))
+        })?;
+        self.register_callback(
+            CallbackMode::Pending,
+            None,
+            name,
+            Box::new(move |_| Some(operation)),
+        )
     }
 
     /// Register a checked Native context closure with up to sixteen other arguments.

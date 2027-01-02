@@ -47,6 +47,7 @@ pub use crate::{
     },
 };
 
+pub use crate::api::runtime::{completion::DynamicCompletion, dynamic::task::DynamicTask};
 pub use crate::vm::debug::{DebugPoint, DebugSite, DebugTarget, Step, StepMode, WatchValue};
 
 pub use crate::{

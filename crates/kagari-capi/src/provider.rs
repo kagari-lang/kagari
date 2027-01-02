@@ -1,4 +1,6 @@
 //! Foreign providers use the same checked callback invoker as SDK registrations.
+mod pending;
+
 use crate::{
     abi::{
         Failure, KAGARI_ERR_INVALID_STATE, KAGARI_ERR_RUNTIME_FAULT, KAGARI_OK, KagariBytes,
@@ -64,6 +66,16 @@ struct Provider {
 unsafe impl Send for Provider {}
 
 unsafe impl Sync for Provider {}
+
+impl Provider {
+    fn new(data: *mut c_void, release: KagariDropFn) -> Arc<Self> {
+        Arc::new(Self {
+            data,
+            release,
+            registered: AtomicBool::new(false),
+        })
+    }
+}
 
 impl Drop for Provider {
     fn drop(&mut self) {
@@ -134,11 +146,7 @@ pub unsafe extern "C" fn kagari_module_add_fn(
             return Err(Failure::invalid("extra callback signature"));
         }
         let result = provider_type(sig.return_type)?;
-        let owner = Arc::new(Provider {
-            data: userdata,
-            release: drop_userdata,
-            registered: AtomicBool::new(false),
-        });
+        let owner = Provider::new(userdata, drop_userdata);
         let provider = owner.clone();
         module
             .0

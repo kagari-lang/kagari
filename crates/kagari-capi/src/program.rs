@@ -3,9 +3,9 @@
 
 use crate::{
     abi::{
-        self, Failure, KAGARI_ERR_RELOAD_CONFLICT, KAGARI_ERR_UNSUPPORTED, KagariBytes,
-        KagariCancel, KagariError, KagariSlice, KagariStatus, Result, bytes, free, guard, owned,
-        read, required, run, slice, text,
+        self, Failure, KAGARI_ERR_RELOAD_CONFLICT, KagariBytes, KagariCancel, KagariError,
+        KagariSlice, KagariStatus, Result, bytes, free, guard, owned, read, required, run, slice,
+        text,
     },
     value::{KAGARI_TYPE_ARRAY, KAGARI_VAL_CHAR, KAGARI_VAL_HOST_OBJ, KAGARI_VAL_UNIT, type_code},
 };
@@ -228,13 +228,7 @@ unsafe fn bind(
         )
     };
     match call_kind {
-        KAGARI_CALL_SYNC | KAGARI_CALL_SCOPED => {}
-        KAGARI_CALL_ASYNC => {
-            return Err(Failure::new(
-                KAGARI_ERR_UNSUPPORTED,
-                "async bindings are not yet supported",
-            ));
-        }
+        KAGARI_CALL_SYNC | KAGARI_CALL_SCOPED | KAGARI_CALL_ASYNC => {}
         _ => return Err(Failure::invalid("unknown call kind")),
     }
     let expected = if let Some(signature) = signature {
@@ -253,7 +247,12 @@ unsafe fn bind(
     } else {
         None
     };
-    let Some(func) = program.0.try_function(path)? else {
+    let binding = if call_kind == KAGARI_CALL_ASYNC {
+        program.0.try_async_function(path)?
+    } else {
+        program.0.try_function(path)?
+    };
+    let Some(func) = binding else {
         return if optional {
             Ok(())
         } else {

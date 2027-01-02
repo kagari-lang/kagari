@@ -142,6 +142,9 @@ impl Runtime {
         args: &[Value],
         cancel: &CancellationToken,
     ) -> Result<Value, ExecutionError> {
+        if function.is_async() {
+            return Err(Fault::InvalidHandle.into());
+        }
         self.with_execution_cancel(cancel, |vm, cancel| {
             let slot = vm.select_named(&function.entry, cancel)?;
             vm.check_host_lineage(id.lineage)?;

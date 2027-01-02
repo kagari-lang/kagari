@@ -65,7 +65,7 @@ fn signature<R: PendingValue>(types: Types<'_>, params: Vec<Ty>) -> Option<Signa
     })
 }
 
-fn snapshot<T: Input<K, Staged = T>, K>(
+pub(super) fn snapshot<T: Input<K, Staged = T>, K>(
     cx: &mut NativeCtx<'_, '_>,
     cursor: &mut ArgumentCursor,
 ) -> Result<T, NativeFault> {

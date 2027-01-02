@@ -1,0 +1,33 @@
+use alloc::string::String;
+use core::future::Future;
+
+static var CALLS: i32 = 0;
+
+pub fn calls() -> i32 {
+    CALLS
+}
+
+async fn divide(divisor: i32) -> i32 {
+    84 / divisor
+}
+
+pub fn factory(divisor: i32) -> Future<i32> {
+    CALLS += 1;
+    divide(divisor)
+}
+
+pub async fn nested() -> Future<i32> {
+    divide(2)
+}
+
+pub async fn echo(text: String) -> String {
+    text
+}
+
+pub struct Counter {
+    pub var count: i32,
+}
+
+pub async fn make() -> Counter {
+    Counter { count: 41 }
+}

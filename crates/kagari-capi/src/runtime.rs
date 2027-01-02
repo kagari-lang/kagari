@@ -3,6 +3,7 @@
 
 mod array;
 mod host;
+mod tasks;
 
 use crate::{
     abi::{
@@ -15,7 +16,7 @@ use crate::{
     value::{KagariRoot, KagariVal, Lease, Roots},
 };
 use kagari::{
-    Error, Runtime, Value,
+    DynamicTask, Error, Runtime, Value,
     advanced::{CancellationToken, ReflectionAccessError},
 };
 use std::{
@@ -58,6 +59,7 @@ pub(crate) struct ActorState {
 }
 
 struct Actor {
+    tasks: HashMap<usize, DynamicTask>,
     vm: Runtime,
 }
 
@@ -141,7 +143,10 @@ pub unsafe extern "C" fn kagari_program_create_runtime(
                 .0
                 .fixed_actor_with_limits_and_data((*limits).into(), data),
         };
-        let mut actor = Actor { vm };
+        let mut actor = Actor {
+            vm,
+            tasks: HashMap::new(),
+        };
         let mut directory = ACTORS.write().unwrap_or_else(|e| e.into_inner());
         if directory.try_reserve(1).is_err() {
             return ptr::null_mut();

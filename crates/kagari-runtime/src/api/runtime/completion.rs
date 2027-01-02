@@ -20,6 +20,7 @@ use crate::{
 use super::{
     Runtime,
     conversion::{Aggregate, CallResult, Root},
+    dynamic::{ValType, Value as DynamicValue},
 };
 
 impl Runtime {
@@ -80,6 +81,46 @@ impl<T: PendingValue> Completion<T> {
     /// Publish a Host failure to all outstanding inputs in the same one-shot race.
     pub fn fail(&self, error: HostError) -> bool {
         self.endpoint.fail(error)
+    }
+}
+
+/// A one-shot, detached producer for a dynamic pending provider. Dropping it
+/// unfinished cancels the wait. No operation touches the actor or runs script.
+pub struct DynamicCompletion(pub(crate) Endpoint);
+
+impl DynamicCompletion {
+    /// Publish an exact scalar or owned string. Invalid values leave the endpoint
+    /// open. A valid reply returns false if already completed or retired.
+    pub fn complete(&self, value: DynamicValue) -> Result<bool, ExecutionError> {
+        let expected =
+            ValType::builtin(self.0.builtin_result()?).map_err(|_| Fault::InvalidCompletion)?;
+        let actual = value.ty();
+        if actual != expected {
+            return Err(Fault::ArgumentTypeMismatch {
+                index: 0,
+                expected,
+                actual,
+            }
+            .into());
+        }
+        Ok(match value {
+            DynamicValue::String(text) => self.0.complete_string(text)?,
+            DynamicValue::Unit => self.0.complete(Value::Unit)?,
+            scalar => {
+                let bits = scalar.scalar_bits().ok_or(Fault::InvalidCompletion)?;
+                self.0.complete(Value::Scalar(bits))?
+            }
+        })
+    }
+
+    /// Publish a Host failure. Returns true only if this failure won.
+    pub fn fail(&self, error: HostError) -> bool {
+        self.0.fail(error)
+    }
+
+    /// Cancel the input and signal its producer token. Returns true only if this call won.
+    pub fn cancel(&self) -> bool {
+        self.0.cancel()
     }
 }
 
@@ -157,5 +198,29 @@ impl<T: Aggregate + Send> Publish for T {
 
     fn publish(self, endpoint: &Endpoint) -> Result<bool, Fault> {
         endpoint.complete_owned(OwnedReply::new(self))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use kagari_types::{scalar::BuiltinType, ty::Ty};
+
+    use crate::task::{PendingFuture, PendingOutcome};
+
+    use super::{DynamicCompletion, DynamicValue};
+
+    #[test]
+    fn dynamic_completion_checks_the_tag_before_preserving_nan_bits() {
+        let (pending, endpoint) = PendingFuture::new(Ty::builtin(BuiltinType::F64)).unwrap();
+        let done = DynamicCompletion(endpoint);
+        let bits = 0xfff8_0000_0000_0042;
+        assert!(done.complete(DynamicValue::U64(bits)).is_err());
+        assert!(pending.outcome().is_none());
+        assert!(
+            done.complete(DynamicValue::F64(f64::from_bits(bits)))
+                .unwrap()
+        );
+        assert!(matches!(pending.outcome(), Some(PendingOutcome::Scalar(value)) if value == bits));
+        assert!(!done.cancel());
     }
 }

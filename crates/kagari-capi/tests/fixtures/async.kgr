@@ -1,0 +1,11 @@
+use alloc::string::String;
+
+use game::{request, translate};
+
+pub async fn fetch(id: i32) -> i32 {
+    request(id).await + 1
+}
+
+pub async fn reply(value: String) -> String {
+    translate(value).await
+}

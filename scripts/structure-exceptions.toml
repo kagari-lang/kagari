@@ -6,6 +6,20 @@
 [[exceptions]]
 path = "crates/kagari-runtime/src/compact.rs"
 rule = "reexport-whitelist"
+declaration = "pub use crate::api::runtime::{completion::DynamicCompletion, dynamic::task::DynamicTask};"
+reason = "Dynamic async calls use opaque task leases and detached producers, not driver internals."
+evidence = "docs/spec/embedding-api.md"
+
+[[exceptions]]
+path = "crates/kagari/src/lib.rs"
+rule = "reexport-whitelist"
+declaration = "pub use kagari_runtime::compact::{DynamicCompletion, DynamicTask};"
+reason = "The source-free SDK exposes dynamic tasks and detached completions for foreign executors."
+evidence = "docs/spec/embedding-api.md"
+
+[[exceptions]]
+path = "crates/kagari-runtime/src/compact.rs"
+rule = "reexport-whitelist"
 declaration = "pub use crate::{ api::runtime::dynamic::host::{DynamicHostRoot, DynamicHostTypeId, DynamicRegisteredHost}, host::binding::DynamicHostField, native::binding::host::DynamicHostMethod, };"
 reason = "Descriptor-based Host registration and invocation expose installed authority and loans without exporting runtime storage."
 evidence = "docs/spec/host-interop.md"

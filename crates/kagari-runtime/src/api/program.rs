@@ -178,7 +178,12 @@ impl Program {
 
     /// Bind a closed synchronous export for checked, dynamically typed calls.
     pub fn function(&self, path: &str) -> Result<Func, BindError> {
-        dynamic_function(&self.linked, path)
+        dynamic_function(&self.linked, path, false)
+    }
+
+    /// Bind a closed Future factory and its dynamic output descriptor.
+    pub fn async_function(&self, path: &str) -> Result<Func, BindError> {
+        dynamic_function(&self.linked, path, true)
     }
 
     /// Inspect a public function with no type arguments in this image.
@@ -322,7 +327,12 @@ impl SharedProgram {
 
     /// Resolve the entry and its signature in one committed publication.
     pub fn function(&self, path: &str) -> Result<Func, BindError> {
-        dynamic_function(&self.publication.committed(), path)
+        dynamic_function(&self.publication.committed(), path, false)
+    }
+
+    /// Resolve the Future factory and its output in one committed publication.
+    pub fn async_function(&self, path: &str) -> Result<Func, BindError> {
+        dynamic_function(&self.publication.committed(), path, true)
     }
 
     /// Inspect a closed function in the current committed publication.
@@ -490,9 +500,9 @@ fn bind_struct<A: CallParameters>(
     })
 }
 
-fn dynamic_function(program: &Published, path: &str) -> Result<Func, BindError> {
+fn dynamic_function(program: &Published, path: &str, is_async: bool) -> Result<Func, BindError> {
     let binding = ExportBinding::new(program, path)?;
-    Func::bind(program, binding.entry, binding.signature()?)
+    Func::bind(program, binding.entry, binding.signature()?, is_async)
 }
 
 struct ExportBinding {

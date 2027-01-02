@@ -38,7 +38,7 @@ pub struct KagariSlice {
 }
 
 impl KagariSlice {
-    fn borrowed(bytes: &[u8]) -> Self {
+    pub(crate) fn borrowed(bytes: &[u8]) -> Self {
         Self {
             ptr: bytes.as_ptr(),
             len: bytes.len(),
@@ -48,7 +48,7 @@ impl KagariSlice {
 
 pub struct KagariBytes(pub(crate) Vec<u8>);
 
-pub struct KagariCancel(CancellationToken);
+pub struct KagariCancel(pub(crate) CancellationToken);
 
 #[derive(Debug)]
 pub struct KagariError {

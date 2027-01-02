@@ -246,7 +246,7 @@ static void binding(KagariSharedProgram *p, KagariRuntime *rt) {
     out = fn;
     EXPECT(KAGARI_ERR_BIND, kagari_program_bind_func(p, text("absent"), KAGARI_CALL_SYNC, NULL, &out, &err));
     CHECK(!out);
-    EXPECT(KAGARI_ERR_UNSUPPORTED, kagari_program_try_bind_func(p, name, KAGARI_CALL_ASYNC, NULL, &out, &err));
+    EXPECT(KAGARI_ERR_BIND, kagari_program_try_bind_func(p, name, KAGARI_CALL_ASYNC, NULL, &out, &err));
     EXPECT(KAGARI_ERR_BIND, kagari_program_bind_func(p, name, KAGARI_CALL_SCOPED, NULL, &out, &err));
     CHECK(!out);
     INVALID(kagari_program_bind_func(p, name, UINT32_MAX, NULL, &out, &err));
@@ -880,6 +880,7 @@ static void sources(KagariEngine *engine, KagariSharedProgram *loaded, uint32_t 
 #include "host.h"
 #include "array.h"
 #include "callbacks.h"
+#include "async.h"
 
 int main(void) {
     CHECK(kagari_abi_version() == KAGARI_CAPI_ABI_VERSION && KAGARI_CAPI_ABI_VERSION == 1);
@@ -894,6 +895,7 @@ int main(void) {
         host_objects();
         array_loans();
         retained_callbacks();
+        async_tasks();
     }
     KagariEngine *configured = build(caps);
     packages(configured);

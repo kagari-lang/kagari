@@ -1,12 +1,11 @@
 # C ABI and Cross-Language SDK Architecture (`FFI00`–`FFI08`)
 
-**Proposal only.** No public C ABI, header, binding package, or supported
-platform is implied by the sketches below. The
+**FFI00–FFI02c implemented.** The [embedding API](../../spec/embedding-api.md),
+[generated C11 header](../../../crates/kagari-capi/include/kagari.h),
+[Host interop](../../spec/host-interop.md) and [packages](../../spec/packages.md)
+are authoritative over the design sketches below. FFI03–FFI08 remain proposals;
+no binding package or platform support is implied. The
 [roadmap](../../implementation-roadmap.md#other-queued-designs) owns activation.
-[Embedding API](../../spec/embedding-api.md),
-[Host interop](../../spec/host-interop.md), and
-[Packages](../../spec/packages.md) remain authoritative for shipped Rust SDK
-semantics.
 
 Cross-language SDKs follow **two complementary routes**, both strictly above
 the public Rust SDK (`crates/kagari`, including `kagari::advanced`):
@@ -40,16 +39,10 @@ The shipped Rust SDK (`crates/kagari`) provides rich generic embedding APIs
 `ModuleBuilder::func` / `pending_func`, `HostType`, `PreparedUpdate`,
 `try_bind*`), but foreign hosts supply types and signatures **at runtime**:
 
-- Current dynamic execution (`crates/kagari-runtime/src/api/runtime/dynamic.rs`)
-  covers only synchronous calls over `Unit`, 10 numeric widths, `Bool`, `Char`,
-  `String`, and exported `StructRoot`, and takes owned `&[Value]` where
-  `StructRoot` is not `Clone` (so passing the same live root twice in
-  `f(player, player)` cannot be expressed cleanly without borrowed inputs or
-  cloneable dynamic leases).
-- Current host registration (`ModuleBuilder` via generic `IntoCallback`, and
-  `HostPackage::install` via trusted `ExecutableModule`) has no public
-  descriptor-based dynamic registration surface, and runtime-only builds cannot
-  pull in the source frontend just to parse signature strings.
+- Dynamic calls need cloneable actor leases so `f(player, player)` can borrow
+  the same script object twice without moving it out of the handle table.
+- Descriptor-based registration must work in runtime-only builds without
+  importing the source frontend to parse signature strings.
 
 Therefore, **dynamic invocation, dynamic signature inspection, structured
 dynamic provider registration, and dynamic async bridging belong in the public
@@ -430,7 +423,7 @@ language (do not assume fixed cross-language costs before benchmarking):
 
 | Tier | Mechanism | Carrier Support | Best Used For |
 | --- | --- | --- | --- |
-| **Tier 1: Immediate Scalars** | 16-byte `KagariVal` tagged union (`Unit`, 10 numeric widths, `Bool`, `Char`) | **FFI01** | Direct scalar arguments and returns without heap allocation |
+| **Tier 1: Immediate Scalars** | 24-byte `KagariVal` with a 16-byte payload (`Unit`, 10 numeric widths, `Bool`, `Char`) | **FFI01** | Direct scalar arguments and returns without heap allocation |
 | **Tier 2: Validated Actor-Local Roots** | 16-byte `KagariRoot` / `KagariCallbackRoot` (`actor_id`, `slot`, `generation`) backed by real SDK leases | **FFI01** (`String`, `StructRoot`), **FFI02b** (`ArrayRoot`, `HostRoot`, `CallbackRoot`) | Holding live script objects across ticks and passing the same root repeatedly (`f(player, player)`) |
 | **Tier 3: Callback-Scoped Numeric Array Loans (`BX01`)** | Checked scoped borrow over fixed numeric `ArrayRoot<T>` (`f32`/`f64`/`i32`/`u8`...) | **FFI02b** | Pixel/audio/physics numeric buffers without element-by-element copying ([bulk exchange scope](../../spec/host-interop.md#bulk-exchange-scope)) |
 | **Tier 4: Explicit Binary / Schema Codecs** | Single byte-slice crossing (Protobuf bytes, or a dedicated restricted JSON/MessagePack schema codec) | **FFI02+** (separate codec) | Coarse RPC/config messages without N per-field FFI crossings |
@@ -460,6 +453,7 @@ typedef enum KagariValTag {
     KAGARI_VAL_ROOT = 13,      // Validated KagariRoot (actual kind/type checked in actor table)
     KAGARI_VAL_HOST_OBJ = 14,  // Validated HostRoot (checked against installed schema)
     KAGARI_VAL_CALLBACK = 15,  // Validated CallbackRoot
+    KAGARI_VAL_BYTES = 19,     // Borrowed UTF-8 input during async provider startup
 } KagariValTag;
 
 typedef struct KagariRoot {
@@ -477,6 +471,7 @@ typedef struct KagariVal {
         float f32;
         double f64;
         KagariRoot root;
+        KagariSlice bytes;
     } as;
 } KagariVal;
 ```

@@ -220,9 +220,14 @@ impl Program {
         Ok(self.inner.dynamic_host_type(&id)?)
     }
 
-    /// Bind a dynamic call and inspect its supported signature.
+    /// Bind a synchronous dynamic call and inspect its supported signature.
     pub fn function(&self, path: &str) -> Result<Func> {
         Ok(self.inner.function(path)?)
+    }
+
+    /// Bind a dynamic Future factory. The result descriptor describes its completed value.
+    pub fn async_function(&self, path: &str) -> Result<Func> {
+        Ok(self.inner.async_function(path)?)
     }
 
     /// Like [`Self::bind`], returning `None` only for a missing export.
@@ -252,6 +257,11 @@ impl Program {
     /// Like [`Self::function`], returning `None` only for a missing export.
     pub fn try_function(&self, path: &str) -> Result<Option<Func>> {
         optional(self.inner.function(path))
+    }
+
+    /// Like [`Self::async_function`], returning `None` only for a missing export.
+    pub fn try_async_function(&self, path: &str) -> Result<Option<Func>> {
+        optional(self.inner.async_function(path))
     }
 
     /// Bind a method without type arguments.

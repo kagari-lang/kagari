@@ -1,8 +1,9 @@
-//! Dynamic invocation of verified synchronous exports.
+//! Dynamic invocation of verified synchronous exports and Future factories.
 
 pub mod array;
 pub mod callback;
 pub mod host;
+pub mod task;
 
 use smallvec::SmallVec;
 use std::{fmt, sync::Arc};
@@ -19,7 +20,8 @@ use crate::{
     code::{NamedEntry, Published, reflection::ReflectedStruct},
     scalar::Scalar,
     vm::{
-        Argument, ExecutionError, Fault, Value as Returned, Vm, conversion::types::ConversionLimits,
+        Argument, ExecutionError, Fault, Value as Returned, Vm,
+        conversion::types::ConversionLimits, driver::future_output,
     },
 };
 
@@ -30,6 +32,7 @@ use super::{Runtime, conversion::Prepared, diagnostics::ConversionStage, reflect
 #[derive(Clone)]
 pub struct Func {
     entry: NamedEntry,
+    is_async: bool,
     params: Arc<[ValType]>,
     result: ValType,
     layout: Option<Arc<ReflectedStruct>>,
@@ -38,6 +41,7 @@ pub struct Func {
 impl fmt::Debug for Func {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Func")
+            .field("is_async", &self.is_async)
             .field("params", &self.params)
             .field("result", &self.result)
             .finish_non_exhaustive()
@@ -49,7 +53,13 @@ impl Func {
         program: &'a Published,
         entry: NamedEntry,
         signature: &'a Signature,
+        is_async: bool,
     ) -> Result<Self, BindError> {
+        let output = match (is_async, future_output(&signature.result)) {
+            (true, Some(output)) => output,
+            (false, None) => &signature.result,
+            _ => return Err(BindError::Signature),
+        };
         let bind = |ty: &'a Ty| {
             if let Some(descriptor) = ValType::direct(ty) {
                 return Ok((descriptor, None));
@@ -65,9 +75,10 @@ impl Func {
             .iter()
             .map(|ty| bind(ty).map(|(ty, _)| ty))
             .collect::<Result<_, BindError>>()?;
-        let (result, layout) = bind(&signature.result)?;
+        let (result, layout) = bind(output)?;
         Ok(Self {
             entry,
+            is_async,
             params,
             result,
             layout: layout.map(|build| Arc::new(build())),
@@ -83,14 +94,36 @@ impl Func {
         }
     }
 
+    /// Whether this binding requires task submission instead of a synchronous call.
+    pub fn is_async(&self) -> bool {
+        self.is_async
+    }
+
     /// The exact types required by this function, in declaration order.
     pub fn params(&self) -> &[ValType] {
         &self.params
     }
 
-    /// The exact result returned by this function.
+    /// The synchronous result or, for a Future factory, the completed output.
     pub fn return_type(&self) -> &ValType {
         &self.result
+    }
+
+    fn invoke(
+        &self,
+        vm: &mut Vm,
+        args: &[Value],
+        cancel: &CancellationToken,
+    ) -> Result<Returned, ExecutionError> {
+        let slot = vm.select_named(&self.entry, cancel)?;
+        let limits = vm.conversion_limits;
+        invoke_checked(
+            vm,
+            self.params().iter().cloned().map(Ok),
+            args,
+            |vm, arg, index| arg.prepare(vm, limits, cancel, index),
+            |vm, arguments| vm.run_current(slot, arguments, cancel),
+        )
     }
 }
 
@@ -257,7 +290,9 @@ impl Value {
             (ValType::Unit, Returned::Unit) => Ok(Self::Unit),
             (_, Returned::Scalar(bits)) => ty.decode_scalar(bits),
             (ValType::String, Returned::Ref(root)) if matches!(strings, StringOutput::Rooted) => {
-                // A detached entry may have been produced by a different actor.
+                if !matches!(root.ty().kind(), TyKind::Builtin(BuiltinType::String)) {
+                    return Err(Fault::InvalidEntry);
+                }
                 vm.heap.root_slot(root.root())?;
                 Ok(Self::StringRoot(StringRoot(root)))
             }
@@ -335,16 +370,11 @@ impl Runtime {
         strings: StringOutput,
         cancel: &CancellationToken,
     ) -> Result<Value, ExecutionError> {
-        let limits = self.vm.conversion_limits;
+        if function.is_async() {
+            return Err(Fault::InvalidHandle.into());
+        }
         self.with_execution_cancel(cancel, |vm, cancel| {
-            let slot = vm.select_named(&function.entry, cancel)?;
-            let value = invoke_checked(
-                vm,
-                function.params().iter().cloned().map(Ok),
-                args,
-                |vm, arg, index| arg.prepare(vm, limits, cancel, index),
-                |vm, arguments| vm.run_current(slot, arguments, cancel),
-            )?;
+            let value = function.invoke(vm, args, cancel)?;
             Value::decode(
                 vm,
                 &function.result,

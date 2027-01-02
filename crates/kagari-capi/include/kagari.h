@@ -1,5 +1,6 @@
-/* Kagari C11 ABI. All pointers except opaque runtime IDs must be live, aligned,
- * valid for their indicated types and lengths, and unchanged during each call.
+/* Kagari C11 ABI. All pointers except opaque runtime, context and task IDs
+ * must be live, aligned, valid for their indicated types and lengths, and
+ * unchanged during each call.
  * Outputs must be writable and disjoint from all inputs and other outputs.
  * All status functions clear outputs first. Only out_err is optional; free each
  * returned error. Inputs are borrowed UTF-8 (binary for artifacts and patches).
@@ -9,7 +10,8 @@
  * and draft even on failure. Runtime operations require exclusive ownership;
  * nested calls are rejected. Foreign destructors must not unwind or longjmp.
  * Engines, programs, functions, errors and cancellation tokens may be shared.
- * Keep builders and drafts under single ownership. Never dereference runtime IDs.
+ * Keep builders and drafts under single ownership. Never dereference opaque IDs.
+ * Retain one completer reference per worker. Do not release borrowed references.
  * Root arguments are borrowed; clone to own another lease. Drop returned roots
  * on the issuing runtime. Runtime destruction releases any remaining roots.
  * After KAGARI_ERR_PANIC on a runtime, only free that runtime.
@@ -42,6 +44,18 @@
 #define KAGARI_CAP_SOURCE 1
 
 #define KAGARI_CAP_STDLIB 4
+
+#define KAGARI_COMPLETE_ACCEPTED 0
+
+#define KAGARI_COMPLETE_ALREADY_COMPLETED 1
+
+#define KAGARI_COMPLETE_RETIRED 2
+
+#define KAGARI_DRIVE_IDLE 0
+
+#define KAGARI_DRIVE_RUNNABLE 1
+
+#define KAGARI_DRIVE_WAITING 2
 
 /**
  * Full context effects. A foreign provider cannot opt out of the runtime checks.
@@ -111,6 +125,11 @@
 
 #define KAGARI_VAL_BOOL 1
 
+/**
+ * Async provider argument only: borrowed UTF-8 bytes, valid until callback return.
+ */
+#define KAGARI_VAL_BYTES 19
+
 #define KAGARI_VAL_CALLBACK 15
 
 #define KAGARI_VAL_CHAR 12
@@ -145,6 +164,12 @@ typedef struct KagariBytes KagariBytes;
 
 typedef struct KagariCancel KagariCancel;
 
+/**
+ * Borrowed on startup. Each worker must retain its own reference before the
+ * callback returns, and release it only after its last operation finishes.
+ */
+typedef struct KagariCompleter KagariCompleter;
+
 typedef struct KagariEngine KagariEngine;
 
 typedef struct KagariEngineBuilder KagariEngineBuilder;
@@ -174,6 +199,8 @@ typedef struct KagariRuntime KagariRuntime;
 
 typedef struct KagariSharedProgram KagariSharedProgram;
 
+typedef struct KagariTask KagariTask;
+
 typedef uint32_t KagariStatus;
 
 typedef struct KagariRoot {
@@ -196,12 +223,15 @@ typedef struct KagariSlice {
   size_t len;
 } KagariSlice;
 
+typedef uint32_t KagariCompleteOutcome;
+
 typedef union KagariPayload {
   int64_t i64;
   uint64_t u64;
   float f32;
   double f64;
   struct KagariRoot root;
+  struct KagariSlice bytes;
 } KagariPayload;
 
 /**
@@ -308,6 +338,19 @@ typedef struct KagariHostTypeDesc {
 } KagariHostTypeDesc;
 
 /**
+ * The input snapshot and producer_cancel are borrowed until callback return.
+ * Copy KAGARI_VAL_BYTES strings and clone the token before dispatching work.
+ * Retain the completer before returning; final release without a reply cancels.
+ * Never unwind or longjmp. A non-null error transfers an owned diagnostic.
+ */
+typedef KagariStatus (*KagariAsyncHostFn)(void*,
+                                          const struct KagariVal*,
+                                          size_t,
+                                          const struct KagariCancel*,
+                                          struct KagariCompleter*,
+                                          struct KagariError**);
+
+/**
  * Package ID is opaque, not a path. Zero segments denotes its root module.
  */
 typedef struct KagariModuleIdentity {
@@ -315,6 +358,10 @@ typedef struct KagariModuleIdentity {
   const struct KagariSlice *segments;
   size_t segment_count;
 } KagariModuleIdentity;
+
+typedef uint32_t KagariDriveStatus;
+
+typedef void (*KagariWakeFn)(void*);
 
 #ifdef __cplusplus
 extern "C" {
@@ -350,6 +397,41 @@ struct KagariCancel *kagari_cancel_new(void);
 void kagari_cancel_trigger(const struct KagariCancel *cancel);
 
 uint32_t kagari_capabilities(void);
+
+KagariStatus kagari_completer_cancel(struct KagariCompleter *completer,
+                                     KagariCompleteOutcome *out_outcome,
+                                     struct KagariError **out_err);
+
+KagariStatus kagari_completer_reject(struct KagariCompleter *completer,
+                                     struct KagariSlice message,
+                                     KagariCompleteOutcome *out_outcome,
+                                     struct KagariError **out_err);
+
+/**
+ * Release one retained reference, never the callback's borrowed reference.
+ */
+void kagari_completer_release(struct KagariCompleter *completer);
+
+/**
+ * Copy a UTF-8 String reply. No actor allocation occurs on this thread.
+ */
+KagariStatus kagari_completer_resolve_bytes(struct KagariCompleter *completer,
+                                            struct KagariSlice bytes,
+                                            KagariCompleteOutcome *out_outcome,
+                                            struct KagariError **out_err);
+
+/**
+ * Only detached scalar values, including Unit. Invalid replies do not consume the endpoint.
+ */
+KagariStatus kagari_completer_resolve_val(struct KagariCompleter *completer,
+                                          struct KagariVal val,
+                                          KagariCompleteOutcome *out_outcome,
+                                          struct KagariError **out_err);
+
+/**
+ * The source reference must remain live throughout retain. Safe on any thread.
+ */
+struct KagariCompleter *kagari_completer_retain(const struct KagariCompleter *completer);
 
 void *kagari_ctx_actor_data(struct KagariNativeCtx *ctx);
 
@@ -517,6 +599,17 @@ KagariStatus kagari_module_add_host_type(struct KagariModuleBuilder *module,
                                          const struct KagariHostTypeDesc *desc,
                                          struct KagariError **out_err);
 
+/**
+ * Register a cold async provider over scalars and Strings. The signature
+ * describes the awaited result. Same userdata transfer as kagari_module_add_fn.
+ */
+KagariStatus kagari_module_add_pending_fn(struct KagariModuleBuilder *module,
+                                          const struct KagariFnDesc *desc,
+                                          KagariAsyncHostFn callback,
+                                          void *userdata,
+                                          KagariDropFn drop_userdata,
+                                          struct KagariError **out_err);
+
 void kagari_module_builder_free(struct KagariModuleBuilder *module);
 
 struct KagariModuleBuilder *kagari_module_builder_new(struct KagariSlice path);
@@ -638,6 +731,13 @@ KagariStatus kagari_runtime_call_scoped(struct KagariRuntime *rt,
                                         struct KagariError **out_err);
 
 /**
+ * Drive until idle, waiting, or more runnable work. Inspect task outcomes separately.
+ */
+KagariStatus kagari_runtime_drive_ready(struct KagariRuntime *rt,
+                                        KagariDriveStatus *out_status,
+                                        struct KagariError **out_err);
+
+/**
  * Free only while idle. Active runtimes cannot be destroyed by nested callbacks.
  */
 void kagari_runtime_free(struct KagariRuntime *rt);
@@ -688,6 +788,29 @@ KagariStatus kagari_runtime_set_actor_data(struct KagariRuntime *rt,
                                            KagariDropFn drop_actor_data,
                                            struct KagariError **out_err);
 
+/**
+ * Arm one notification. May fire immediately or on any thread. Schedule a drive,
+ * do not reenter the actor. Success transfers thread-safe userdata; its destructor
+ * runs on final release after any in-flight wake. Re-arm before sleeping.
+ */
+KagariStatus kagari_runtime_set_waker(struct KagariRuntime *rt,
+                                      KagariWakeFn wake_cb,
+                                      void *actor_userdata,
+                                      KagariDropFn drop_actor_userdata,
+                                      struct KagariError **out_err);
+
+/**
+ * The token covers factory execution and admission only. After submission use
+ * kagari_task_cancel. The runtime reclaims outstanding task handles on shutdown.
+ */
+KagariStatus kagari_runtime_submit(struct KagariRuntime *rt,
+                                   const struct KagariFunc *async_func,
+                                   const struct KagariVal *args,
+                                   size_t argc,
+                                   const struct KagariCancel *admit_cancel,
+                                   struct KagariTask **out_task,
+                                   struct KagariError **out_err);
+
 KagariStatus kagari_string_copy(struct KagariRuntime *rt,
                                 struct KagariRoot root,
                                 struct KagariBytes **out_bytes,
@@ -706,6 +829,31 @@ KagariStatus kagari_struct_get_field(struct KagariRuntime *rt,
                                      struct KagariRoot root,
                                      struct KagariSlice field_name,
                                      struct KagariVal *out_val,
+                                     struct KagariError **out_err);
+
+/**
+ * Request cancellation. Drive again to retire the wait and observe its outcome.
+ */
+KagariStatus kagari_task_cancel(struct KagariRuntime *rt,
+                                struct KagariTask *task,
+                                struct KagariError **out_err);
+
+/**
+ * Discard an observation handle without cancelling execution. No-op after take.
+ */
+void kagari_task_free(struct KagariRuntime *rt, struct KagariTask *task);
+
+KagariStatus kagari_task_poll(struct KagariRuntime *rt,
+                              const struct KagariTask *task,
+                              bool *out_ready,
+                              struct KagariError **out_err);
+
+/**
+ * Consume a terminal outcome (including errors). Pending tasks remain usable.
+ */
+KagariStatus kagari_task_take_result(struct KagariRuntime *rt,
+                                     struct KagariTask *task,
+                                     struct KagariVal *out_ret,
                                      struct KagariError **out_err);
 
 #ifdef __cplusplus

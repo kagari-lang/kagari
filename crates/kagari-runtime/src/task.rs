@@ -95,7 +95,7 @@ pub(super) struct PendingFuture {
     descriptors: Option<Arc<Descriptors>>,
 }
 
-/// Only a host holding the endpoint can attach independent string inputs.
+/// Only a typed host endpoint can attach independent string inputs.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ProducerOwner {
     Host,
@@ -286,7 +286,7 @@ impl PendingFuture {
 
     /// Retire an unresolved exclusive endpoint after its last waiter detaches.
     /// A host can still have cold string inputs invisible to the wait list.
-    /// An executor never receives the endpoint and cannot create peers.
+    /// Workers and dynamic producers cannot create peers.
     pub(super) fn retire(&self) -> bool {
         if self.state.owner == ProducerOwner::Host && is_string(self.result()) {
             return false;
@@ -311,7 +311,7 @@ impl PendingFuture {
 impl PendingState {
     fn finish_start(&self, result: Result<(), HostError>) {
         if let Err(error) = result {
-            self.publish(PendingOutcome::HostFailure(Arc::new(error)));
+            self.publish(Some(PendingOutcome::HostFailure(Arc::new(error))));
             return;
         }
         let mut producer = lock(&self.producer);
@@ -328,19 +328,22 @@ impl PendingState {
         }
     }
 
-    fn publish(&self, outcome: PendingOutcome) -> bool {
-        let cancelled = matches!(outcome, PendingOutcome::Cancelled);
+    /// Only implicit abandonment (`None`) defers to a possible startup failure.
+    /// Explicit cancellation competes like any other reply, even during startup.
+    fn publish(&self, outcome: Option<PendingOutcome>) -> bool {
+        let cancelled = matches!(outcome, None | Some(PendingOutcome::Cancelled));
         {
             let mut producer = lock(&self.producer);
             match &mut *producer {
-                ProducerState::Starting { abandoned } if cancelled => {
+                ProducerState::Starting { abandoned } if outcome.is_none() => {
                     *abandoned = true;
                     return false;
                 }
                 ProducerState::Starting { .. } | ProducerState::Pending(None) => {}
                 ProducerState::Published(_) | ProducerState::Pending(Some(_)) => return false,
             }
-            *producer = ProducerState::Published(Some(outcome));
+            *producer =
+                ProducerState::Published(Some(outcome.unwrap_or(PendingOutcome::Cancelled)));
         }
         self.notify(cancelled);
         true
@@ -362,7 +365,14 @@ impl Completion {
         }
     }
 
-    fn publish(&self, outcome: PendingOutcome) -> bool {
+    pub(super) fn builtin_result(&self) -> Result<BuiltinType, Fault> {
+        match self.shared()?.result.kind() {
+            TyKind::Builtin(kind) => Ok(*kind),
+            _ => Err(Fault::InvalidCompletion),
+        }
+    }
+
+    fn publish(&self, outcome: Option<PendingOutcome>) -> bool {
         match &self.0 {
             Endpoint::Shared(state) => state.publish(outcome),
             Endpoint::Owned(state) => state.upgrade().is_some_and(|state| state.publish(outcome)),
@@ -387,18 +397,22 @@ impl Completion {
         if !is_string(&state.result) {
             return Err(Fault::InvalidEntry);
         }
-        Ok(state.publish(PendingOutcome::String(Arc::new(text))))
+        Ok(state.publish(Some(PendingOutcome::String(Arc::new(text)))))
     }
 
     pub(super) fn complete_owned(&self, reply: OwnedReply) -> Result<bool, Fault> {
         if !matches!(self.0, Endpoint::Owned(_)) {
             return Err(Fault::InvalidEntry);
         }
-        Ok(self.publish(PendingOutcome::Owned(reply)))
+        Ok(self.publish(Some(PendingOutcome::Owned(reply))))
     }
 
     pub(super) fn fail(&self, error: HostError) -> bool {
-        self.publish(PendingOutcome::HostFailure(Arc::new(error)))
+        self.publish(Some(PendingOutcome::HostFailure(Arc::new(error))))
+    }
+
+    pub(super) fn cancel(&self) -> bool {
+        self.publish(Some(PendingOutcome::Cancelled))
     }
 
     /// `Ok(false)` means this endpoint was already completed or retired.
@@ -413,13 +427,13 @@ impl Completion {
             }
             _ => return Err(Fault::InvalidEntry),
         };
-        Ok(state.publish(outcome))
+        Ok(state.publish(Some(outcome)))
     }
 }
 
 impl Drop for Completion {
     fn drop(&mut self) {
-        self.publish(PendingOutcome::Cancelled);
+        self.publish(None);
     }
 }
 
@@ -637,6 +651,18 @@ mod tests {
             thread::spawn(move || drop(endpoint)).join().unwrap();
             Ok(())
         });
+        assert!(matches!(outcome, PendingOutcome::Cancelled));
+        assert!(token.check().is_err());
+    }
+
+    #[test]
+    fn explicit_cancel_wins_during_start_even_if_startup_later_fails() {
+        let (send, receive) = mpsc::channel();
+        let (outcome, token) = start_unit(move |endpoint| {
+            send.send((endpoint.cancel(), endpoint.cancel())).unwrap();
+            Err(HostError::new("too late"))
+        });
+        assert_eq!(receive.try_recv().unwrap(), (true, false));
         assert!(matches!(outcome, PendingOutcome::Cancelled));
         assert!(token.check().is_err());
     }

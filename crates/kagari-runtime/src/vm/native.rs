@@ -57,7 +57,7 @@ use crate::{
         shared::collections::ViewPayload,
         task::PreparedTaskOperation,
     },
-    task::{PendingFuture, ProducerOwner},
+    task::{Completion as Endpoint, PendingFuture, ProducerOwner},
 };
 
 use self::guard::{GuardFloor, GuardOwner};
@@ -308,23 +308,34 @@ impl<'call, 'vm> NativeCtx<'call, 'vm> {
             self.execution.image.native_storage(),
         );
         let result = T::pending_type(types).ok_or(Fault::InvalidCompletion)?;
+        let lease = T::NEEDS_LEASE.then(|| self.execution.native_descriptors().clone());
+        let root = self.cold_future(owner, result, lease, move |endpoint, producer| {
+            start(Completion::new(endpoint), producer).map_err(|error| match error {
+                NativeFault::Host(error) => error,
+                other => HostError::new(other.to_string()),
+            })
+        })?;
+        Ok(PendingNative::new(root))
+    }
+
+    pub(crate) fn cold_future(
+        &mut self,
+        owner: ProducerOwner,
+        result: Ty,
+        lease: Option<Arc<Descriptors>>,
+        start: impl FnOnce(Endpoint, CancellationToken) -> Result<(), HostError> + Send + 'static,
+    ) -> Result<Root, NativeFault> {
         let upcoming = self.execution.heap.upcoming_future_bytes(0, 0)?;
         // SAFETY: the Native input banks and registered roots remain live.
         unsafe { self.execution.poll_heap(upcoming) }?;
         let producer = CancellationToken::default();
         let cancellation = producer.clone();
-        let start = move |endpoint| {
-            start(Completion::new(endpoint), producer).map_err(|error| match error {
-                NativeFault::Host(error) => error,
-                other => HostError::new(other.to_string()),
-            })
-        };
-        let lease = T::NEEDS_LEASE.then(|| self.execution.native_descriptors().clone());
+        let start = move |endpoint| start(endpoint, producer);
         let pending = PendingFuture::cold(owner, result, lease, cancellation, start);
         let heap = &mut self.execution.heap;
         let slot = heap.alloc_pending_future(pending)?;
         // SAFETY: the Future is fresh and no safepoint precedes rooting it.
-        Ok(PendingNative::new(unsafe { heap.root(slot) }?))
+        Ok(unsafe { heap.root(slot) }?)
     }
 
     pub(crate) fn signature(&self) -> &'call Signature {

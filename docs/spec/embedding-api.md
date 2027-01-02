@@ -101,19 +101,20 @@ cooperative interruption during execution requires `cancellation`.
   supplied it receives an owned diagnostic on failure. Runtime errors can include
   a code, execution location and conversion stage. An entry returning an outer
   Core `Err` succeeds with `out_is_script_err` set, unlike a script trap.
-- Async and scoped call kinds and Host object and callback value tags are reserved
-  and return `KAGARI_ERR_UNSUPPORTED`. Unknown kinds and tags return
-  `KAGARI_ERR_INVALID_ARGUMENT`. A synchronous signature mismatch returns
-  `KAGARI_ERR_BIND`.
+- Bind with `KAGARI_CALL_SYNC`, `KAGARI_CALL_SCOPED` or `KAGARI_CALL_ASYNC`.
+  Unknown kinds and tags return `KAGARI_ERR_INVALID_ARGUMENT`. A signature or
+  call-mode mismatch returns `KAGARI_ERR_BIND`.
 - A null signature requests dynamic binding. Optional lookup returns success
-  with a null function only for absence. Descriptors use exact scalar tags or
-  `KAGARI_TYPE_STRING` / `KAGARI_TYPE_STRUCT`. The struct code describes the
-  carrier, not authority to substitute a different nominal type. Calls still
+  with a null function only for absence. Descriptors use exact scalar tags,
+  `KAGARI_VAL_HOST_OBJ`, `KAGARI_VAL_CALLBACK`, or `KAGARI_TYPE_STRING`,
+  `KAGARI_TYPE_STRUCT` and `KAGARI_TYPE_ARRAY`. A carrier code does not grant
+  authority to substitute a different nominal type or signature. Calls still
   check the bound SDK types, installation, actor and live leases.
 - `KagariVal` occupies 24 bytes: two 32-bit words and a 16-byte payload. Set
   reserved bits to zero. Integers must fit their tagged width, booleans are 0 or
   1, characters are Unicode scalars, and floats use their exact-width member.
-  Strings and structs use `KAGARI_VAL_ROOT`. Each 16-byte `KagariRoot` names an
+  Strings, structs and arrays use `KAGARI_VAL_ROOT`. Host proxies and callbacks
+  use their own tags with the root member. Each 16-byte `KagariRoot` names an
   actor, slot and non-wrapping generation. Copying bits does not create another
   lease. Arguments borrow roots, even when repeated; clone or accept a result
   to own a new table entry. Drop it on the issuing actor. Actor destruction
@@ -170,6 +171,37 @@ scalar writes prepare under shared access and commit only after revalidation.
 Only the selected read or write pointer is valid during the visit. The actor
 rejects reentry and conflicting loans even for empty arrays. Visitor failure
 does not undo writes.
+
+## Dynamic async embedding
+
+`Program::async_function` and `try_async_function` bind a closed Future factory.
+`Func::return_type` describes its awaited output. `submit_dynamic_with_cancel`
+runs the factory and admits the task under the supplied token. A `DynamicTask`
+can be cancelled or checked for readiness without driving the actor. Read the
+cached outcome with `Runtime::read_dynamic_task` on its owner. Each read keeps
+strings rooted and revalidates Host authority.
+
+- `kagari_runtime_submit` uses an async binding. Its token stops governing the
+  task after admission. Use `kagari_task_cancel` and drive to retire the wait.
+- Repeat `kagari_runtime_drive_ready` on `KAGARI_DRIVE_RUNNABLE`. Idle means no
+  active work. Waiting can coexist with completed results. Before sleeping,
+  arm `kagari_runtime_set_waker`; it rechecks readiness and may fire immediately.
+  The one-shot callback may run on any thread and must schedule, not perform,
+  actor work. Replacement or shutdown releases userdata after any in-flight wake.
+- `kagari_task_poll` inspects one task. `kagari_task_take_result` consumes one
+  terminal outcome, including failure. A pending take returns invalid state and
+  leaves the handle usable. `kagari_task_free` discards observation without
+  cancelling execution. Actor shutdown releases outstanding task handles.
+- `ModuleBuilder::dynamic_pending_func` snapshots built-ins and owned strings.
+  `kagari_module_add_pending_fn` lends the snapshot during cold startup, without
+  a VM context. Copy `KAGARI_VAL_BYTES` UTF-8 slices, clone the producer token
+  and retain one completer reference per independent worker before returning.
+  Release each retained reference after its last use. Abandonment cancels the wait.
+- Resolve with an exact scalar or copied UTF-8 bytes, reject with a Host message,
+  or cancel. Actor roots are never detached replies. Invalid input does not
+  claim the producer. `KAGARI_COMPLETE_ACCEPTED` reports publication, not actor
+  conversion or resumption. Competing producers observe `ALREADY_COMPLETED`;
+  a reply after retirement observes `RETIRED`.
 
 ## Build features and installation
 
