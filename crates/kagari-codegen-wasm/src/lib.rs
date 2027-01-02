@@ -1,6 +1,7 @@
-//! Core Wasm producer for a static, verified Compact scalar image.
+//! Core Wasm producer for verified Compact images.
 //! No Runtime pointers or machine-code entry points cross this boundary.
 pub mod abi;
+mod bank;
 mod control;
 mod emit;
 mod function;
@@ -11,7 +12,7 @@ use kagari_base::cancellation::CancellationToken;
 use kagari_codegen::{
     compact::{
         FrameExposure, check_cancel,
-        graph::{Graph, OptConfig},
+        graph::{Binding, Graph, OptConfig},
         physical::call::Schedule,
     },
     diagnostic::{BackendCompileError as Error, BackendDiagnostic, BackendDiagnosticKind},
@@ -39,7 +40,13 @@ pub struct Image {
 /// Compile a single static installation projected for WASM32. The caller
 /// must retain its bindings for the entire instance lifetime.
 pub fn emit_static(input: &[Option<JitBody>], cancel: &CancellationToken) -> Result<Image, Error> {
-    compile(input, cancel, false, MODULE)
+    compile(input, cancel, false, Binding::Current, MODULE)
+}
+
+/// Emit independently callable fixed frames. Every inter-body edge
+/// consults Runtime, including calls to other compiled bodies.
+pub fn emit_banked(input: &[Option<JitBody>], cancel: &CancellationToken) -> Result<Image, Error> {
+    compile(input, cancel, false, Binding::Rebindable, MODULE)
 }
 
 // Core engine limits apply to each output module, never to the number
@@ -60,9 +67,12 @@ fn compile(
     input: &[Option<JitBody>],
     cancel: &CancellationToken,
     dispatcher: bool,
+    binding: Binding,
     limits: Limits,
 ) -> Result<Image, Error> {
     check_cancel(cancel)?;
+    // Rebindable entries always own fixed frames, even for leaves.
+    let banked = binding == Binding::Rebindable;
     // Analyze the unexpanded projection. No installation-specific rewrites
     // or packed inline origins are admitted.
     let graph = Graph::new(
@@ -76,7 +86,7 @@ fn compile(
     )?;
     let schedule = Schedule::derive(&graph, cancel)?;
     let mut types = TypeSection::new();
-    let imports = abi::imports(&mut types);
+    let imports = abi::imports(&mut types, banked);
     let adapter = types.len();
     types.ty().function([ValType::I32; 3], [ValType::I32]);
     let mut functions = FunctionSection::new();
@@ -90,22 +100,23 @@ fn compile(
     let bodies = graph.bodies();
     for index in schedule.order {
         check_cancel(cancel)?;
-        let id = abi::LEAVES + functions.len();
+        let id = abi::LEAVES + u32::from(banked) + functions.len();
         if id + 2 > limits.functions {
             break;
         }
         let Some(body) = &bodies[index] else { continue };
         let plan = &schedule.functions[index];
-        if (!TargetLayout::WASM32.direct_heap() && body.banked())
-            || plan.frame == FrameExposure::DuringCall
-            || plan.calls.iter().any(|edge| cores[edge.target].is_none())
+        if !banked
+            && (body.banked()
+                || plan.frame == FrameExposure::DuringCall
+                || plan.calls.iter().any(|edge| cores[edge.target].is_none()))
         {
             continue;
         }
         let facts = graph
             .analysis(index)
             .ok_or_else(|| invalid("missing scalar analysis"))?;
-        let lowered = Lower::build(body, facts, bodies, &cores, dispatcher, cancel);
+        let lowered = Lower::build(body, facts, bodies, &cores, dispatcher, banked, cancel);
         let (core, signature) = match lowered {
             Ok(output) => output,
             Err(error) if error.is_unsupported() => continue,

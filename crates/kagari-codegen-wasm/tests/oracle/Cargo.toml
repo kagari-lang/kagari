@@ -21,3 +21,7 @@ kagari-source.workspace = true
 kagari-types.workspace = true
 wasmparser = "0.264"
 wasmtime = { version = "52", default-features = false, features = ["runtime", "cranelift", "std"] }
+
+[[test]]
+name = "mixed"
+required-features = ["cancellation"]

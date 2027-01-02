@@ -1,0 +1,50 @@
+use bridge::{Loan, borrowed};
+
+use core::cmp::PartialOrd;
+
+struct Point {
+    var x: i32,
+}
+
+fn read(p: Point) -> i32 {
+    p.x
+}
+
+fn build(n: i32) -> Point {
+    val x = Point { x: n };
+    val y = Point { x: read(x) + 2 };
+    val z = Point { x: read(y) + 3 };
+    val list = [x, y, z];
+    list[2]
+}
+
+fn update(p: Point, n: i32) {
+    val changed = build(n);
+    p.x += read(changed);
+}
+
+fn middle(n: i32) -> i32 {
+    read(build(n))
+}
+
+pub fn nested(n: i32) -> i32 {
+    if n < 0 {
+        return 1 + nested(n + 1);
+    }
+    val row = [build(n), build(n), build(n), build(n), build(n), build(n), build(n), build(n)];
+    val count = [n, n, n, n, n, n, n, n, n, n, n, n, n, n, n, n];
+    read(row[7]) - count[15] - 5 + 12 / n
+}
+
+pub fn run(loan: Loan, n: i32) -> i32 {
+    val p = Point { x: n };
+    update(p, n);
+    val x = middle(n);
+    val z = borrowed(loan, n);
+    val y = read(p);
+    x + y + z
+}
+
+pub fn main() -> i32 {
+    nested(1)
+}

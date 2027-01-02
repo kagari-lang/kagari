@@ -1,7 +1,8 @@
 //! The same actor memory contract is exercised by synthetic CFGs and
 //! independently decoded products in the SDK oracle package.
-use crate::abi;
+use kagari_exec::abi::wasm::Context;
 use kagari_exec::protocol_exec::hashing::{self, Part};
+use std::mem::offset_of;
 use wasmparser::{Validator, WasmFeatures};
 use wasmtime::{
     Config, Engine, Instance, Linker, Memory, MemoryType, Module, Ref, RefType, Store, Table,
@@ -88,15 +89,15 @@ impl Actor {
         data[OUT..OUT + 32].fill(255);
         data[FLAG] = cancelled as u8;
         for (offset, value) in [
-            (abi::CALL_DEPTH, 1),
-            (abi::DEPTH_LIMIT, limit),
-            (abi::CANCEL_FLAG, FLAG as u32),
-            (abi::RETURN_PC, u32::MAX),
+            (offset_of!(Context, depth), 1),
+            (offset_of!(Context, limit), limit),
+            (offset_of!(Context, cancel), FLAG as u32),
+            (offset_of!(Context, return_pc), u32::MAX),
         ] {
-            let p = CTX + offset as usize;
+            let p = CTX + offset;
             data[p..p + 4].copy_from_slice(&value.to_le_bytes());
         }
-        let origin = CTX + abi::TRAP_ORIGIN as usize;
+        let origin = CTX + offset_of!(Context, origin);
         data[origin..origin + 8].fill(0);
         for (dst, arg) in data[ARGS..].as_chunks_mut::<8>().0.iter_mut().zip(args) {
             dst.copy_from_slice(&arg.to_le_bytes());
@@ -106,11 +107,11 @@ impl Actor {
             .unwrap();
         let data = self.memory.data(&self.store);
         let read = |p: usize| u64::from_le_bytes(data[p..p + 8].try_into().unwrap());
-        assert_eq!(read(CTX + abi::CALL_DEPTH as usize) as u32, 1);
+        assert_eq!(read(CTX + offset_of!(Context, depth)) as u32, 1);
         let reply = Reply {
             status,
             words: std::array::from_fn(|i| read(OUT + i * 8)),
-            pc: read(CTX + abi::RETURN_PC as usize) as u32,
+            pc: read(CTX + offset_of!(Context, return_pc)) as u32,
             origin: read(origin),
         };
         if status != 0 {

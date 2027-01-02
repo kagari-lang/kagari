@@ -28,11 +28,15 @@ mod segments;
 pub(crate) mod statics;
 mod strings;
 mod text;
+#[cfg(all(feature = "wasm-backend", target_arch = "wasm32"))]
+pub(crate) mod wasm;
 pub(crate) mod watchdog;
 
 #[cfg(test)]
 mod tests;
 
+#[cfg(all(feature = "wasm-backend", target_arch = "wasm32"))]
+use self::wasm::State as WasmState;
 use std::{
     any::Any,
     fmt, iter,
@@ -499,11 +503,18 @@ pub(super) struct Vm {
 /// Rust-owned state independent of the script heap and optional Host store.
 /// A drive borrows this slot, never a pointer retained in a parked frame.
 #[derive(Default)]
-pub(super) struct ActorData(Option<Box<dyn Any + Send>>);
+pub(super) struct ActorData(
+    Option<Box<dyn Any + Send>>,
+    #[cfg(all(feature = "wasm-backend", target_arch = "wasm32"))] WasmState,
+);
 
 impl ActorData {
     pub(super) fn new<T: Any + Send>(value: T) -> Self {
-        Self(Some(Box::new(value)))
+        Self(
+            Some(Box::new(value)),
+            #[cfg(all(feature = "wasm-backend", target_arch = "wasm32"))]
+            WasmState::default(),
+        )
     }
 
     pub(super) fn get<T: Any + Send>(&self) -> Result<&T, NativeFault> {

@@ -14,6 +14,7 @@ use kagari_codegen::{
     },
     diagnostic::BackendCompileError as Error,
 };
+use kagari_exec::abi::wasm::DEPTH_EXHAUSTED;
 use kagari_exec::jit::{
     DirectCall, JitBody, JitInstruction as Op, JitSlot, JitTrap, JitTrapOrigin, PollSite,
 };
@@ -40,6 +41,7 @@ fn wasm(bits: u32) -> ValType {
 }
 
 pub(super) struct Lower<'a> {
+    pub banked: bool,
     pub body: &'a JitBody,
     pub guards: &'a Guards,
     bodies: &'a [Option<JitBody>],
@@ -62,6 +64,7 @@ impl<'a> Lower<'a> {
         bodies: &'a [Option<JitBody>],
         cores: &'a [Option<u32>],
         dispatcher: bool,
+        banked: bool,
         cancel: &'a CancellationToken,
     ) -> Result<(Function, Vec<ValType>), Error> {
         // Reserve room for the private prefix and scratch under the Core
@@ -71,6 +74,10 @@ impl<'a> Lower<'a> {
         }
         let mut types = vec![ValType::I32; 2];
         for i in 0..body.ssa.homes.len() {
+            if banked && body.root_type(i as u32).is_some() {
+                types.push(ValType::I32);
+                continue;
+            }
             let ty = body
                 .value_type(i as u32)
                 .ok_or_else(|| Error::unsupported("managed SSA home"))?;
@@ -78,6 +85,7 @@ impl<'a> Lower<'a> {
         }
         let state = types.len() as u32;
         let mut f = Self {
+            banked,
             body,
             guards: &facts.guards,
             bodies,
@@ -163,7 +171,7 @@ impl<'a> Lower<'a> {
             I::I32GeU,
             I::If(BlockType::Empty),
             I::I64Const(0),
-            I::I64Const(call::failure(abi::DEPTH_EXHAUSTED) as i64),
+            I::I64Const(call::failure(DEPTH_EXHAUSTED) as i64),
             I::Return,
             I::End,
         ]);
@@ -232,6 +240,19 @@ impl<'a> Lower<'a> {
         for op in &self.body.blocks[id].instructions {
             self.check_budget()?;
             self.temps = [0; 2];
+            if self.banked
+                && !matches!(
+                    op,
+                    Op::Constant { .. }
+                        | Op::Copy { .. }
+                        | Op::Hash { .. }
+                        | Op::Numeric { .. }
+                        | Op::Poll { .. }
+                )
+            {
+                self.banked_op(op)?;
+                continue;
+            }
             self.poll(Poll::before(op))?;
             match *op {
                 Op::Constant { dst, bits } => {

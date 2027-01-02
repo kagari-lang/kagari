@@ -225,9 +225,6 @@ pub fn project(
         function: id,
         reason,
     };
-    if !target.direct_heap() && (!function.refs.is_empty() || function.max_out_refs != 0) {
-        return Err(reject(Rejection::ScalarCarrier));
-    }
     if function.role == BodyRole::Resume {
         return Err(reject(Rejection::Resume));
     }

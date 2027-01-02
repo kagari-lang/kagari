@@ -422,7 +422,7 @@ def check_crate_boundaries(output: Path = OUTPUT, *, jobs: int = 1) -> None:
     check_semantic_feature_boundaries(output, jobs=jobs)
     check_library_source_boundaries(output, jobs=jobs)
     wasm_tests = {"wasmparser", "wasmtime"}
-    wasm = wasm_tests | {"kagari-codegen-wasm", "wasm-encoder"}
+    wasm = wasm_tests | {"kagari-codegen-wasm", "wasm-encoder", "wasm-bindgen"}
     for package in ("kagari-cli", "kagari", "kagari-capi", "kagari-runtime"):
         graph = read_workspace_graph(
             output, f"{package}-default-native", package, edges="normal,build", features=(),

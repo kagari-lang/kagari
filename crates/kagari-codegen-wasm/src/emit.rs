@@ -119,7 +119,7 @@ impl Emit for Lower<'_> {
             return Err(invalid("inconsistent scalar definition"));
         }
         self.ops([I::LocalGet(value.id), I::LocalSet(dst.id)]);
-        Ok(())
+        self.mirror(id)
     }
 
     fn int(&mut self, bits: u32, n: i64) -> Reg {

@@ -16,8 +16,9 @@ use kagari_bytecode::{
     native::jit::{project_for_target, project_image},
     word::Opcode,
 };
-use kagari_codegen_wasm::{abi, emit_static};
+use kagari_codegen_wasm::emit_static;
 use kagari_compiler::source::lower::instances::MirLoweringOptions;
+use kagari_exec::abi::wasm as abi;
 use kagari_exec::{
     abi::native_call::EXECUTION_CANCELLATION,
     ids::FunctionRef,
@@ -124,7 +125,7 @@ impl Oracle {
         }
         assert_eq!(recursive.len(), 2);
         let managed = managed.unwrap();
-        assert!(bodies[managed].is_none() && image.entries[managed].is_none());
+        assert!(bodies[managed].is_some() && image.entries[managed].is_none());
         // Defense in depth for an independently projected input image.
         let host = project_image(&product, &cancel).unwrap();
         assert!(host[managed].as_ref().unwrap().banked());

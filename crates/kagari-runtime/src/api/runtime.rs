@@ -43,6 +43,30 @@ pub struct Runtime {
 }
 
 impl Runtime {
+    /// Attach a trusted fixed-frame executor to this actor. The selector
+    /// receives actor ID, defining image and wire body. Zero declines.
+    ///
+    /// # Safety
+    /// The selected code must implement the exact verified body in this
+    /// instance's memory. The synchronous driver must never retain pointers,
+    /// access another activation or resume an instance after an engine trap.
+    #[cfg(all(feature = "wasm-backend", target_arch = "wasm32"))]
+    pub unsafe fn install_wasm(
+        &mut self,
+        actor: u32,
+        limit: u32,
+        select: fn(u32, u64, u32) -> u32,
+        invoke: unsafe fn(u32, u32, u32, u32, u32) -> i32,
+    ) -> u64 {
+        self.vm.install_wasm(actor, limit, select, invoke)
+    }
+
+    /// Number of compiled and interpreted fresh entries since installation.
+    #[cfg(all(feature = "wasm-backend", target_arch = "wasm32"))]
+    pub fn wasm_entries(&self) -> (u64, u64) {
+        self.vm.wasm_entries()
+    }
+
     pub(super) fn new(vm: Vm) -> Self {
         Self { vm, watchdog: None }
     }

@@ -35,7 +35,7 @@ impl Execution<'_> {
     /// verified call site. `args` is null for banks already staged in Scratch, or
     /// points to a readable canonical snapshot for a scalar-only call.
     /// A machine Guard uses its logical entry mark, not the projected slot.
-    pub(super) unsafe fn call_from_jit(
+    pub(in crate::vm) unsafe fn call_from_jit(
         &mut self,
         pc: usize,
         args: *const u64,

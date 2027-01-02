@@ -135,6 +135,8 @@ impl<'image> Execution<'image> {
             self.native = None;
         }
         let native_enabled = !instrumented && self.native_enabled(fresh_frame, entry);
+        #[cfg(all(feature = "wasm-backend", target_arch = "wasm32"))]
+        let native_enabled = native_enabled || (!instrumented && self.wasm_enabled());
         #[cfg(feature = "jit-dump")]
         let _metrics = (!native_enabled && floor == 0).then(jit_metrics::begin);
         if fresh_frame
@@ -158,6 +160,12 @@ impl<'image> Execution<'image> {
         fault_origin: &mut FaultOrigin,
         entry: Option<&PreparedFunc>,
     ) -> Result<Option<Reply>, Fault> {
+        #[cfg(all(feature = "wasm-backend", target_arch = "wasm32"))]
+        if native_enabled && self.wasm_enabled() {
+            if let Some(reply) = self.invoke_wasm(fault_origin)? {
+                return Ok(Some(reply));
+            }
+        }
         if native_enabled && let Some(returned) = self.invoke_machine_entry(fault_origin, entry)? {
             return Ok(Some(returned));
         }
@@ -194,8 +202,13 @@ impl<'image> Execution<'image> {
             let eligible = eligible && self.before_instruction.is_none();
             eligible
         };
+        #[cfg(all(feature = "wasm-backend", target_arch = "wasm32"))]
+        let permit_direct = !self.wasm_enabled();
+        #[cfg(not(all(feature = "wasm-backend", target_arch = "wasm32")))]
+        let permit_direct = true;
         let needs_host_checks = !self.no_host_handles();
-        let batch_dynamic = batch && !observing && self.scratch.reentry_failure.is_none();
+        let batch_dynamic =
+            permit_direct && batch && !observing && self.scratch.reentry_failure.is_none();
         'frame: loop {
             // Keep only the loans across straight-line instructions. A
             // boundary that may move either bank must reacquire the frame.
@@ -536,7 +549,8 @@ impl<'image> Execution<'image> {
                             let result =
                                 instruction.direct_result().expect("verified direct result");
                             let callee = target.body;
-                            if caller.image == 0
+                            if permit_direct
+                                && caller.image == 0
                                 && !body.needs_transfer(callee)
                                 && !(native_enabled
                                     && self

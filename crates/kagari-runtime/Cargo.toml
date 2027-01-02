@@ -9,6 +9,7 @@ license.workspace = true
 [features]
 gc-stats = []
 default = []
+wasm-backend = []
 debugger = []
 gc-stress = ["kagari-exec/gc-stress"]
 jit-call-controls = ["kagari-exec/jit-call-controls"]

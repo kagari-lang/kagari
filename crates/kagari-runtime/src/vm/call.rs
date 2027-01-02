@@ -127,6 +127,10 @@ impl<'image> Execution<'image> {
         body: &PreparedFunc,
         from_native: bool,
     ) -> Result<(), Fault> {
+        #[cfg(all(feature = "wasm-backend", target_arch = "wasm32"))]
+        if self.wasm_enabled() {
+            return self.check_wasm_depth();
+        }
         let lease = reserved.retained.as_ref();
         let frame = reserved.frame;
         let bound = self

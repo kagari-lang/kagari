@@ -45,7 +45,7 @@ impl Rename for Values {
     }
 }
 
-pub(super) fn snapshot(op: &Op) -> Option<CallArgs> {
+pub fn snapshot(op: &Op) -> Option<CallArgs> {
     let scalars = |scalars: ScalarSnapshot| CallArgs {
         scalars,
         ..CallArgs::default()

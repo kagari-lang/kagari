@@ -5,7 +5,7 @@ mod escape;
 pub(super) mod flow;
 mod inline;
 mod memory;
-pub(super) mod values;
+pub mod values;
 
 use self::{flow::Dominance, values::Values};
 use super::{check_cancel, guards::Guards, invalid};

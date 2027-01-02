@@ -1295,6 +1295,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "kagari-wasm-runtime"
+version = "0.1.0"
+dependencies = [
+ "kagari-base",
+ "kagari-bytecode",
+ "kagari-exec",
+ "kagari-runtime",
+ "kagari-types",
+]
+
+[[package]]
 name = "kagari-web"
 version = "0.1.0"
 dependencies = [

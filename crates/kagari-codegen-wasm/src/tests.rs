@@ -2,7 +2,7 @@
 #[path = "../tests/support/engine.rs"]
 mod engine;
 
-use super::{Limits, MODULE, abi, compile};
+use super::{Binding, Limits, MODULE, abi, compile};
 use engine::Actor;
 use kagari_base::cancellation::CancellationToken;
 use kagari_exec::{
@@ -58,6 +58,7 @@ fn pair(body: JitBody, tables: &[u32]) -> [Actor; 2] {
             &[Some(body.clone())],
             &CancellationToken::default(),
             dispatch,
+            Binding::Current,
             MODULE,
         )
         .unwrap();
@@ -337,7 +338,7 @@ fn very_deep_dominator_tree_and_nesting_decline_are_body_local() {
     );
     let cancel = CancellationToken::default();
     let input = [Some(oversized), Some(chain)];
-    let image = compile(&input, &cancel, false, MODULE).unwrap();
+    let image = compile(&input, &cancel, false, Binding::Current, MODULE).unwrap();
     assert!(image.entries[0].is_none());
     // A straight chain has no merges and needs only the error epilogue.
     let mut blocks = 0;
@@ -355,7 +356,10 @@ fn very_deep_dominator_tree_and_nesting_decline_are_body_local() {
     let reply = actor.call(image.entries[1].as_ref().unwrap(), &[42], 10, false);
     assert_eq!((reply.status, reply.pc, reply.words[0]), (0, 4096, 42));
     cancel.cancel();
-    assert!(compile(&input, &cancel, false, MODULE).is_err_and(|e| !e.is_unsupported()));
+    assert!(
+        compile(&input, &cancel, false, Binding::Current, MODULE)
+            .is_err_and(|e| !e.is_unsupported())
+    );
 }
 
 #[test]
@@ -395,7 +399,7 @@ fn module_limits_preserve_complete_pairs_and_sparse_exports() {
             0,
         ),
     ] {
-        let image = compile(&input, &cancel, false, limits).unwrap();
+        let image = compile(&input, &cancel, false, Binding::Current, limits).unwrap();
         assert!(image.entries[1].is_none());
         assert_eq!(image.entries.iter().flatten().count(), expected);
         let mut actor = Actor::new(&image.bytes);

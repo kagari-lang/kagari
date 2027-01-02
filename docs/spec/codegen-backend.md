@@ -312,8 +312,7 @@ scalar bodies and their complete acyclic direct calls in a static installation.
 The caller must keep these bindings fixed. A missing export requests VM
 execution before entry. Managed operations, recursive calls, Runtime transfers
 and bodies exceeding the emitter's limits stay on that route. Compilation
-cancellation aborts the image. There is no browser or Runtime installation
-path for these modules yet.
+cancellation aborts the image. Only the banked variant below can enter a Runtime actor.
 
 Each module imports unshared wasm32 `memory` (at least one page), an actor
 `dispatch` table (zero or more `funcref` entries), and three noncollecting
@@ -348,6 +347,27 @@ incrementing. An admitted core restores depth once on every exit.
 Enabled polls read the pointed-to byte before calls and on taken loop
 edges. A script fault exits through generated control flow. Engine faults
 invalidate the instance.
+
+### Core Wasm fixed frames
+
+The default-off Runtime feature `wasm-backend` accepts trusted
+`emit_banked` output on wasm32. The actor selects a wrapper by the
+defining image and original body address at fresh synchronous admission.
+A missing wrapper leaves the admitted frame to the VM. All calls, including
+ordinary calls to compiled functions, use the adopted Runtime bindings.
+The producer performs no cross-body expansion. The Runtime uses its own
+memory32 instance for both banks and all managed objects.
+
+The [context](../../crates/kagari-exec/src/abi/wasm.rs) additionally
+contains the Reference Bank and Scalar Bank bases at offsets 24 and 28,
+and an eight-byte scalar reply at 32. A synchronous import
+`kagari_transfer(ctx, arg, kind) -> i32` uses four i32 carriers. Effect
+and call requests name the original instruction word. The barrier
+request names an already modified parent. A call checks cancellation once
+in Runtime. An enabled loop poll reads the borrowed signal byte.
+Depth counts admitted frames including interpreted children and Host
+reentry. Depth exhaustion reports stack overflow. Each activation owns its
+fault, output and guard floor. No engine trap permits instance reuse.
 
 ## Current Cranelift subset
 

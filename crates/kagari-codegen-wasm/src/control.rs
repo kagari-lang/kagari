@@ -1,6 +1,6 @@
 //! Lexical labels hold absolute control heights. Each branch computes its
 //! relative depth after opening any edge-specific conditionals.
-use crate::{abi::mem, function::Lower, invalid, structure::Node};
+use crate::{abi::word, function::Lower, invalid, structure::Node};
 use kagari_codegen::{
     compact::{
         check_cancel,
@@ -128,6 +128,10 @@ impl Lower<'_> {
             let mut writes = Vec::with_capacity(row.len());
             for (dst, src) in row {
                 check_cancel(self.cancel)?;
+                if self.banked && self.body.root_type(src).is_some() {
+                    self.root_edge(src, dst)?;
+                    continue;
+                }
                 let (ty, v) = self.scalar(src)?;
                 let (expected, target) = self.scalar(dst)?;
                 if ty != expected {
@@ -300,8 +304,11 @@ impl Lower<'_> {
                 I::I32Const(value),
                 I::LocalTee(table.dst[0] + 2),
                 I::LocalSet(table.dst[1] + 2),
-                I::Br(len - i as u32),
             ]);
+            for id in table.dst {
+                self.mirror(id)?;
+            }
+            self.op(I::Br(len - i as u32));
         }
         self.end();
         self.edge(from, table.default)?;
@@ -309,7 +316,7 @@ impl Lower<'_> {
         self.edge(from, table.target)
     }
 
-    fn pack(&mut self, id: u32) -> Result<(), Error> {
+    pub fn pack(&mut self, id: u32) -> Result<(), Error> {
         let (ty, reg) = self.scalar(id)?;
         self.op(I::LocalGet(reg.id));
         if reg.bits < 64 {
@@ -327,6 +334,7 @@ impl Lower<'_> {
             return Err(invalid("return PC"));
         }
         match (value, self.body.group_result) {
+            (JitSlot::Root(_), None) if self.banked => self.op(I::I64Const(0)),
             (JitSlot::Empty, None) => self.op(I::I64Const(0)),
             (JitSlot::Scalar(id), None) => self.pack(id)?,
             (JitSlot::Group(ids, None), Some(group))
@@ -338,7 +346,7 @@ impl Lower<'_> {
                     }
                     self.op(I::LocalGet(1));
                     self.pack(id)?;
-                    self.op(I::I64Store(mem(i as u64 * 8)));
+                    self.op(I::I64Store(word(i as u64 * 8)));
                 }
                 self.op(I::I64Const(0));
             }

@@ -6,7 +6,10 @@ use kagari_codegen::{
     diagnostic::BackendCompileError as Error,
 };
 use kagari_exec::{
-    abi::native_call::{JIT_STATUS_OK, LeafHelper},
+    abi::{
+        native_call::{JIT_STATUS_OK, LeafHelper},
+        wasm::Context,
+    },
     jit::{JitBody, JitSlot, ScalarTerminator},
 };
 use wasm_encoder::{
@@ -14,13 +17,16 @@ use wasm_encoder::{
     TableType, TypeSection, ValType,
 };
 
-pub const CALL_DEPTH: u64 = 0;
-pub const DEPTH_LIMIT: u64 = 4;
-pub const CANCEL_FLAG: u64 = 8;
-pub const RETURN_PC: u64 = 12;
-pub const TRAP_ORIGIN: u64 = 16;
-/// Positive pre-admission refusal, distinct from a script trap or tail call.
-pub const DEPTH_EXHAUSTED: i32 = 8;
+use std::mem::offset_of;
+
+pub(crate) const CALL_DEPTH: u64 = offset_of!(Context, depth) as u64;
+pub(crate) const DEPTH_LIMIT: u64 = offset_of!(Context, limit) as u64;
+pub(crate) const CANCEL_FLAG: u64 = offset_of!(Context, cancel) as u64;
+pub(crate) const RETURN_PC: u64 = offset_of!(Context, return_pc) as u64;
+pub(crate) const TRAP_ORIGIN: u64 = offset_of!(Context, origin) as u64;
+pub(crate) const ROOTS: u64 = offset_of!(Context, roots) as u64;
+pub(crate) const SCALARS: u64 = offset_of!(Context, scalars) as u64;
+pub(crate) const REPLY: u64 = offset_of!(Context, reply) as u64;
 
 const IMPORTS: [(LeafHelper, &str, ValType); 3] = [
     (LeafHelper::HashScalar, "kagari_hash_scalar", ValType::I64),
@@ -36,7 +42,7 @@ pub(crate) fn leaf(helper: LeafHelper) -> u32 {
         .expect("registered scalar leaf") as u32
 }
 
-pub(crate) fn imports(types: &mut TypeSection) -> ImportSection {
+pub(crate) fn imports(types: &mut TypeSection, banked: bool) -> ImportSection {
     let mut imports = ImportSection::new();
     imports.import(
         "kagari",
@@ -64,6 +70,14 @@ pub(crate) fn imports(types: &mut TypeSection) -> ImportSection {
         imports.import("kagari", name, EntityType::Function(types.len()));
         types.ty().function([ty; 2], [ty]);
     }
+    if banked {
+        imports.import(
+            "kagari",
+            "kagari_transfer",
+            EntityType::Function(types.len()),
+        );
+        types.ty().function([ValType::I32; 3], [ValType::I32]);
+    }
     imports
 }
 
@@ -73,6 +87,13 @@ pub(crate) fn mem(offset: u64) -> MemArg {
         align: 2,
         target: Default::default(),
         ordering: None,
+    }
+}
+
+pub(crate) fn word(offset: u64) -> MemArg {
+    MemArg {
+        align: 3,
+        ..mem(offset)
     }
 }
 
@@ -86,7 +107,7 @@ pub(crate) fn adapter(core: u32, body: &JitBody) -> Result<Function, Error> {
     emit(I::LocalGet(2));
     for (i, &ty) in body.slots.iter().take(body.param_count).enumerate() {
         emit(I::LocalGet(1));
-        emit(I::I64Load(mem(i as u64 * 8)));
+        emit(I::I64Load(word(i as u64 * 8)));
         if width(ty)? < 64 {
             emit(I::I32WrapI64);
         }
@@ -101,7 +122,7 @@ pub(crate) fn adapter(core: u32, body: &JitBody) -> Result<Function, Error> {
     emit(I::If(BlockType::Empty));
     emit(I::LocalGet(0));
     emit(I::LocalGet(3));
-    emit(I::I64Store(mem(TRAP_ORIGIN)));
+    emit(I::I64Store(word(TRAP_ORIGIN)));
     emit(I::LocalGet(4));
     emit(I::I64Const(32));
     emit(I::I64ShrU);
@@ -114,7 +135,7 @@ pub(crate) fn adapter(core: u32, body: &JitBody) -> Result<Function, Error> {
         }
         emit(I::LocalGet(2));
         emit(I::I64Const(group.marker() as i64));
-        emit(I::I64Store(mem(group.words.width() as u64 * 8)));
+        emit(I::I64Store(word(group.words.width() as u64 * 8)));
     } else if body.blocks.iter().any(|b| {
         matches!(
             b.terminator,
@@ -126,7 +147,7 @@ pub(crate) fn adapter(core: u32, body: &JitBody) -> Result<Function, Error> {
     }) {
         emit(I::LocalGet(2));
         emit(I::LocalGet(3));
-        emit(I::I64Store(mem(0)));
+        emit(I::I64Store(word(0)));
     }
     emit(I::LocalGet(0));
     emit(I::LocalGet(4));

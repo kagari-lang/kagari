@@ -29,6 +29,7 @@ members = [
     "crates/kagari-codegen-cranelift",
     "crates/kagari-codegen-llvm",
     "crates/kagari-codegen-wasm",
+    "crates/kagari-wasm-runtime",
     "crates/kagari-codegen-wasm/tests/oracle",
     "crates/kagari-runtime",
     "crates/kagari-dap",

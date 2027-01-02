@@ -1,0 +1,21 @@
+[package]
+name = "kagari-wasm-runtime"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[features]
+test-host = ["dep:kagari-exec", "dep:kagari-types"]
+gc-stress = ["kagari-runtime/gc-stress"]
+cancellation = ["kagari-runtime/cancellation"]
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+kagari-base.workspace = true
+kagari-bytecode.workspace = true
+kagari-runtime = { workspace = true, features = ["wasm-backend"] }
+kagari-exec = { workspace = true, optional = true }
+kagari-types = { workspace = true, optional = true }

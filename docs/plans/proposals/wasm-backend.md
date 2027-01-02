@@ -1,8 +1,8 @@
 # WebAssembly Backend (`WA00`–`WA08`)
 
-**Tier 1 deployment proposal (WA02–WA08).** WA00–WA01 provide a
-[static scalar producer](../../spec/codegen-backend.md#core-webassembly-scalar-producer)
-and [differential harness](../../architecture/native.md#wasm-scalar-lowering).
+**Tier 1 deployment proposal (WA03–WA08).** The implementation includes a
+[static scalar producer](../../spec/codegen-backend.md#core-webassembly-scalar-producer), [fixed frames](../../spec/codegen-backend.md#core-wasm-fixed-frames)
+and a [differential harness](../../architecture/native.md#wasm-scalar-lowering).
 Browser Wasm-JIT and WASI deployment remain queued on the
 [roadmap](../../implementation-roadmap.md#other-queued-designs).
 [Architecture](../../architecture.md), [native execution](../../architecture/native.md),
@@ -144,34 +144,6 @@ Every generated child Wasm module imports from `"kagari"`:
   side-effectful `start` functions, and assumptions about Rust's
   `__stack_pointer`. Use Wasm locals and Runtime-allocated scratch exclusively.
 
-#### Dedicated Wasm admission & two-layer return ABI
-
-Existing native admission (`vm/jit.rs::remaining_stack` returning `None` on
-`wasm`, `exit.rs` naked FP capture, `JitCode` storing `JitEntryFn`) cannot be
-reused verbatim. Introduce a dedicated Wasm admission/invocation path reusing
-the same upper-layer execution semantics (`return_from_jit`,
-`finish_native_return`, `RootSite::{Inputs, Suspended}`):
-
-- **Internal Wasm-to-Wasm private calls:** use Wasm `multi-value` `(result i64 i64)`
-  carrying the `call.rs` two-word protocol (`success(pc, home)` / `failure(status)`
-  + payload or `JitTrapOrigin`).
-- **Runtime public entry adapter:** expose an explicit `ctx / args / out -> i32`
-  adapter (never relying on Rust tuple ABI layout), preserving
-  `GroupResult::marker()`, 24-bit PC `JitTrap::status`, positive helper
-  failures, `JIT_STATUS_TAIL = 7`, actual terminal Return word PC, and
-  per-reentry fault/reply/guard-floor isolation.
-- **Never use Wasm `unreachable` for Kagari traps:** Every Kagari trap
-  (checked overflow, div/rem by zero, signed `MIN / -1` and `MIN % -1`,
-  negative shift, bounds failure, cancellation) branches to an explicit error
-  epilogue so admitted-suffix cleanup, Host borrow release, and outer
-  synchronous reentry frames remain intact.
-- **Logical depth vs physical stack:** `call_depth` in actor context provides a
-  **logical** limit only (counted uniformly across Wasm<->VM transitions and
-  synchronous Host reentry, distinguishing pre-admission rejection from
-  admitted frames so errors never double-decrement). Route deep/unbounded
-  recursion through VM or explicit trampolines, and treat any engine-raised
-  `StackOverflow` trap as a fatal instance fault (never reusing state).
-
 ### 3.2 GC Roots, Linear Memory Semantics, and 32-Bit `TargetLayout`
 
 - **Memory growth vs bank relocation (precise distinction):**
@@ -181,10 +153,6 @@ the same upper-layer execution semantics (`return_from_jit`,
     `Vec` reallocation on growth (requiring `refresh_jit_banks` reload after any
     transfer/reentry); (2) non-shared `memory.grow` detaching old **JS**
     `ArrayBuffer`/`TypedArray` views in `kagari-web` (must re-view after calls).
-- **Full frame publication (`WA02`):** Mirror live references in the Reference
-  Bank via `RootSite::{Inputs, Suspended}` and `CallFrame::publish`/`retire`,
-  protecting continuing caller uses across collecting calls and reentry (e.g.,
-  `update(p); read(p)` where `p` is the caller's sole alias).
 - **32-bit `TargetLayout` (`WA04`, `direct_heap() == true`):**
   Parameterize pointer/root width (`4` vs `8`), header offsets, field offsets,
   array element strides, card-table addressing, and context offsets:
@@ -270,7 +238,6 @@ the same upper-layer execution semantics (`return_from_jit`,
 
 | Phase | Scope | Acceptance evidence before advancing |
 | --- | --- | --- |
-| **WA02** | Dedicated Wasm Runtime admission/invocation & controlled helper exports (`native_effect`, `call_from_jit`, `native_poll`, `remember`), fixed-frame `RootSite::{Inputs, Suspended}` publication, `refresh_jit_banks`, mixed Wasm<->VM calls, synchronous reentry, forced GC stress. | Forced GC on sole surviving caller alias (`update(p); read(p)`), bank reallocation/growth, nested reentry, Host borrow cleanup on traps, and GC-oracle reachability checks; no forged `stack_bytes` or `JitEntryFn` casts. |
 | **WA03** | Browser Wasm-JIT in `kagari-web`: shared `WebAssembly.Memory`, actor-owned `WebAssembly.Table` (separate from Rust indirect table), JS TypedArray view refresh, CSP check, default Worker termination vs opt-in shared-signal cooperative cancellation. | Real Chromium + Worker tests: cold compile/instantiate, warm repeat vs VM, JS view validity across `memory.grow`, `Table.grow` failure handling, Stop/Reset, fatal trap isolation, and stale installation refusal. |
 | **WA04** | Target-parameterized `TargetLayout` (`Wasm32` vs `Native64`) across `kagari-exec`/`kagari-bytecode`/`kagari-codegen` + `direct_heap() = true`: checked target byte field offsets, 32-bit ref array card table (`base + 8 + 4 * extent + (index >> 6)`), `Guards` bounds-check elimination, boxed enum preservation. | Cross-compiled from 64-bit host; differential + GC-stress tests covering 2-ref+1-scalar field offsets, **63/64, 125/126, and 127/128/129** array/card boundaries, aliasing, readonly views, and committed prefixes on trap. |
 | **WA05** | Hot reload in browser/actor runtime via uniform banked slot ABI `(ctx, window, out) -> i32`, collision-free physical slot allocator (or split tables), per-actor adopted tables, `Binding::Rebindable`, and lease cleanup. | v1/v2 closure scenario, v2 newly-added ordinary functions (no pinned-slot collision), staggered multi-actor adoption, bytecode-only fallback patch, stale-update rejection, and verified strong-reference release. |

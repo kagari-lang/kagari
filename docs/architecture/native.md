@@ -63,6 +63,22 @@ A switch shares one edge block per distinct target. The isolated
 uses independently decoded stripped products and the same Wasmtime host as
 the graph tests.
 
+### Wasm execution
+
+The [fixed-frame bridge](../../crates/kagari-runtime/src/vm/wasm.rs)
+borrows an actor during one synchronous entry. The unexpanded projection
+keeps original bank homes. Root copies and outgoing arguments are written
+directly into the Reference Bank. Scalar locals mirror their original
+homes for effects. The existing call and effect handlers publish suspended
+or input masks before any collection. A poll retires the mask once and
+clears dead slots. Successful transfers reacquire both banks before the
+next use, even when reentry moved the vectors. A returned reference stays
+in its verified Return slot through the ordinary checked handoff.
+
+The [guest](../../crates/kagari-wasm-runtime/src/lib.rs) and the generated
+child share memory in the [Wasmtime test](../../crates/kagari-codegen-wasm/tests/oracle/tests/mixed.rs).
+The test provider holds an exclusive loan while reentering Script.
+
 ## Admission and publication
 
 * **Host entry.** A bound public handle is not an executable pointer. Validate
