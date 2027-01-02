@@ -1,18 +1,20 @@
-# C ABI and Cross-Language SDK Architecture (`FFI00`–`FFI08`)
+# C ABI and Cross-Language SDK Architecture (`FFI00`–`FFI08b`)
 
-**FFI00–FFI02c implemented.** The [embedding API](../../spec/embedding-api.md),
+**FFI00–FFI02c shipped (89 C11 exports in `crates/kagari-capi`).** The
+[embedding API](../../spec/embedding-api.md),
 [generated C11 header](../../../crates/kagari-capi/include/kagari.h),
 [Host interop](../../spec/host-interop.md) and [packages](../../spec/packages.md)
-are authoritative over the design sketches below. FFI03–FFI08 remain proposals;
-no binding package or platform support is implied. The
+are authoritative over the design sketches below. `FFI03`–`FFI08b` remain
+proposals; no foreign binding package or platform distribution is implied. The
 [roadmap](../../implementation-roadmap.md#other-queued-designs) owns activation.
 
 Cross-language SDKs follow **two complementary routes**, both strictly above
 the public Rust SDK (`crates/kagari`, including `kagari::advanced`):
 
 1. **Unified C11 ABI (`crates/kagari-capi`):** powers **C / C++20**,
-   **C# (.NET 8+ / Unity / Godot)**, **Go**, and **Java / Kotlin (JDK 22+ FFM)**,
-   plus zero-cost C11 consumers such as Swift and Zig.
+   **C# (.NET 8+ / Unity / Godot)**, **Go**, **Java (JDK 22+ FFM)**, and
+   **Kotlin Multiplatform (JVM, Android, iOS/Desktop Native)**, plus zero-cost
+   C11 consumers such as Swift and Zig.
 2. **Direct Rust SDK bindings:** powers **Python (`PyO3` / `maturin`)** and
    **TypeScript / Node.js / Bun (`napi-rs`)**, reusing the same public dynamic
    SDK contracts without an extra C marshaling layer.
@@ -82,12 +84,14 @@ flowchart TD
     CPP["C / C++20<br/>kagari.h + header-only kagari.hpp"]
     CS["C# (.NET 8+ / Unity / Godot)<br/>csbindgen + Roslyn Source Generator"]
     GO["Go<br/>cgo (optional purego) + kagari-go"]
-    JAVA["Java / Kotlin (JDK 22+)<br/>jextract FFM (Panama) + kagari-java"]
+    JAVA["Java (JDK 22+, FFI08a)<br/>jextract FFM (Panama) + kagari-java"]
+    KMP["Kotlin Multiplatform (FFI08b)<br/>commonMain + coroutines (kagari-kotlin)"]
+    KMP_AND["androidMain<br/>thin JNI shim -> kagari.h (AAR)"]
 
     PY["Python (3.11+ abi3 / 3.10+)<br/>PyO3 + maturin wheels"]
     TS["TypeScript / Node.js / Bun<br/>napi-rs + prebuilt .node"]
 
-    CAPI["crates/kagari-capi<br/>cdylib + staticlib + cbindgen include/kagari.h"]
+    CAPI["crates/kagari-capi (89 C11 exports)<br/>cdylib + staticlib + cbindgen include/kagari.h"]
     SDK["crates/kagari (Public Rust SDK + Dynamic Surface)<br/>Engine, Program, Runtime, Dynamic Call/Registration, Root, Task"]
     RT["kagari-runtime + kagari-bytecode + optional kagari-compiler / cranelift"]
 
@@ -95,6 +99,10 @@ flowchart TD
     CS --> CAPI
     GO --> CAPI
     JAVA --> CAPI
+    KMP -- "jvmMain" --> JAVA
+    KMP -- "nativeMain (cinterop)" --> CAPI
+    KMP -- "androidMain" --> KMP_AND
+    KMP_AND --> CAPI
     CAPI --> SDK
     PY --> SDK
     TS --> SDK
@@ -103,13 +111,14 @@ flowchart TD
 
 | Tier | Layer / Language | Route & Ownership | Primary Responsibility | Explicitly Forbidden |
 | --- | --- | --- | --- | --- |
-| Foundation | `crates/kagari-capi` | Core repo (C11 ABI) | `kagari_*` symbols, `cbindgen` `include/kagari.h`, `catch_unwind` + poisoning, actor-tagged handle tables, dynamic ABI marshaling | Reaching into `kagari-runtime` internals, built-in Tokio runtime, language-specific wrappers |
+| Foundation (Shipped) | `crates/kagari-capi` | Core repo (C11 ABI, 89 exports) | `kagari_*` symbols, `cbindgen` `include/kagari.h`, `catch_unwind` + poisoning, actor-tagged handle tables, dynamic ABI marshaling | Reaching into `kagari-runtime` internals, built-in Tokio runtime, language-specific wrappers |
 | **T1** | `bindings/cpp/` (C / C++20) | Official (via `kagari-capi`) | Header-only C++20 RAII wrapper (`kagari.hpp`), lambda signature deduction + explicit escape hatch, coroutine `Task` awaiter | Modifying C ABI structs or assuming C++23-only stdlib types without fallback |
 | **T1** | `bindings/dotnet/` (C# / Unity) | Official (via `kagari-capi`) | `csbindgen` P/Invoke + `Kagari.NET` (`SafeHandle`, Roslyn Source Generator static trampolines, `Task<T>`, scoped numeric spans) | Runtime instance-delegate marshaling or mutating actor root tables from GC finalizers |
 | **T1** | `bindings/python/` (Python) | Official (**direct `crates/kagari`**) | `PyO3` + `maturin` prebuilt wheels, GIL release on calls/drives, typed width annotations, buffer-lifetime-safe NumPy views, `asyncio` bridge | Assuming Python `int` uniquely identifies narrow/unsigned Kagari widths |
 | **T1** | `bindings/node/` (TS / JS) | Official (**direct `crates/kagari`**) | `napi-rs` prebuilt binaries, `.d.ts` generation, explicit descriptors, `bigint` 64-bit integers, `Promise` / `AbortSignal` bridge | Running long synchronous scripts on the JS event-loop thread |
 | **T2** | `bindings/go/` (Go) | Official (via `kagari-capi`) | `cgo` package (`kagari-go`), `uintptr_t` / C-boxed `cgo.Handle`, `context.Context` cancellation, non-lossy `wakeCh` + goroutine `Completer` | Casting `cgo.Handle` directly to `unsafe.Pointer` or sharing one `*Runtime` concurrently |
-| **T2** | `bindings/java/` (Java / Kotlin) | Official (via `kagari-capi`) | JDK 22+ FFM (`jextract` from `kagari.h`), thread-safe `Arena` lifecycle, upcall stubs tied to provider lifetime, `CompletableFuture` bridge | Handwritten JNI C glue, `Arena.ofConfined()` on migratory executors, or `.join()` on the actor executor |
+| **T2** | `bindings/java/` (Java, `FFI08a`) | Official (via `kagari-capi`) | JDK 22+ FFM (`jextract` from `kagari.h`), thread-safe `Arena` lifecycle, upcall stubs tied to provider lifetime, `CompletableFuture` bridge | Handwritten JNI C glue for JDK 22+, `Arena.ofConfined()` on migratory executors, or `.join()` on the actor executor |
+| **T2** | `bindings/kotlin/` (Kotlin Multiplatform, `FFI08b`) | Official (via `FFI08a` + `kagari-capi`) | Shared `commonMain` `AutoCloseable` DSL + `kotlinx.coroutines` actor bridge over `jvmMain` (FFM), `nativeMain` (`cinterop` + `StableRef`), and `androidMain` (thin JNI AAR) | Calling `Runtime` concurrently outside its single-lane dispatcher, enabling JIT on iOS, or assuming FFM exists on Android ART |
 | **T3** | Swift / Zig / Odin | Community (via `kagari.h`) | Direct C11 header consumption (`@cImport` / Swift C interop); minimal smoke examples only | Heavy handwritten wrapper maintenance in core repo |
 
 ### Ergonomic DX guidelines
@@ -915,10 +924,12 @@ const reply: Uint8Array = await actor.callAsync(buyItem, [protoBytes], { signal 
     roundtrips; measure overhead on representative workloads before choosing
     abstraction boundaries.
 
-### 7.6 Java / Kotlin (`bindings/java/`, JDK 22+ FFM / Panama, `FFI08`)
+### 7.6 Java (`bindings/java/`, JDK 22+ FFM / Panama, `FFI08a`)
 
 - **Binding generation:** Run **`jextract`** against `include/kagari.h` to
   generate pure-Java `MemorySegment` / `MethodHandle` downcalls (zero JNI).
+  `kagari-java` also serves as the `jvmMain` transport layer for
+  Kotlin Multiplatform (`FFI08b`).
 - **Arena, upcall, and executor rules:**
   - Do **not** use `Arena.ofConfined()` for actors scheduled on migratory
     executors (such as ForkJoinPool or Virtual Threads); use `Arena.ofShared()`
@@ -933,14 +944,151 @@ const reply: Uint8Array = await actor.callAsync(buyItem, [protoBytes], { signal 
   - Never call `CompletableFuture.join()` on the same actor executor thread
     responsible for driving `runtime.driveReady()`, or the actor will deadlock.
 
+### 7.7 Kotlin Multiplatform — JVM, Android, and iOS/Desktop Native (`bindings/kotlin/`, `FFI08b`)
+
+`kagari-kotlin` exposes one idiomatic Kotlin API in `commonMain` backed by
+three platform transports that all consume the exact 89-function C11 ABI in
+[include/kagari.h](../../../crates/kagari-capi/include/kagari.h):
+
+#### Shared `commonMain` API (`kagari-kotlin`)
+
+- **Deterministic ownership (`AutoCloseable`):** Wrap `KagariEngine`,
+  `KagariProgram`, `KagariRuntime`, `KagariFunc`, `KagariHostType`,
+  `KagariRegisteredHost`, `KagariRoot`, `KagariCallbackRoot`, and `KagariTask`
+  as `AutoCloseable` resources for idiomatic `.use { ... }` scoping.
+- **Idiomatic DSL & exact typing:**
+  - Builder DSL (`KagariEngine.build { ... }`) for `jit`, `std`, limits,
+    `requirePatchSupport`, and dynamic `module("...") { fn(...); pendingFn(...); hostType(...) }`
+    declarations (lowering directly into `KagariFnDesc`, `KagariHostTypeDesc`,
+    `KagariFieldDesc`, and `KagariHostMethodDesc`).
+  - `inline fun <reified ...>` typed binding helpers, nullable `tryBind(...)`
+    returning `KagariFunc?` (rather than `Optional`), and exact unsigned integer
+    carriers (`UByte` -> `u8`, `UShort` -> `u16`, `UInt` -> `u32`, `ULong` -> `u64`).
+- **First-class `kotlinx.coroutines` actor driver:**
+  - Bind each `KagariRuntime` to a single-lane serialized `CoroutineDispatcher`
+    (such as `Dispatchers.Default.limitedParallelism(1)`), guaranteeing
+    exclusive actor access across `call`, `driveReady()`, and one-shot
+    `kagari_runtime_set_waker` resumes without pinning a dedicated OS thread.
+  - Bridge `kagari_runtime_submit` + `KagariTask` + `KagariCompleter` into
+    `suspend fun` calls with structured concurrency: coroutine cancellation or
+    `withTimeout` invokes `kagari_task_cancel` (or `kagari_cancel_trigger` for
+    synchronous calls) and re-drives the actor cleanly before releasing handles.
+  - Reverse `pendingFn` handlers launch inside a structured `CoroutineScope`,
+    retain the `KagariCompleter` before returning, and resolve via
+    `kagari_completer_resolve_val` (scalars/`Unit`) or
+    `kagari_completer_resolve_bytes` (UTF-8 `String` replies), catching all
+    Kotlin exceptions into `kagari_completer_reject`.
+
+```kotlin
+import kagari.*
+import kotlinx.coroutines.*
+import kotlin.time.Duration.Companion.milliseconds
+
+class PlayerState(var hp: Int)
+
+suspend fun runExample(packageBytes: ByteArray, patchBytes: ByteArray, owners: List<ModuleIdentity>) =
+    coroutineScope {
+        KagariEngine.build {
+            jit = KagariJitMode.Eager // Ignored/Off on iOS interpreter builds
+            std = KagariStd.All
+            requirePatchSupport = true
+
+            module("game::host") {
+                hostType<PlayerState>("Player") {
+                    field("hp", KagariType.I32, get = { it.hp }, set = { p, v -> p.hp = v })
+                    method("heal", access = HostAccess.Unique, params = listOf(KagariType.I32), ret = KagariType.I32) { p, args ->
+                        p.hp += args.i32(0)
+                        p.hp
+                    }
+                }
+                fn("log_damage", params = listOf(KagariType.U64, KagariType.I32), ret = KagariType.Unit) { ctx, args ->
+                    val uid: ULong = args.u64(0)
+                    val dmg: Int = args.i32(1)
+                    println("uid=$uid dmg=$dmg")
+                }
+                pendingFn("fetch_label", params = listOf(KagariType.U32), ret = KagariType.String) { args, cancel, completer ->
+                    val itemId: UInt = args.u32(0)
+                    launch {
+                        completer.completeWith { rpcClient.fetchLabel(itemId, cancel) } // -> resolve_bytes / reject
+                    }
+                }
+            }
+        }.use { engine ->
+            engine.exportDeclarations(".kagari-host/declarations")
+
+            engine.loadBytes(packageBytes).use { program ->
+                val playerHostType = program.bindHostType("game::host::Player")
+                val onTick: KagariFunc? = program.tryBind("game::on_tick", params = listOf(KagariType.Struct, KagariType.F64), ret = KagariType.I32)
+                val buyItem = program.bindAsync("game::buy_item", params = listOf(KagariType.U32), ret = KagariType.String)
+
+                val actorDispatcher = Dispatchers.Default.limitedParallelism(1)
+                program.createRuntime(actorDispatcher).use { actor ->
+                    val reg = actor.registerHost(playerHostType, PlayerState(hp = 100))
+                    val playerProxy = actor.rootHost(reg)
+                    val hpField: Int = actor.getStructField(scriptStructRoot, "hp")
+
+                    // BX01 callback-scoped numeric array visitor (no pointer escapes the lambda)
+                    actor.withFloatSlice(weightsRoot, writable = true) { slice ->
+                        for (i in 0 until slice.size) slice[i] *= 1.1f
+                    }
+
+                    // Retained script callback & optional hook invocation
+                    val cbResult: Int = actor.callCallback(onDamageCallback, 42)
+                    val hp = onTick?.let { fn -> actor.call<Int>(fn, scriptStructRoot, 0.016) } ?: hpField
+
+                    // Structured cancellation maps withTimeout / Job cancellation to kagari_task_cancel
+                    val label: String = withTimeout(50.milliseconds) {
+                        actor.callAsync<String>(buyItem, 7u)
+                    }
+
+                    actor.removeHost(reg)
+                    playerProxy.close()
+                    reg.close()
+                }
+
+                program.preparePatch(patchBytes, owners).use { draft ->
+                    program.publish(draft)
+                }
+            }
+        }
+    }
+```
+
+#### Three platform transports over `crates/kagari-capi`
+
+- **`jvmMain` (JDK 22+ server/desktop):** Thin Kotlin wrapper delegating to
+  `FFI08a` (`kagari-java` / `jextract` FFM) with zero JNI. Supports
+  `jit,stdlib,cancellation` (and optional `source` in dev artifacts) with
+  per-platform native libraries packaged inside the JAR.
+- **`nativeMain` (iOS, macOS, Linux, Windows Native):** Direct Kotlin/Native
+  `cinterop` consuming `crates/kagari-capi/include/kagari.h` and statically
+  linking `libkagari_capi.a` (distributed on Apple platforms as an
+  XCFramework). Box Kotlin objects passed through `userdata` (providers,
+  `ActorData`, `CHostObject`, wakers) with `StableRef.create(obj)` and free
+  them in `drop_userdata` via `asStableRef<T>().dispose()`. Because iOS
+  enforces W^X (no runtime JIT code pages), iOS builds **must** use
+  `--no-default-features --features stdlib,cancellation` (interpreter-only,
+  source-free).
+- **`androidMain` (Android API 24+ / ART):** Android ART does not ship JDK 22
+  FFM (`java.lang.foreign`). Provide a thin JNI shim (`crates/kagari-jni` or a
+  minimal C11 JNI bridge forwarding strictly to `kagari.h` with zero runtime
+  internals) packaged as an Android AAR (`jniLibs/{arm64-v8a,x86_64}`). Default
+  to interpreter-only, source-free builds (`--no-default-features --features stdlib,cancellation`)
+  to keep APK/AAB size small and comply with mobile W^X policies.
+- **Future `wasmJsMain` (deferred):** Once the Tier 1
+  [WebAssembly backend](wasm-backend.md) ships, `kagari-kotlin` can add a
+  `wasmJsMain` target over the browser Wasm runtime without changing the
+  `commonMain` API.
+
 ## 8. Build Profiles, Packaging, and Symbol Hygiene
 
 | Build Artifact | Cargo Features (`kagari-capi`) | Intended Host |
 | --- | --- | --- |
 | `libkagari-minimal` | `--no-default-features` | Minimal bytecode VM host with no stdlib or compiler |
-| `libkagari` (default prod) | `--no-default-features --features jit,stdlib` | Production C++/C#/Go/Java servers loading `.kapp` / `.kbc` |
-| `libkagari-interp` (no JIT) | `--no-default-features --features stdlib` | iOS / consoles / restricted W^X environments (Unity mobile) |
-| `libkagari-full` | `--features source,jit,stdlib` | Dev servers, tools, Python/Node wheels compiling `.kgr` directly |
+| `libkagari` (default prod) | `--no-default-features --features jit,stdlib` | Production C++/C#/Go/Java/Kotlin JVM servers loading `.kapp` / `.kbc` |
+| `libkagari-interp` (no JIT) | `--no-default-features --features stdlib,cancellation` | iOS (`libkagari_capi.a` in XCFramework for Kotlin/Native & Unity mobile), consoles, restricted W^X environments |
+| `kagari-android.aar` (`jniLibs/{arm64-v8a,x86_64}`) | `--no-default-features --features stdlib,cancellation` | Android API 24+ / ART via thin JNI shim forwarding to `kagari.h` |
+| `libkagari-full` | `--features source,jit,stdlib` | Dev servers, tools, Python/Node wheels, JVM/desktop hosts compiling `.kgr` directly |
 | `+ cancellation` | Optional `--features cancellation` | Hosts requiring cooperative loop/call interruption |
 
 - `crates/kagari-capi` has **empty default features** and forwards features
@@ -957,21 +1105,22 @@ const reply: Uint8Array = await actor.callAsync(buyItem, [protoBytes], { signal 
   optional LLVM AOT/JIT producer stays isolated behind opt-in features.
 - Verify `cbindgen`-generated `include/kagari.h` freshness in CI.
 
-## 9. Staged Implementation Plan (`FFI00`–`FFI08`)
+## 9. Staged Implementation Plan (`FFI00`–`FFI08b`)
 
 | Phase | Scope | Primary Deliverables | Exit Verification |
 | --- | --- | --- | --- |
-| **FFI00** | Public Dynamic SDK Prep (`crates/kagari` & `kagari-runtime`) | Borrowed dynamic call path (or cloneable `StructRoot` lease) supporting `f(player, player)`, fixed-actor `ActorData` support if absent, `EntryValue` dynamic inspection, `try_bind` signature inspection helpers | Focused Rust SDK tests in `crates/kagari` covering repeated root args, optional/checked binding, and `EntryValue` script-`Err` vs trap distinction |
-| **FFI01** | Core `crates/kagari-capi` + `cbindgen` | Engine/Program/Runtime lifecycle, `load_bytes`/`load_package`, `compile_source`/`compile_file`/`reload_source`, `export_declarations`, `prepare_patch`/`publish`/`patch_predecessor`, `kagari_capabilities`, full `KagariVal` (Unit + 10 numeric widths + Bool + Char + String + StructRoot), actor-tagged `KagariRoot`, checked/`try_bind` + signature queries, `ActorData`, `run_entry`, `KagariCancel`, `KagariError`, `include/kagari.h` | Pure C11 test binary compiled with host CC/MSVC covering positive flows + mandatory negative suite (cross-actor slot collision, `f(p, p)`, invalid tags/char/bool, `(NULL, 0)` vs `(NULL, n)`, stale/double-dropped roots, poisoned runtime, stale/foreign drafts, runtime-only `UNSUPPORTED` checks) + `scripts/check_features.py` |
-| **FFI02a** | Dynamic Provider Registration in Public SDK + CAPI | Descriptor-based dynamic provider registration (works without `source`), optional `source`-gated decl helper, provider-lifetime `drop_userdata`, `KagariNativeCtx*` reentry + sticky terminal failure preservation | C11 + Rust tests: provider survives `Engine` handle drop while `Program`/`Runtime` lives; reentrant `Runtime*` call rejected without UB; cancellation/stack exhaustion cannot be swallowed by callback `KAGARI_OK` |
-| **FFI02b** | `CHostObject`, `CallbackRoot` & Callback-Scoped Array Loans | Installation-bound `KagariHostTypeId`, durable `register`/`root`/`remove`, `ScopedFunc` calls, two-phase field prepare/commit, `CallbackRoot` retention/reentry, callback-scoped `BX01` numeric array loans | C11 tests matching `durable_host.rs`, `callbacks/reentry.rs`, and `array_loans.rs` (scoped escape rejection, revoked proxy rejection, zero-length array alias checks, GC-during-callback stress, ASan/LSan leak check) |
-| **FFI02c** | Async Driver & Race-Safe `KagariCompleter` | `KagariDriveStatus` (`Idle`/`Runnable`/`Waiting`), one-shot waker re-arming, `submit` + `Task` (`poll`/`take_result`/`cancel`/`free`), ref-counted `KagariCompleter` (`retain`/`release`/`resolve_*`/`reject`/`cancel`) | Multi-threaded C11 async stress: worker completion racing with cancellation and actor shutdown (zero UAF), multi-task partial completion, late completion `RETIRED`, waker lifetime safety |
+| **FFI00** *(Shipped)* | Public Dynamic SDK Prep (`crates/kagari` & `kagari-runtime`) | Cloneable dynamic root leases (`f(player, player)`), fixed-actor `ActorData`, `EntryValue` dynamic inspection, `try_bind` signature inspection | Shipped Rust SDK tests in `crates/kagari` |
+| **FFI01** *(Shipped)* | Core `crates/kagari-capi` + `cbindgen` | Engine/Program/Runtime lifecycle, `load_bytes`/`load_package`, `compile_source`/`compile_file`/`reload_source`, `export_declarations`, `prepare_patch`/`publish`/`patch_predecessor`, `kagari_capabilities`, full `KagariVal`, actor-tagged `KagariRoot`, checked/`try_bind`, `ActorData`, `run_entry`, `KagariCancel`, `KagariError`, `include/kagari.h` | Shipped pure C11 test harness + `scripts/check_capi.py` + `scripts/check_features.py` |
+| **FFI02a** *(Shipped)* | Dynamic Provider Registration in Public SDK + CAPI | Descriptor-based dynamic provider registration (works without `source`), provider-lifetime `drop_userdata`, `KagariNativeCtx*` reentry + sticky terminal failure preservation | Shipped C11 + Rust dynamic callback & reentry suites |
+| **FFI02b** *(Shipped)* | `CHostObject`, `CallbackRoot` & Callback-Scoped Array Loans | Installation-bound `KagariHostTypeId`, durable `register`/`root`/`remove`, `ScopedFunc` calls, two-phase field prepare/commit, `CallbackRoot` retention/reentry, callback-scoped `BX01` numeric array loans (`kagari_array_with_slice`) | Shipped C11 + Rust durable/scoped host, callback, and array-loan suites |
+| **FFI02c** *(Shipped)* | Async Driver & Race-Safe `KagariCompleter` | `KagariDriveStatus` (`Idle`/`Runnable`/`Waiting`), one-shot waker re-arming, `submit` + `Task` (`poll`/`take_result`/`cancel`/`free`), ref-counted `KagariCompleter` (`retain`/`release`/`resolve_*`/`reject`/`cancel`); 89 total C11 exports | Shipped multi-threaded C11 async & completion-race suite |
 | **FFI03** | C++20 Binding (**T1**) | Header-only `bindings/cpp/include/kagari.hpp` + CMake package (C++20 `Result<T>`, lambda deduction + escape hatch, scoped array visitor, coroutine `TaskAwaiter`) | C++20 test suite under ASan/UBSan: RAII cleanup, deduced + explicit callbacks, custom `HostType`, reload, coroutine awaiter |
 | **FFI04** | C# / .NET / Unity Binding (**T1**) | `csbindgen` + `bindings/dotnet/Kagari.Net` + Roslyn Source Generator (`Kagari.Generators`) + deferred root-drop queue + NuGet/UPM layout | .NET 8 test suite with generated static trampolines, `GCHandle` leak check, `Task<T>` async RPC, scoped `Span<float>`, NativeAOT + Unity IL2CPP verification |
 | **FFI05** | Python Binding (**T1**) | `bindings/python/` (`PyO3` + `maturin` wheels), width-annotated decorators, GIL release, buffer-lifetime-safe NumPy views, `asyncio` bridge | `pytest` suite: width checks, GIL-free concurrency, escaped NumPy view safety, `asyncio` timeout cancellation, reload & wheel install smoke test |
 | **FFI06** | TypeScript / Node.js / Bun Binding (**T1**) | `bindings/node/` (`napi-rs`), `.d.ts`, explicit descriptors, `bigint`, off-thread sync & `Promise`/`AbortSignal`, safe `TypedArray` transfer, `Symbol.dispose` | Node + Bun test suite: async `Promise` callbacks, `AbortSignal.timeout`, TSFN shutdown safety, reload & prebuilt package smoke test |
 | **FFI07** | Go Binding (**T2**) | `bindings/go/kagari` (`cgo`, C-boxed `cgo.Handle`, synchronized cancel watcher, non-lossy `wakeCh`) | `go test -race` suite: multi-actor goroutine fan-out, handle teardown, `context.WithTimeout` cancellation, goroutine async RPC + Proto bytes |
-| **FFI08** | Java / Kotlin Binding (**T2**) | `jextract` + `bindings/java/kagari-java` (JDK 22+ FFM, thread-safe `Arena`, provider-scoped upcall stubs, off-heap buffers, `CompletableFuture`) | JUnit 5 suite: executor thread safety (no `.join()` deadlock), upcall lifetime past `Engine.close()`, async RPC, hot reload across calls |
+| **FFI08a** | Java Binding (**T2**) | `jextract` + `bindings/java/kagari-java` (JDK 22+ FFM, thread-safe `Arena`, provider-scoped upcall stubs, off-heap buffers, `CompletableFuture`) | JUnit 5 suite: executor thread safety (no `.join()` deadlock), upcall lifetime past `Engine.close()`, async RPC, hot reload across calls |
+| **FFI08b** | Kotlin Multiplatform Binding (**T2**) | `bindings/kotlin/` (`kagari-kotlin`): shared `commonMain` `AutoCloseable` DSL + `kotlinx.coroutines` serialized-dispatcher actor bridge; `jvmMain` over `FFI08a`; `nativeMain` via Kotlin/Native `cinterop` + `StableRef` (`libkagari_capi.a` / iOS XCFramework, interpreter-only); `androidMain` via thin JNI AAR (`jniLibs/{arm64-v8a,x86_64}`) | JVM 22+ coroutine + structured-cancellation (`withTimeout` -> `kagari_task_cancel`) + reload tests; Kotlin/Native `cinterop` host suite (including `StableRef` teardown and `cinterop` header freshness); Android instrumented/Robolectric or ABI smoke verification for the JNI bridge |
 
 ### Cross-Cutting Negative & Soundness Verification Checklist
 
