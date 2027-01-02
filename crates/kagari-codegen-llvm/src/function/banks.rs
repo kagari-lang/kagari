@@ -13,7 +13,7 @@ use std::{fmt::Write, mem::offset_of};
 impl Function<'_> {
     // A frame word cannot overwrite the invocation's bank descriptors.
     // The unannotated callbacks can replace both bases and all words.
-    fn bank(&mut self, offset: usize) -> usize {
+    pub(super) fn bank(&mut self, offset: usize) -> usize {
         let n = self.bank_uses;
         self.bank_uses += 1;
         writeln!(

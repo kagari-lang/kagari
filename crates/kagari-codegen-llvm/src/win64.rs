@@ -8,7 +8,7 @@ mod unwind;
 use crate::{core_symbol, invalid};
 use kagari_base::cancellation::CancellationToken;
 use kagari_codegen::{compact::check_cancel, diagnostic::BackendCompileError, object::ObjectBody};
-use kagari_exec::native_bundle::symbol;
+use kagari_exec::native_bundle::static_symbol;
 use object::{
     Architecture, Object, ObjectKind, pe,
     read::pe::{ExportTarget, PeFile64},
@@ -37,9 +37,10 @@ impl MachineOutput<'_> {
     pub fn reconcile(
         &self,
         selected: &[bool],
+        requires_core: &[bool],
         cancel: &CancellationToken,
     ) -> Result<Vec<Option<ObjectBody>>, BackendCompileError> {
-        let evidence = self.inspect(selected, cancel);
+        let evidence = self.inspect(selected, requires_core, cancel);
         check_cancel(cancel)?;
         evidence.map_err(|e| invalid(&e.to_string()))
     }
@@ -47,9 +48,13 @@ impl MachineOutput<'_> {
     fn inspect(
         &self,
         selected: &[bool],
+        requires_core: &[bool],
         cancel: &CancellationToken,
     ) -> Inspection<Vec<Option<ObjectBody>>> {
         cancel.check().map_err(|_| "cancelled")?;
+        if selected.len() != requires_core.len() {
+            return Err("mismatched provider flags".into());
+        }
         let image = PeFile64::parse(self.dll)?;
         if image.architecture() != Architecture::X86_64
             || image.kind() != ObjectKind::Dynamic
@@ -92,7 +97,7 @@ impl MachineOutput<'_> {
                 results.push(None);
                 continue;
             }
-            let name = symbol(index.try_into()?);
+            let name = static_symbol(index.try_into()?, requires_core[index]);
             let (name, start) = exports
                 .remove_entry(name.as_str())
                 .ok_or_else(|| format!("missing DLL export {name}"))?;

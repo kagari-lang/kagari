@@ -20,7 +20,7 @@ use kagari_exec::{
     ids::FunctionRef,
     native_bundle::{
         BYTECODE_FILE, IMAGE_FILE, MANIFEST_FILE, NativeBody, NativeBundleManifest,
-        RELOADABLE_TABLE, UpdateMode, symbol,
+        RELOADABLE_TABLE, UpdateMode, static_symbol,
     },
 };
 use kagari_runtime::native::bundled::CompactProviders;
@@ -88,29 +88,29 @@ impl AotBuild {
         if projected.iter().all(Option::is_none) {
             return Ok(None);
         }
+        let mut dependent = Vec::new();
+        let core = CompactProviders::core(cancel).map_err(|e| AotError(e.to_string()))?;
+        let mut present = Vec::new();
+        present
+            .try_reserve(projected.len())
+            .map_err(|e| AotError(e.to_string()))?;
+        for (index, body) in projected.iter_mut().enumerate() {
+            check_cancel(cancel)?;
+            present.push(body.is_some());
+            if let Some(body) = body
+                && core
+                    .specialize_core_body(program, FunctionRef::new(index), body, cancel)
+                    .map_err(|e| AotError(e.to_string()))?
+            {
+                dependent
+                    .try_reserve(1)
+                    .map_err(|e| AotError(e.to_string()))?;
+                dependent.push(index);
+            }
+        }
+        drop(core);
         let product = match backend {
             AotBackend::Cranelift { jobs } => {
-                let mut dependent = Vec::new();
-                let core = CompactProviders::core(cancel).map_err(|e| AotError(e.to_string()))?;
-                let mut present = Vec::new();
-                present
-                    .try_reserve(projected.len())
-                    .map_err(|e| AotError(e.to_string()))?;
-                for (index, body) in projected.iter_mut().enumerate() {
-                    check_cancel(cancel)?;
-                    present.push(body.is_some());
-                    if let Some(body) = body
-                        && core
-                            .specialize_core_body(program, FunctionRef::new(index), body, cancel)
-                            .map_err(|e| AotError(e.to_string()))?
-                    {
-                        dependent
-                            .try_reserve(1)
-                            .map_err(|e| AotError(e.to_string()))?;
-                        dependent.push(index);
-                    }
-                }
-                drop(core);
                 let object = CraneliftBackend::for_aot()
                     .map_err(|error| AotError(error.to_string()))?
                     .emit_compact_object(projected, jobs, &dependent, cancel)
@@ -224,10 +224,17 @@ impl AotBuild {
             writeln!(definitions, "EXPORTS")?;
             match &self.product {
                 Product::Cranelift(_) => writeln!(definitions, "  {RELOADABLE_TABLE} DATA")?,
-                Product::Llvm(_) => {
+                Product::Llvm(module) => {
                     for export in &self.exports {
                         check_cancel(cancel)?;
-                        writeln!(definitions, "  {}", symbol(export.function))?;
+                        writeln!(
+                            definitions,
+                            "  {}",
+                            static_symbol(
+                                export.function,
+                                module.requires_core[export.function as usize]
+                            )
+                        )?;
                     }
                 }
             }
@@ -306,7 +313,7 @@ impl Product {
                     dll: &bytes,
                     probe_object: emission.probe_object.as_deref(),
                 }
-                .reconcile(&module.selected, cancel)
+                .reconcile(&module.selected, &module.requires_core, cancel)
                 .map_err(backend_error)?;
                 let digest = image_digest(UpdateMode::Static, bytes.as_slice(), cancel)?;
                 (UpdateMode::Static, bodies, digest)

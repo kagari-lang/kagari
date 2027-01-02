@@ -17,7 +17,7 @@ use kagari_exec::{
     abi::{native_call::JIT_STATUS_OK, representation::ValueType},
     jit::{DirectCall, JitBody, JitSlot, JitTrapOrigin, JitVmCtx, ScalarSnapshot},
     layout::transport::ScalarGroup,
-    native_bundle::symbol,
+    native_bundle::static_symbol,
 };
 use std::{
     fmt::{Display, Write},
@@ -101,7 +101,7 @@ impl<'a> Function<'a> {
         writeln!(
             self.ir,
             "\ndefine i32 @{}(ptr %ctx, ptr %incoming, ptr %out) nounwind uwtable {{",
-            symbol(index)
+            static_symbol(index, self.requires_core)
         )
         .unwrap();
         let restarts = self.frame.has_restarts();
@@ -318,6 +318,7 @@ success:"
     pub(super) fn direct(
         &mut self,
         site: &DirectCall,
+        poll: bool,
         cancel: &CancellationToken,
     ) -> Result<(), BackendCompileError> {
         let pc = site.pc;
@@ -326,7 +327,7 @@ success:"
         if self.placement.physical {
             return self.runtime_call(pc, site.args, site.result, false, cancel);
         }
-        if let Some(site) = Poll::Call(pc).enabled() {
+        if poll && let Some(site) = Poll::Call(pc).enabled() {
             self.poll(format_args!("call{pc}"), site)?;
         }
         let child = child.ok_or_else(|| invalid("missing private LLVM callee"))?;

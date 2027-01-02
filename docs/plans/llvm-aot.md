@@ -11,7 +11,7 @@ proceeds independently of NA acceptance.
 Run the Windows DLL controls in CI, including nested Host reentry and stack
 exhaustion. A build host can inspect linked PE bytes and execute the same
 fixtures retargeted to its own ABI. Only Windows can validate DLL execution.
-LA05 and LA06 remain open. See [current coverage](../spec/aot.md#supported-deployment).
+LA06 remains open. See [current coverage](../spec/aot.md#supported-deployment).
 [AOT deployment](../spec/aot.md), [native code generation](../spec/codegen-backend.md),
 [execution](../spec/execution.md) and [module activation](../spec/module-activation.md)
 remain authoritative. This plan covers offline production builds.
@@ -449,7 +449,6 @@ close independently of this work.
 
 | Phase | Scope | Evidence before advancing |
 | --- | --- | --- |
-| LA05 | Expand concrete generics, interface calls, closures, enums (including recoverable variant accesses) and installed adapters. | Explicit coverage matrix; transitive provider dependency enforcement across `fastcc` edges; exact and polymorphic receivers, captures, Host rejection, provider panic, reflection, and source-free fallback. |
 | LA06 | Implement Reloadable AOT (`kagari_entries`) and full-image successors. | Conservative Reloadable general entry first, then guarded current entry; exercise v1/v2 closure, both entry policies, bytecode patches, retained native calls across repeated adoption, stale publication, cancellation, and verified Windows DLL unmapping. |
 | LA07 | Measure escape analysis, scalar replacement, loop transforms and SIMD. | Count eliminated physical allocations and remaining checks. Compare escaping controls, overlap, first fault and committed prefix. Measure any remaining loss before experimenting with a bound MIR fact. |
 | LA08 | Extend deployment to Linux (after Windows LA06 stabilizes) and assess additional targets/packaging. | Prove ELF/DWARF ABI, stack bounds, symbols, loader isolation, native execution and retirement on each supported platform. No implied cross-compilation support. |

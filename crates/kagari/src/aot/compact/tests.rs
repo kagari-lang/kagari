@@ -50,6 +50,10 @@ const MATH: &str = include_str!("../../../tests/fixtures/aot/math.kgr");
 const NOT_DLL: &[u8] = b"not an executable Windows image";
 
 fn compile(cancel: &CancellationToken) -> CompactArtifact {
+    compile_pair(ROOT, MATH, cancel)
+}
+
+fn compile_pair(root: &str, math: &str, cancel: &CancellationToken) -> CompactArtifact {
     let mut sources = SourceDatabase::default();
     sources
         .bind_module("root.kgr", ModuleIdentity::root("aot_fixture"))
@@ -61,10 +65,10 @@ fn compile(cancel: &CancellationToken) -> CompactArtifact {
         )
         .unwrap();
     let root = sources
-        .set("root.kgr", ROOT.into(), SourceLayer::Base)
+        .set("root.kgr", root.into(), SourceLayer::Base)
         .unwrap();
     sources
-        .set("math.kgr", MATH.into(), SourceLayer::Base)
+        .set("math.kgr", math.into(), SourceLayer::Base)
         .unwrap();
     let snapshot = SemanticDb::default()
         .snapshot(sources.snapshot(), cancel)
@@ -572,3 +576,52 @@ mod guarded_exports;
     target_env = "msvc"
 ))]
 mod dll_reentry;
+
+#[cfg(feature = "aot-build")]
+#[test]
+#[ignore = "requires LLVM 23.x and lld-link"]
+fn static_llvm_package_cross_module_instance() {
+    let directory = TestDirectory::new();
+    let output = directory.0.join("bundle");
+    let cancel = CancellationToken::default();
+    let artifact = compile_pair(
+        include_str!("../../../tests/fixtures/aot/generic.kgr"),
+        include_str!("../../../tests/fixtures/aot/generic-math.kgr"),
+        &cancel,
+    );
+    AotBuild::prepare(artifact, AotBackend::Llvm, &cancel)
+        .unwrap()
+        .unwrap()
+        .publish(&output, &cancel)
+        .unwrap();
+    let verified = verify_deployment(&output, &cancel).unwrap();
+    assert_eq!(verified.bodies.len(), 2);
+    let engine = Engine::default();
+    #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    {
+        // SAFETY: freshly built private fixture.
+        let bundle = unsafe { super::AotBundle::load(&output, &cancel) }.unwrap();
+        let p = bundle
+            .link(&engine, AotPolicy::RequireEntry, &cancel)
+            .unwrap();
+        let mut actor = p.runtime(Default::default());
+        assert_eq!(
+            actor
+                .run_entry_with_cancel(&cancel)
+                .unwrap()
+                .scalar::<i32>(),
+            Some(42)
+        );
+        assert!(actor.aot_entries() > 0);
+    }
+    let p = engine
+        .link(verified.artifact.into_parts().0, &cancel)
+        .unwrap();
+    assert_eq!(
+        p.runtime(Default::default())
+            .run_entry_with_cancel(&cancel)
+            .unwrap()
+            .scalar::<i32>(),
+        Some(42)
+    );
+}

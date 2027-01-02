@@ -834,6 +834,7 @@ dependencies = [
  "kagari-codegen-cranelift",
  "kagari-codegen-llvm",
  "kagari-compiler",
+ "kagari-core-image",
  "kagari-exec",
  "kagari-package",
  "kagari-runtime",

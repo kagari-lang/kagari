@@ -50,6 +50,8 @@ fn selection_conditional_tag_and_two_addresses_at_one_pc() {
         frame: Frame::default(),
         bank_uses: 0,
         lengths: BTreeMap::new(),
+        recovering: false,
+        requires_core: false,
         fresh: 0,
     };
     let condition = f.int(1, 1);

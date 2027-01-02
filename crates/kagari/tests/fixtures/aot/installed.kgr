@@ -1,0 +1,17 @@
+use core::num as _;
+
+fn helper(x: f64) -> f64 {
+    x.sqrt()
+}
+
+fn relay(x: f64) -> f64 {
+    helper(x)
+}
+
+fn main() -> i32 {
+    relay(81.0) as i32
+}
+
+pub fn plain(x: i32) -> i32 {
+    x + 1
+}

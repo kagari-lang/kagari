@@ -16,8 +16,8 @@ use kagari_exec::{
     heap::{self, ArrayKind},
     ids::FunctionRef,
     jit::{
-        EnumOp, EnumPayload, JitBanks, JitBody, JitEntryFn, JitInstruction, JitSlot, JitTrap,
-        JitVmCtx,
+        EnumOp, EnumPayload, FieldShape, Home, JitBanks, JitBody, JitEntryFn, JitInstruction,
+        JitSlot, JitTrap, JitVmCtx, Transfer,
     },
     layout::transport::GroupLayout,
     native_bundle::symbol,
@@ -1217,4 +1217,75 @@ fn linked_control_flow_uses_the_original_try_and_residual_entries() {
                 .any(|op| op.opcode == Opcode::ReturnRef && op.start_pc == ctx.return_pc)
         );
     }
+}
+
+#[test]
+#[ignore = "requires LLVM 23.x and lld-link"]
+fn variant_miss_reads_the_renewed_scalar_bank_at_the_original_word() {
+    let cancel = CancellationToken::default();
+    let verified = stripped(
+        include_str!("../../../../crates/kagari/tests/fixtures/aot/language.kgr"),
+        &cancel,
+    );
+    let wire = effect_wire(&verified, "amount");
+    let mut bodies = project_image(&verified, &cancel).unwrap();
+    let body = bodies[wire].as_mut().unwrap();
+    // Exercise the physical guard independently of source match exhaustiveness.
+    // Replace only the receiver layout. An inline word must never be dereferenced.
+    let (pc, dst) = body
+        .blocks
+        .iter_mut()
+        .flat_map(|b| &mut b.instructions)
+        .find_map(|op| {
+            let JitInstruction::Field {
+                pc,
+                layout,
+                transfer: Transfer::ReadScalar(dst),
+                ..
+            } = op
+            else {
+                return None;
+            };
+            layout.shape = FieldShape::Variant(1);
+            Some((*pc, *dst))
+        })
+        .unwrap();
+    let Home::Scalar(home) = body.ssa.homes[dst as usize] else {
+        panic!()
+    };
+    let mut state = Invocation {
+        banks: JitBanks::default(),
+        current: Storage::new(body),
+        retired: vec![],
+        replies: vec![(pc, Reply::Scalar(home as usize, 72))],
+        calls: vec![],
+        fail: false,
+    };
+    state.current.roots[0] = ptr::without_provenance_mut(heap::INLINE);
+    state.refresh();
+    let dir = tempfile::tempdir_in(concat!(env!("CARGO_MANIFEST_DIR"), "/../target")).unwrap();
+    let module = emit_ir(&bodies, Unsupported::Reject, &cancel).unwrap();
+    let (library, _, _) = windows::compile(dir.path(), &module, &cancel);
+    let mut ctx = JitVmCtx::new(
+        ptr::from_mut(&mut state).cast(),
+        unexpected_effect,
+        unexpected_call,
+        effect,
+        unexpected_remember,
+    );
+    let mut output = UNTOUCHED;
+    // SAFETY: this fixture has one root argument, no scalar input and one
+    // scalar output. The callback retains both bank allocations.
+    unsafe {
+        let entry = *library
+            .get::<JitEntryFn>(symbol(wire as u32).as_bytes())
+            .unwrap();
+        assert_eq!(
+            entry(&mut ctx, state.banks.scalars, &mut output),
+            JIT_STATUS_OK
+        );
+    }
+    assert_eq!(state.calls, [pc]);
+    assert_eq!(state.retired[0].scalars[home as usize], UNTOUCHED);
+    assert_eq!(output, 72);
 }

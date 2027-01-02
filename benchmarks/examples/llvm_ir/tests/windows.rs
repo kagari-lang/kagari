@@ -7,10 +7,11 @@ use kagari_codegen_llvm::{
 };
 use kagari_exec::{
     abi::native::NativeCodeOwner,
+    ids::FunctionRef,
     jit::{JitEntry, JitEntryFn, JitImage},
-    native_bundle::{UpdateMode, symbol},
+    native_bundle::{UpdateMode, static_symbol},
 };
-use kagari_runtime::compact::{Engine, Program};
+use kagari_runtime::compact::{CompactProviders, Engine, Program};
 use libloading::Library;
 use std::{env, fs, path::Path, process::Command, sync::Arc};
 
@@ -65,7 +66,12 @@ pub(super) fn compile(
         .iter()
         .enumerate()
         .filter(|(_, selected)| **selected)
-        .map(|(wire, _)| format!("/export:{}", symbol(wire as u32)))
+        .map(|(wire, _)| {
+            format!(
+                "/export:{}",
+                static_symbol(wire as u32, module.requires_core[wire])
+            )
+        })
         .collect();
     let args: Vec<_> = exports.iter().map(String::as_str).collect();
     let emission = build(dir, &module.ir, &args, cancel);
@@ -76,7 +82,9 @@ pub(super) fn compile(
         stack_sizes: &emission.stack_sizes,
         probe_object: emission.probe_object.as_deref(),
     };
-    let evidence = output.reconcile(&module.selected, cancel).unwrap();
+    let evidence = output
+        .reconcile(&module.selected, &module.requires_core, cancel)
+        .unwrap();
     let bounds = evidence
         .into_iter()
         .map(|entry| {
@@ -150,7 +158,7 @@ define internal fastcc i32 @kagari_core_1(ptr %callback) nounwind noinline uwtab
         stack_sizes: &sizes,
         probe_object: Some(&probe),
     };
-    let evidence = output.reconcile(&selected, &cancel).unwrap();
+    let evidence = output.reconcile(&selected, &[false; 3], &cancel).unwrap();
     assert!(evidence[0].is_none() && evidence[2].is_none());
     // Wrapper: 40 bytes including home space. Core: 8192 + 40.
     // Two saved return addresses and one more for the callback.
@@ -165,7 +173,7 @@ define internal fastcc i32 @kagari_core_1(ptr %callback) nounwind noinline uwtab
             stack_sizes: report,
             ..output
         }
-        .reconcile(&selected, &cancel)
+        .reconcile(&selected, &[false; 3], &cancel)
         .unwrap_err();
         assert!(error.diagnostics[0].message.contains(expected), "{error:?}");
     }
@@ -179,7 +187,7 @@ define internal fastcc i32 @kagari_core_1(ptr %callback) nounwind noinline uwtab
             dll: &other,
             ..output
         }
-        .reconcile(&selected, &cancel)
+        .reconcile(&selected, &[false; 3], &cancel)
         .unwrap_err();
         assert!(error.diagnostics[0].message.contains(expected), "{error:?}");
     }
@@ -200,31 +208,44 @@ pub(super) fn mount(
     let dir = tempfile::tempdir_in(concat!(env!("CARGO_MANIFEST_DIR"), "/../target")).unwrap();
     let (verified, source) = artifact.into_parts();
     assert!(source.is_none());
-    let bodies = project_image(&verified, cancel).unwrap();
+    let mut bodies = project_image(&verified, cancel).unwrap();
+    let providers = CompactProviders::core(cancel).unwrap();
+    for (i, body) in bodies.iter_mut().enumerate() {
+        if let Some(body) = body {
+            providers
+                .specialize_core_body(&verified, FunctionRef::new(i), body, cancel)
+                .unwrap();
+        }
+    }
     let module = emit_ir(&bodies, Unsupported::Reject, cancel).unwrap();
     let (library, bounds, _) = compile(dir.path(), &module, cancel);
     let entries = bounds
         .into_iter()
         .enumerate()
         .map(|(index, bound)| {
-            bound.map(|_| {
-                let roots = bodies[index]
-                    .as_ref()
-                    .unwrap()
-                    .ssa
-                    .local_roots
-                    .as_ref()
-                    .map(|r| r.map.clone());
-                // SAFETY: fixed small test functions, with no stack allocations except
-                // scalar spills and call arguments. Reserve 32 KiB per host invocation
-                // independently of the checked Win64 bound on the other target.
-                unsafe {
-                    let entry = *library
-                        .get::<JitEntryFn>(symbol(index as u32).as_bytes())
-                        .unwrap();
-                    JitEntry::new(entry, 32 * 1024, 1).with_linkage(roots, None)
-                }
-            })
+            bound
+                .filter(|_| !module.requires_core[index] || engine.has_bundled_core())
+                .map(|bound| {
+                    let roots = bodies[index]
+                        .as_ref()
+                        .unwrap()
+                        .ssa
+                        .local_roots
+                        .as_ref()
+                        .map(|r| r.map.clone());
+                    // SAFETY: fixed small test functions, with no stack allocations except
+                    // scalar spills and call arguments. Reserve 32 KiB per host invocation
+                    // independently of the checked Win64 bound on the other target.
+                    unsafe {
+                        let entry = *library
+                            .get::<JitEntryFn>(
+                                static_symbol(index as u32, module.requires_core[index]).as_bytes(),
+                            )
+                            .unwrap();
+                        JitEntry::new(entry, (32 * 1024).max(bound as usize), 1)
+                            .with_linkage(roots, None)
+                    }
+                })
         })
         .collect();
     // SAFETY: the library owns the entries for this exact verified fixture.

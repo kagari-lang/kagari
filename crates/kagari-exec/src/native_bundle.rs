@@ -175,3 +175,12 @@ pub const RELOADABLE_ROW_BYTES: usize = 16;
 pub fn symbol(function: u32) -> String {
     format!("kagari_compact_{function}")
 }
+
+/// Bind an installed-operation requirement to the actual static DLL export.
+pub fn static_symbol(function: u32, requires_core: bool) -> String {
+    if requires_core {
+        format!("kagari_compact_{function}_core")
+    } else {
+        symbol(function)
+    }
+}

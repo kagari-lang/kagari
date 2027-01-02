@@ -1,4 +1,4 @@
-use super::{AotBuild, AotError, Export, Product};
+use super::{AotBackend, AotBuild, AotError, Export, Product};
 use crate::aot::TestDirectory;
 use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::{artifact::CompactArtifact, native::jit::project_image};
@@ -95,4 +95,98 @@ fn failed_link_and_cancellation_leave_no_partial_deployment() {
     );
     assert_eq!(fs::read(output.join(IMAGE_FILE)).unwrap(), b"original");
     assert_eq!(fs::read_dir(output).unwrap().count(), 3);
+}
+
+#[test]
+#[ignore = "requires LLVM 23.x and lld-link"]
+fn static_llvm_package_inherits_core_through_private_calls() {
+    let cancel = CancellationToken::default();
+    let bytes = crate::Engine::builder()
+        .build()
+        .unwrap()
+        .export_bytes(include_str!("../../../tests/fixtures/aot/installed.kgr"))
+        .unwrap();
+    let artifact = CompactArtifact::from_bytes(&bytes, &cancel).unwrap();
+    let wire = |name: &str| {
+        artifact
+            .program()
+            .program()
+            .functions
+            .iter()
+            .position(|f| f.identity.declaration.name() == Some(name))
+            .unwrap()
+    };
+    let [main, relay, helper, plain] = ["main", "relay", "helper", "plain"].map(wire);
+    let build = AotBuild::prepare(artifact, AotBackend::Llvm, &cancel)
+        .unwrap()
+        .unwrap();
+    let Product::Llvm(module) = &build.product else {
+        unreachable!()
+    };
+    assert!(module.ir.contains("@llvm.sqrt.f64"), "{}", module.ir);
+    for id in [relay, helper] {
+        assert!(
+            module.ir.contains(&format!(
+                "notail call fastcc {{i64, i64}} @kagari_core_{id}("
+            )),
+            "{}",
+            module.ir
+        );
+    }
+    assert!(
+        module.requires_core[main] && module.requires_core[relay] && module.requires_core[helper]
+    );
+    assert!(module.selected[plain] && !module.requires_core[plain]);
+    let dir = TestDirectory::new();
+    let path = dir.0.join("installed");
+    build.publish(&path, &cancel).unwrap();
+    #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    installed::check(&path, &cancel);
+}
+
+#[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+mod installed {
+    use super::CancellationToken;
+    use crate::aot::{AotBundle, AotPolicy};
+    use kagari_bytecode::artifact::CompactArtifact;
+    use kagari_core_image::PAIR;
+    use kagari_runtime::{
+        compact::{AotAdmissionError, CompactProviders},
+        native::bundled::installation::compact,
+    };
+    use std::path::Path;
+
+    pub(super) fn check(path: &Path, cancel: &CancellationToken) {
+        // SAFETY: the producer built this fixed fixture at a private immutable path.
+        let load = || unsafe { AotBundle::load(path, cancel) }.unwrap();
+        let separate = CompactArtifact::from_bytes(PAIR.0, cancel).unwrap();
+        let other = compact::install((&separate, PAIR.1), None, cancel)
+            .unwrap()
+            .into_engine();
+        assert!(matches!(
+            load().link(&other, AotPolicy::RequireEntry, cancel),
+            Err(AotAdmissionError::WrongEntry)
+        ));
+        for (engine, expected) in [
+            (other, 0),
+            (CompactProviders::core(cancel).unwrap().into_engine(), 1),
+        ] {
+            let program = load()
+                .link(&engine, AotPolicy::AllowFallback, cancel)
+                .unwrap();
+            let mut actor = program.runtime(Default::default());
+            assert_eq!(
+                actor.run_entry_with_cancel(cancel).unwrap().scalar::<i32>(),
+                Some(9)
+            );
+            assert_eq!(actor.aot_entries(), expected);
+            assert_eq!(
+                actor
+                    .call(program.bind::<(i32,), i32>("plain").unwrap(), (1,))
+                    .unwrap(),
+                2
+            );
+            assert_eq!(actor.aot_entries(), expected + 1);
+        }
+    }
 }

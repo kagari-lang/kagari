@@ -26,6 +26,7 @@ pub enum Unsupported {
 pub struct Module {
     pub ir: String,
     pub selected: Vec<bool>,
+    pub requires_core: Vec<bool>,
 }
 
 /// Lower one Windows x64 module. Decide eligibility while consuming each
@@ -68,6 +69,7 @@ target triple = "{TARGET}"
 "#
     );
     let mut selected = vec![false; bodies.len()];
+    let mut requires_core = vec![false; bodies.len()];
     let mut floats = false;
     let plan = Schedule::derive(&graph, cancel)?;
     let mut cores = vec![None; bodies.len()];
@@ -77,12 +79,22 @@ target triple = "{TARGET}"
             let prepared = &plan.functions[index];
             let selection = prepared.offline(body, &cores);
             let core = selection.core;
+            // Reserved callees precede their callers. A framed LLVM body
+            // uses Runtime for every edge, including to an installed leaf.
+            let mut dependent = prepared.installed;
+            if !selection.physical {
+                for edge in &prepared.calls {
+                    check_cancel(cancel)?;
+                    dependent |= requires_core[edge.target];
+                }
+            }
             let wire = u32::try_from(index).map_err(|_| invalid("function index exceeds u32"))?;
             let start = ir.len();
-            match Function::emit(&mut ir, wire, &graph, selection, cancel) {
+            match Function::emit(&mut ir, wire, &graph, selection, dependent, cancel) {
                 Ok(uses_fp) => {
                     floats |= uses_fp;
                     selected[index] = true;
+                    requires_core[index] = dependent;
                     cores[index] = core;
                 }
                 Err(error) if unsupported == Unsupported::Interpret && error.is_unsupported() => {
@@ -98,7 +110,11 @@ target triple = "{TARGET}"
         ir.push_str("\n@_fltused = constant i32 0\n");
     }
     check_cancel(cancel)?;
-    Ok(Module { ir, selected })
+    Ok(Module {
+        ir,
+        selected,
+        requires_core,
+    })
 }
 
 fn core_symbol(index: usize) -> String {

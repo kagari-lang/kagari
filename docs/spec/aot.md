@@ -8,7 +8,7 @@ with JIT. No compiler is needed in the serving process.
 
 Offline compilation uses canonical call sites. In-process links between
 JIT entries, dynamic closure groups and the initial-image allocation leaf
-do not become DLL dependencies. Cranelift can emit Core-dependent entries
+do not become DLL dependencies. Both producers can emit Core-dependent entries
 for known installed operations. Link checks the actual installation before
 admitting these entries. Cranelift AOT shares checked field, array and enum operations,
 the executing literal table and exact fault and return PCs. Both
@@ -43,8 +43,13 @@ suspends nor replays in another backend.
   intermediate references in SSA. Exact struct, tuple and cell fields
   and fixed arrays support direct access. Constructors, array repeats,
   concatenation, literal and static loads and projected local effects
-  execute through Runtime at their original word PCs. Variant fields
-  still require interpreted bodies. A 64-bit host can emit Windows
+  execute through Runtime at their original word PCs. Mixed and boxed enum fields retry through
+  Runtime at the same PC on a failed tag guard. The continuation uses
+  refreshed banks and never replays earlier effects. Concrete instances
+  across modules use ordinary bodies. Runtime checks closure environments,
+  interface receivers, Host calls and allocation. Installed lowering covers
+  eligible length, buffer, paired integer, floating abs and sqrt operations.
+  Unsupported projections remain interpreted under partial coverage. A 64-bit host can emit Windows
   objects offline.
   Only selected functions become DLL exports. The producer checks machine
   code, constants, unwind data, stack reports and any private probing helper
@@ -190,8 +195,11 @@ omit dependent entries without that installation before checking
 required coverage. All imports still undergo normal authorization.
 Retained code uses that installation for its lifetime.
 
-Static LLVM images export `kagari_compact_<function>` by name and
-require every selected symbol. Their machine reconciliation uses
+Static LLVM images export `kagari_compact_<function>` or
+`kagari_compact_<function>_core` for an installed dependency. The latter
+requirement propagates from callee to caller over emitted private calls
+before optimization, including calls subsequently inlined. Runtime-selected
+calls check the selected body independently. Static images require every selected symbol. Their machine reconciliation uses
 the linked exports and remains subject to the PE export count.
 
 The loader bounds reads

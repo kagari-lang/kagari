@@ -75,7 +75,7 @@ impl Function<'_> {
         out
     }
 
-    fn fp_input(&mut self, reg: Reg) -> Reg {
+    pub(super) fn fp_input(&mut self, reg: Reg) -> Reg {
         let n = reg.bits;
         self.tmp(n, format_args!("bitcast i{n} {reg} to {}", fp(n)))
     }
@@ -111,7 +111,8 @@ impl Emit for Function<'_> {
         if ty != self.carrier(id)? || width(ty)? != v.bits {
             return Err(invalid("unexpected scalar definition"));
         }
-        writeln!(self.ir, "  %v{id} = add i{} 0, {v}", v.bits).unwrap();
+        let prefix = if self.recovering { "fast" } else { "v" };
+        writeln!(self.ir, "  %{prefix}{id} = add i{} 0, {v}", v.bits).unwrap();
         Ok(())
     }
 

@@ -14,7 +14,7 @@ use kagari_exec::{
     jit::{JitEntry, JitEntryFn, JitImage},
     native_bundle::{
         BYTECODE_FILE, IMAGE_FILE, MANIFEST_FILE, MAX_PE_IMAGE_BYTES, RELOADABLE_ROW_BYTES,
-        RELOADABLE_TABLE, UpdateMode, symbol,
+        RELOADABLE_TABLE, UpdateMode, static_symbol,
     },
 };
 use kagari_runtime::compact::{AotAdmissionError, Engine, Program};
@@ -109,11 +109,24 @@ impl AotBundle {
                     AotError(format!("null native entry for body {}", body.function))
                 })?
             } else {
-                let name = symbol(body.function);
-                // SAFETY: the caller vouches for the static export's exact ABI and body.
-                *unsafe { library.get::<JitEntryFn>(name.as_bytes()) }.map_err(|error| {
-                    AotError(format!("resolve Compact body {}: {error}", body.function))
-                })?
+                // The trusted producer exports exactly one spelling. Never
+                // infer the dependency from an editable manifest row.
+                let resolve = |core| {
+                    let name = static_symbol(body.function, core);
+                    // SAFETY: the caller vouches for both static entry ABIs.
+                    unsafe { library.get::<JitEntryFn>(name.as_bytes()) }.map(|entry| *entry)
+                };
+                if let Ok(entry) = resolve(true) {
+                    dependent
+                        .try_reserve(1)
+                        .map_err(|e| AotError(e.to_string()))?;
+                    dependent.push(body.function as usize);
+                    entry
+                } else {
+                    resolve(false).map_err(|error| {
+                        AotError(format!("resolve Compact body {}: {error}", body.function))
+                    })?
+                }
             };
             // SAFETY: admission derived the map from this exact body at
             // original word PCs. The DLL exports no private leaf pointers.

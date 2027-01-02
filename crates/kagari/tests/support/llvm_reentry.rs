@@ -44,6 +44,10 @@ impl HostFn for Invoke {
     ) -> Result<i32, NativeFault> {
         let inner = cx.write(&driver, |f| *f)?;
         let result = cx.reenter(inner, (mode,));
+        if mode == 5 {
+            assert_eq!(result?, 171);
+            return Err(NativeFault::Failed("rejected after reentry"));
+        }
         if mode == 3 || (mode == 2 && EXECUTION_CANCELLATION) {
             let Err(NativeFault::Execution(first)) = result else {
                 panic!("expected terminal failure")
@@ -160,7 +164,7 @@ pub(super) fn exercise(link: impl FnOnce(&Engine, CompactArtifact, &Cancellation
     actor.set_gc_stress(Schedule::Every(NonZeroU64::MIN));
     assert_eq!(actor.call(effects, ()).unwrap(), 0);
     let mut committed = 0;
-    for mode in [1, 2, 3, 4] {
+    for mode in [1, 2, 3, 4, 5] {
         if mode == 2 && !EXECUTION_CANCELLATION {
             continue;
         }
@@ -178,6 +182,7 @@ pub(super) fn exercise(link: impl FnOnce(&Engine, CompactArtifact, &Cancellation
             let expected = match mode {
                 1 => RuntimeErrorKind::ScriptTrap,
                 2 => RuntimeErrorKind::Cancelled,
+                5 => RuntimeErrorKind::HostCallFailure,
                 _ => RuntimeErrorKind::ResourceLimitExceeded,
             };
             assert_eq!(error.kind(), expected, "{error}");
