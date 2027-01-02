@@ -25,7 +25,6 @@ use kagari_exec::{
 };
 use kagari_runtime::native::bundled::CompactProviders;
 use std::{
-    env,
     ffi::OsString,
     fs::{self, File},
     io::{BufWriter, Write},
@@ -187,7 +186,7 @@ impl AotBuild {
     pub fn publish(self, destination: &Path, cancel: &CancellationToken) -> Result<(), AotError> {
         let llvm = matches!(self.product, Product::Llvm(_));
         self.publish_with(destination, cancel, |work, probe, image| {
-            let linker = env::var_os("KAGARI_AOT_LINKER").unwrap_or_else(|| "lld-link".into());
+            let linker = tools::linker();
             if llvm {
                 tools::check_version(Path::new(&linker), cancel).map_err(backend_error)?;
             }

@@ -50,7 +50,7 @@ pub(crate) struct Function<'a> {
     frame: Frame<'a>,
     bank_uses: usize,
     lengths: BTreeMap<u32, ScalarOperand>,
-    fresh: u32,
+    fresh: usize,
 }
 
 impl<'a> Function<'a> {
@@ -146,6 +146,14 @@ impl<'a> Function<'a> {
         Ok(f.floats)
     }
 
+    // Labels and SSA names share one LLVM local namespace. A single
+    // bytecode operation may require several of each.
+    fn next_id(&mut self) -> usize {
+        let id = self.fresh;
+        self.fresh += 1;
+        id
+    }
+
     fn scalar_home(&self, id: u32) -> Result<u16, BackendCompileError> {
         let Some(&Home::Scalar(home)) = self.body.ssa.homes.get(id as usize) else {
             return Err(invalid("expected a scalar SSA definition"));
@@ -239,8 +247,7 @@ impl<'a> Function<'a> {
             JitInstruction::StageRoot { dst, src } => self.copy_root(dst, src)?,
             JitInstruction::Poll { pc } => {
                 if let Some(site) = Poll::Call(pc).enabled() {
-                    let n = self.fresh;
-                    self.fresh += 1;
+                    let n = self.next_id();
                     self.poll(format_args!("op{n}"), site)?;
                 }
             }
@@ -430,3 +437,6 @@ pub(crate) fn operand(value: ScalarOperand) -> String {
         ScalarOperand::Immediate(bits) => bits.to_string(),
     }
 }
+
+#[cfg(test)]
+mod tests;

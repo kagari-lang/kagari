@@ -2,9 +2,12 @@
 use super::Inspection;
 use kagari_base::cancellation::CancellationToken;
 use object::{
-    Architecture, LittleEndian as LE, Object, ObjectSection, ObjectSymbol, RelocationKind,
-    RelocationTarget, SectionKind, SymbolKind, pe,
-    read::{coff::CoffFile, pe::PeFile64},
+    Architecture, FileKind, LittleEndian as LE, Object, ObjectSection, ObjectSymbol,
+    RelocationKind, RelocationTarget, SectionKind, SymbolKind, pe,
+    read::{
+        coff::{CoffBigFile, CoffFile, CoffHeader},
+        pe::PeFile64,
+    },
 };
 use std::collections::BTreeMap;
 
@@ -38,7 +41,17 @@ pub(super) fn functions<'a>(
     data: &'a [u8],
     cancel: &CancellationToken,
 ) -> Inspection<BTreeMap<&'a str, Function<'a>>> {
-    let file: CoffFile<'_> = CoffFile::parse(data)?;
+    match FileKind::parse(data)? {
+        FileKind::Coff => inspect(CoffFile::<&[u8]>::parse(data)?, cancel),
+        FileKind::CoffBig => inspect(CoffBigFile::parse(data)?, cancel),
+        _ => Err("expected COFF or BigObj".into()),
+    }
+}
+
+fn inspect<'a, H: CoffHeader>(
+    file: CoffFile<'a, &'a [u8], H>,
+    cancel: &CancellationToken,
+) -> Inspection<BTreeMap<&'a str, Function<'a>>> {
     if file.architecture() != Architecture::X86_64 {
         return Err("expected AMD64 COFF".into());
     }
@@ -181,5 +194,51 @@ impl<'a> Function<'a> {
             return Err("linked text differs from COFF".into());
         }
         Ok(calls)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{
+        env,
+        fmt::Write as _,
+        io::Write as _,
+        path::PathBuf,
+        process::{Command, Stdio},
+    };
+
+    #[test]
+    #[ignore = "requires LLVM 23.x"]
+    fn bigobj_text_after_the_standard_section_limit() {
+        let mut source = String::new();
+        for i in 0..=u16::MAX {
+            writeln!(source, ".section .r{i},\"dr\"\n.byte 1").unwrap();
+        }
+        source.push_str(".section .last,\"xr\"\n.globl leaf\nleaf:\nretq\n");
+        let mut child =
+            Command::new(PathBuf::from(env::var_os("KAGARI_LLVM_BIN").unwrap()).join("llvm-mc"))
+                .args([
+                    "-triple=x86_64-pc-windows-msvc",
+                    "-filetype=obj",
+                    "-o",
+                    "-",
+                    "-",
+                ])
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .spawn()
+                .unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(source.as_bytes())
+            .unwrap();
+        let output = child.wait_with_output().unwrap();
+        assert!(output.status.success());
+        assert_eq!(FileKind::parse(&*output.stdout).unwrap(), FileKind::CoffBig);
+        let entries = functions(&output.stdout, &CancellationToken::default()).unwrap();
+        assert_eq!(entries["leaf"].code, [0xc3]);
     }
 }

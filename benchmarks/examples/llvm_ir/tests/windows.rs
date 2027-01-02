@@ -1,20 +1,24 @@
 //! Cross-target object and linked evidence. Only load the scalar fixture.
 use kagari_base::cancellation::CancellationToken;
+use kagari_bytecode::{artifact::CompactArtifact, native::jit::project_image};
 use kagari_codegen_llvm::{
-    Module,
+    Module, Unsupported, emit_ir,
     win64::{MachineOutput, tools},
 };
-use kagari_exec::native_bundle::symbol;
+use kagari_exec::{
+    abi::native::NativeCodeOwner,
+    jit::{JitEntry, JitEntryFn, JitImage},
+    native_bundle::{UpdateMode, symbol},
+};
+use kagari_runtime::compact::{Engine, Program};
 use libloading::Library;
-use std::{env, fs, path::Path, process::Command};
+use std::{env, fs, path::Path, process::Command, sync::Arc};
 
 fn tool(dir: &Path, name: &str, args: &[&str]) -> Vec<u8> {
     let bin = env::var_os("KAGARI_LLVM_BIN").expect("path to LLVM 23.x bin");
     let default = Path::new(&bin).join(name);
     let path = if name == "lld-link" {
-        env::var_os("KAGARI_LLD_LINK")
-            .map(Into::into)
-            .unwrap_or(default)
+        tools::linker()
     } else {
         default
     };
@@ -178,5 +182,56 @@ define internal fastcc i32 @kagari_core_1(ptr %callback) nounwind noinline uwtab
         .reconcile(&selected, &cancel)
         .unwrap_err();
         assert!(error.diagnostics[0].message.contains(expected), "{error:?}");
+    }
+}
+
+#[derive(Debug)]
+struct Owner {
+    _library: Library,
+}
+
+impl NativeCodeOwner for Owner {}
+
+pub(super) fn mount(
+    engine: &Engine,
+    artifact: CompactArtifact,
+    cancel: &CancellationToken,
+) -> Program {
+    let dir = tempfile::tempdir_in(concat!(env!("CARGO_MANIFEST_DIR"), "/../target")).unwrap();
+    let (verified, source) = artifact.into_parts();
+    assert!(source.is_none());
+    let bodies = project_image(&verified, cancel).unwrap();
+    let module = emit_ir(&bodies, Unsupported::Reject, cancel).unwrap();
+    let (library, bounds, _) = compile(dir.path(), &module, cancel);
+    let entries = bounds
+        .into_iter()
+        .enumerate()
+        .map(|(index, bound)| {
+            bound.map(|_| {
+                let roots = bodies[index]
+                    .as_ref()
+                    .unwrap()
+                    .ssa
+                    .local_roots
+                    .as_ref()
+                    .map(|r| r.map.clone());
+                // SAFETY: fixed small test functions, with no stack allocations except
+                // scalar spills and call arguments. Reserve 32 KiB per host invocation
+                // independently of the checked Win64 bound on the other target.
+                unsafe {
+                    let entry = *library
+                        .get::<JitEntryFn>(symbol(index as u32).as_bytes())
+                        .unwrap();
+                    JitEntry::new(entry, 32 * 1024, 1).with_linkage(roots, None)
+                }
+            })
+        })
+        .collect();
+    // SAFETY: the library owns the entries for this exact verified fixture.
+    unsafe {
+        let image = JitImage::new(entries, Arc::new(Owner { _library: library }));
+        engine
+            .link_aot(verified, image, UpdateMode::Static, false, cancel)
+            .unwrap()
     }
 }

@@ -27,7 +27,7 @@ mlua = { version = "=0.12.2", default-features = false, features = ["lua54", "ve
 [dev-dependencies]
 kagari-compiler = { workspace = true, features = ["source"] }
 kagari-sema.workspace = true
-kagari-runtime = { workspace = true, features = ["jit-call-controls"] }
+kagari-runtime = { workspace = true, features = ["jit-call-controls", "gc-stress"] }
 libloading = "0.9"
 tempfile = "3"
 kagari-codegen-llvm.workspace = true

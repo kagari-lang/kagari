@@ -5,7 +5,10 @@ use kagari_codegen::{
     compact::check_cancel,
     diagnostic::{BackendCompileError, BackendDiagnostic, BackendDiagnosticKind},
 };
-use object::{Object, ObjectSymbol, read::coff::CoffFile};
+use object::{
+    FileKind, Object, ObjectSymbol,
+    read::coff::{CoffBigFile, CoffFile},
+};
 use std::{
     env, fs,
     path::{Path, PathBuf},
@@ -90,6 +93,19 @@ fn require_version(path: &Path, text: &str) -> Result<(), BackendCompileError> {
     Ok(())
 }
 
+fn needs_probe<'a>(file: impl Object<'a>) -> bool {
+    file.symbols()
+        .any(|s| s.is_undefined() && s.name() == Ok("__chkstk"))
+}
+
+/// Use the same link driver for the SDK and the cross-target harness.
+pub fn linker() -> PathBuf {
+    env::var_os("KAGARI_AOT_LINKER")
+        .or_else(|| env::var_os("KAGARI_LLD_LINK"))
+        .map(PathBuf::from)
+        .unwrap_or_else(|| "lld-link".into())
+}
+
 /// Optimize IR, emit COFF and collect frame evidence in a private working
 /// directory owned by the caller. The linker consumes program.obj and,
 /// only when referenced, probe.obj. Never load the result in the producer.
@@ -154,11 +170,12 @@ pub fn compile(
     )?;
     let stack_sizes = String::from_utf8(report).map_err(failure)?;
     let object = fs::read(dir.join("program.obj")).map_err(failure)?;
-    let file: CoffFile<'_> = CoffFile::parse(&*object).map_err(failure)?;
-    let probe_object = if file
-        .symbols()
-        .any(|s| s.is_undefined() && s.name() == Ok("__chkstk"))
-    {
+    let probe = match FileKind::parse(&*object).map_err(failure)? {
+        FileKind::Coff => needs_probe(CoffFile::<&[u8]>::parse(&*object).map_err(failure)?),
+        FileKind::CoffBig => needs_probe(CoffBigFile::parse(&*object).map_err(failure)?),
+        _ => return Err(failure("expected COFF or BigObj")),
+    };
+    let probe_object = if probe {
         fs::write(dir.join("probe.s"), STACK_PROBE).map_err(failure)?;
         tool(
             "llvm-mc",

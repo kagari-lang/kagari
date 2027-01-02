@@ -564,3 +564,11 @@ fn native_cards_survive_quota_failure_and_tier_transition() {
     target_env = "msvc"
 ))]
 mod guarded_exports;
+
+#[cfg(all(
+    feature = "aot-build",
+    target_arch = "x86_64",
+    target_os = "windows",
+    target_env = "msvc"
+))]
+mod dll_reentry;

@@ -53,14 +53,15 @@ impl Function<'_> {
         let miss = table.default;
         let low = table.low;
         let key = table.slot;
+        let read = self.next_id();
         // Modular rebasing maps signed keys across zero to consecutive
         // unsigned offsets. Only a hit defines the selected SSA values.
         writeln!(
             self.ir,
             "  %index{n} = sub i32 %v{key}, {low}
   %hit{n} = icmp ult i32 %index{n}, {len}
-  br i1 %hit{n}, label %read{n}, label %e{n}_{miss}
-read{n}:
+  br i1 %hit{n}, label %read{read}, label %e{n}_{miss}
+read{read}:
   %offset{n} = zext i32 %index{n} to i64"
         )
         .unwrap();

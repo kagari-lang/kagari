@@ -29,17 +29,7 @@ pub(crate) struct Reg {
 enum Value {
     Immediate(i64),
     Scalar(u32),
-    Temporary(u32),
-    Address(usize),
-}
-
-impl Reg {
-    pub(super) fn address(pc: usize) -> Self {
-        Self {
-            bits: 0,
-            value: Value::Address(pc),
-        }
-    }
+    Temporary(usize),
 }
 
 impl Display for Reg {
@@ -47,7 +37,6 @@ impl Display for Reg {
         match self.value {
             Value::Immediate(n) => write!(f, "{n}"),
             Value::Scalar(n) => write!(f, "%v{n}"),
-            Value::Address(n) => write!(f, "%address{n}"),
             Value::Temporary(n) => write!(f, "%p{n}"),
         }
     }
@@ -80,9 +69,8 @@ impl Function<'_> {
     pub(super) fn tmp(&mut self, bits: u32, instruction: impl Display) -> Reg {
         let out = Reg {
             bits,
-            value: Value::Temporary(self.fresh),
+            value: Value::Temporary(self.next_id()),
         };
-        self.fresh += 1;
         writeln!(self.ir, "  {out} = {instruction}").unwrap();
         out
     }
@@ -146,6 +134,9 @@ impl Emit for Function<'_> {
     }
 
     fn bin(&mut self, op: Bin, x: Reg, y: Reg) -> Reg {
+        if x.bits == 0 && matches!(op, Bin::Arithmetic(Math::Add)) {
+            return self.tmp(0, format_args!("getelementptr i8, ptr {x}, i64 {y}"));
+        }
         let op = match op {
             Bin::Arithmetic(math) => arithmetic(math),
             Bin::Div { signed: true } => "sdiv",
@@ -255,8 +246,7 @@ impl Emit for Function<'_> {
     }
 
     fn trap_if(&mut self, fault: Reg, pc: usize, trap: JitTrap) -> Result<(), BackendCompileError> {
-        let n = self.fresh;
-        self.fresh += 1;
+        let n = self.next_id();
         writeln!(
             self.ir,
             "  br i1 {fault}, label %fail{n}, label %pass{n}\nfail{n}:"

@@ -7,17 +7,11 @@ owns shared execution contracts. [NA06](native-execution.md#na06-llvm-integratio
 protects existing consumers when those contracts change. LA delivery
 proceeds independently of NA acceptance.
 
-**Static Windows LLVM AOT (LA00–LA04 core) is locally verified on LLVM 23.1.7;
-CI upgrade, LA04 nested reentry GC, LA05 expansion, and LA06 Reloadable AOT
-remain open.** Local Windows x64 runs (`check_llvm_frames.py`, `check_aot.py`,
-`static_llvm_package`, and all 22 `llvm_ir` + cancellation controls) prove real
-Static DLL compilation, loading, and mixed VM fallback. Remaining blockers
-before closing LA02/LA04 and starting LA06 are: (1) upgrading `.github/workflows/ci.yml`
-from LLVM 22.1.8 to 23.x (including frame controls), (2) real DLL nested Host
-reentry with forced GC and bank growth plus independent `__chkstk` / stack
-exhaustion controls, (3) transitive installed-provider dependencies for LA05,
-and (4) the Reloadable ABI, dispatch-slot, and successor-mounting contracts for
-LA06. See [current coverage](../spec/aot.md#supported-deployment).
+**Static LLVM production is implemented.** Windows CI pins LLVM 23.1.7.
+Run the Windows DLL controls in CI, including nested Host reentry and stack
+exhaustion. A build host can inspect linked PE bytes and execute the same
+fixtures retargeted to its own ABI. Only Windows can validate DLL execution.
+LA05 and LA06 remain open. See [current coverage](../spec/aot.md#supported-deployment).
 [AOT deployment](../spec/aot.md), [native code generation](../spec/codegen-backend.md),
 [execution](../spec/execution.md) and [module activation](../spec/module-activation.md)
 remain authoritative. This plan covers offline production builds.
@@ -453,35 +447,8 @@ close independently of this work.
 
 ## Implementation and evidence
 
-**Recommended execution order:** (1) LLVM 23 Windows CI (with `check_llvm_frames.py`)
-+ LA02 remaining negative deployment gates; (2) LA03 stack-probe/exhaustion
-controls + LA04 real DLL nested Host reentry & forced GC; (3) LA05 concrete
-generics, closures, interfaces, recoverable enums, and **transitive
-installed-provider dependency tracking** (a caller inlining or directly calling
-a `fastcc` helper that uses an installed Core op must inherit that installation
-requirement); (4) LA06 Reloadable general entry, complete native successor
-mounting, real Windows DLL retirement, then guarded current entry; (5) LA08
-Linux only after Windows reload/retirement contracts are stable.
-
-Engineering hygiene items tracked alongside LA04–LA06:
-- Unify LLVM local label/register numbering to eliminate potential collisions
-  between `function/dispatch.rs::selection` (`read{n}`), `function/memory.rs::load_or`
-  (`read{n}`), and `function/memory.rs::address` (`%address{pc}` under
-  multi-address ops like `buffer_product`).
-- Support COFF `CoffBigFile` alongside `CoffFile` in `win64/{tools,text}.rs` so
-  large `-function-sections`/`-data-sections` programs do not fail before PE
-  linking.
-- Guard `scripts/check_aot.py` with `if not __debug__`, unify `KAGARI_AOT_LINKER`
-  vs `KAGARI_LLD_LINK` across SDK and bench harnesses, and filter LLVM 23
-  `prolog-epilog` YAML remarks per record in `check_llvm_frames.py`.
-
 | Phase | Scope | Evidence before advancing |
 | --- | --- | --- |
-| LA00 | Pin external tools (LLVM/LLD major 23, `prolog-epilog`) and target. Prototype projection, IR verification and machine reports. | Inspect optimized IR, object (including BigObj) and linked code. Establish stack bounds, independent `__chkstk` probe behavior (4095/4096/4097/multi-page) and valid dependencies. |
-| LA01 | Lower typed scalar control flow, joins, comparisons, arithmetic and traps. | Differential O0/O2 results on LLVM 23, exact intermediate failure PC, actual Return PC, cancellation and untaken branches under both arithmetic policies. |
-| LA02 | Ship a Static Windows bundle with explicit coverage and update rejection. | Independent compiler-free host (`scripts/check_aot.py` + `examples/aot_host.rs`) on Windows CI with LLVM 23. Prove real DLL entry, mixed fallback, and rejection of tampered target/digest/slot/export/policy/stack/lease. |
-| LA03 | Add direct internal calls and bounded inlining. | Compare identical kernels with inlining enabled and disabled. Prove surviving cross-body native calls, real stack exhaustion & actor recovery on constrained thread stacks, retained diagnostics, and matched timings. |
-| LA04 | Add rooted managed operations, fields, arrays and nested reentry. | Real Windows DLL nested Host reentry (`LLVM outer -> Host callback -> Runtime reentry -> inner LLVM/VM -> GC + bank growth + alias write/trap/cancel -> resume outer`), write-barrier cards, readonly access, completed writes, and actor reuse. |
 | LA05 | Expand concrete generics, interface calls, closures, enums (including recoverable variant accesses) and installed adapters. | Explicit coverage matrix; transitive provider dependency enforcement across `fastcc` edges; exact and polymorphic receivers, captures, Host rejection, provider panic, reflection, and source-free fallback. |
 | LA06 | Implement Reloadable AOT (`kagari_entries`) and full-image successors. | Conservative Reloadable general entry first, then guarded current entry; exercise v1/v2 closure, both entry policies, bytecode patches, retained native calls across repeated adoption, stale publication, cancellation, and verified Windows DLL unmapping. |
 | LA07 | Measure escape analysis, scalar replacement, loop transforms and SIMD. | Count eliminated physical allocations and remaining checks. Compare escaping controls, overlap, first fault and committed prefix. Measure any remaining loss before experimenting with a bound MIR fact. |
@@ -495,111 +462,14 @@ answer alone can hide fallback. Record observed coverage separately from
 unobserved timed runs. Run focused tests locally. CI owns exhaustive
 feature, backend and platform matrices.
 
-### LA00 and LA01 machine controls
-
-Run [frame controls](../../scripts/check_llvm_frames.py) with the pinned
-`--llvm-bin` and `--lld-link`. Inspect verified IR before and after O2,
-COFF and the linked PE. Compare code, constants, relocations, exports,
-unwind data, stack reports and call reachability. Exercise leaf, nested,
-large-frame and private-probe shapes. A missing report, wrong size,
-changed constant with unchanged stack report, unresolved helper or
-invalid image must fail before publication. Check each probe step (at
-most 4096 bytes), exact final RSP, alignment, preserved registers and
-Windows shadow space. No IR estimate substitutes for the linked bound.
-
-With the pinned build tools run the [LLVM harness](../../benchmarks/examples/llvm_ir/tests/windows.rs)
-using `cargo test --locked -p kagari-bench --example llvm_ir -- --include-ignored`.
-Check stripped arithmetic under both policies, mixed widths, signed extrema,
-masked shifts, division traps, IEEE NaNs, signed zero, constant identity,
-joins, loops, untaken branches and exact Return and failure PCs. Compare
-polling on/off, optimized and unoptimized outputs and an independent VM.
-
-### LA02 deployment checks on Windows
-
-Use `KAGARI_LLVM_BIN` and `KAGARI_AOT_LINKER` per the [deployment guide](../spec/aot.md#cli-and-verification).
-The SDK publication controls use `cargo test --locked -p kagari --features aot-build --lib aot:: -- --include-ignored`,
-and the independent compiler-free consumer proof runs via `uv run --locked python scripts/check_aot.py`
-using [aot_host.rs](../../crates/kagari/examples/aot_host.rs).
-
-Local Windows x64 runs with LLVM 23.1.7 have verified full and partial Static
-bundles (9 and 5 admitted bodies respectively, with real `aot`/`interpreted`
-frame counts, 14 KiB quota GC recovery, write-barrier card checks, invalid
-export rejection, and `LinkError::StaticAotUpdate`), plus compiler-free
-execution of Cranelift and Static LLVM entries and overflow diagnostics.
-Remaining LA02 gates are upgrading [Windows CI](../../.github/workflows/ci.yml)
-to LLVM 23.x (including `check_llvm_frames.py`) and verifying full negative
-tampered-manifest / policy coverage in CI.
-
-Require exact overflow locations, rejected tampered target, policy, digest,
-slot, export, stack and lease data, cancellation cleanup and immediate reuse.
-The loader-only dependency graph must exclude compilation and both producers.
-Keep independent evidence for Static rejection even with `AllowFallback`,
-Reloadable Cranelift bytecode fallback and `RequireEntry` rejection.
-
-### LA03 surviving private machine edges
-
-Direct local acyclic scalar edges may use private `fastcc`. Keep the public
-adapter, actual frame reports and maximum nested path including callbacks,
-return addresses and outgoing areas. Compare O2 with inlining disabled;
-prove the surviving call in machine code. Check leaf overflow before a
-later remainder by zero, cancellation at the second nested transfer, exact
-caller and callee PCs and untouched result and Return PC on failure.
-
-Other admitted scalar calls, including recursion, use Runtime. A certified
-self-tail restart requires approval and preserves repeated polls. Keep the
-100,001-swap permutation control and the interpreted caller entering
-`answer(40)` then recursing via Runtime to `answer(39)`. Check real Windows
-entry counts, stack exhaustion, reuse and comparative timings before closure.
-
-### LA04 direct field and array access
-
-The loader checks the projected shadow maps before execution. Test exact
-struct, tuple and cell access, fixed arrays and reference transfers through
-protected slots, including stale aliases, vacancy, readonly refusal, negative
-and high indices, bounds and committed prefixes. Keep unsupported variant
-fields interpreted. Shared [physical primitives](../architecture/native.md#shared-physical-lowering)
-do not authorize JIT-only installed operations or imply LLVM parity.
-
-### LA04 effect handoff, TBAA and nested reentry
-
-Keep one owner for construction, storage
-admission, static initialization and collection. LLVM names the original
-operation by word PC. Its [bank lowering](../../crates/kagari-codegen-llvm/src/function/banks.rs)
-materializes the argument window for constructors and concatenation.
-Local effects publish just their scalar operands and preserve staged
-arguments. Runtime already owns every root on this path. Its
-[effect callback](../../crates/kagari-runtime/src/vm/jit/effect.rs) applies
-the live map before dispatch and refreshes both banks on success.
-Read a scalar result only from the refreshed base. Failure returns the
-original status without resuming or replaying the operation.
-
-Six physical TBAA classes (`emit_ir`) separate headers/cards, fields, reference
-elements, scalar elements, bank descriptors, and frame words while leaving
-collecting callbacks unconstrained so LLVM O2 reloads refreshed bank bases
-after every potentially collecting call. Do **not** treat a specific historical
-load count as a correctness oracle; assert observable behavior under LLVM 23 O2
-when a callback triggers GC, grows both banks, and mutates an array through an
-alias.
-
 ### LA04 collection across an interpreted caller
 
-Local Windows x64 tests with LLVM 23.1.7 already exercise full and partial DLL
-mixed execution (including the 14 KiB recovery path across an interpreted
-caller), write-barrier cards across minor/interleaved/sweeping collection, and
-actor reuse. The remaining LA04 gate is **nested Host synchronous reentry
-through a real Windows LLVM DLL**:
-
-```text
-LLVM outer -> Host callback -> Runtime reentry -> inner LLVM/VM
-  -> allocation + GC + scalar/root bank growth + alias mutation / trap / cancel
-  -> resume outer
-```
-
-Assert that the suspended caller's sole surviving reference and last-use
-argument remain valid, returned references are rooted before callee release,
-committed writes occur once, inner terminal failures cannot be swallowed by a
-later callback success, and the actor remains reusable after callback panic,
-cancellation, or quota failure.
+Keep the [shared reentry controls](../../crates/kagari/tests/support/llvm_reentry.rs)
+on the host harness and Windows DLL loader alongside the mixed GC, card and
+quota tests. Require nested native entry counts, correct alias reads, one
+commit per write and reuse after stack exhaustion, panic and sticky failures.
+Use [frame controls](../../scripts/check_llvm_frames.py) for linked probe
+bytes, including sizes immediately around 4096 and across several pages.
 
 ### Performance objectives
 

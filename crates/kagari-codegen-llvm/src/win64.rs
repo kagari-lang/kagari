@@ -24,7 +24,7 @@ pub const STACK_PROBE: &str = include_str!("win64/chkstk.s");
 pub struct MachineOutput<'a> {
     pub object: &'a [u8],
     /// Output of llvm-remarkutil count by function and numeric argument,
-    /// filtered to prologepilog's StackSize analysis.
+    /// filtered to prolog-epilog's StackSize analysis.
     pub stack_sizes: &'a str,
     pub dll: &'a [u8],
     /// Separately assembled STACK_PROBE when referenced.

@@ -473,3 +473,12 @@ fn admitted_scalar_restarts() {
         );
     }
 }
+
+#[path = "../../../crates/kagari/tests/support/llvm_reentry.rs"]
+mod reentry;
+
+#[test]
+#[ignore = "requires LLVM 23.x and lld-link"]
+fn nested_host_reentry_and_stack_exhaustion() {
+    reentry::exercise(windows::mount);
+}
