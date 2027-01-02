@@ -1,9 +1,9 @@
-//! Speculative body checking for a single physical edit. Never publish the draft
+//! Speculative checking for one physical document. Never publish a draft
 //! or use its revision or lowering-local IDs in a resolve token.
 
 use crate::{AnalyzerQueries, file::SelectedBody, ide::imports::SourceEdit};
 use kagari_base::cancellation::CancellationToken;
-use kagari_sema::db::ProjectView;
+use kagari_sema::db::{ProjectView, SemanticDb};
 use kagari_source::identity::FileId;
 
 // One interactive request may reparse one bounded document. snapshot_edit can
@@ -11,37 +11,59 @@ use kagari_source::identity::FileId;
 pub(super) const DOCUMENT_BYTES: usize = 512 * 1024;
 const PROJECT_BYTES: usize = 8 * 1024 * 1024;
 
-pub(super) fn edited(
-    view: &ProjectView,
+pub(super) struct Drafts<'a> {
+    view: &'a ProjectView,
     file: FileId,
-    edits: &[SourceEdit],
-    cancel: &CancellationToken,
-) -> Option<ProjectView> {
+    original: &'a str,
+    insertion_budget: usize,
+    database: SemanticDb,
+    cancel: &'a CancellationToken,
+}
+
+pub(super) fn prepare<'a>(
+    view: &'a ProjectView,
+    file: FileId,
+    cancel: &'a CancellationToken,
+) -> Option<Drafts<'a>> {
     let inputs = view.physical_sources();
     let original = inputs.file(file)?.text();
+    let insertion_budget = DOCUMENT_BYTES.checked_sub(original.len())?;
     let mut budget = PROJECT_BYTES;
     for input in inputs.files() {
         cancel.check().ok()?;
         budget = budget.checked_sub(input.text().len().checked_add(1)?)?;
     }
-    let mut remaining = DOCUMENT_BYTES.checked_sub(original.len())?;
-    let mut text = String::new();
-    let mut start = 0;
-    for edit in edits {
-        cancel.check().ok()?;
-        remaining = remaining.checked_sub(edit.text.len())?;
-        original.get(edit.span.start..edit.span.end)?;
-        text.push_str(original.get(start..edit.span.start)?);
-        text.push_str(&edit.text);
-        start = edit.span.end;
+    Some(Drafts {
+        view,
+        file,
+        original,
+        insertion_budget,
+        database: view.inputs().database().ok()?,
+        cancel,
+    })
+}
+
+impl Drafts<'_> {
+    // Each candidate gets its own revision and document budget. Never apply
+    // the final edit to the isolated initializer probe.
+    pub(super) fn edited(&mut self, edits: &[SourceEdit]) -> Option<ProjectView> {
+        let mut remaining = self.insertion_budget;
+        let mut text = String::new();
+        let mut start = 0;
+        for edit in edits {
+            self.cancel.check().ok()?;
+            remaining = remaining.checked_sub(edit.text.len())?;
+            self.original.get(edit.span.start..edit.span.end)?;
+            text.push_str(self.original.get(start..edit.span.start)?);
+            text.push_str(&edit.text);
+            start = edit.span.end;
+        }
+        text.push_str(self.original.get(start..)?);
+        let sources = self.view.physical_sources().replace_text(self.file, text)?;
+        self.database
+            .snapshot_edit(self.view, sources, self.file, self.cancel)
+            .ok()
     }
-    text.push_str(original.get(start..)?);
-    let sources = inputs.replace_text(file, text)?;
-    view.inputs()
-        .database()
-        .ok()?
-        .snapshot_edit(view, sources, file, cancel)
-        .ok()
 }
 
 /// `at` is in the edited document. The caller must also check the identity of

@@ -88,37 +88,6 @@ impl FileQueries<'_> {
         }
     }
 
-    pub(crate) fn trait_may_apply(
-        &self,
-        catalog: &CatalogView<'_>,
-        receiver: &Ty,
-        target: &DefinitionId,
-        owner: BodyOwner,
-        cancel: &CancellationToken,
-    ) -> Result<bool, Cancelled> {
-        if receiver.is_unresolved() {
-            return Ok(true);
-        }
-        // The candidate catalog can span the project; caller assumptions cannot.
-        let scope = self.facts().aggregates.scope(cancel)?;
-        let Some(bounds) = self.body_assumptions(owner, &scope, cancel)? else {
-            return Ok(true);
-        };
-        let mut pending = Vec::new();
-        match members::interfaces(
-            catalog,
-            receiver,
-            Some(target),
-            &bounds,
-            Some(&mut pending),
-            cancel,
-        ) {
-            Ok(hits) => Ok(!hits.is_empty() || !pending.is_empty()),
-            Err(ImplementationSearchError::LimitExceeded) => Ok(true),
-            Err(ImplementationSearchError::Cancelled) => Err(Cancelled),
-        }
-    }
-
     pub(crate) fn body_assumptions(
         &self,
         owner: BodyOwner,

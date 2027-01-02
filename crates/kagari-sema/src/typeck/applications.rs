@@ -83,7 +83,8 @@ pub(super) fn validate_in_scope(
 
 /// On failure, pass the applied nominal type and its declaration's original
 /// subject and predicate. Substitution can make distinct obligations identical.
-/// Reporting never supplies evidence for the solver.
+/// Returns whether the search stayed within budget, not whether the bounds
+/// hold. Reporting never supplies evidence for the solver.
 pub(super) fn validate_reporting(
     context: ApplicationContext<'_>,
     ty: &Ty,
@@ -92,7 +93,7 @@ pub(super) fn validate_reporting(
     diagnostics: &mut DiagnosticBuffer,
     cancel: &CancellationToken,
     report: &mut dyn FnMut(&Ty, &Ty, &NominalTy) -> bool,
-) {
+) -> bool {
     if let Err(reason) = validate_shape(context.catalog, ty, cancel) {
         if cancel.check().is_ok() {
             diagnostics.push(
@@ -104,7 +105,7 @@ pub(super) fn validate_reporting(
                 .with_span(span),
             );
         }
-        return;
+        return true;
     }
     // Signature completion and body-query publication recheck this same token;
     // cancellation is returned there, not converted into a semantic diagnostic here.
@@ -118,7 +119,9 @@ pub(super) fn validate_reporting(
             })
             .with_span(span),
         );
+        return false;
     }
+    true
 }
 
 /// Check the complete application tree before any zip, substitution or trait search.

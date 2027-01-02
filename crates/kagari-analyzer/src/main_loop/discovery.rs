@@ -327,6 +327,7 @@ impl MainLoop<'_> {
     }
 
     pub(super) fn change_folders(&mut self, params: DidChangeWorkspaceFoldersParams) {
+        let mut refresh_lenses = false;
         for path in params
             .event
             .removed
@@ -338,13 +339,12 @@ impl MainLoop<'_> {
                 .entries
                 .iter()
                 .find_map(|(&id, root)| (root.path == path).then_some(id));
-            if let Some(id) = id
-                && let Some(mut watch) = self
-                    .roots
-                    .entries
-                    .remove(&id)
-                    .and_then(|mut root| root.watch.take())
-            {
+            let Some(mut root) = id.and_then(|id| self.roots.entries.remove(&id)) else {
+                continue;
+            };
+            refresh_lenses =
+                refresh_lenses || self.runnable_bindings_changed(root.graph.as_deref(), None);
+            if let Some(mut watch) = root.watch.take() {
                 watch.retire(&mut self.outgoing);
                 if watch.has_pending_registration() {
                     self.roots.retired_watches.push(watch);
@@ -362,6 +362,7 @@ impl MainLoop<'_> {
             }
         }
         self.changed(Duration::ZERO);
+        self.refresh_presentation(false, refresh_lenses);
     }
 
     pub(super) fn begin_discovery(&mut self, id: u64, scan: DeclarationScan) -> u64 {
@@ -707,7 +708,9 @@ impl MainLoop<'_> {
             root.saved_paths.retain(|path| report.saved.observed(path));
             root.echoes.saved = (!root.saved_paths.is_empty()).then(|| report.saved.clone());
         }
-        match result.and_then(|report| report.delta.commit(&mut self.text.sources, &root.cancel)) {
+        let status = match result
+            .and_then(|report| report.delta.commit(&mut self.text.sources, &root.cancel))
+        {
             Ok(graph) => {
                 if !changes.is_empty() || !changed_lookups.is_empty() {
                     self.roots.disk_epoch += 1;
@@ -717,8 +720,13 @@ impl MainLoop<'_> {
                             .insert(path.clone(), self.roots.disk_epoch);
                     }
                 }
-                root.graph = Some(Arc::new(graph));
+                let graph = Arc::new(graph);
+                let previous = root.graph.replace(Arc::clone(&graph));
                 root.state = DiscoveryState::Committed(discovery);
+                if self.runnable_bindings_changed(previous.as_deref(), Some(&graph)) {
+                    self.refresh_presentation(false, true);
+                }
+                "ok"
             }
             Err(error) => {
                 changes.clear();
@@ -731,12 +739,8 @@ impl MainLoop<'_> {
                 root.state = DiscoveryState::Failed(discovery, error.message.clone());
                 root.failure = Some(Arc::new(error));
                 root.echoes = Echoes::default();
+                "error"
             }
-        }
-        let status = if matches!(root.state, DiscoveryState::Committed(_)) {
-            "ok"
-        } else {
-            "error"
         };
         if let Some((elapsed, edits)) = trace_discovery {
             self.workspace_trace("workspaceDiscovery", id, elapsed, status, &edits, None);

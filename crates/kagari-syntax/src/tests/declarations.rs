@@ -66,6 +66,11 @@ fn native_signatures_preserve_docs_source_and_grammar_tokens() {
             get.documentation(),
             "Read one element.\nReturns None outside the array."
         );
+        let docs = get.documentation_span().unwrap();
+        assert_eq!(
+            &text[docs.start..docs.end],
+            text.split_once("#[").unwrap().0.trim_end()
+        );
         assert_eq!(items[1].documentation(), "The next operation.");
         let root = NodeRef::ModuleBody(module.body());
         assert_eq!(
@@ -82,6 +87,32 @@ fn native_signatures_preserve_docs_source_and_grammar_tokens() {
                 .map(|token| token.text())
                 .collect::<String>()
         );
+    }
+}
+
+#[test]
+fn documentation_span_tracks_only_attached_physical_lines() {
+    let fixture = include_str!("../../tests/fixtures/declarations/signatures.kgr");
+    for (prefix, expected, docs) in [
+        (
+            "//! Module.\n  /// One.\n  ///  Two.\n\n",
+            Some("/// One.\n  ///  Two."),
+            "One.\n Two.",
+        ),
+        ("///\n", Some("///"), ""),
+        ("/// Detached.\n\n\n", None, ""),
+        ("/// Detached.\n// ordinary\n", None, ""),
+        ("/// Detached.\n//! Module.\n", None, ""),
+        ("/*\n*/ /// Not a line doc.\n", None, ""),
+    ] {
+        let text = fixture.replace("/// The next operation.\n", prefix);
+        let module = common::parse_ok(&text);
+        let item = module.items().nth(1).unwrap();
+        let physical = item
+            .documentation_span()
+            .map(|span| &text[span.start..span.end]);
+        assert_eq!(physical, expected, "{prefix:?}");
+        assert_eq!(item.documentation(), docs, "{prefix:?}");
     }
 }
 

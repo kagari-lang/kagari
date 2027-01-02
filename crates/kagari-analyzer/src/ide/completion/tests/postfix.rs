@@ -7,7 +7,7 @@ use crate::{
     file::SelectedBody,
     ide::completion::{
         CompletionList, CompletionRelevance, InsertionStyle, agreement,
-        postfix::{Operation, PostfixPlan},
+        postfix::{MAX_MATCH_ARMS, Operation, PostfixPlan},
     },
 };
 use kagari_source::source_database::SourceLayer;
@@ -133,13 +133,14 @@ fn if_compares_inner_call_targets_across_independent_lowerings() {
             )
             .unwrap()
     });
-    let offered = |views: &[_], style| {
+    let offered = |views: &[_], style, postfix| {
         agreement::complete(
             views,
             file,
             app.find(".if").unwrap() + 3,
             None,
             style,
+            postfix,
             &cancel,
         )
         .unwrap()
@@ -148,10 +149,11 @@ fn if_compares_inner_call_targets_across_independent_lowerings() {
         .iter()
         .any(|group| matches!(group[0].choice, Insertion::Postfix(_)))
     };
-    assert!(offered(&[&left, &same], InsertionStyle::Templates));
-    assert!(offered(&[&right], InsertionStyle::Arguments));
-    assert!(!offered(&[&left, &right], InsertionStyle::Templates));
-    assert!(!offered(&[&left, &same], InsertionStyle::Plain));
+    assert!(offered(&[&left, &same], InsertionStyle::Templates, true));
+    assert!(offered(&[&right], InsertionStyle::Arguments, true));
+    assert!(!offered(&[&left, &right], InsertionStyle::Templates, true));
+    assert!(!offered(&[&left, &same], InsertionStyle::Plain, true));
+    assert!(!offered(&[&left, &same], InsertionStyle::Templates, false));
 }
 
 fn rewrite<'a>(menu: &'a CompletionList, label: &str) -> Option<&'a PostfixPlan> {
@@ -283,6 +285,9 @@ fn for_requires_two_closed_dispatches_on_the_written_operand() {
         ("v.f¦", Some("v")),
         ("v.fo¦;", Some("v")),
         ("v.for¦;", Some("v")),
+        ("Vec::[1, 2].for¦;", Some("Vec::[1, 2]")),
+        ("Vec<i32>::[n; 2].for¦;", Some("Vec<i32>::[n; 2]")),
+        ("Vec<i32>::[false].for¦;", None),
         ("v.iter().for¦", Some("v.iter()")),
         ("rows.for¦;", Some("rows")),
         ("(0i32..4).for¦;", Some("(0i32..4)")),
@@ -378,12 +383,20 @@ fn different_iteration_providers_remove_only_for() {
     let mut sources = SourceDatabase::default();
     let app = "mod model; use self::model::Rows; fn f(rows:Rows) { rows.; }";
     let file = set_fixture(&mut sources, "mem://app", fixture_module("app", &[]), app);
+    // Change only the iterator provider, not the physical declaration of Rows.
     let (model, _) = ITERATION.split_once("fn probe").unwrap();
+    let (cursor, rows) = model.split_once("pub struct Rows").unwrap();
     set_fixture(
         &mut sources,
         "mem://model",
         fixture_module("app", &["model"]),
-        model,
+        &format!("pub mod cursor; use self::cursor::Cursor; pub struct Rows{rows}"),
+    );
+    set_fixture(
+        &mut sources,
+        "mem://cursor",
+        fixture_module("app", &["model", "cursor"]),
+        cursor,
     );
     let snapshot = |sources: &SourceDatabase| {
         SemanticDb::default()
@@ -394,8 +407,8 @@ fn different_iteration_providers_remove_only_for() {
     let same = snapshot(&sources);
     sources
         .set(
-            "mem://model",
-            model.replace("None", "Some(1)"),
+            "mem://cursor",
+            cursor.replace("None", "Some(1)"),
             SourceLayer::Overlay,
         )
         .unwrap();
@@ -407,6 +420,7 @@ fn different_iteration_providers_remove_only_for() {
             app.find("rows.").unwrap() + 5,
             None,
             InsertionStyle::Templates,
+            true,
             &cancel,
         )
         .unwrap()
@@ -504,7 +518,7 @@ fn match_rejects_open_types_unsafe_paths_and_consumed_braces() {
 
 #[test]
 fn match_budget_is_all_or_empty_and_does_not_require_a_call_for_the_skeleton() {
-    let budget = agreement::DISPLAYED_DISCOVERIES;
+    let budget = MAX_MATCH_ARMS;
     for count in [budget, budget + 1, 512] {
         let variants = (0..count).map(|i| format!("V{i}")).collect::<Vec<_>>();
         let prefix = if count == 512 { "val core = 1;" } else { "" };
@@ -562,6 +576,7 @@ fn identical_match_text_requires_the_same_path_provider() {
             app.find("x.").unwrap() + 2,
             None,
             InsertionStyle::Templates,
+            true,
             &cancel,
         )
         .unwrap()

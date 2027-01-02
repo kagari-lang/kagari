@@ -602,6 +602,7 @@ fn explicit_unit_import_checks_the_introduced_spelling_in_glob_readers() {
             draft.rfind("::").unwrap() + 4,
             None,
             InsertionStyle::Plain,
+            false,
             &cancel,
         )
         .unwrap()
@@ -666,6 +667,7 @@ fn explicit_import_edits_preserve_the_effective_pattern_target() {
             draft.find('¦').unwrap(),
             None,
             InsertionStyle::Plain,
+            false,
             &cancel,
         )
         .unwrap()
@@ -715,10 +717,17 @@ fn import_replacement_checks_both_old_and_new_value_names() {
     // last removes the constructor test from only the second alternative.
     for (name, unsafe_label) in [("Field", "Fields"), ("Arg", "Args"), ("Late", "Later")] {
         let offset = start + SOURCE[start..].find(name).unwrap() + name.len();
-        let menu =
-            agreement::complete(&[&view], file, offset, None, InsertionStyle::Plain, &cancel)
-                .unwrap()
-                .unwrap();
+        let menu = agreement::complete(
+            &[&view],
+            file,
+            offset,
+            None,
+            InsertionStyle::Plain,
+            false,
+            &cancel,
+        )
+        .unwrap()
+        .unwrap();
         let offered = |label| menu.candidates.iter().any(|group| group[0].label == label);
         assert!(offered(name), "{name}");
         assert!(!offered(unsafe_label), "{unsafe_label}");
@@ -756,6 +765,7 @@ fn explicit_split_struct_leaf_requires_agreement_on_both_targets() {
             SOURCE.find("Ta as").unwrap() + 2,
             None,
             InsertionStyle::Plain,
+            false,
             &cancel,
         )
         .unwrap()

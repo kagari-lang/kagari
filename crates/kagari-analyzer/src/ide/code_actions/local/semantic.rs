@@ -4,7 +4,11 @@
 use super::{Change, Origin, Site, binding_type, inline::sole_read};
 use crate::{
     file::{FileFacts, FileQueries},
-    ide::{code_actions::recheck, imports::SourceEdit},
+    ide::{
+        code_actions::recheck,
+        imports::SourceEdit,
+        type_origins::{TypeOrigins, TypeTargets},
+    },
 };
 use kagari_base::{
     cancellation::CancellationToken, identity::definition::DefinitionId, span::Span,
@@ -14,7 +18,7 @@ use kagari_hir::hir::{
         ExprKind,
         ops::{BinaryOp, PrefixOp},
     },
-    ids::{BodyOwner, ExprId},
+    ids::{BodyOwner, ExprId, TypeRefId},
     nodes::BodyRoot,
     pattern::PatternKind,
     stmt::StmtKind,
@@ -32,7 +36,7 @@ use kagari_sema::{
 use kagari_syntax::ast::borrow::AstNode;
 use kagari_types::ty::{NominalTy, Ty};
 use std::{
-    iter,
+    collections::BTreeMap,
     mem::{Discriminant, discriminant},
     ops::Range,
 };
@@ -49,6 +53,7 @@ pub(in crate::ide::code_actions) struct Evidence {
     // Physical origins distinguish providers with the same canonical ID. Only
     // capture these on the original side: a draft has a new physical revision.
     origins: Vec<Option<Origin>>,
+    type_sources: TypeOrigins<Origin>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -115,7 +120,9 @@ pub(super) fn checked(
     if text.len() > recheck::DOCUMENT_BYTES {
         return None;
     }
-    let mut before = capture(file, site, change, false, cancel)?;
+    let mut targets = TypeTargets::new(cancel);
+    let mut before = capture(file, site, change, Some(&mut targets), cancel)?;
+    let mut drafts = recheck::prepare(view, physical, cancel)?;
     let function = |f: &FileQueries<'_>| {
         let BodyOwner::Function(id) = f.body_owner()? else {
             return None;
@@ -142,7 +149,7 @@ pub(super) fn checked(
             span: Span::new(at, at),
             text: format!("val _ = {value}; "),
         };
-        let draft = recheck::edited(view, physical, &[probe], cancel)?;
+        let draft = drafts.edited(&[probe])?;
         let body = recheck::body(&draft, physical, site.block.start, cancel)?;
         let isolated = body.queries(cancel);
         let owner = isolated.body_owner()?;
@@ -163,23 +170,29 @@ pub(super) fn checked(
         if function(file)? != function(&isolated)?
             || hir.stmt_span(stmt).start != at
             || !matches!(hir.pattern(pattern).kind, PatternKind::Wildcard)
-            || Proof::new(&isolated, owner, cancel)?.fragment(initializer, None)?
+            || Proof::new(&isolated, hir.expr_span(initializer), None, cancel)?
+                .fragment(initializer, None)?
                 != before.expression
         {
             return None;
         }
     }
-    let draft = recheck::edited(view, physical, &change.edits, cancel)?;
+    let draft = drafts.edited(&change.edits)?;
     let body = recheck::body(&draft, physical, site.block.start, cancel)?;
     let updated = body.queries(cancel);
     if function(file)? != function(&updated)?
-        || before != capture(&updated, site, change, true, cancel)?
+        || before != capture(&updated, site, change, None, cancel)?
     {
         return None;
     }
-    for fragment in [&before.expression, &before.destination] {
-        fragment.origins(view, &mut before.origins, cancel)?;
+
+    if let Consumer::Binding(ty) | Consumer::Return(ty) = &before.consumer {
+        targets.record(ty)?;
     }
+    for fragment in [&before.expression, &before.destination] {
+        fragment.origins(view, &mut before.origins, &mut targets, cancel)?;
+    }
+    before.type_sources = targets.origins(view, Origin)?;
     Some(before)
 }
 
@@ -188,10 +201,12 @@ impl Fragment {
         &self,
         view: &ProjectView,
         origins: &mut Vec<Option<Origin>>,
+        targets: &mut TypeTargets<'_>,
         cancel: &CancellationToken,
     ) -> Option<()> {
-        for (_, kind, call) in &self.nodes {
+        for (ty, kind, call) in &self.nodes {
             cancel.check().ok()?;
+            targets.record(ty)?;
             let mut origin = |id: &DefinitionId| {
                 let location = view
                     .declaration(&DeclarationId::Definition(id.clone()))
@@ -206,7 +221,17 @@ impl Fragment {
             }
             if let Some(call) = call {
                 origin(&call.target);
-                if let Some((id, _, method)) = &call.implementation {
+                targets.record(&call.result)?;
+                for ty in call.arguments.iter().chain(&call.parameters) {
+                    targets.record(ty)?;
+                }
+                if let Some(interface) = &call.interface {
+                    targets.record(interface)?;
+                }
+                if let Some((id, args, method)) = &call.implementation {
+                    for ty in args {
+                        targets.record(ty)?;
+                    }
                     origin(method);
                     let location = view
                         .module_by_identity(id.module())?
@@ -216,12 +241,6 @@ impl Fragment {
             }
         }
         Some(())
-    }
-
-    pub(in crate::ide::code_actions) fn types(&self) -> impl Iterator<Item = &Ty> {
-        self.nodes.iter().flat_map(|(ty, _, call)| {
-            iter::once(ty).chain(call.iter().flat_map(|call| &call.arguments))
-        })
     }
 
     /// Compare copied blocks in the original physical coordinate system.
@@ -250,9 +269,10 @@ fn capture(
     file: &FileQueries<'_>,
     site: &Site<'_>,
     change: &Change<'_>,
-    edited: bool,
+    original_targets: Option<&mut TypeTargets<'_>>,
     cancel: &CancellationToken,
 ) -> Option<Evidence> {
+    let edited = original_targets.is_none();
     let facts = file.facts();
     let owner @ BodyOwner::Function(function) = file.body_owner()? else {
         return None;
@@ -348,7 +368,15 @@ fn capture(
     if !edited && (value != change.value.1 || hole != change.path.id) {
         return None;
     }
-    let mut proof = Proof::new(file, owner, cancel)?;
+    // A written consumer annotation is outside the expression fragments. The
+    // draft only needs the initializer and consumer in its own coordinates.
+    let anchor = if edited {
+        hir.expr_span(root)
+    } else {
+        site.anchor.body_span()
+    };
+    let region = Span::new(anchor.start.min(hir.expr_span(value).start), anchor.end);
+    let mut proof = Proof::new(file, region, original_targets, cancel)?;
     let expression = proof.fragment(value, None)?;
     let destination = proof.fragment(root, Some(hole))?;
     Some(Evidence {
@@ -358,6 +386,7 @@ fn capture(
         statements,
         tail: block.tail_expr().is_some(),
         origins: Vec::new(),
+        type_sources: Vec::new(),
     })
 }
 
@@ -365,7 +394,7 @@ pub(in crate::ide::code_actions) struct Proof<'a> {
     facts: FileFacts<'a>,
     catalog: CatalogView<'a>,
     bounds: GenericBounds,
-    owner: BodyOwner,
+    type_sites: BTreeMap<(usize, usize), TypeRefId>,
     cancel: &'a CancellationToken,
     remaining: usize,
 }
@@ -373,15 +402,29 @@ pub(in crate::ide::code_actions) struct Proof<'a> {
 impl<'a> Proof<'a> {
     pub(in crate::ide::code_actions) fn new(
         file: &'a FileQueries<'_>,
-        owner: BodyOwner,
+        region: Span,
+        mut original_targets: Option<&mut TypeTargets<'_>>,
         cancel: &'a CancellationToken,
     ) -> Option<Self> {
+        let owner = file.body_owner()?;
         let facts = file.facts();
         let catalog = facts.aggregates.scope(cancel).ok()?;
         let bounds = file.body_assumptions(owner, &catalog, cancel).ok()??;
+        // Index only this rewrite in this lowering. Nested references may
+        // share a start, and swapped branches are visited out of source order.
+        let mut type_sites = BTreeMap::new();
+        for (id, span) in facts.lowered.module.nodes.body_type_ref_sites(owner) {
+            cancel.check().ok()?;
+            if region.start <= span.start && span.end <= region.end {
+                type_sites.insert((span.start, id.index()), id);
+                if let Some(targets) = &mut original_targets {
+                    targets.reference(facts.typed.type_table().type_ref(id)?)?;
+                }
+            }
+        }
         Some(Self {
             facts,
-            owner,
+            type_sites,
             catalog,
             bounds,
             cancel,
@@ -524,16 +567,27 @@ impl<'a> Proof<'a> {
             };
             fragment.nodes.push((ty, kind, call));
         }
-        let within = |id, span: Span| {
-            let range = hir.expr_span(id);
-            range.start <= span.start && span.end <= range.end
-        };
-        for (id, span) in hir.nodes.body_type_ref_sites(self.owner) {
+        let range = hir.expr_span(root);
+        let hole = hole.map(|id| hir.expr_span(id));
+        let mut references = Vec::new();
+        for (_, &id) in self
+            .type_sites
+            .range((range.start, 0)..=(range.end, usize::MAX))
+        {
             self.cancel.check().ok()?;
-            if !within(root, span) || hole.is_some_and(|id| within(id, span)) {
+            let span = hir.nodes.type_ref_span(id);
+            if span.end > range.end
+                || hole.is_some_and(|h| h.start <= span.start && span.end <= h.end)
+            {
                 continue;
             }
             self.remaining = self.remaining.checked_sub(1)?;
+            references.push(id);
+        }
+        // Preserve the HIR slot order of the original per-fragment comparison.
+        references.sort_unstable_by_key(|id| id.index());
+        for id in references {
+            self.cancel.check().ok()?;
             let reference = table.type_ref(id)?;
             if reference.ty.is_unresolved() {
                 return None;

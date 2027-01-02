@@ -290,26 +290,9 @@ fn append(
 }
 
 pub(super) fn declaration_range(node: NodeRef<'_>) -> Span {
-    let text = node.source().text();
     let mut range = node.body_span();
-    let leading_start = node.full_span().start;
-    let Some((mut preceding, indent)) = text
-        .get(leading_start..range.start)
-        .and_then(|leading| leading.rsplit_once('\n'))
-    else {
-        return range;
-    };
-    if !indent.trim().is_empty() {
-        return range;
-    }
-    loop {
-        let (earlier, line) = preceding.rsplit_once('\n').unwrap_or(("", preceding));
-        let comment = line.trim_start();
-        if !comment.starts_with("///") {
-            break;
-        }
-        range.start = leading_start + preceding.len() - comment.len();
-        preceding = earlier;
+    if let Some(docs) = node.documentation_span() {
+        range.start = docs.start;
     }
     range
 }

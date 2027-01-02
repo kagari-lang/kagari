@@ -11,6 +11,7 @@ use crate::{
     ide::{
         cursor,
         imports::{SourceEdit, conflicts::scope_has_name},
+        type_origins::{TypeOrigins, TypeTargets},
     },
 };
 use kagari_base::{
@@ -77,6 +78,7 @@ pub(super) enum Step {
     Parameter(Range<usize>, Origin, BuiltinType),
     Literal(Range<usize>, BuiltinType),
     Hole(BuiltinType),
+    Annotation(TypeOrigins<Origin>),
     /// Direct arithmetic has a single scalar type for its operands and result.
     Direct(Range<usize>, Protocol, BuiltinType),
     Intrinsic {
@@ -420,12 +422,25 @@ impl<'a> Site<'a> {
                 edits: edits(source.text(), at.start, self.selection, name)?,
             }
         };
-        let semantics = change
+        let mut semantics = change
             .scalar(facts, consumer, self.limits, cancel)
             .or_else(|| {
                 semantic::checked(view, file, self, &change, cancel)
                     .map(|e| Semantics::Checked(Box::new(e)))
             })?;
+        // Scalar steps have no written type operands, but the receiving val
+        // can name an alias even when its checked type is a builtin.
+        if let Semantics::Scalar { destination, .. } = &mut semantics
+            && let NodeRef::BindingStmt(binding) = self.anchor
+            && binding.data().annotation.is_some()
+        {
+            let mut targets = TypeTargets::new(cancel);
+            targets.within(file, at)?;
+            let sources = targets.origins(view, Origin)?;
+            if !sources.is_empty() {
+                destination.push(Step::Annotation(sources));
+            }
+        }
         let expression = change.value.0.body_span();
         let evidence = LocalEvidence {
             selection: Origin(source.span(selection)?),

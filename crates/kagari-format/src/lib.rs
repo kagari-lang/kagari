@@ -96,7 +96,7 @@ pub fn format(
     let root = NodeRef::ModuleBody(module.body());
     let attached = Comments::collect(&parsed, cancel)?;
     let doc = syntax::document(root, &attached, cancel)?;
-    let output = layout::print(&doc, options, newline(source, options), None, cancel)?;
+    let output = layout::print(&doc, options, newline(source, options), cancel)?;
     if output == source.text() {
         cancel.check()?;
         return Ok(output);
@@ -210,16 +210,18 @@ fn format_selected_range(
         .rsplit(['\r', '\n'])
         .next()
         .unwrap_or("");
-    let replacement = layout::print(
+    let Some(replacement) = layout::print_fragment(
         &doc,
         options,
         newline(source, options),
-        Some(prefix),
+        prefix,
+        trigger.map(|_| range::TYPING_BUDGET),
         cancel,
-    )?;
-    if replacement == text[range.start..range.end]
-        || trigger.is_some() && !range::within_typing_budget(&replacement)
-    {
+    )?
+    else {
+        return Ok(None);
+    };
+    if replacement == text[range.start..range.end] {
         cancel.check()?;
         return Ok(None);
     }

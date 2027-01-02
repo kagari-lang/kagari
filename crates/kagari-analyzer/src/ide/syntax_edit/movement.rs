@@ -97,14 +97,22 @@ fn neighbors<'a>(
     cancel: &CancellationToken,
 ) -> Result<Option<(NodeRef<'a>, NodeRef<'a>)>, Cancelled> {
     loop {
-        let mut siblings = parent.children();
+        let mut siblings = parent.children().peekable();
         let mut previous = None;
         let item = loop {
             cancel.check()?;
             let Some(child) = siblings.next() else {
                 return Ok(None);
             };
-            if child.body_span().end >= selection.start {
+            let end = child.body_span().end;
+            // Keep a caret at line end on this item, but give a shared
+            // boundary to the sibling starting there.
+            if end > selection.start
+                || (end == selection.start
+                    && siblings
+                        .peek()
+                        .is_none_or(|next| next.body_span().start != end))
+            {
                 break child;
             }
             previous = Some(child);

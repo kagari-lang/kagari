@@ -39,6 +39,7 @@ pub fn complete(
     offset: usize,
     lexical: Option<&LexicalIndex>,
     style: InsertionStyle,
+    postfix: bool,
     cancel: &CancellationToken,
 ) -> Result<Option<AgreedCompletion>, AnalysisError> {
     let mut candidates = BTreeMap::<Label, Group>::new();
@@ -62,6 +63,7 @@ pub fn complete(
             lexical,
             CompletionOptions {
                 style,
+                postfix,
                 shared: routes.owner(index),
             },
             cancel,
@@ -311,7 +313,45 @@ fn agree(group: &mut Group, item: CompletionCandidate) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{CallParameters, CompletionCandidate, CompletionKind, Insertion, agree};
+    use super::{
+        CallParameters, CompletionCandidate, CompletionKind, Insertion, InsertionStyle, agree,
+        complete,
+    };
+    use crate::ide::type_origins::tests::{APP, owners};
+
+    #[test]
+    fn postfix_agrees_only_on_the_physical_type_providers_it_uses() {
+        let (head, _) = APP.split_once("    val token").unwrap();
+        for (operand, agree) in [
+            ("input", false),
+            ("keep::<dep::Count>(n)", false),
+            ("keep(42)", true),
+        ] {
+            let app = format!("{head}    {operand}.v;\n}}\n");
+            let (file, [left, same, right]) = owners(&app);
+            let offered = |views: &[_]| {
+                complete(
+                    views,
+                    file,
+                    app.find(".v;").unwrap() + 2,
+                    None,
+                    InsertionStyle::Templates,
+                    true,
+                    &Default::default(),
+                )
+                .unwrap()
+                .unwrap()
+                .candidates
+                .iter()
+                .any(|group| {
+                    group[0].label == "val" && matches!(group[0].choice, Insertion::Postfix(_))
+                })
+            };
+            assert!(offered(&[&left, &same]), "{operand}");
+            assert!(offered(&[&right]), "{operand}");
+            assert_eq!(offered(&[&left, &right]), agree, "{operand}");
+        }
+    }
 
     #[test]
     fn compatible_calls_keep_only_unanimous_parameter_names() {

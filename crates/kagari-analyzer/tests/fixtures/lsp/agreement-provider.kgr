@@ -1,0 +1,3 @@
+pub struct Token;
+
+pub type Count = i32;

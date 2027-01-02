@@ -2,6 +2,7 @@
 
 mod external_edits;
 pub(super) mod file_rename;
+mod presentation;
 pub(super) mod semantic_tokens;
 mod text_edits;
 
@@ -33,9 +34,8 @@ use lsp_server::{ErrorCode, Request, RequestId, Response};
 use lsp_types::{
     InitializeParams, RenameFilesParams, WorkspaceSymbolParams,
     request::{
-        CodeLensRefresh, Initialize, InlayHintRefreshRequest, InlayHintResolveRequest,
-        PrepareRenameRequest, Rename, Request as RequestMethod, Shutdown, WillRenameFiles,
-        WorkspaceSymbolRequest,
+        Initialize, InlayHintResolveRequest, PrepareRenameRequest, Rename,
+        Request as RequestMethod, Shutdown, WillRenameFiles, WorkspaceSymbolRequest,
     },
 };
 use serde_json::Value;
@@ -49,6 +49,7 @@ use std::{
 pub(super) struct Requests {
     active: HashMap<RequestId, Active>,
     next: u64,
+    lens_refresh: Option<presentation::LensRefresh>,
 }
 
 struct Active {
@@ -126,26 +127,6 @@ enum Admission {
 }
 
 impl MainLoop<'_> {
-    pub(super) fn refresh_presentation(&mut self, hints: bool, lenses: bool) {
-        for (needed, method) in [
-            (
-                hints && self.client.refresh_inlay_hints,
-                InlayHintRefreshRequest::METHOD,
-            ),
-            (
-                lenses && self.client.refresh_code_lenses,
-                CodeLensRefresh::METHOD,
-            ),
-        ] {
-            if needed {
-                self.requests.next += 1;
-                let id = RequestId::from(format!("kagari-presentation-{}", self.requests.next));
-                self.outgoing
-                    .push(Request::new(id, method.to_owned(), ()).into());
-            }
-        }
-    }
-
     pub(super) fn handle_request(&mut self, request: Request) {
         let Request { id, method, params } = request;
         if self.requests.active.contains_key(&id) {
@@ -911,6 +892,7 @@ impl MainLoop<'_> {
             .lens
             .map(|lens| {
                 lens.input(
+                    &request,
                     &file,
                     self.roots
                         .entries

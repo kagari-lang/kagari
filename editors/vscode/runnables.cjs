@@ -93,4 +93,23 @@ const runnableCommands = {
   'kagari.runTests': (...args) => execute('test', args),
 };
 
-module.exports = { runnableCommands };
+// Resolve is the first point where the server supplies the package target.
+// Only check lexical membership here; disk, trust and editor state are live at click time.
+async function resolveCodeLens(lens, token, next) {
+  const resolved = await next(lens, token);
+  const command = resolved?.command;
+  if (!command || !Object.hasOwn(runnableCommands, command.command)) return resolved;
+  const target = command.arguments?.[0];
+  if (target?.manifest === undefined) return resolved;
+  try {
+    const file = localPath(target.file);
+    const folder = vscode.workspace.getWorkspaceFolder(vscode.Uri.file(file));
+    if (!folder) return undefined;
+    checkInside(folder.uri.fsPath, localPath(target.manifest));
+    return resolved;
+  } catch {
+    return undefined;
+  }
+}
+
+module.exports = { runnableCommands, resolveCodeLens };

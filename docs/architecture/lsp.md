@@ -780,8 +780,11 @@ Decline `!ready.if`, `a + b.val` and `0..n.for` rather than widening or
 rewriting a subexpression. [Operand evidence](../../crates/kagari-analyzer/src/ide/completion/postfix/evidence.rs)
 checks the entire receiver: a `bool` result for `pred(false)` is insufficient
 when `pred` takes `i32`. Across owners compare operation, physical spans,
-statement/tail role, checked types and internal targets. If `source()` binds
-differently in `check(source()).if`, drop that rewrite, not unrelated members.
+statement/tail role, checked types and internal targets. [Type origins](../../crates/kagari-analyzer/src/ide/type_origins.rs)
+include physical providers of normalized types and written aliases. For collection
+literals compare the construction and insertion implementations as well. If
+`source()` binds differently in `check(source()).if`, drop that rewrite, not
+unrelated members. Disabling rewrites skips operand evidence, not `.await`.
 
 - `.if` evaluates its boolean once. `.not` must not select a custom operator.
 - `.val` and `.var` offer a fresh editable name, checking for capture including
@@ -800,10 +803,12 @@ differently in `check(source()).if`, drop that rewrite, not unrelated members.
 
 [CodeLens](../../crates/kagari-analyzer/src/handlers/code_lens.rs) intersects
 client command names with live settings before finding sites. Navigation
-resolves locations lazily. Runnable targets come from the committed project
+resolves locations lazily without selecting a runnable. Runnable targets come from the committed project
 graph: every authored binding votes, including non-roots and non-members.
 Filtering those first could make a shared `main` appear unique. Keep the open
-epoch, version and effective options in the publication check. The [client](../../editors/vscode/runnables.cjs)
+epoch, version and effective options in the publication check. When a committed
+graph change or root removal changes an open file's votes, [coalesce refreshes](../../crates/kagari-analyzer/src/main_loop/requests/presentation.rs)
+for capable clients. A refresh is not a click-time guarantee. The [client](../../editors/vscode/runnables.cjs)
 revalidates the structured target before running anything.
 
 [Syntax-lane admission](../../crates/kagari-analyzer/src/main_loop/requests/text_edits.rs)
@@ -819,5 +824,5 @@ outer docs. On-type and explicit range formatting share [fragment selection](../
 and grammar/token preservation. Require the typed token to end a single
 complete unit and trim unchanged prefix and suffix from the edit. Enforce the
 [typing budget](../spec/toolchain-tools.md#single-document-editing) before
-scanning a long line and again on the fragment and result. Measure budget
-refusals separately from actual formatting.
+scanning a long line, on the input fragment and during printing, before
+appending over-budget output. Measure budget refusals separately from actual formatting.

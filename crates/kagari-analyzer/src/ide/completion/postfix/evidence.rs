@@ -1,7 +1,10 @@
 //! Project a checked operand into evidence comparable across independent lowerings.
 
 use super::syntax::{Recovery, Site};
-use crate::file::{FileFacts, FileQueries};
+use crate::{
+    file::{FileFacts, FileQueries},
+    ide::type_origins::{TypeOrigins, TypeTargets},
+};
 use kagari_base::{
     cancellation::CancellationToken, identity::definition::DefinitionId, span::Span,
 };
@@ -13,6 +16,7 @@ use kagari_hir::hir::{
     stmt::StmtKind,
 };
 use kagari_sema::{
+    aggregates::{CatalogView, implementations::ImplementationSearchLimits},
     db::ProjectView,
     declarations::DeclarationId,
     resolver::resolved::ResolvedName,
@@ -26,6 +30,7 @@ use kagari_source::{
     identity::FileSpan,
 };
 use kagari_types::ty::Ty;
+use std::{convert::identity, iter};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct Evidence {
@@ -33,7 +38,17 @@ pub(super) struct Evidence {
     references: Vec<(Span, Target)>,
     calls: Vec<(Span, ResolvedCall<Span, DefinitionId>)>,
     types: Vec<(Span, ResolvedTypeRef)>,
+    construction: Vec<CollectionDispatch>,
+    type_sources: TypeOrigins<FileSpan>,
     pub(super) return_only: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct CollectionDispatch {
+    site: Span,
+    implementation: DefinitionId,
+    origin: FileSpan,
+    arguments: Vec<Ty>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -45,6 +60,7 @@ enum Target {
 pub(super) fn checked(
     view: &ProjectView,
     file: &FileQueries<'_>,
+    catalog: &CatalogView<'_>,
     site: &Site,
     cancel: &CancellationToken,
 ) -> Option<Evidence> {
@@ -66,9 +82,12 @@ pub(super) fn checked(
         references: Vec::new(),
         calls: Vec::new(),
         types: Vec::new(),
+        construction: Vec::new(),
+        type_sources: Vec::new(),
         return_only,
     };
     let within = |span: Span| site.operand.start <= span.start && span.end <= site.operand.end;
+    let mut targets = TypeTargets::new(cancel);
     let mut pending = vec![root];
     while let Some(id) = pending.pop() {
         cancel.check().ok()?;
@@ -83,6 +102,7 @@ pub(super) fn checked(
         {
             return None;
         }
+        targets.record(&ty)?;
         evidence.values.push((span, ty));
         let call = table.call_resolution(id);
         match hir.expr(id).kind {
@@ -124,13 +144,39 @@ pub(super) fn checked(
                 pending.extend(end);
             }
             ExprKind::Index { receiver, index } => pending.extend([receiver, index]),
+            ExprKind::Collection { operands, .. } => {
+                let resolved = table.collection(id)?;
+                // The checked table records applied protocols, not their physical providers.
+                for contract in iter::once(&resolved.constructor).chain(&resolved.insertion) {
+                    targets.record(contract)?;
+                    let (implementation, arguments) = catalog
+                        .concrete_interface_implementation(
+                            contract,
+                            &resolved.receiver,
+                            &Default::default(),
+                            ImplementationSearchLimits::PROOF,
+                            cancel,
+                        )
+                        .ok()??;
+                    let origin = view
+                        .module_by_identity(implementation.module())?
+                        .implementation_location(&implementation)?;
+                    evidence.construction.push(CollectionDispatch {
+                        site: span,
+                        implementation,
+                        origin,
+                        arguments,
+                    });
+                }
+                pending.extend(operands.iter());
+            }
             ExprKind::Array { elements, .. } | ExprKind::Tuple(elements) => {
                 pending.extend(elements.iter())
             }
             _ => return None,
         }
         if let Some(call) = call {
-            evidence.record_call(view, facts, id, call)?;
+            evidence.record_call(view, facts, id, call, &mut targets)?;
         }
     }
     for (id, span) in hir.nodes.body_type_ref_sites(owner) {
@@ -140,9 +186,11 @@ pub(super) fn checked(
             if reference.ty.is_unresolved() {
                 return None;
             }
+            targets.reference(reference)?;
             evidence.types.push((span, reference.clone()));
         }
     }
+    evidence.type_sources = targets.origins(view, identity)?;
     Some(evidence)
 }
 
@@ -294,6 +342,7 @@ impl Evidence {
         facts: FileFacts<'_>,
         id: ExprId,
         call: ResolvedCall,
+        targets: &mut TypeTargets<'_>,
     ) -> Option<()> {
         let hir = &facts.lowered.module;
         let span = hir.expr_span(id);
@@ -307,6 +356,10 @@ impl Evidence {
         {
             return None;
         }
+        targets.record(&signature.return_type)?;
+        for ty in signature.params.iter().chain(&call.type_arguments) {
+            targets.record(ty)?;
+        }
         let target = match call.target {
             CallTarget::Function(function) => CallTarget::Function(
                 facts
@@ -316,6 +369,7 @@ impl Evidence {
             ),
             CallTarget::SourceFunction(id) => CallTarget::SourceFunction(id),
             CallTarget::TraitMethod { method, interface } => {
+                targets.record(&interface)?;
                 CallTarget::TraitMethod { method, interface }
             }
             CallTarget::Value => CallTarget::Value,

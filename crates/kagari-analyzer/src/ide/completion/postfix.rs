@@ -5,7 +5,6 @@ mod syntax;
 
 use super::{
     CompletionCandidate, CompletionKind, Insertion,
-    agreement::DISPLAYED_DISCOVERIES,
     context::{CompletionSite, ValueUse},
 };
 use crate::{
@@ -33,6 +32,8 @@ use kagari_types::{
     ty::{Ty, TyKind},
 };
 use std::{collections::HashSet, sync::Arc};
+
+pub(super) const MAX_MATCH_ARMS: usize = 64;
 
 /// One atomic candidate for agreement, before either edit is rendered.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -136,7 +137,7 @@ pub(super) fn candidates(
     let Some(operand) = file.module.source().span(syntax.operand) else {
         return Ok(());
     };
-    let Some(evidence) = evidence::checked(view, file, &syntax, cancel) else {
+    let Some(evidence) = evidence::checked(view, file, catalog, &syntax, cancel) else {
         return Ok(());
     };
     let evidence = Arc::new(evidence);
@@ -209,7 +210,7 @@ pub(super) fn candidates(
             ty,
             syntax.operand.start,
             Selection::Interactive {
-                max_arms: DISPLAYED_DISCOVERIES,
+                max_arms: MAX_MATCH_ARMS,
             },
             cancel,
         )?

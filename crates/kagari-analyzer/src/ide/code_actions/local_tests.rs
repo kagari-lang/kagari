@@ -1,10 +1,17 @@
 //! Physical sources and edit application shared by the inverse local actions.
 
-use super::{EditPlan, EditTarget, extract, inline, local::Semantics};
-use crate::query_tests::{fixture_module, project_packages, set_fixture, with_foundation};
+use super::{EditPlan, EditTarget, extract, inline, invert_if, local::Semantics, recheck};
+use crate::{
+    ide::{
+        imports::SourceEdit,
+        type_origins::tests::{APP, owners},
+    },
+    query_tests::{fixture_module, project_packages, set_fixture, with_foundation},
+};
 use kagari_base::span::Span;
 use kagari_sema::db::{ProjectView, SemanticDb};
 use kagari_source::{identity::FileId, source_database::SourceDatabase};
+use std::iter;
 
 pub(super) fn project(text: &str) -> (ProjectView, FileId) {
     let mut sources = SourceDatabase::default();
@@ -39,6 +46,32 @@ pub(super) fn apply_edits(text: &str, plan: &EditPlan) -> String {
 }
 
 const MOVEMENT: &str = include_str!("../../../tests/fixtures/lsp/local-movement.kgr");
+
+#[test]
+fn prepared_drafts_branch_independently_from_the_same_document() {
+    let mut text = MOVEMENT.to_owned();
+    text.extend(iter::repeat_n(
+        ' ',
+        recheck::DOCUMENT_BYTES - text.len() - 1,
+    ));
+    let (view, file) = project(&text);
+    let cancel = Default::default();
+    let mut drafts = recheck::prepare(&view, file, &cancel).unwrap();
+    let insert = |value: &str| SourceEdit {
+        span: Span::new(0, 0),
+        text: value.into(),
+    };
+    let probe = drafts.edited(&[insert(" ")]).unwrap();
+    assert!(drafts.edited(&[insert("  ")]).is_none());
+    let final_view = drafts.edited(&[insert("\n")]).unwrap();
+    let revision = |draft: &ProjectView| draft.source(file).unwrap().revision();
+    assert_ne!(revision(&probe), revision(&final_view));
+    assert_eq!(probe.source(file).unwrap().text(), format!(" {text}"));
+    assert_eq!(final_view.source(file).unwrap().text(), format!("\n{text}"));
+    assert_eq!(view.source(file).unwrap().text(), text);
+    cancel.cancel();
+    assert!(drafts.edited(&[insert(" ")]).is_none());
+}
 
 #[test]
 fn rechecked_fragments_round_trip_without_publishing_the_draft() {
@@ -175,6 +208,64 @@ fn contextual_interface_coercion_is_not_an_independent_call() {
     };
     assert!(action("val concrete = ").is_some());
     assert_eq!(action("val erased: Item = "), None);
+}
+
+#[test]
+fn local_edits_agree_only_on_the_physical_type_providers_they_use() {
+    let (file, [left, same, right]) = owners(APP);
+    for (binding, prefix, value, agree) in [
+        ("plain", "val plain = ", "keep(42)", true),
+        ("token", "val token = ", "input", false),
+        ("count", "val count = ", "keep::<dep::Count>(n)", false),
+        // Only the destination depends on the provider.
+        ("first", "val pair = (", "first", false),
+        ("amount", "val annotated: dep::Count = ", "amount", false),
+    ] {
+        let start = select(APP, prefix).end;
+        let selection = Span::new(start, start + value.len());
+        assert_eq!(&APP[selection.start..selection.end], value);
+        let actions = |view: &ProjectView| {
+            let source = view.source(file).unwrap();
+            let name = select(APP, binding);
+            [
+                extract(view, source, selection, &Default::default()),
+                inline(view, source, name, &Default::default()),
+            ]
+            .map(|plan| plan.unwrap().unwrap_or_else(|| panic!("{binding}")))
+        };
+        let plans = actions(&left);
+        assert_eq!(plans, actions(&same));
+        for (a, b) in plans.into_iter().zip(actions(&right)) {
+            assert_eq!(a.edits, b.edits);
+            assert_eq!(a.target == b.target, agree, "{binding}: {}", a.title);
+        }
+    }
+}
+
+#[test]
+fn swapped_fragments_keep_annotation_origins_only_inside_the_rewrite() {
+    for (app, agree) in [
+        (APP.to_owned(), false),
+        (APP.replace("right: dep::Count", "right: i32"), true),
+    ] {
+        let (file, [left, same, right]) = owners(&app);
+        let selection = select(&app, "if flag");
+        let plan = |view: &ProjectView| {
+            invert_if(
+                view,
+                view.source(file).unwrap(),
+                selection,
+                &Default::default(),
+            )
+            .unwrap()
+            .unwrap()
+        };
+        let a = plan(&left);
+        assert_eq!(a, plan(&same));
+        let b = plan(&right);
+        assert_eq!(a.edits, b.edits);
+        assert_eq!(a.target == b.target, agree);
+    }
 }
 
 #[test]

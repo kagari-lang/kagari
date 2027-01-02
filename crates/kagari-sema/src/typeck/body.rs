@@ -562,7 +562,12 @@ impl<'a> BodyChecker<'a> {
         }
     }
 
-    fn finish_expr(&mut self, expr: Expression, value: Value, env: &mut BodyTypeEnv) -> Operand {
+    fn finish_expr(
+        &mut self,
+        expr: Expression,
+        mut value: Value,
+        env: &mut BodyTypeEnv,
+    ) -> Operand {
         let id = expr.id;
         if self.stop_requested() {
             return Operand {
@@ -571,8 +576,12 @@ impl<'a> BodyChecker<'a> {
                 normal: false,
             };
         }
-        if let Value::Walk(ty) | Value::Composed(ty, _) = &value {
-            self.validate_value_application(id, ty, self.lowered.module.expr_span(id));
+        if let Value::Walk(ty) | Value::Composed(ty, _) = &mut value
+            && !self.validate_value_application(id, ty, self.lowered.module.expr_span(id))
+        {
+            // Keep control flow, but never substitute an over-budget type into
+            // the next field or render it in a cascading diagnostic.
+            *ty = Ty::error();
         }
         let (raw, normal) = match value {
             Value::Checked(ty) => (ty, Some(true)),

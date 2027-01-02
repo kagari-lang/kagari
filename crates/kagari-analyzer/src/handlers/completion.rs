@@ -87,9 +87,16 @@ pub(crate) fn run(
         .iter()
         .map(|context| context.view)
         .collect::<Vec<_>>();
-    if let Some(completions) =
-        agreement::complete(&views, input.id(), offset, request.lexical, style, cancel)
-            .map_err(|error| error.to_string())?
+    if let Some(completions) = agreement::complete(
+        &views,
+        input.id(),
+        offset,
+        request.lexical,
+        style,
+        request.completion.postfix.enable,
+        cancel,
+    )
+    .map_err(|error| error.to_string())?
     {
         let uri = source_uri(input.name()).ok_or("completion input has no document URI")?;
         let edit_range = replacement_range(input, &completions)?;
@@ -145,9 +152,6 @@ pub(crate) fn run(
             let snippet = match &first.choice {
                 Insertion::Plain => None,
                 Insertion::Postfix(plan) => {
-                    if !request.completion.postfix.enable || style == InsertionStyle::Plain {
-                        continue;
-                    }
                     let Some((snippet, deletion)) = render::postfix(
                         input,
                         plan,

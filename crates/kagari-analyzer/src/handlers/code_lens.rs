@@ -1,7 +1,7 @@
 //! Revision- and generation-bound LSP CodeLens issue and resolve adapters.
 
 use crate::{
-    handlers::RequestInput,
+    handlers::{DocumentRequest, RequestInput},
     language::range,
     library::{self, document_uri},
     protocol::source_name,
@@ -117,13 +117,17 @@ impl Capture {
 
     pub(crate) fn input<'a>(
         self,
+        request: &DocumentRequest,
         source: &SourceFile,
         graphs: impl Iterator<Item = &'a CommittedProjectGraph>,
     ) -> Input {
-        let target = self
-            .needs_target(source)
-            .then(|| target(source, graphs))
-            .flatten();
+        let navigation =
+            matches!(request, DocumentRequest::ResolveLens(resolve) if resolve.navigation());
+        let target = if !navigation && self.needs_target(source) {
+            target(source, graphs)
+        } else {
+            None
+        };
         let mut options = self.options;
         options.run &= target.is_some();
         options.debug &= matches!(target, Some(Target::Standalone));
@@ -345,5 +349,54 @@ impl Data {
             self.span.end,
         ));
         format!("{stamp:016x}")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::iter;
+
+    #[test]
+    fn navigation_resolve_never_polls_runnable_graphs_with_mixed_options() {
+        let source = SourceFile::new(concat!(env!("CARGO_MANIFEST_DIR"), "/root.kgr"), "");
+        let commands = Commands {
+            peek: true,
+            run: true,
+            ..Default::default()
+        };
+        let config = CodeLensConfig {
+            references: true,
+            implementations: true,
+            runnables: true,
+        };
+        let capture = Capture::new(source.id(), None, commands, config);
+        assert!(capture.needs_target(&source));
+        for relation in [Relation::References, Relation::Implementations] {
+            let kind = LensKind::Navigation(relation);
+            let request = DocumentRequest::ResolveLens(Box::new(Resolve {
+                data: Data {
+                    uri: document_uri(&source).unwrap(),
+                    file: source.id(),
+                    revision: source.revision(),
+                    generation: 1,
+                    open: None,
+                    kind,
+                    span: Span::new(0, 0),
+                    stamp: String::new(),
+                },
+                lens: CodeLens {
+                    range: Default::default(),
+                    command: None,
+                    data: None,
+                },
+            }));
+            assert!(!request.is_text_only());
+            assert!(request.needs_all_contexts());
+            let graphs = iter::from_fn(|| panic!("navigation scanned runnable graphs"));
+            let input = capture.input(&request, &source, graphs);
+            assert!(input.options.allows(kind));
+            assert!(input.target.is_none());
+        }
     }
 }

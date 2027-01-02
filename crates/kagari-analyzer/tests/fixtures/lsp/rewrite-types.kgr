@@ -10,6 +10,8 @@ value struct Pair<T, U> where T: Hash, U: Eq {
     val second: U,
 }
 
+impl<A: Hash, B: Eq> Pair<A, B> where B: Hash {}
+
 enum Slot<T: Eq> where T: Hash {
     Filled(T),
     Empty,
@@ -22,6 +24,25 @@ impl Token {
         1
     }
 }
+
+struct Box<T> {
+    val value: T,
+}
+
+impl Box<i32> {}
+
+type Wrapped<A> = Box<[A]>;
+
+impl<A> Wrapped<A> {}
+
+struct Equivalent<T: Eq, U> where U: Hash {
+    val first: T,
+    val second: U,
+}
+
+type Reverse<X: Hash, Y: Eq> = Equivalent<Y, X>;
+
+impl<A: Hash, B> Reverse<A, B> where B: Eq {}
 
 struct Existing<T>;
 

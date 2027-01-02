@@ -2,7 +2,7 @@ const { availableParallelism } = require('node:os');
 const vscode = require('vscode');
 const { LanguageClient, RevealOutputChannelOn } = require('vscode-languageclient/node');
 const { registerDebugger } = require('./debugger.cjs');
-const { runnableCommands } = require('./runnables.cjs');
+const { runnableCommands, resolveCodeLens } = require('./runnables.cjs');
 const { registerSyntaxCommands } = require('./syntax.cjs');
 const { serverOptions } = require('./transport.cjs');
 
@@ -165,7 +165,7 @@ async function startClient(session, previous, output, files) {
   const next = new KagariLanguageClient('kagari', 'Kagari', options, {
     documentSelector: [{ scheme: 'file', language: 'kagari' }, { scheme: 'untitled', language: 'kagari' }],
     synchronize: { fileEvents: files },
-    middleware: { provideCompletionItem, resolveCompletionItem },
+    middleware: { provideCompletionItem, resolveCompletionItem, resolveCodeLens },
     outputChannel: output,
     revealOutputChannelOn: RevealOutputChannelOn.Never,
   });

@@ -26,7 +26,12 @@ mod api {
 
 impl api::fetch for Handle {}
 
-fn unchanged(h: Handle) -> i32 {
+struct Other {}
+
+impl Current for Other {}
+
+fn unchanged(other: Other, h: Handle) -> i32 {
+    other.read();
     h.read()
 }
 

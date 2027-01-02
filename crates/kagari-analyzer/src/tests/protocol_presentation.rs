@@ -4,19 +4,27 @@ use super::{
     harness::{Gate, Scratch, TestLspClient, file_uri, folder},
     protocol_contexts::{RefreshDeclarations, rules_root},
 };
-use crate::main_loop::Hooks;
+use crate::{
+    cli::TraceTarget,
+    main_loop::{Hooks, MainLoop},
+    state::ServerConfig,
+    transport::TraceSink,
+};
 use kagari_source::{line_index::PositionEncoding, source::SourceFile};
-use lsp_server::{ErrorCode, RequestId};
+use lsp_server::{Connection, ErrorCode, Message, Notification, Request, RequestId, Response};
 use lsp_types::{
     ClientCapabilities, CodeLens, CodeLensParams, DidChangeConfigurationParams,
     DidChangeWorkspaceFoldersParams, DidCloseTextDocumentParams, InlayHint, InlayHintKind,
     InlayHintLabel, InlayHintParams, Location, Position, Range, TextDocumentIdentifier, Uri,
     WorkspaceFoldersChangeEvent,
     notification::{DidChangeConfiguration, DidChangeWorkspaceFolders, DidCloseTextDocument},
-    request::{CodeLensRequest, CodeLensResolve, InlayHintRequest, InlayHintResolveRequest},
+    request::{
+        CodeLensRefresh, CodeLensRequest, CodeLensResolve, InlayHintRequest,
+        InlayHintResolveRequest, Request as RequestMethod,
+    },
 };
 use serde_json::{Value, from_value, json};
-use std::{fs, path::Path, sync::Arc};
+use std::{fs, path::Path, process::ExitCode, sync::Arc, thread, time::Duration};
 
 const MAIN: &str = include_str!("../../tests/fixtures/lsp/presentation-main.kgr");
 
@@ -169,11 +177,19 @@ fn code_lens_resolves_exact_workspace_counts_and_tracks_config_and_source() {
     fs::write(root.join("downstream.kgr"), DOWNSTREAM).unwrap();
     let file = file_uri(&root.join("root.kgr"));
     let downstream = file_uri(&root.join("downstream.kgr"));
+    let (resolve, hold_resolve) = Gate::new("navigation resolve before runnable config change");
     let mut client = TestLspClient::start_with_capabilities(
         &scratch.0,
         &[&root],
-        Hooks::default(),
-        commands(json!(["kagari.peekReferences"])),
+        Hooks {
+            request: Some(Arc::new(move |id, _| {
+                if *id == RequestId::from(9001) {
+                    hold_resolve();
+                }
+            })),
+            ..Default::default()
+        },
+        commands(json!(["kagari.peekReferences", "kagari.run"])),
     );
     client.open(&file, 1, ROOT);
     let measure = find_range(ROOT, "measure");
@@ -187,7 +203,7 @@ fn code_lens_resolves_exact_workspace_counts_and_tracks_config_and_source() {
 
     configure(
         &client,
-        json!({"codeLens": {"references": true, "implementations": true}}),
+        json!({"codeLens": {"references": true, "implementations": true, "runnables": true}}),
     );
     let offered = lenses(&mut client, &file);
     assert!(
@@ -230,6 +246,17 @@ fn code_lens_resolves_exact_workspace_counts_and_tracks_config_and_source() {
     assert_eq!(
         sites[0].range.start,
         find_range(DOWNSTREAM, "impl CountValue").start
+    );
+
+    let id = RequestId::from(9001);
+    client.request_with_id::<CodeLensResolve>(id.clone(), references.clone());
+    resolve.wait();
+    configure(&client, json!({"codeLens": {"runnables": false}}));
+    client.fence();
+    resolve.release();
+    assert_eq!(
+        client.response(&id).unwrap_err().code,
+        ErrorCode::ContentModified as i32
     );
 
     let mut tampered = references.clone();
@@ -392,6 +419,140 @@ fn code_lens_never_picks_a_shared_root_or_non_member_dependency() {
         &[("Run Tests", "kagari.runTests"), ("Run", "kagari.run")],
     );
     client.shutdown();
+}
+
+#[test]
+fn code_lens_refreshes_delivered_run_targets_after_graph_changes() {
+    let scratch = Scratch::new();
+    let root = scratch.package("app", MAIN);
+    let manifest = root.join("Kagari.toml");
+    let original = fs::read_to_string(&manifest).unwrap();
+    fs::write(root.join("other.kgr"), MAIN).unwrap();
+    let file = file_uri(&root.join("root.kgr"));
+
+    // Hold the server's refresh request outstanding across several graph commits.
+    let (client, server) = Connection::memory();
+    let cwd = scratch.0.clone();
+    let worker = thread::spawn(move || {
+        let trace = TraceSink::open(TraceTarget::Off).unwrap();
+        let mut config = ServerConfig::new(0, 1);
+        config.code_lens.runnables = true;
+        MainLoop::new(cwd, config, &trace)
+            .unwrap()
+            .run(server)
+            .unwrap()
+    });
+    let send = |message| client.sender.send(message).unwrap();
+    let notify =
+        |method: &str, params: Value| send(Notification::new(method.into(), params).into());
+    let acknowledge = |id| send(Response::new_ok(id, ()).into());
+    let request = |method: &str, params: Value| {
+        let mut refreshes = Vec::new();
+        send(Request::new(1.into(), method.into(), params).into());
+        loop {
+            match client
+                .receiver
+                .recv_timeout(Duration::from_secs(15))
+                .unwrap()
+            {
+                Message::Notification(_) => {}
+                Message::Request(request) => {
+                    assert_eq!(request.method, CodeLensRefresh::METHOD);
+                    assert!(request.params.is_null());
+                    refreshes.push(request.id);
+                }
+                Message::Response(response) => {
+                    return (response.response_result.unwrap(), refreshes);
+                }
+            }
+        }
+    };
+    request(
+        "initialize",
+        json!({
+            "workspaceFolders": [folder(&root)],
+            "capabilities": {
+                "workspace": {"codeLens": {"refreshSupport": true}},
+                "experimental": {"kagari": {"commands": ["kagari.run"]}}
+            }
+        }),
+    );
+    notify("initialized", json!({}));
+    request(RefreshDeclarations::METHOD, Value::Null);
+    notify(
+        "textDocument/didOpen",
+        json!({"textDocument": {
+            "uri": file, "languageId": "kagari", "version": 1, "text": MAIN
+        }}),
+    );
+    let list = || request(CodeLensRequest::METHOD, json!(lens_params(&file)));
+    let (offered, refreshes) = list();
+    assert!(refreshes.is_empty());
+    let (resolved, _) = request(CodeLensResolve::METHOD, offered[0].clone());
+    assert_eq!(resolved["command"]["arguments"][0]["package"], "app");
+
+    let change_manifest = |text: &str| {
+        fs::write(&manifest, text).unwrap();
+        notify(
+            "workspace/didChangeWatchedFiles",
+            json!({"changes": [
+                {"uri": file_uri(&manifest), "type": 2}
+            ]}),
+        );
+        list()
+    };
+    let (offered, refreshes) = change_manifest(&original.replace("root.kgr", "other.kgr"));
+    assert_eq!(
+        refreshes.len(),
+        1,
+        "unchanged source lost its package target"
+    );
+    let (resolved, _) = request(CodeLensResolve::METHOD, offered[0].clone());
+    let argument = &resolved["command"]["arguments"][0];
+    assert_eq!(argument.as_object().unwrap().len(), 1);
+    assert_eq!(
+        Path::new(argument["file"].as_str().unwrap()),
+        root.join("root.kgr")
+    );
+
+    acknowledge(refreshes[0].clone());
+    let (_, restored) = change_manifest(&original);
+    assert_eq!(restored.len(), 1);
+    for name in ["temp", "renamed"] {
+        let (_, pending) = change_manifest(&original.replace("'app'", &format!("'{name}'")));
+        assert!(pending.is_empty());
+    }
+    acknowledge(restored[0].clone());
+    let (offered, trailing) = list();
+    assert_eq!(trailing.len(), 1);
+    acknowledge(trailing[0].clone());
+    let (resolved, _) = request(CodeLensResolve::METHOD, offered[0].clone());
+    assert_eq!(resolved["command"]["arguments"][0]["package"], "renamed");
+    assert!(
+        request(RefreshDeclarations::METHOD, Value::Null)
+            .1
+            .is_empty()
+    );
+    notify(
+        "textDocument/didChange",
+        json!({
+            "textDocument": {"uri": file, "version": 2},
+            "contentChanges": [{"text": MAIN.replace("42", "43")}]
+        }),
+    );
+    assert!(list().1.is_empty());
+    notify(
+        "workspace/didChangeWorkspaceFolders",
+        json!({
+            "event": {"added": [], "removed": [folder(&root)]}
+        }),
+    );
+    let (_, removed) = list();
+    assert_eq!(removed.len(), 1);
+    acknowledge(removed[0].clone());
+    request("shutdown", Value::Null);
+    notify("exit", Value::Null);
+    assert_eq!(worker.join().unwrap(), ExitCode::SUCCESS);
 }
 
 #[test]

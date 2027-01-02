@@ -2,6 +2,7 @@ use crate::{
     AnalysisResult, AnalyzedModule,
     analysis::error::AnalysisError,
     db::SemanticDb,
+    tests::analyze_with_standard,
     typeck::table::{CallTarget, ResolvedInterfaceImplementation},
 };
 use kagari_base::cancellation::CancellationToken;
@@ -13,7 +14,7 @@ use kagari_source::{
     diagnostic::DiagnosticKind, source::SourceFile, source_database::SourceSnapshot,
 };
 use kagari_types::{
-    language::Protocol,
+    language::{Protocol, binding},
     scalar::BuiltinType,
     ty::{Ty, TyKind},
 };
@@ -317,6 +318,57 @@ fn later_operands_restore_context_for_interface_coercions() {
             conversion.interface_type.arguments,
             [Ty::builtin(BuiltinType::I64)]
         );
+    }
+}
+
+#[test]
+fn nested_caller_bound_infers_result_error() {
+    let text = include_str!("../../../../tests/fixtures/typeck/nested-caller-bound.kgr");
+    let source = SourceFile::new("nested-caller-bound.kgr", text);
+    for forced in [false, true] {
+        let (analysis, routes) = observe(
+            Probe {
+                forced,
+                ..Probe::default()
+            },
+            || analyze_with_standard(&source).unwrap(),
+        );
+        assert!(
+            analysis.diagnostics().is_empty(),
+            "forced={forced}: {:?}",
+            analysis.diagnostics()
+        );
+        let facts = analysis.facts();
+        let module = &facts.lowered.module;
+        for (name, route, call) in [
+            ("forward", Route::Fallback, "Ok(42)"),
+            ("intrinsic", Route::Fallback, "Ok(43)"),
+            ("explicit", Route::Direct, "Ok::<i32, String>(42)"),
+        ] {
+            let expected = if forced { Route::Forced } else { route };
+            assert!(routes.contains(&(name.into(), expected)), "{routes:?}");
+            let (ok, _) = module
+                .nodes
+                .expressions()
+                .find(|(id, _)| {
+                    let span = module.expr_span(*id);
+                    &text[span.start..span.end] == call
+                })
+                .unwrap();
+            let ty = facts.typed.type_table().expr_type(ok).unwrap();
+            let TyKind::Enum(result) = ty.kind() else {
+                panic!("{name}: {ty:?}")
+            };
+            assert_eq!(result.declaration, binding::result_declaration());
+            assert_eq!(
+                result.arguments,
+                [
+                    Ty::builtin(BuiltinType::I32),
+                    Ty::builtin(BuiltinType::String)
+                ]
+            );
+        }
+        assert!(analysis.into_codegen().is_ok());
     }
 }
 

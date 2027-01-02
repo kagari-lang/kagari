@@ -21,4 +21,5 @@ pub mod symbols;
 pub mod syntax_edit;
 mod trait_stubs;
 mod type_definition;
+mod type_origins;
 pub(crate) mod visibility;

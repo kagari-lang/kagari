@@ -395,6 +395,36 @@ fn on_type_limits_brace_input_and_output_but_not_explicit_ranges() {
     }
 }
 
+#[test]
+fn on_type_counts_only_emitted_prefix_bytes_and_accepts_exact_limits() {
+    let cancel = CancellationToken::default();
+    let options = Options {
+        max_width: 1000,
+        newline: Newline::Crlf,
+        ..Options::default()
+    };
+    // Six statements copy the prefix seven times, including the closing brace.
+    for (statements, indent, name, expected_bytes, accepted) in [
+        (6, 130, "boundary", 1024, true),
+        (6, 130, "boundaryx", 1025, false),
+        (7, 0, "boundary", 130, false),
+    ] {
+        let prefix = " ".repeat(indent);
+        let body = "val x=1;".repeat(statements);
+        let text = format!("{prefix}fn {name}(){{{body}}}");
+        let end = text.len();
+        let source = SourceFile::new("prefix.kgr", text);
+        let explicit = format_range(&source, Span::new(end - 1, end), options, &cancel)
+            .unwrap()
+            .unwrap();
+        assert_eq!(explicit.range, Span::new(prefix.len(), end));
+        assert_eq!(explicit.replacement.lines().count(), statements + 2);
+        assert_eq!(explicit.replacement.len(), expected_bytes);
+        let typed = format_on_type(&source, end, options, &cancel).unwrap();
+        assert_eq!(typed, accepted.then_some(explicit));
+    }
+}
+
 fn grammar(root: NodeRef<'_>) -> Vec<(bool, SyntaxKind, &str)> {
     fn visit<'a>(node: NodeRef<'a>, output: &mut Vec<(bool, SyntaxKind, &'a str)>) {
         output.push((true, node.kind(), ""));

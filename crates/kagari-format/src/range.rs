@@ -4,6 +4,7 @@ pub(crate) mod recovery;
 
 use crate::{
     comments::{Attachment, Comments, is_comment},
+    layout::Budget,
     syntax::declaration_child,
 };
 use kagari_base::{
@@ -36,7 +37,7 @@ impl Fragment<'_> {
         if unit
             .last_token()
             .is_none_or(|last| last.kind() != kind || last.span() != trigger)
-            || !within_typing_budget(unit.text())
+            || !TYPING_BUDGET.fits(unit.text())
         {
             return Ok(false);
         }
@@ -61,9 +62,10 @@ impl Fragment<'_> {
 
 // A compact input may expand into many lines under a narrow layout. Limit
 // both sides so a closing brace never reflows a long declaration on type.
-pub(crate) fn within_typing_budget(text: &str) -> bool {
-    text.len() <= 1024 && text.lines().count() <= 8
-}
+pub(crate) const TYPING_BUDGET: Budget = Budget {
+    bytes: 1024,
+    lines: 8,
+};
 
 pub(crate) fn find<'a>(
     owner: NodeRef<'a>,

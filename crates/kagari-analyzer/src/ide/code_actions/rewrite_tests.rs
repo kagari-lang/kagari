@@ -46,6 +46,7 @@ fn action(text: &str, query: Query, marker: &str) -> EditPlan {
 #[test]
 fn impl_separates_binders_from_arguments_and_preserves_predicates() {
     for (marker, header) in [
+        ("Box", "impl<T> Box<T>"),
         ("Cache", "impl<T: Hash> Cache<T>"),
         ("Pair", "impl<T, U> Pair<T, U> where T: Hash, U: Eq"),
         ("Slot", "impl<T: Eq> Slot<T> where T: Hash"),
@@ -76,6 +77,7 @@ fn reject_non_script_declarations_duplicates_and_unrelated_selections() {
     let (view, file) = checked(TYPES);
     for marker in [
         "Existing",
+        "Equivalent",
         "AliasTarget",
         "Marker",
         "key",

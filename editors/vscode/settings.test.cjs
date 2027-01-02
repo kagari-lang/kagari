@@ -94,6 +94,7 @@ const vscode = {
       return collection;
     },
   },
+  Uri: { file: fsPath => ({ scheme: 'file', fsPath }) },
   window: {
     onDidChangeTextEditorSelection(listener) {
       selectionListeners.add(listener);
@@ -103,6 +104,7 @@ const vscode = {
     showErrorMessage: async () => {},
   },
   workspace: {
+    getWorkspaceFolder: () => undefined,
     isTrusted: true,
     textDocuments: [], onDidOpenTextDocument: noop, onDidChangeTextDocument: noop, onDidCloseTextDocument: noop,
     createFileSystemWatcher: () => ({ onDidCreate: noop, onDidChange: noop, onDidDelete: noop, dispose: noop }),
@@ -331,6 +333,31 @@ test('settings follow initialized on startup, automatic recovery and explicit re
   change('completion.callableSnippets', 'none');
   await nextTurn();
   replacement.assertSettings(['addParentheses', 'none']);
+});
+
+test('package CodeLens resolution filters manifests outside the source folder', { timeout: 5000 }, async t => {
+  const root = path.resolve('project');
+  const target = { file: path.join(root, 'main.kgr'), manifest: path.join(root, 'Kagari.toml'), package: 'app' };
+  const lens = {
+    range: { start: { line: 0, character: 3 }, end: { line: 0, character: 7 } },
+    data: { id: 1 }, command: { command: 'kagari.runTests', title: 'Run Tests', arguments: [target] },
+  };
+  const server = connection({ lens });
+  const activation = activate(t);
+  await server.start();
+  await activation;
+  const [initial] = await lensProvider.provideCodeLenses({ uri: 'file:///main.kgr' }, CancellationToken.None);
+  const resolve = () => lensProvider.resolveCodeLens(initial, CancellationToken.None);
+  assert.equal(await resolve(), undefined);
+  t.mock.method(vscode.workspace, 'getWorkspaceFolder', uri => {
+    assert.equal(uri.fsPath, target.file);
+    return { uri: vscode.Uri.file(root) };
+  });
+  assert.deepEqual((await resolve()).command, lens.command);
+  target.manifest = path.resolve('project-other', 'Kagari.toml');
+  assert.equal(await resolve(), undefined);
+  lens.command = { command: 'kagari.peekReferences', title: '1 reference', arguments: [] };
+  assert.deepEqual((await resolve()).command, lens.command);
 });
 
 test('CodeLens capabilities survive recovery independently of live runnable settings', { timeout: 5000 }, async t => {

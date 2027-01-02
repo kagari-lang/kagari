@@ -1,0 +1,27 @@
+fn keep<T>(value: T) -> T {
+    value
+}
+
+fn check(input: dep::Token, n: i32) {
+    val token = input;
+    val saved = token;
+    val count = keep::<dep::Count>(n);
+    val total = count;
+    val first = keep(n);
+    val pair = (first, input);
+    val plain = keep(42);
+    val answer = plain;
+    val amount = n;
+    val annotated: dep::Count = amount;
+}
+
+fn branch(flag: bool, n: i32) -> i32 {
+    val outside: dep::Count = n;
+    if flag {
+        val left = keep::<i32>(n);
+        keep::<i32>(left)
+    } else {
+        val right: dep::Count = keep::<i32>(n);
+        keep::<i32>(right)
+    }
+}

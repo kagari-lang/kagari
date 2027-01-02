@@ -231,7 +231,7 @@ impl BodyChecker<'_> {
         }
     }
 
-    pub(super) fn validate_value_application(&mut self, site: ExprId, ty: &Ty, span: Span) {
+    pub(super) fn validate_value_application(&mut self, site: ExprId, ty: &Ty, span: Span) -> bool {
         let reports = &mut self.bound_reports;
         let module = &self.lowered.module;
         applications::validate_reporting(
@@ -288,6 +288,6 @@ impl BodyChecker<'_> {
                 reports.values.entry(site).or_default().insert(failure);
                 !forwarded
             },
-        );
+        )
     }
 }

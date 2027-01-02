@@ -338,33 +338,50 @@ pub trait AstNode {
         &self.source().text()[span.start..span.end]
     }
 
-    /// Collect preceding `///` lines into owned text joined with LF separators.
-    /// Removes leading indentation, the marker and one optional following space.
-    /// Scans backward from the body start, skipping at most one initial whitespace-only
-    /// line; a later blank/non-doc line ends the block. `//!` module docs are
-    /// exposed separately by [`ModuleSyntax::module_documentation`](crate::ast::module::ModuleSyntax::module_documentation).
-    fn documentation(&self) -> String {
-        let start = self.body_span().start;
-        let prefix = &self.source().text()[..start];
-        let mut lines = prefix.lines().rev();
-        let mut docs = Vec::new();
-        if let Some(last) = lines.next()
-            && !last.trim().is_empty()
-        {
-            if let Some(doc) = last.trim_start().strip_prefix("///") {
-                docs.push(doc.strip_prefix(' ').unwrap_or(doc));
-            } else {
-                return String::new();
+    /// Physical extent from the first attached `///` to the last doc line's
+    /// end, excluding its line break. Skip at most one whitespace-only line
+    /// before the body (including indentation); a later blank or non-doc stops
+    /// the block. `//!` belongs to [`ModuleSyntax::module_documentation`](crate::ast::module::ModuleSyntax::module_documentation).
+    fn documentation_span(&self) -> Option<Span> {
+        let text = self.source().text();
+        let mut offset = self.body_span().start;
+        let leading = text.get(self.full_span().start..offset)?;
+        let mut docs = None;
+        for (index, raw) in leading.split_inclusive('\n').rev().enumerate() {
+            offset -= raw.len();
+            if index == 0 && raw.trim().is_empty() {
+                continue;
             }
-        }
-        for line in lines {
-            let Some(doc) = line.trim_start().strip_prefix("///") else {
+            // Assigned trivia can start mid-line, e.g. just after a block comment.
+            if offset != 0 && !text[..offset].ends_with('\n') {
                 break;
-            };
-            docs.push(doc.strip_prefix(' ').unwrap_or(doc));
+            }
+            let line = raw.lines().next()?;
+            let comment = line.trim_start();
+            if !comment.starts_with("///") {
+                break;
+            }
+            let end = offset + line.len();
+            let start = end - comment.len();
+            docs.get_or_insert(Span::new(start, end)).start = start;
         }
-        docs.reverse();
-        docs.join("\n")
+        docs
+    }
+
+    /// Join [`Self::documentation_span`] lines with LF, removing indentation,
+    /// the marker and one optional following space from each line.
+    fn documentation(&self) -> String {
+        let Some(span) = self.documentation_span() else {
+            return String::new();
+        };
+        self.source().text()[span.start..span.end]
+            .lines()
+            .map(|line| {
+                let doc = line.trim_start().strip_prefix("///").unwrap();
+                doc.strip_prefix(' ').unwrap_or(doc)
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
     }
 }
 

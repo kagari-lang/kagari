@@ -144,10 +144,20 @@ impl InsertionStyle {
 }
 
 /// Shared inputs traverse module aliases together before projecting items.
-#[derive(Default)]
 pub struct CompletionOptions<'a> {
     pub style: InsertionStyle,
+    pub postfix: bool,
     pub shared: Option<Owner<'a>>,
+}
+
+impl Default for CompletionOptions<'_> {
+    fn default() -> Self {
+        Self {
+            style: InsertionStyle::default(),
+            postfix: true,
+            shared: None,
+        }
+    }
 }
 
 /// Exactly one initial edit, selected before agreement or rendering.
@@ -486,7 +496,7 @@ impl SnapshotQueries<'_> {
                         query,
                         *anchor,
                         methods.then_some(&mut search),
-                        style != InsertionStyle::Plain && !constant,
+                        options.postfix && style != InsertionStyle::Plain && !constant,
                         cancel,
                     )?;
                     deferred_matches = search.deferred;

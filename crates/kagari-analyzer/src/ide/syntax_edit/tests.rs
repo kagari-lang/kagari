@@ -1,7 +1,10 @@
 use super::{Direction, Edit, join_lines, move_item};
 use kagari_base::{cancellation::CancellationToken, span::Span};
 use kagari_source::source::SourceFile;
-use kagari_syntax::parser::{ParseOptions, parse};
+use kagari_syntax::{
+    ast::{borrow::AstNode, module::ModuleSyntax},
+    parser::{ParseOptions, parse},
+};
 
 const SOURCE: &str = include_str!("../../../tests/fixtures/lsp/syntax-edit.kgr");
 
@@ -11,6 +14,11 @@ fn marked(text: &str, needle: &str) -> Span {
 }
 
 fn apply(text: &str, edit: Edit) -> (String, Span) {
+    let (result, selection, _) = apply_and_parse(text, edit);
+    (result, selection)
+}
+
+fn apply_and_parse(text: &str, edit: Edit) -> (String, Span, ModuleSyntax) {
     let mut result = text.to_owned();
     result.replace_range(edit.range.start..edit.range.end, &edit.replacement);
     let source = SourceFile::new("memory://edited.kgr", result.as_str());
@@ -25,6 +33,7 @@ fn apply(text: &str, edit: Edit) -> (String, Span) {
     (
         result,
         Span::new(start + edit.selection.start, start + edit.selection.end),
+        parsed.module(),
     )
 }
 
@@ -124,6 +133,57 @@ fn moves_whole_declarations_and_keeps_selection_in_both_directions() {
 }
 
 #[test]
+fn moving_across_a_blank_line_preserves_documentation_ownership() {
+    let text = include_str!("../../../tests/fixtures/lsp/syntax-edit-docs.kgr");
+    let selection = marked(text, "fn a");
+    let edit = movement(text, selection, Direction::Down).unwrap();
+    let (after, selected, module) = apply_and_parse(text, edit);
+    let mut items = module.items();
+    let b = items.next().unwrap();
+    let a = items.next().unwrap();
+    assert_eq!(b.source_text(), "fn b() {}");
+    assert_eq!(b.documentation(), "");
+    assert_eq!(a.source_text(), "fn a() {}");
+    assert_eq!(a.documentation(), "Docs for A.");
+    assert_eq!(after, "fn b() {}\n/// Docs for A.\n\nfn a() {}\n");
+    assert_eq!(selected, marked(&after, "fn a"));
+    let reverse = movement(&after, marked(&after, "Docs for A."), Direction::Up).unwrap();
+    assert_eq!(
+        apply(&after, reverse),
+        (text.to_owned(), marked(text, "Docs for A."))
+    );
+}
+
+#[test]
+fn shared_boundary_belongs_to_the_starting_item_but_a_line_end_does_not() {
+    let text = include_str!("../../../tests/fixtures/lsp/syntax-edit-adjacent.kgr");
+    let a = marked(text, "fn a() {}");
+    let b = marked(text, "fn b() {}");
+    for selection in [Span::new(b.start, b.start), b] {
+        let (after, selected) = apply(text, movement(text, selection, Direction::Up).unwrap());
+        assert_eq!(after, "fn p() {} fn b() {}fn a() {}\n");
+        assert_eq!(
+            selected,
+            Span::new(a.start, a.start + (selection.end - selection.start))
+        );
+        assert!(movement(text, selection, Direction::Down).is_none());
+    }
+    assert!(movement(text, Span::new(a.start, b.end), Direction::Up).is_none());
+    let lines = text.replace("}fn", "}\nfn");
+    for (input, selection) in [(text, a), (lines.as_str(), Span::new(a.end, a.end))] {
+        let (after, selected) = apply(input, movement(input, selection, Direction::Up).unwrap());
+        assert_eq!(
+            after,
+            input.replace("fn p() {} fn a() {}", "fn a() {} fn p() {}")
+        );
+        assert_eq!(
+            selected,
+            Span::new(selection.start - a.start, selection.end - a.start)
+        );
+    }
+}
+
+#[test]
 fn variant_attributes_and_docs_travel_but_separators_stay() {
     let left = "    /// The left case.\n    #[codec::rename(\"left\")]\n    Left(i32)";
     let right = "    #[codec::rename(\"right\")]\n    Right";
@@ -150,11 +210,10 @@ fn inline_items_keep_indentation_and_module_docs_never_move() {
 
     let input = SOURCE.replace("notes.\n\n///", "notes.\n///");
     let edit = movement(&input, marked(&input, "pub fn"), Direction::Down).unwrap();
-    assert!(
-        apply(&input, edit)
-            .0
-            .starts_with("//! Module notes.\nstruct Marker;\n\n/// First")
-    );
+    let (after, _, module) = apply_and_parse(&input, edit);
+    assert!(after.starts_with("//! Module notes.\nstruct Marker;\n\n/// First"));
+    assert_eq!(module.module_documentation(), "Module notes.");
+    assert_eq!(module.items().next().unwrap().documentation(), "");
 }
 
 #[test]

@@ -160,6 +160,45 @@ fn flat_postfix_chains_keep_intermediate_selections(#[case] suffix: &str, #[case
     assert_eq!(links, LINKS);
 }
 
+#[test]
+fn field_chain_stops_propagating_a_rejected_type_application() {
+    let mut text = String::new();
+    for i in 0..14 {
+        text.push_str(&format!(
+            "struct N{i}<T> {{ val next: N{}<(T, T)> }}\n",
+            i + 1
+        ));
+    }
+    text.push_str("struct N14<T> { val leaf: i32 }\n");
+    text.push_str(&format!(
+        "fn chain(x: N0<i32>) -> i32 {{ x{} }}",
+        ".next".repeat(14)
+    ));
+    let (analysis, tail) = check(&text, Route::Direct, false);
+    // A second .next must not double an already over-budget argument or
+    // render its entire expansion in a cascading return-type diagnostic.
+    assert_eq!(analysis.diagnostics().len(), 1);
+    let error = &analysis.diagnostics()[0];
+    assert!(matches!(
+        error.kind,
+        DiagnosticKind::CompileLimitExceeded { .. }
+    ));
+    let span = error.span.unwrap();
+    assert_eq!(
+        &text[span.start..span.end],
+        format!("x{}", ".next".repeat(12))
+    );
+    assert!(
+        analysis
+            .facts()
+            .typed
+            .type_table()
+            .expr_type(tail)
+            .unwrap()
+            .is_unresolved()
+    );
+}
+
 #[rstest]
 #[case::unary("!", "")]
 #[case::argument("id(", ")")]

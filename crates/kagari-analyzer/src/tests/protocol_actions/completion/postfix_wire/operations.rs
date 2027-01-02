@@ -89,6 +89,17 @@ fn bindings_keep_the_existing_semicolon_and_next_call(#[case] keyword: &str) {
 }
 
 #[test]
+fn collection_binding_keeps_the_checked_literal() {
+    let text = SOURCE.replace("visit(n);", "Vec::[n, 2].val;");
+    accept(
+        &text,
+        "Vec::[n, 2]",
+        "val",
+        "val ${1:extracted} = Vec::[n, 2]$0",
+    );
+}
+
+#[test]
 fn real_field_outranks_val_and_survives_typing_past_the_keyword() {
     let scratch = Scratch::new();
     let (mut client, file) = open(&scratch, SOURCE, true, InsertTextMode::AS_IS);
@@ -140,6 +151,7 @@ fn return_owns_only_the_direct_function_exit(#[case] draft: &str, #[case] snippe
 
 #[rstest]
 #[case::collection("values")]
+#[case::literal("Vec::[n, 2]")]
 #[case::iterable_cursor("values.iter()")]
 #[case::bounded("(0i32..4)")]
 #[case::inclusive("(1u64..=4)")]

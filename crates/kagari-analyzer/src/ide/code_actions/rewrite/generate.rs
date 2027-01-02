@@ -16,11 +16,13 @@ use kagari_hir::hir::{
     item::{Item, behavior::Impl},
 };
 use kagari_sema::{
-    db::ModuleView, declarations::DeclarationId, resolver::resolved::ResolvedName,
-    typeck::table::ResolvedTypeTarget,
+    db::ModuleView,
+    declarations::DeclarationId,
+    resolver::resolved::ResolvedName,
+    typeck::{GenericBounds, table::ResolvedTypeTarget},
 };
 use kagari_syntax::ast::{borrow::AstNode, visit::NodeRef};
-use kagari_types::ty::{GenericBound, GenericParam, Ty, TyKind, substitution::TypeSubstitution};
+use kagari_types::ty::{GenericBound, TyKind, substitution::TypeSubstitution};
 use std::slice;
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -75,14 +77,12 @@ pub(super) fn plan(request: &Request<'_>) -> Option<EditPlan> {
         ),
         _ => return None,
     };
-    let decl = module
-        .signature_declarations(cancel)
-        .ok()?
-        .target(resolved)?;
+    let declarations = module.signature_declarations(cancel).ok()?;
+    let decl = declarations.target(resolved)?;
     let DeclarationId::Definition(id) = &decl.id else {
         return None;
     };
-    if decl.origin != request.source.span(name)? || duplicate(request, id)? {
+    if decl.origin != request.source.span(name)? {
         return None;
     }
     let mut parameters = Vec::new();
@@ -108,7 +108,8 @@ pub(super) fn plan(request: &Request<'_>) -> Option<EditPlan> {
         header.push(' ');
         header.push_str(request.text(clause.body_span())?);
     }
-    let signatures = module.signatures(cancel).ok()?.signature_facts();
+    let signatures = module.signatures(cancel).ok()?;
+    let facts = signatures.signature_facts();
     let mut references = Vec::new();
     for (ty, span) in hir.nodes.type_ref_sites() {
         cancel.check().ok()?;
@@ -119,7 +120,7 @@ pub(super) fn plan(request: &Request<'_>) -> Option<EditPlan> {
             && span.end <= header_end
             && let Some(
                 ResolvedTypeTarget::Source(target) | ResolvedTypeTarget::AssociatedType(target),
-            ) = signatures.type_ref(ty)?.target.as_ref()
+            ) = facts.type_ref(ty)?.target.as_ref()
         {
             let origin = request
                 .view
@@ -131,9 +132,15 @@ pub(super) fn plan(request: &Request<'_>) -> Option<EditPlan> {
     let evidence = Header {
         declaration: (id.clone(), Origin(decl.origin)),
         parameters,
-        bounds: bounds(module, site, cancel)?,
+        bounds: normalized_bounds(
+            signatures.declaration_bounds(module.lowered(), declarations, site),
+            cancel,
+        )?,
         references,
     };
+    if duplicate(request, &evidence)? {
+        return None;
+    }
     let (newline, indent) = request.layout(site.start);
     // Keep a same-line trailing comment attached to the type, not the new impl.
     let rest = request.source.text().get(site.end..)?;
@@ -154,19 +161,15 @@ pub(super) fn plan(request: &Request<'_>) -> Option<EditPlan> {
     request.finish(site, edit, Evidence::Generate(evidence))
 }
 
-/// Impl parameters have a different owner from the declaration's binders.
-/// Compare the predicates after substitution, never by name or raw slot ID.
 fn validate(
     request: &Request<'_>,
     edit: &SourceEdit,
     inserted: Span,
     evidence: &Header,
 ) -> Option<()> {
-    let id = &evidence.declaration.0;
-    let count = evidence.parameters.len();
     let cancel = request.cancel;
     let file = request.source.id();
-    let draft = recheck::edited(request.view, file, slice::from_ref(edit), cancel)?;
+    let draft = recheck::prepare(request.view, file, cancel)?.edited(slice::from_ref(edit))?;
     let updated = draft.queries().analysis_at(file, inserted.start)?;
     if updated.identity() != request.module.identity()
         || !updated.syntax().physical_parse().diagnostics().is_empty()
@@ -174,58 +177,78 @@ fn validate(
     {
         return None;
     }
-    let implementation =
+    let item =
         updated.items().impls.iter().find(|item| {
             updated.lowered().module.item_site(Item::Impl(item.id)).full == inserted
         })?;
-    if !empty(implementation) {
-        return None;
+    matches_header(updated, item, evidence, BinderOrder::Exact, cancel)?.then_some(())
+}
+
+enum BinderOrder {
+    Exact,
+    Any,
+}
+
+fn matches_header(
+    module: ModuleView<'_>,
+    implementation: &Impl,
+    evidence: &Header,
+    order: BinderOrder,
+    cancel: &CancellationToken,
+) -> Option<bool> {
+    let id = &evidence.declaration.0;
+    let count = evidence.parameters.len();
+    if !empty(implementation) || implementation.generic_params.len() != count {
+        return Some(false);
     }
-    let target = &updated
-        .signatures(cancel)
-        .ok()?
+    let signatures = module.signatures(cancel).ok()?;
+    let target = &signatures
         .signature_facts()
         .type_ref(implementation.for_type?)?
         .ty;
     let (TyKind::Struct(applied) | TyKind::ValueStruct(applied) | TyKind::Enum(applied)) =
         target.kind()
     else {
-        return None;
+        return Some(false);
     };
-    let binder = updated
-        .signature_declarations(cancel)
-        .ok()?
-        .impl_identity(implementation.id)?;
-    let args = (0..count)
-        .map(|position| {
-            Ty::parameter(GenericParam {
-                owner: binder.into(),
-                position,
-            })
-        })
-        .collect::<Vec<_>>();
-    if &applied.declaration != id
-        || applied.arguments != args
-        || TypeSubstitution::for_owner(id, &args)
-            .apply_bounds(&evidence.bounds, cancel)
-            .ok()?
-            != bounds(updated, inserted, cancel)?
-    {
-        return None;
+    if &applied.declaration != id || applied.arguments.len() != count {
+        return Some(false);
     }
-    Some(())
+    let declarations = module.signature_declarations(cancel).ok()?;
+    let binder = declarations.impl_identity(implementation.id)?;
+    // Existing impls may permute binders. Require a bijection before
+    // substituting so a specialization cannot collapse distinct predicates.
+    let mut seen = vec![false; count];
+    for (index, argument) in applied.arguments.iter().enumerate() {
+        cancel.check().ok()?;
+        let TyKind::Parameter(param) = argument.kind() else {
+            return Some(false);
+        };
+        if param.owner.authored() != Some(binder)
+            || param.position >= count
+            || seen[param.position]
+            || (matches!(order, BinderOrder::Exact) && param.position != index)
+        {
+            return Some(false);
+        }
+        seen[param.position] = true;
+    }
+    let site = module
+        .lowered()
+        .module
+        .item_site(Item::Impl(implementation.id))
+        .full;
+    let expected = TypeSubstitution::for_owner(id, &applied.arguments)
+        .apply_bounds(&evidence.bounds, cancel)
+        .ok()?;
+    let actual = signatures.declaration_bounds(module.lowered(), declarations, site);
+    Some(expected == normalized_bounds(actual, cancel)?)
 }
 
-fn bounds(
-    module: ModuleView<'_>,
-    site: Span,
+fn normalized_bounds(
+    bounds: GenericBounds,
     cancel: &CancellationToken,
 ) -> Option<Vec<GenericBound>> {
-    let bounds = module.signatures(cancel).ok()?.declaration_bounds(
-        module.lowered(),
-        module.signature_declarations(cancel).ok()?,
-        site,
-    );
     GenericBound::normalize(
         bounds
             .into_iter()
@@ -244,20 +267,12 @@ fn empty(item: &Impl) -> bool {
 
 // Even an empty inherent block in another module, or through a transparent
 // alias, has a checked receiver but no entry in the method index.
-fn duplicate(request: &Request<'_>, id: &DefinitionId) -> Option<bool> {
+fn duplicate(request: &Request<'_>, evidence: &Header) -> Option<bool> {
     for module in request.view.modules() {
         request.cancel.check().ok()?;
         for item in &module.items().impls {
             request.cancel.check().ok()?;
-            if !empty(item) {
-                continue;
-            }
-            let types = module.signatures(request.cancel).ok()?.signature_facts();
-            let ty = &types.type_ref(item.for_type?)?.ty;
-            if ty
-                .nominal_identity()
-                .is_some_and(|(target, _)| target == id)
-            {
+            if matches_header(module, item, evidence, BinderOrder::Any, request.cancel)? {
                 return Some(true);
             }
         }

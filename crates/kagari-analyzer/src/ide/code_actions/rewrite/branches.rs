@@ -13,12 +13,11 @@ use crate::{
             recheck,
         },
         imports::SourceEdit,
+        type_origins::{TypeOrigins, TypeTargets},
     },
 };
 use kagari_base::{
-    cancellation::CancellationToken,
-    identity::{definition::DefinitionId, references::DefinitionReferences},
-    span::Span,
+    cancellation::CancellationToken, identity::definition::DefinitionId, span::Span,
 };
 use kagari_hir::hir::{
     expr::{
@@ -31,9 +30,7 @@ use kagari_hir::hir::{
     stmt::StmtKind,
 };
 use kagari_sema::{
-    declarations::DeclarationId,
-    resolver::resolved::ResolvedName,
-    typeck::table::{CallTarget, ResolvedTypeTarget},
+    declarations::DeclarationId, resolver::resolved::ResolvedName, typeck::table::CallTarget,
 };
 use kagari_syntax::{
     ast::{
@@ -49,7 +46,6 @@ use kagari_types::{
     ty::{Ty, TyKind},
 };
 use std::{
-    collections::BTreeSet,
     mem::{Discriminant, discriminant},
     ops::Range,
     slice,
@@ -64,7 +60,7 @@ pub(in crate::ide::code_actions) struct Checked {
     pattern: Vec<PatternFact>,
     branches: [Block; 2],
     origins: Vec<Option<Origin>>,
-    type_sources: Vec<(DefinitionId, Option<Origin>)>,
+    type_sources: TypeOrigins<Origin>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -318,10 +314,11 @@ pub(super) fn plan(request: &Request<'_>, operation: Operation) -> Option<EditPl
     let file = body.queries(cancel);
     let original = Parts::find(&file, site.span, false, cancel)?;
     let change = Change::choose(&file, &site, original.value, cancel)?;
-    let (owner, mut before) = original.capture(&file, &site, change, false, cancel)?;
+    let mut targets = TypeTargets::new(cancel);
+    let (owner, mut before) = original.capture(&file, &site, change, Some(&mut targets), cancel)?;
     let edit = change.render(request, &site)?;
     let physical = request.source.id();
-    let draft = recheck::edited(request.view, physical, slice::from_ref(&edit), cancel)?;
+    let draft = recheck::prepare(request.view, physical, cancel)?.edited(slice::from_ref(&edit))?;
     let edited = recheck::body(&draft, physical, at, cancel)?;
     let updated = edited.queries(cancel);
     let after = Parts::find(
@@ -334,11 +331,11 @@ pub(super) fn plan(request: &Request<'_>, operation: Operation) -> Option<EditPl
     // A draft must stay in the exact same function. Two manifests can project
     // that physical function into different packages; only the enclosing ID
     // is view-local, not the declarations selected by the rewritten code.
-    let (draft_owner, checked) = after.capture(&updated, &site, change, true, cancel)?;
+    let (draft_owner, checked) = after.capture(&updated, &site, change, None, cancel)?;
     if owner != draft_owner || before != checked {
         return None;
     }
-    before.origins(request, &file, site.span)?;
+    before.origins(request, targets)?;
     let evidence = match change {
         Change::Match => Evidence::Match(before),
         Change::Compare(_, inverse, _) => {
@@ -441,11 +438,12 @@ impl Parts {
         file: &FileQueries<'a>,
         site: &Site,
         change: Change,
-        edited: bool,
+        original_targets: Option<&mut TypeTargets<'_>>,
         cancel: &CancellationToken,
     ) -> Option<(&'a DefinitionId, Checked)> {
+        let edited = original_targets.is_none();
         let facts = file.facts();
-        let owner @ BodyOwner::Function(function) = file.body_owner()? else {
+        let BodyOwner::Function(function) = file.body_owner()? else {
             return None;
         };
         let declaration = facts
@@ -507,7 +505,7 @@ impl Parts {
         }
         let mut capture = Capture {
             file,
-            proof: Proof::new(file, owner, cancel)?,
+            proof: Proof::new(file, hir.expr_span(self.root), original_targets, cancel)?,
             map,
             start: site.span.start,
             cancel,
@@ -675,82 +673,41 @@ impl Capture<'_, '_> {
 }
 
 impl Checked {
-    fn origins(&mut self, request: &Request<'_>, file: &FileQueries<'_>, site: Span) -> Option<()> {
+    fn origins(&mut self, request: &Request<'_>, mut targets: TypeTargets<'_>) -> Option<()> {
         let view = request.view;
         let origin = |id: &DefinitionId| {
             view.declaration(&DeclarationId::Definition(id.clone()))
                 .map(|d| Origin(d.origin))
         };
-        // A shared signature can mention a provider without calling it. Keep
-        // physical targets for both normalized types and erased written aliases.
-        let mut targets = BTreeSet::new();
-        let facts = file.facts();
-        for (id, span) in facts
-            .lowered
-            .module
-            .nodes
-            .body_type_ref_sites(file.body_owner()?)
-        {
-            request.cancel.check().ok()?;
-            if contains(site, span)
-                && let Some(
-                    ResolvedTypeTarget::Source(target) | ResolvedTypeTarget::AssociatedType(target),
-                ) = &facts.typed.type_table().type_ref(id)?.target
-            {
-                targets.insert(target.clone());
-            }
-        }
-        let mut remember = |ty: &Ty| {
-            ty.visit_definition_ids(
-                &mut |id| {
-                    targets.insert(id.clone());
-                    Ok(())
-                },
-                request.cancel,
-            )
-            .ok()
-        };
-        remember(&self.result)?;
-        for ty in self.condition.types() {
-            remember(ty)?;
-        }
-
+        targets.record(&self.result)?;
         self.condition
-            .origins(view, &mut self.origins, request.cancel)?;
+            .origins(view, &mut self.origins, &mut targets, request.cancel)?;
         let mut patterns = vec![&self.pattern];
         for block in &self.branches {
             for statement in &block.statements {
                 let fragment = match statement {
-                    Statement::Expression(value) | Statement::Assignment(_, _, value) => value,
+                    Statement::Expression(value) => value,
+                    Statement::Assignment(_, ty, value) => {
+                        targets.record(ty)?;
+                        value
+                    }
                     Statement::Binding(pattern, _, value) => {
                         patterns.push(pattern);
                         value
                     }
                 };
-                for ty in fragment.types() {
-                    remember(ty)?;
-                }
-                fragment.origins(view, &mut self.origins, request.cancel)?;
+                fragment.origins(view, &mut self.origins, &mut targets, request.cancel)?;
             }
             if let Some(tail) = &block.tail {
-                for ty in tail.types() {
-                    remember(ty)?;
-                }
-                tail.origins(view, &mut self.origins, request.cancel)?;
+                tail.origins(view, &mut self.origins, &mut targets, request.cancel)?;
             }
         }
         for fact in patterns.into_iter().flatten() {
-            remember(&fact.ty)?;
+            targets.record(&fact.ty)?;
             self.origins
                 .extend(fact.constructor.iter().chain(&fact.fields).map(origin));
         }
-        self.type_sources = targets
-            .into_iter()
-            .map(|id| {
-                let location = origin(&id);
-                (id, location)
-            })
-            .collect();
+        self.type_sources = targets.origins(view, Origin)?;
         Some(())
     }
 }
