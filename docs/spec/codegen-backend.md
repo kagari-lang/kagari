@@ -369,6 +369,16 @@ Depth counts admitted frames including interpreted children and Host
 reentry. Depth exhaustion reports stack overflow. Each activation owns its
 fault, output and guard floor. No engine trap permits instance reuse.
 
+Verified fields and fixed arrays use the target heap layout. An index
+must pass its unsigned full-width bounds check or have a proven in-range
+guard before narrowing to a linear address. Earlier stores survive a trap.
+
+A certified scalar self-tail edge polls for cancellation and requests
+restart at its original word. Runtime checks the adopted target and frame,
+then copies the outgoing snapshot to the parameter prefix. Success branches
+to an ordinary Core loop with the same logical depth. A refused restart
+uses ordinary call dispatch. No Wasm tail-call extension is required.
+
 ## Current Cranelift subset
 
 JIT and AOT handle eligible synchronous bodies with Compact control flow,

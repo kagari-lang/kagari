@@ -409,3 +409,38 @@ fn module_limits_preserve_complete_pairs_and_sparse_exports() {
         }
     }
 }
+
+#[test]
+fn field_offsets_follow_target_alignment_and_checked_ordinals() {
+    use kagari_exec::{
+        jit::{FieldLayout, FieldShape, Transfer},
+        layout::TargetLayout,
+    };
+
+    for (target, expected, odd) in [
+        (TargetLayout::WASM32, [8, 12, 16], 24),
+        (TargetLayout::NATIVE64, [8, 16, 24], 32),
+    ] {
+        let offset = |refs, ordinal, op| {
+            FieldLayout {
+                refs,
+                scalars: 1,
+                ordinal,
+                shape: FieldShape::Struct { mutable: true },
+            }
+            .offset(target, op)
+        };
+        let root = Transfer::ReadRoot(0);
+        let scalar = Transfer::WriteScalar(0);
+        assert_eq!(
+            [offset(2, 0, root), offset(2, 1, root), offset(2, 0, scalar)],
+            expected.map(Some)
+        );
+        assert_eq!(offset(3, 0, scalar), Some(odd));
+        assert_eq!(offset(2, 2, root), None);
+        assert_eq!(offset(2, 1, scalar), None);
+        assert!(target.direct_heap());
+    }
+    assert!(!TargetLayout::WASM32.inline_enum());
+    assert!(TargetLayout::NATIVE64.inline_enum());
+}

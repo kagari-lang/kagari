@@ -7,7 +7,7 @@ use kagari_types::{
     ty::{Ty, TyKind},
 };
 
-/// Common header on the supported little-endian 64-bit native targets.
+/// Common header on little-endian native64 and memory32 targets.
 pub const HEADER: i32 = 8;
 /// Scalar product arrays add one word for stride and vacancy policy.
 pub const PRODUCT_DATA: i32 = HEADER + 8;

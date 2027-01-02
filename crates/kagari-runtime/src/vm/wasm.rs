@@ -1,10 +1,14 @@
 //! Synchronous, actor-owned fixed frames in a common memory32 instance.
 //! The selected child borrows only the ABI prefix of one activation.
-use super::{Execution, Fault, FaultOrigin, Returned, Vm, call::Reply};
+use super::{
+    Execution, Fault, FaultOrigin, Returned, Vm,
+    call::{Reply, ScriptCall},
+};
 use kagari_exec::abi::{
     native_call::{JIT_STATUS_ENGINE_FAULT, JIT_STATUS_OK},
-    wasm::{CALL, Context, DEPTH_EXHAUSTED, EFFECT, REMEMBER},
+    wasm::{CALL, Context, DEPTH_EXHAUSTED, EFFECT, REMEMBER, RESTART},
 };
+use kagari_exec::ids::FunctionRef;
 use kagari_exec::protocol_exec::hashing::{self, Part};
 use std::{mem, ptr};
 
@@ -65,6 +69,31 @@ impl Activation<'_, '_> {
         self.context.scalars = scalars as u32;
     }
 
+    fn restart(&mut self, pc: usize) -> bool {
+        let exec = &mut *self.execution;
+        let Some(&frame) = exec.scratch.frames.last() else {
+            return false;
+        };
+        if frame.image != 0 {
+            return false;
+        }
+        let Some(body) = exec.image.code.body(frame.body) else {
+            return false;
+        };
+        let Some((_, op)) = body.checked_instruction(pc) else {
+            return false;
+        };
+        if !op.is_self_tail() {
+            return false;
+        }
+        let slot = FunctionRef::new(op.script_target() as usize);
+        let Some(target) = ScriptCall::direct(exec.image, slot) else {
+            return false;
+        };
+        exec.restart_self_tail(frame, body, target.index, op.b(), false)
+            .is_some()
+    }
+
     fn transfer(&mut self, pc: usize, kind: u32, origin: &mut FaultOrigin) -> Result<(), Fault> {
         let execution = &mut *self.execution;
         let frame = *execution.scratch.frames.last().ok_or(Fault::InvalidEntry)?;
@@ -107,6 +136,11 @@ unsafe extern "C" fn kagari_transfer(ctx: u32, arg: u32, kind: u32) -> i32 {
     let active = unsafe { &mut *(ctx as *mut Activation<'_, '_>) };
     if active.fault.is_some() {
         return JIT_STATUS_ENGINE_FAULT;
+    }
+    if kind == RESTART {
+        // A retained caller can target a replacement. Only a current,
+        // unguarded self call may consume the staged parallel copy.
+        return i32::from(active.restart(arg as usize));
     }
     if kind == REMEMBER {
         // SAFETY: this noncollecting callback follows the committed card write.

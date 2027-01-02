@@ -17,3 +17,4 @@ pub const DEPTH_EXHAUSTED: i32 = 8;
 pub const EFFECT: u32 = 0;
 pub const CALL: u32 = 1;
 pub const REMEMBER: u32 = 2;
+pub const RESTART: u32 = 3;

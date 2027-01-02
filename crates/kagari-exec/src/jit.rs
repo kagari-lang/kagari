@@ -4,6 +4,7 @@ mod context;
 #[cfg(feature = "jit-dump")]
 pub mod diagnostics;
 pub mod directory;
+mod field;
 mod image;
 pub mod origins;
 pub mod preflight;
@@ -1015,43 +1016,6 @@ pub struct FieldLayout {
     pub scalars: u16,
     pub ordinal: u16,
     pub shape: FieldShape,
-}
-
-impl FieldLayout {
-    /// Physical word after the header. References precede scalars.
-    /// Variant receivers still need the active discriminator check.
-    pub fn word(self, transfer: Transfer) -> Option<i32> {
-        if let Transfer::ReadGroup(words) | Transfer::WriteGroup(words) = transfer {
-            return match self.shape {
-                FieldShape::Cell
-                    if self.refs == 0
-                        && self.ordinal == 0
-                        && words.width() == usize::from(self.scalars) =>
-                {
-                    Some(0)
-                }
-                FieldShape::Struct { mutable }
-                    if (mutable || matches!(transfer, Transfer::ReadGroup(_)))
-                        && usize::from(self.ordinal) + words.width()
-                            <= usize::from(self.scalars) =>
-                {
-                    Some(i32::from(self.refs) + i32::from(self.ordinal))
-                }
-                _ => None,
-            };
-        }
-        let reference = transfer.is_root();
-        let (start, count) = if reference {
-            (0, self.refs)
-        } else {
-            (self.refs, self.scalars)
-        };
-        let write = matches!(transfer, Transfer::WriteScalar(_) | Transfer::WriteRoot(_));
-        let writable = matches!(self.shape, FieldShape::Struct { mutable: true })
-            || (self.shape == FieldShape::Cell && !reference);
-        (self.ordinal < count && (!write || writable))
-            .then(|| i32::from(start) + i32::from(self.ordinal))
-    }
 }
 
 /// Struct, Tuple and Cell project exact non-null tails. Runtime preserves

@@ -42,7 +42,7 @@ impl TargetLayout {
     };
     pub const WASM32: Self = Self {
         pointer_bytes: 4,
-        direct_heap: false,
+        direct_heap: true,
         packed_polls: false,
     };
     pub const HOST: Self = if cfg!(target_pointer_width = "64") {
@@ -50,6 +50,10 @@ impl TargetLayout {
     } else {
         Self::WASM32
     };
+
+    pub const fn pointer_bytes(self) -> u32 {
+        self.pointer_bytes as u32
+    }
 
     pub const fn root_bits(self) -> u32 {
         self.pointer_bytes as u32 * 8

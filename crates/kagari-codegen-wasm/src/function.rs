@@ -107,7 +107,20 @@ impl<'a> Lower<'a> {
         } else {
             structure::derive(facts, cancel)?
         };
+        let restart = banked
+            && body.blocks.iter().any(|b| {
+                b.instructions
+                    .iter()
+                    .any(|op| matches!(op, Op::Call(site) if site.self_tail))
+            });
+        if restart {
+            f.open(I::Loop(BlockType::Empty))?;
+            f.ops([I::I32Const(0), I::LocalSet(state)]);
+        }
         f.flow(&nodes)?;
+        if restart {
+            f.end();
+        }
         f.end();
         f.adjust(-1);
         f.ops([I::LocalGet(f.payload), I::LocalGet(f.control), I::End]);

@@ -193,7 +193,9 @@ fn mixed_frames() {
     let mut bodies = project_for_target(decode(), TargetLayout::WASM32, &cancel).unwrap();
     bodies[wire("middle")] = None;
     let image = emit_banked(&bodies, &cancel).unwrap();
-    for name in ["run", "update", "read", "build", "nested"] {
+    for name in [
+        "run", "update", "read", "build", "nested", "inspect", "cards", "prefix", "swap",
+    ] {
         assert!(
             image.entries[wire(name)].is_some(),
             "{name}: {:?}",
@@ -281,6 +283,25 @@ fn mixed_frames() {
     store.data_mut().cancel = Some(wire("nested") as u32);
     assert_eq!(run.call(&mut store, 3).unwrap() >> 32, 1);
     assert_eq!(run.call(&mut store, 3).unwrap(), expected);
+    for size in [63, 64, 125, 126, 127, 128, 129] {
+        assert_eq!(run.call(&mut store, size).unwrap(), 140);
+        gc.call(&mut store, ()).unwrap();
+    }
+    assert_eq!(run.call(&mut store, 201).unwrap() >> 32, 4);
+    gc.call(&mut store, ()).unwrap();
+    assert_eq!(run.call(&mut store, 151).unwrap(), 42);
+    let start = store.data().trace.len();
+    assert_eq!(run.call(&mut store, 100_001).unwrap(), 19);
+    assert_eq!(
+        store.data().trace[start..],
+        [wire("run") as u32, wire("swap") as u32]
+    );
+    store.data_mut().cancel = Some(wire("swap") as u32);
+    assert_eq!(run.call(&mut store, 100_000).unwrap() >> 32, 1);
+    assert_eq!(run.call(&mut store, 100_000).unwrap(), 11);
     store.data_mut().entries.clear();
+    for size in [63, 64, 125, 126, 127, 128, 129] {
+        assert_eq!(run.call(&mut store, size).unwrap(), 140);
+    }
     assert_eq!(run.call(&mut store, 3).unwrap(), expected);
 }

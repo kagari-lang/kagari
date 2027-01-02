@@ -75,6 +75,16 @@ clears dead slots. Successful transfers reacquire both banks before the
 next use, even when reentry moved the vectors. A returned reference stays
 in its verified Return slot through the ordinary checked handoff.
 
+[Managed accesses](../../crates/kagari-codegen/src/compact/physical/access.rs)
+use target byte offsets. After the eight-byte header, two references and
+an i64 start at 8, 12 and 16 on memory32 or 8, 16 and 24 on native64.
+The scalar tail always rounds up to eight-byte alignment. A reference
+array's card byte follows its physical extent at
+`base + 8 + pointer_bytes * extent + (index >> 6)`. A queued parent still
+needs the card write. The noncollecting remember callback can request a
+full collection after a committed write without replaying it. Memory32
+keeps enums boxed and delegates variant checks to Runtime.
+
 The [guest](../../crates/kagari-wasm-runtime/src/lib.rs) and the generated
 child share memory in the [Wasmtime test](../../crates/kagari-codegen-wasm/tests/oracle/tests/mixed.rs).
 The test provider holds an exclusive loan while reentering Script.

@@ -5,6 +5,7 @@ mod bank;
 mod control;
 mod emit;
 mod function;
+mod memory;
 mod structure;
 
 use function::Lower;

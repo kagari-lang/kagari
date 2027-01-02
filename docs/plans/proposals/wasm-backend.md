@@ -126,7 +126,7 @@ Target the universally shipped Core Wasm baseline:
   (`trunc_sat`), `multi-value`, `bulk-memory`.
 - **Optional (explicitly gated):** `reference-types` (only if generated Wasm
   code itself executes `table.set`/`ref.null func`; otherwise host/JS manages
-  table writes), `tail-call` (optional; see WA07), `simd128` (deferred).
+  table writes), `tail-call` (optional), `simd128` (deferred).
 - **Explicitly excluded from baseline:** `memory64`, `gc`, `exceptions`,
   `stack-switching`.
 
@@ -153,21 +153,6 @@ Every generated child Wasm module imports from `"kagari"`:
     `Vec` reallocation on growth (requiring `refresh_jit_banks` reload after any
     transfer/reentry); (2) non-shared `memory.grow` detaching old **JS**
     `ArrayBuffer`/`TypedArray` views in `kagari-web` (must re-view after calls).
-- **32-bit `TargetLayout` (`WA04`, `direct_heap() == true`):**
-  Parameterize pointer/root width (`4` vs `8`), header offsets, field offsets,
-  array element strides, card-table addressing, and context offsets:
-  - **Field offsets:** `FieldLayout::word * 8` is **invalid** on `wasm32`.
-    Example: an object with 2 refs + 1 `i64` places Ref 0 at `8`, Ref 1 at `12`,
-    and Scalar 0 at `16` (not `8`, `16`, `24`). Compute checked target byte
-    offsets using `FieldCounts::scalar_offset` rules.
-  - **Reference array card table:** On `wasm32`, card byte address is
-    `base + 8 + 4 * physical_extent + (index >> 6)` (not `<< 3`). Check bounds
-    on full index carrier before narrowing to `i32` address; test **63/64,
-    125/126, and 127/128/129** element boundaries (matching
-    `crates/kagari-runtime/src/heap/arrays/tests.rs` 32-bit size-class cuts).
-  - **Boxed enums on `wasm32`:** Keep `GcSlot::inline_enum` disabled on 32-bit
-    targets; disable 64-bit immediate/33-bit payload fast paths in WA04 rather
-    than inventing a second GC encoding.
 
 ### 3.3 Hot Reload (`WA05`) and Mixed VM Fallback
 
@@ -202,13 +187,10 @@ Every generated child Wasm module imports from `"kagari"`:
     2. **Cooperative cross-thread mode:** Shared cancellation signal (via
        `SharedArrayBuffer` under cross-origin isolation or a host-polled shared
        flag) shared identically by VM and Wasm code.
-- **Async (`WA07`):** Keep `Await` and resume scheduling in the interpreter
+- **Async (`WA07b`):** Keep `Await` and resume scheduling in the interpreter
   until [NA08](../../plans/native-execution.md#async-native-lowering) lands the
   verified state-machine contract, then lower explicit `entry`/`resume`
   functions directly without suspending across a live Wasm stack frame.
-- **Certified self-tail calls (`WA07`):** Prefer lowering certified self-tail
-  restarts into an ordinary Wasm `loop` with parallel-copy parameter updates so
-  `tail-call` remains an optional optimization rather than a hard requirement.
 
 ### 3.5 Portable WASI / Wasmtime AOT (`WA06`)
 
@@ -239,8 +221,7 @@ Every generated child Wasm module imports from `"kagari"`:
 | Phase | Scope | Acceptance evidence before advancing |
 | --- | --- | --- |
 | **WA03** | Browser Wasm-JIT in `kagari-web`: shared `WebAssembly.Memory`, actor-owned `WebAssembly.Table` (separate from Rust indirect table), JS TypedArray view refresh, CSP check, default Worker termination vs opt-in shared-signal cooperative cancellation. | Real Chromium + Worker tests: cold compile/instantiate, warm repeat vs VM, JS view validity across `memory.grow`, `Table.grow` failure handling, Stop/Reset, fatal trap isolation, and stale installation refusal. |
-| **WA04** | Target-parameterized `TargetLayout` (`Wasm32` vs `Native64`) across `kagari-exec`/`kagari-bytecode`/`kagari-codegen` + `direct_heap() = true`: checked target byte field offsets, 32-bit ref array card table (`base + 8 + 4 * extent + (index >> 6)`), `Guards` bounds-check elimination, boxed enum preservation. | Cross-compiled from 64-bit host; differential + GC-stress tests covering 2-ref+1-scalar field offsets, **63/64, 125/126, and 127/128/129** array/card boundaries, aliasing, readonly views, and committed prefixes on trap. |
 | **WA05** | Hot reload in browser/actor runtime via uniform banked slot ABI `(ctx, window, out) -> i32`, collision-free physical slot allocator (or split tables), per-actor adopted tables, `Binding::Rebindable`, and lease cleanup. | v1/v2 closure scenario, v2 newly-added ordinary functions (no pinned-slot collision), staggered multi-actor adoption, bytecode-only fallback patch, stale-update rejection, and verified strong-reference release. |
 | **WA06** | Target-neutral manifest split + WASI / Wasmtime **`UpdateMode::Static`** bundle (distinguishing portable `.wasm` vs precompiled `.cwasm`, optional pre-digest `wasm-opt`, trusted-producer validation). | Independent Wasmtime host verifies `.kbc` + `.wasm` + manifest; rejects tampered digest, policy, features, imports/exports, or active segments; enforces explicit `Store` teardown. |
-| **WA07** | Certified self-tail restart lowered to Wasm `loop` (with optional `tail-call` evaluation) + NA08 async `entry`/`resume` lowering. | 100k+ deep self-tail recursion with constant stack, and compiled async suspension/wake/GC/reload differential tests on stripped input. |
+| **WA07b** | NA08 async `entry`/`resume` lowering. | Compiled async suspension/wake/GC/reload differential tests on stripped input. |
 | **WA08** | Benchmarks and CI matrix (`kagari-web` Chromium suite + Wasmtime Linux/Windows/macOS). | Separate reporting of artifact size, compile peak memory, compile time, instantiate time, and warm throughput vs VM across AWFY and game-logic kernels. |

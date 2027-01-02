@@ -8,16 +8,19 @@ use crate::{
 };
 use kagari_codegen::{
     compact::{
-        graph::{origin, values::snapshot},
-        physical::Emit,
+        graph::{Poll, origin, values::snapshot},
+        physical::{Emit, access},
     },
     diagnostic::BackendCompileError as Error,
 };
 use kagari_exec::{
-    abi::wasm::{CALL, EFFECT},
-    jit::{CallArgs, Home, JitInstruction as Op, JitSlot, Transfer},
+    abi::wasm::{CALL, EFFECT, RESTART},
+    jit::{CallArgs, Home, JitInstruction as Op, JitSlot},
+    layout::TargetLayout,
 };
 use wasm_encoder::{BlockType, Instruction as I};
+
+const ROOT: u64 = TargetLayout::WASM32.pointer_bytes() as u64;
 
 impl Lower<'_> {
     pub fn base(&mut self, field: u64) {
@@ -26,7 +29,7 @@ impl Lower<'_> {
 
     pub fn root_slot(&self, id: u32) -> Result<u64, Error> {
         match self.body.ssa.homes[id as usize] {
-            Home::Root(slot) => Ok(u64::from(slot) * 4),
+            Home::Root(slot) => Ok(u64::from(slot) * ROOT),
             _ => Err(Error::unsupported("nonlocal root")),
         }
     }
@@ -83,7 +86,7 @@ impl Lower<'_> {
             .enumerate()
         {
             self.check_budget()?;
-            self.copy_root((u64::from(args.ref_base) + i as u64) * 4, id)?;
+            self.copy_root((u64::from(args.ref_base) + i as u64) * ROOT, id)?;
         }
         Ok(())
     }
@@ -138,22 +141,60 @@ impl Lower<'_> {
     pub fn banked_op(&mut self, op: &Op) -> Result<(), Error> {
         match *op {
             Op::CopyRoot { dst, src } => return self.copy_root(self.root_slot(dst)?, src),
-            Op::StageRoot { dst, src } => return self.copy_root(u64::from(dst) * 4, src),
+            Op::StageRoot { dst, src } => return self.copy_root(u64::from(dst) * ROOT, src),
             Op::BindArrayLength { .. } => return Ok(()),
             _ => {}
         }
         let (kind, result) = match *op {
             Op::Direct(ref site) => (CALL, site.result),
-            Op::Call(site) if !site.self_tail => (CALL, site.result),
+            Op::Call(site) if site.self_tail => {
+                self.stage(site.args)?;
+                self.poll(Poll::before(op))?;
+                self.ops([
+                    I::LocalGet(0),
+                    I::I32Const(site.pc as i32),
+                    I::I32Const(RESTART as i32),
+                    I::Call(abi::LEAVES),
+                ]);
+                self.open(I::If(BlockType::Empty))?;
+                // Runtime committed the entire outgoing snapshot to the
+                // parameter prefix. Reload it before redoing the entry join.
+                for i in 0..self.body.param_count {
+                    let (_, v) = self.scalar(i as u32)?;
+                    self.base(abi::SCALARS);
+                    self.op(I::I64Load(word(i as u64 * 8)));
+                    if v.bits < 64 {
+                        self.op(I::I32WrapI64);
+                    }
+                    self.op(I::LocalSet(v.id));
+                }
+                self.op(I::Br(self.depth - 2));
+                self.end();
+                return self.transfer(site.pc as usize, CALL, site.result);
+            }
+            Op::Call(site) => (CALL, site.result),
             Op::Dispatch(ref group) => (CALL, group.call.result),
             Op::Effect { output, .. } => (EFFECT, output),
-            Op::Field { transfer, .. } | Op::Array { transfer, .. } => match transfer {
-                Transfer::ReadScalar(dst) => (EFFECT, JitSlot::Scalar(dst)),
-                Transfer::ReadRoot(_) | Transfer::WriteRoot(_) | Transfer::WriteScalar(_) => {
-                    (EFFECT, JitSlot::Empty)
-                }
-                _ => return Err(Error::unsupported("grouped access")),
-            },
+            Op::Field {
+                pc,
+                receiver,
+                layout,
+                transfer,
+            } => return access::field(self, pc, receiver, layout, transfer),
+            Op::Array {
+                pc,
+                receiver,
+                index,
+                storage,
+                transfer,
+            } => return access::array(self, pc, receiver, index, storage, transfer),
+            Op::ProductArray {
+                pc,
+                receiver,
+                index,
+                ref layout,
+                ref transfer,
+            } => return access::product(self, pc, receiver, index, layout, transfer),
             Op::Construct(_)
             | Op::ArrayRepeat { .. }
             | Op::Literal { .. }
