@@ -364,7 +364,7 @@ full workspace tests and platform/feature/backend matrices belong to CI:
 | Gate | Coverage still required in CI |
 | --- | --- |
 | Rust & distribution | Full workspace, structure, `rustfmt`, Clippy, ignored formatter/syntax inventories, async example, isolated/source-disabled SDK consumers, CLI with/without JIT. |
-| [Foreign SDKs](plans/proposals/ffi.md) | `FFI00–02c` (89 C11 exports) and `FFI03–08b` implemented in-tree. Verify Linux/macOS sanitizers and leak detection, Unity IL2CPP/stripping, macOS Native and iOS XCFramework, Android device execution and platform packages. |
+| [Foreign SDKs](plans/proposals/ffi.md) | `FFI00–02c` (89 C11 exports), `FFI03–08b` and `FFI09` (Dart/Flutter) implemented in-tree. Verify Linux/macOS Dart and sanitizers including leak detection, Unity IL2CPP/stripping, macOS Native, iOS XCFramework, platform packages and Flutter Android/iOS packaging and device execution. |
 | Compact & language | Independent Compact production/editing/Chapter 14 without source; full language inventory on VM + stripped actual JIT. |
 | Core, registration & derive | Zero-provider and frontend-free consumers, all bundled pairs (`std-log`), LF/CRLF, malformed proofs, derive `compact-jit`, `windows-aot`, site checks. |
 | Native & GC | Windows x64 compiler-free DLLs, macOS arm64 & Linux x64 JIT, pinned Miri (including BX01 loans; timed-out cases unverified), GC stress, sanitizers. |

@@ -1,0 +1,7 @@
+name: kagari
+description: Isolate-owned Dart bindings for the Kagari C ABI.
+publish_to: none
+environment:
+  sdk: ^3.13.5
+dev_dependencies:
+  test: ^1.26.0
