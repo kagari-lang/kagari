@@ -13,9 +13,10 @@ use kagari_hir::hir::{
 use kagari_source::diagnostic::DiagnosticKind;
 use kagari_syntax::{
     ast::{
-        borrow::AstNode,
-        views::{ExprView, StmtView},
-        visit::NodeRef,
+        borrow::{Ast, AstNode},
+        expr::BlockExpr,
+        views::{ConditionView, ExprView, StmtView},
+        visit::{LexicalToken, NodeRef},
     },
     token::TokenKind,
 };
@@ -24,11 +25,10 @@ use kagari_types::{scalar::BuiltinType, ty::Ty};
 pub(super) struct Site {
     pub(super) operand: Span,
     pub(super) field: Span,
-    pub(super) boundary: Boundary,
+    pub(super) boundary: Option<Boundary>,
     pub(super) recovery: Recovery,
     pub(super) suffix: Span,
-    pub(super) direct: Option<BlockId>,
-    pub(super) statement_context: bool,
+    pub(super) direct: Option<(BlockId, Boundary)>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -44,14 +44,12 @@ pub(super) enum Recovery {
 pub(super) fn operand(
     site: &CompletionSite<'_>,
     file: &FileQueries<'_>,
+    expected: Option<&Ty>,
     cancel: &CancellationToken,
 ) -> Option<Site> {
     let suffix = site.replacement;
     let dot = site.previous?.span();
-    if dot.end != suffix.start
-        || suffix.end - suffix.start != site.prefix.len()
-        || !matches!(site.following, Some(TokenKind::Semi | TokenKind::RBrace))
-    {
+    if dot.end != suffix.start || suffix.end - suffix.start != site.prefix.len() {
         return None;
     }
     let index = site
@@ -74,19 +72,127 @@ pub(super) fn operand(
         }
     };
     let end = delimiter.span();
-    let boundary = match delimiter.lexical_kind() {
-        TokenKind::Semi => Boundary::Statement { semicolon: end },
-        TokenKind::RBrace if end.end == block.body_span().end => Boundary::Tail { close: end },
-        _ => return None,
-    };
-
-    // `x.if;` is two siblings: an unterminated `x.` and an empty `if;`.
-    // `x.i;` and `x.;` have just one. The last sibling must actually own
-    // the physical semicolon or be the tail of this exact block.
+    let parents = &site.enclosing[..index];
+    let boolean = expected == Some(&Ty::builtin(BuiltinType::Bool));
+    let result = value(site, boolean, cancel)
+        .or_else(|| statement(site, file, block, parents, delimiter, boolean, cancel))?;
     let keyword = matches!(
         site.prefix,
         "if" | "val" | "var" | "return" | "for" | "match"
     );
+    let operand = result.operand;
+    if operand.start != result.field.start
+        || operand.end != dot.start
+        || result.field.end != if keyword { dot.end } else { suffix.end }
+        || block
+            .source()
+            .text()
+            .get(operand.start..operand.end)?
+            .contains(['\r', '\n'])
+    {
+        return None;
+    }
+    let callable = parents
+        .iter()
+        .rev()
+        .find(|node| matches!(node, NodeRef::FnDef(_) | NodeRef::MethodDef(_)))?
+        .body_span();
+    let recovery = result.recovery;
+    for diagnostic in file.module.syntax().physical_parse().diagnostics().iter() {
+        cancel.check().ok()?;
+        let at = diagnostic.span?;
+        if at.end <= callable.start || callable.end <= at.start {
+            continue;
+        }
+        let local = match diagnostic.kind {
+            DiagnosticKind::ExpectedFieldName if site.prefix.is_empty() => at == end,
+            DiagnosticKind::ExpectedMatchPattern if at == end => {
+                matches!(
+                    recovery,
+                    Recovery::Binding(_) | Recovery::For | Recovery::Match
+                )
+            }
+            DiagnosticKind::UnexpectedToken if at == end => recovery == Recovery::For,
+            DiagnosticKind::ExpectedStatementTerminator if at == end => {
+                matches!(recovery, Recovery::Binding(_))
+                    || matches!(result.boundary, Some(Boundary::BeforeNextStatement { .. }))
+            }
+            DiagnosticKind::ExpectedFieldName | DiagnosticKind::ExpectedStatementTerminator => {
+                keyword && at == suffix
+            }
+            DiagnosticKind::ExpectedMatchBodyStart
+            | DiagnosticKind::ExpectedMatchArmArrow
+            | DiagnosticKind::ExpectedBlockEnd => recovery == Recovery::Match && at == end,
+            DiagnosticKind::ExpectedExpression => {
+                matches!(recovery, Recovery::If | Recovery::For | Recovery::Match) && at == end
+            }
+            DiagnosticKind::ExpectedFunctionBodyStart => {
+                matches!(recovery, Recovery::If | Recovery::For) && at == end
+            }
+            _ => false,
+        };
+        if !local {
+            return None;
+        }
+    }
+    Some(result)
+}
+
+fn value(site: &CompletionSite<'_>, boolean: bool, cancel: &CancellationToken) -> Option<Site> {
+    if !"not".starts_with(site.prefix) {
+        return None;
+    }
+    let index = site
+        .enclosing
+        .iter()
+        .rposition(|n| matches!(n, NodeRef::FieldExpr(_)))?;
+    let NodeRef::FieldExpr(field) = site.enclosing[index] else {
+        return None;
+    };
+    let span = field.body_span();
+    let whole = match site.enclosing[index.checked_sub(1)?] {
+        NodeRef::BindingStmt(binding) => {
+            (binding.ty().is_none() || boolean) && binding.initializer()?.body_span() == span
+        }
+        NodeRef::ReturnExpr(ret) => boolean && ret.expr()?.body_span() == span,
+        NodeRef::IfExpr(branch) => {
+            matches!(branch.condition()?, ConditionView::Expression(expr) if expr.body_span() == span)
+        }
+        NodeRef::WhileExpr(branch) => {
+            matches!(branch.condition()?, ConditionView::Expression(expr) if expr.body_span() == span)
+        }
+        NodeRef::CallExpr(call) => {
+            boolean
+                && call
+                    .args()
+                    .take_while(|_| cancel.check().is_ok())
+                    .any(|arg| arg.body_span() == span)
+        }
+        _ => false,
+    };
+    whole.then_some(Site {
+        operand: field.receiver()?.body_span(),
+        field: span,
+        boundary: Some(Boundary::Value),
+        recovery: Recovery::Field,
+        suffix: site.replacement,
+        direct: None,
+    })
+}
+
+fn statement(
+    site: &CompletionSite<'_>,
+    file: &FileQueries<'_>,
+    block: Ast<'_, BlockExpr>,
+    parents: &[NodeRef<'_>],
+    delimiter: LexicalToken<'_>,
+    boolean: bool,
+    cancel: &CancellationToken,
+) -> Option<Site> {
+    let body = NodeRef::BlockExpr(block);
+    let dot = site.previous?.span();
+    let suffix = site.replacement;
+    let end = delimiter.span();
     let mut statements = block
         .statements()
         .skip_while(|s| cancel.check().is_ok() && s.body_span().end <= dot.start);
@@ -100,17 +206,7 @@ pub(super) fn operand(
     };
     let operand = field.receiver()?.body_span();
     let span = field.body_span();
-    if operand.start != span.start
-        || operand.end != dot.start
-        || span.end != if keyword { dot.end } else { suffix.end }
-        || block
-            .source()
-            .text()
-            .get(operand.start..operand.end)?
-            .contains(['\r', '\n'])
-    {
-        return None;
-    }
+
     let (_, before) =
         cursor::previous_token(body, cursor::first_at_or_after(body, operand.start), cancel)
             .ok()??;
@@ -120,7 +216,55 @@ pub(super) fn operand(
     ) {
         return None;
     }
-    let (recovery, statement) = if keyword {
+    let boundary = match delimiter.lexical_kind() {
+        TokenKind::Semi => Boundary::Statement { semicolon: end },
+        TokenKind::RBrace if end.end == block.body_span().end => Boundary::Tail { close: end },
+        // Only independent statement heads, never an operator that can
+        // continue the generated block. A bare dot can select the next name.
+        TokenKind::Ident
+        | TokenKind::ValKw
+        | TokenKind::VarKw
+        | TokenKind::ReturnKw
+        | TokenKind::IfKw
+        | TokenKind::ForKw
+        | TokenKind::WhileKw
+        | TokenKind::MatchKw
+        | TokenKind::LoopKw
+        | TokenKind::BreakKw
+        | TokenKind::ContinueKw
+            if !site.prefix.is_empty()
+                && block
+                    .source()
+                    .text()
+                    .get(suffix.end..end.start)?
+                    .contains('\n') =>
+        {
+            let stmt = statement?;
+            let next = statements
+                .next()
+                .map(|s| s.body_span())
+                .or_else(|| block.tail_expr().map(|e| e.body_span()))?;
+            if stmt.data().terminator.as_ref()?.as_ref().is_some()
+                || stmt.body_span().end != suffix.end
+                || next.start != end.start
+            {
+                return None;
+            }
+            return Some(Site {
+                operand,
+                field: span,
+                boundary: Some(Boundary::BeforeNextStatement { next }),
+                recovery: Recovery::Field,
+                suffix,
+                direct: None,
+            });
+        }
+        _ => return None,
+    };
+    // `x.if;` is two siblings: an unterminated `x.` and an empty `if;`.
+    // `x.i;` and `x.;` have just one. The last sibling must actually own
+    // the physical semicolon or be the tail of this exact block.
+    let (recovery, statement) = if span.end < suffix.end {
         statement?;
         let sibling = statements.next();
         if let Some(StmtView::BindingStmt(binding)) = sibling {
@@ -178,7 +322,7 @@ pub(super) fn operand(
     }
 
     let statement_context = matches!(boundary, Boundary::Statement { .. })
-        || unit_tail(file, &site.enclosing[..index], block.body_span())?;
+        || unit_tail(file, parents, block.body_span())?;
     let direct = if "return".starts_with(site.prefix)
         && statements.next().is_none()
         && (statement.is_none() || block.tail_expr().is_none())
@@ -187,54 +331,21 @@ pub(super) fn operand(
         && let BodyRoot::Block(root) = file.facts().lowered.module.nodes.body_root(owner)?
         && file.facts().lowered.module.block_span(root) == block.body_span()
     {
-        Some(root)
+        Some((root, boundary))
     } else {
         None
     };
-    if !statement_context && direct.is_none() {
-        return None;
-    }
-    let callable = site.enclosing[..index]
-        .iter()
-        .rev()
-        .find(|node| matches!(node, NodeRef::FnDef(_) | NodeRef::MethodDef(_)))?
-        .body_span();
-    for diagnostic in file.module.syntax().physical_parse().diagnostics().iter() {
-        cancel.check().ok()?;
-        let at = diagnostic.span?;
-        if at.end <= callable.start || callable.end <= at.start {
-            continue;
-        }
-        let local = match diagnostic.kind {
-            DiagnosticKind::ExpectedFieldName if site.prefix.is_empty() => at == end,
-            DiagnosticKind::ExpectedMatchPattern if at == end => {
-                matches!(
-                    recovery,
-                    Recovery::Binding(_) | Recovery::For | Recovery::Match
-                )
-            }
-            DiagnosticKind::UnexpectedToken if at == end => recovery == Recovery::For,
-            DiagnosticKind::ExpectedStatementTerminator if at == end => {
-                matches!(recovery, Recovery::Binding(_))
-            }
-            DiagnosticKind::ExpectedFieldName | DiagnosticKind::ExpectedStatementTerminator => {
-                keyword && at == suffix
-            }
-            DiagnosticKind::ExpectedMatchBodyStart
-            | DiagnosticKind::ExpectedMatchArmArrow
-            | DiagnosticKind::ExpectedBlockEnd => recovery == Recovery::Match && at == end,
-            DiagnosticKind::ExpectedExpression => {
-                matches!(recovery, Recovery::If | Recovery::For | Recovery::Match) && at == end
-            }
-            DiagnosticKind::ExpectedFunctionBodyStart => {
-                matches!(recovery, Recovery::If | Recovery::For) && at == end
-            }
-            _ => false,
-        };
-        if !local {
-            return None;
-        }
-    }
+    let boundary = if statement_context {
+        Some(boundary)
+    } else if boolean
+        && "not".starts_with(site.prefix)
+        && matches!(parents.last()?, NodeRef::FnDef(_) | NodeRef::MethodDef(_))
+    {
+        Some(Boundary::Value)
+    } else {
+        direct?;
+        None
+    };
     Some(Site {
         operand,
         field: span,
@@ -242,7 +353,6 @@ pub(super) fn operand(
         recovery,
         suffix,
         direct,
-        statement_context,
     })
 }
 

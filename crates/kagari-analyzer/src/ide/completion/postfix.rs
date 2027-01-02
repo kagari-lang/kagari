@@ -47,11 +47,13 @@ pub struct PostfixPlan {
 
 impl PostfixPlan {
     pub fn needs_semicolon(&self) -> bool {
-        matches!(self.boundary, Boundary::Tail { .. })
-            && !matches!(
-                self.operation,
-                Operation::If | Operation::For(_) | Operation::Match(_)
-            )
+        matches!(
+            self.boundary,
+            Boundary::Tail { .. } | Boundary::BeforeNextStatement { .. }
+        ) && !matches!(
+            self.operation,
+            Operation::If | Operation::For(_) | Operation::Match(_)
+        )
     }
 
     /// Adjacent to the primary edit; includes the dot, never the terminator.
@@ -69,6 +71,20 @@ pub enum Operation {
     Return,
     For(Box<Iteration>),
     Match(Box<MatchPlan>),
+}
+
+impl Operation {
+    pub fn preview(&self) -> &'static str {
+        match self {
+            Self::If => "if expr { … }",
+            Self::Not => "!expr",
+            Self::Val(_) => "val name = expr;",
+            Self::Var(_) => "var name = expr;",
+            Self::Return => "return expr;",
+            Self::For(_) => "for _ in expr { … }",
+            Self::Match(_) => "match expr { … }",
+        }
+    }
 }
 
 /// The applied type is retained in the common operand evidence. Keep the
@@ -112,7 +128,9 @@ impl Iteration {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Boundary {
+    Value,
     Statement { semicolon: Span },
+    BeforeNextStatement { next: Span },
     Tail { close: Span },
 }
 
@@ -121,6 +139,7 @@ pub(super) fn candidates(
     site: &CompletionSite<'_>,
     file: &FileQueries<'_>,
     catalog: &CatalogView<'_>,
+    expected: Option<&Ty>,
     cancel: &CancellationToken,
     items: &mut Vec<CompletionCandidate>,
 ) -> Result<(), AnalysisError> {
@@ -131,7 +150,7 @@ pub(super) fn candidates(
     {
         return Ok(());
     }
-    let Some(syntax) = syntax::operand(site, file, cancel) else {
+    let Some(syntax) = syntax::operand(site, file, expected, cancel) else {
         return Ok(());
     };
     let Some(operand) = file.module.source().span(syntax.operand) else {
@@ -141,40 +160,46 @@ pub(super) fn candidates(
         return Ok(());
     };
     let evidence = Arc::new(evidence);
-    let mut offer = |label, operation| {
+    let mut offer = |label, operation, boundary| {
         let mut item = CompletionCandidate::plain(label, CompletionKind::Snippet);
         item.choice = Insertion::Postfix(Box::new(PostfixPlan {
             operation,
             operand,
             suffix: site.replacement,
-            boundary: syntax.boundary,
+            boundary,
             evidence: Arc::clone(&evidence),
         }));
         items.push(item);
     };
     let ty = evidence.ty();
-    if syntax.direct.is_some()
+    if let Some((_, boundary)) = syntax.direct
         && let Some(BodyOwner::Function(function)) = file.body_owner()
         && let Some(signature) = file.facts().typed.signatures().function(function)
         && signature.return_type == *ty
     {
-        offer("return", Operation::Return);
+        offer("return", Operation::Return, boundary);
     }
     if evidence.return_only {
         return Ok(());
     }
-    if *ty == Ty::builtin(BuiltinType::Bool) {
-        if wants("if") {
-            offer("if", Operation::If);
-        }
-        // Without the protocol the checker has a built-in bool fallback.
-        if wants("not")
-            && catalog
-                .language_trait(Protocol::Not)
-                .is_none_or(|interface| catalog.exclusively_intrinsic(&interface, ty, cancel))
-        {
-            offer("not", Operation::Not);
-        }
+    let Some(boundary) = syntax.boundary else {
+        return Ok(());
+    };
+    let mut offer = |label, operation| offer(label, operation, boundary);
+    // Without the protocol the checker has a built-in bool fallback.
+    if wants("not")
+        && *ty == Ty::builtin(BuiltinType::Bool)
+        && catalog
+            .language_trait(Protocol::Not)
+            .is_none_or(|interface| catalog.exclusively_intrinsic(&interface, ty, cancel))
+    {
+        offer("not", Operation::Not);
+    }
+    if boundary == Boundary::Value {
+        return Ok(());
+    }
+    if wants("if") && *ty == Ty::builtin(BuiltinType::Bool) {
+        offer("if", Operation::If);
     }
     // Field receivers are inferred without an expected type, just like
     // unannotated initializers. No contextual coercion survives checked().

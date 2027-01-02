@@ -479,7 +479,7 @@ impl SnapshotQueries<'_> {
                 }
                 candidates
             }
-            SiteKind::Member(anchor) => match &query {
+            SiteKind::Member(_) => match &query {
                 Some(query) => {
                     let methods = value_use != ValueUse::Place;
 
@@ -494,7 +494,7 @@ impl SnapshotQueries<'_> {
                     let members = self.member_candidates(
                         &site,
                         query,
-                        *anchor,
+                        expected.as_ref().map(|destination| &destination.ty),
                         methods.then_some(&mut search),
                         options.postfix && style != InsertionStyle::Plain && !constant,
                         cancel,
@@ -628,11 +628,14 @@ impl SnapshotQueries<'_> {
         &self,
         site: &CompletionSite<'_>,
         file: &FileQueries<'_>,
-        anchor: usize,
+        expected: Option<&Ty>,
         methods: Option<&mut MethodImports<'_>>,
         rewrites: bool,
         cancel: &CancellationToken,
     ) -> Result<Vec<CompletionCandidate>, AnalysisError> {
+        let SiteKind::Member(anchor) = site.kind else {
+            return Ok(Vec::new());
+        };
         let Some((owner, receiver)) = file.member_receiver(anchor) else {
             return Ok(Vec::new());
         };
@@ -652,7 +655,15 @@ impl SnapshotQueries<'_> {
         let mut candidates = Vec::new();
         candidates.extend(postfix::await_candidate(site, file, &receiver));
         if rewrites {
-            postfix::candidates(self.analysis, site, file, &catalog, cancel, &mut candidates)?;
+            postfix::candidates(
+                self.analysis,
+                site,
+                file,
+                &catalog,
+                expected,
+                cancel,
+                &mut candidates,
+            )?;
         }
         if let Some((fields, receiver)) = fields {
             let substitution =

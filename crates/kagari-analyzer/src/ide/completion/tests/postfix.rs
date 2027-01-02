@@ -35,7 +35,17 @@ fn if_requires_the_whole_checked_condition_and_its_own_boundary() {
         ("val x = ready.if¦;", None),
         ("pred(false).if¦;", None),
         ("pred(1, 2).if¦;", None),
-        ("pred(1).if¦\npred(2);", None),
+        ("pred(1).if¦\npred(2);", Some("pred(1)")),
+        ("ready.i¦\npred(2);", Some("ready")),
+        ("ready.if¦\r\nval t = pred(2);", Some("ready")),
+        ("ready.if¦\nif ready {}", Some("ready")),
+        ("ready.if¦ pred(2);", None),
+        ("ready.if¦\npred(false);", None),
+        ("ready.if¦\npred(;", None),
+        ("pred(false).if¦\npred(2);", None),
+        ("!ready.if¦\npred(2);", None),
+        ("ready.¦\n    pred(2);", None),
+        ("ready.i¦\n    .next();", None),
         ("pred(\n1).if¦;", None),
         ("ready /*keep*/.if¦;", None),
         ("ready. if¦;", None),
@@ -176,7 +186,10 @@ fn not_negates_only_whole_checked_boolean_statements() {
         "!x.not¦;",
         "x.no¦t;",
         "x && x.not¦;",
-        "val y = x.not¦;",
+        "val y = !x.not¦;",
+        "val y = x && x.not¦;",
+        "val y: i32 = x.not¦;",
+        "val y = x /*keep*/.not¦;",
     ] {
         assert!(
             rewrite(
@@ -186,6 +199,41 @@ fn not_negates_only_whole_checked_boolean_statements() {
             .is_none(),
             "{draft}"
         );
+    }
+}
+
+#[test]
+fn not_rewrites_whole_values_without_a_statement_terminator() {
+    for draft in [
+        "fn f(x:bool) { if x.¦ {} }",
+        "fn f(x:bool) { val y = x.¦; }",
+        "fn f(x:bool, p:fn(bool)) { p(x.¦); }",
+        "fn f(x:bool, p:fn(bool,bool)) { p(x.¦, true); }",
+        "fn f(x:bool)->bool { return x.¦; }",
+        "fn f(x:bool)->bool { x.¦ }",
+    ] {
+        for prefix in ["", "n", "no", "not"] {
+            let text = draft.replace('¦', &format!("{prefix}¦"));
+            let menu = complete(&text);
+            let not = rewrite(&menu, "not").unwrap_or_else(|| panic!("{text}"));
+            assert!(!not.needs_semicolon(), "{text}");
+            for label in ["if", "val", "var", "for", "match"] {
+                assert!(rewrite(&menu, label).is_none(), "{text}: {label}");
+            }
+            assert_eq!(
+                rewrite(&menu, "return").is_some(),
+                prefix.is_empty() && draft.ends_with("{ x.¦ }"),
+                "{text}"
+            );
+        }
+    }
+    for text in [
+        "fn f(x:bool)->i32 { x.not¦ }",
+        "fn f(x:bool)->i32 { return x.not¦; }",
+        "fn f(x:bool,p:fn(i32)) { p(x.not¦); }",
+        "fn f(test:fn(i32)->bool) { if test(false).not¦ {} }",
+    ] {
+        assert!(rewrite(&complete(text), "not").is_none(), "{text}");
     }
 }
 
@@ -228,7 +276,7 @@ fn bindings_use_an_independent_value_and_avoid_capture() {
     for draft in [
         "x + x.val¦;",
         "x.va¦l;",
-        "x.val¦\nx;",
+        "x.val¦ x;",
         "missing.val¦;",
         "bad(false).val¦;",
         "val y = x.var¦;",
@@ -241,6 +289,22 @@ fn bindings_use_an_independent_value_and_avoid_capture() {
             rewrite(&menu, "val").is_none() && rewrite(&menu, "var").is_none(),
             "{draft}"
         );
+    }
+}
+
+#[test]
+fn inserted_statements_terminate_before_the_next_sibling_or_tail() {
+    for (operand, keyword) in [("x", "val"), ("x", "var"), ("flag", "not")] {
+        for next in ["x;", "visit();", "visit()"] {
+            let text = format!(
+                "fn visit() {{}} fn f(x:i32, flag:bool) {{ {operand}.{keyword}¦\n{next} }}"
+            );
+            let menu = complete(&text);
+            assert!(
+                rewrite(&menu, keyword).is_some_and(PostfixPlan::needs_semicolon),
+                "{text}"
+            );
+        }
     }
 }
 
@@ -264,6 +328,8 @@ fn only_direct_final_synchronous_results_can_be_returned() {
     for marked in [
         "fn f(x:i32)->bool { x.return¦; }",
         "fn f(x:i32)->i32 { x.return¦; x }",
+        "fn f(x:i32)->i32 { x.return¦\nx }",
+        "fn f(x:i32)->i32 { x.ret¦\nx }",
         "fn f(x:i32)->i32 { x.ret¦; return x; }",
         "fn f(x:i32)->i32 { if true { x.return¦; } x }",
         "fn f(x:i32)->i32 { if true { x.ret¦ } else { x } }",
@@ -301,7 +367,9 @@ fn for_requires_two_closed_dispatches_on_the_written_operand() {
         ("(..).for¦;", None),
         ("0..n.for¦;", None),
         ("v.iter().for¦_each;", None),
-        ("v.for¦\nv.len();", None),
+        ("v.for¦\nv.len();", Some("v")),
+        ("v.fo¦\nv.len();", Some("v")),
+        ("v.¦\n    len();", None),
     ];
     let (head, probe) = ITERATION.split_once("fn probe").unwrap();
     let mut text = head.to_owned();
@@ -459,6 +527,7 @@ fn match_uses_checked_alias_payloads_and_todo_at_the_operand() {
         ("x.mat¦;", "todo()"),
         ("x.match¦;", "todo()"),
         ("x.match¦ /* keep */;", "todo()"),
+        ("x.match¦\nx;", "todo()"),
         ("val todo = 1; send(1, true).match¦;", "core::panic::todo()"),
     ] {
         let text = format!("{declarations}fn run(x: Signal<i32>) {{ {draft} }}");
@@ -501,7 +570,7 @@ fn match_rejects_open_types_unsafe_paths_and_consumed_braces() {
         "enum E { A } fn f(x:E) { x.match¦;",
         "enum E { A } fn f(x:E) { x.ma¦tch; }",
         "enum E { A } fn f(x:E) { val core = 1; x.match¦; }",
-        "enum E { A } fn f(x:E) { x.match¦\nx; }",
+        "enum E { A } fn f(x:E) { x.match¦\nx;",
         "enum E { A } fn f(x:E)->E { x.ma¦ }",
     ] {
         assert!(rewrite(&complete(marked), "match").is_none(), "{marked}");

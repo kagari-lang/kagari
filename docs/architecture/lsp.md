@@ -779,7 +779,9 @@ For `ifx.if¦;`, filter on `if`, not `ifx.if`. The primary replacement starts
 after the dot, exactly where the additional deletion ends. The [renderer](../../crates/kagari-analyzer/src/handlers/completion/render.rs)
 escapes `\`, `$` and `}` in copied text, not generated tab stops, and uses
 ambient indentation and line endings only for generated lines. Preserve the
-original semicolon. Plain clients cannot use these rewrites; a snippet client
+original semicolon. The operation's static preview goes in `detail` and also
+in `labelDetails.description` when supported; both participate in resolve identity.
+Plain clients cannot use these rewrites; a snippet client
 choosing name-only calls still gets templates.
 
 Server `sortText` puts real fields, inherent methods and imported trait methods
@@ -793,19 +795,30 @@ not just the initial protocol list.
 
 [Syntax](../../crates/kagari-analyzer/src/ide/completion/postfix/syntax.rs)
 recovers the suffix only. Require a single-line operand adjacent to the dot
-and independently verify the physical statement terminator or the owning
-block's closing brace. `x.match` can consume the outer brace in recovery.
+and a physical closing brace on the owning block. `x.match` can consume the
+outer brace in recovery. A statement needs its own terminator, a supported
+block tail or a proven next sibling. For `ready.if` followed by a newline and
+`visit();`, [statement recovery](../../crates/kagari-syntax/src/parser/grammar/stmt.rs)
+keeps the invalid attached keyword as rejected input instead of parsing `visit()`
+as a condition. Verify the missing terminator and the next statement or tail's
+start in that same block. Keep its span in agreement, outside both edits.
+A bare dot before another line is ambiguous with `value.\n    next()`.
+
 Decline `!ready.if`, `a + b.val` and `0..n.for` rather than widening or
 rewriting a subexpression. [Operand evidence](../../crates/kagari-analyzer/src/ide/completion/postfix/evidence.rs)
 checks the entire receiver: a `bool` result for `pred(false)` is insufficient
 when `pred` takes `i32`. Across owners compare operation, physical spans,
-statement/tail role, checked types and internal targets. [Type origins](../../crates/kagari-analyzer/src/ide/type_origins.rs)
+boundary role, checked types and internal targets. [Type origins](../../crates/kagari-analyzer/src/ide/type_origins.rs)
 include physical providers of normalized types and written aliases. For collection
 literals compare the construction and insertion implementations as well. If
 `source()` binds differently in `check(source()).if`, drop that rewrite, not
 unrelated members. Disabling rewrites skips operand evidence, not `.await`.
 
 - `.if` evaluates its boolean once. `.not` must not select a custom operator.
+  Its value boundary requires the whole expression in its direct parent and
+  checks the destination for typed slots. A missing field name at the following
+  delimiter is local to the bare dot. In a boolean function tail `x.` supports
+  both `!x` and `return x;`: the value edit never inherits the tail semicolon.
 - `.val` and `.var` offer a fresh editable name, checking for capture including
   constructors. `.return` requires the direct final statement or tail and the
   exact return type of a synchronous named function or method.

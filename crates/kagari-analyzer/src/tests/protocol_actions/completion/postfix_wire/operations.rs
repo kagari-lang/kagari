@@ -11,11 +11,19 @@ use rstest::rstest;
 const SOURCE: &str = include_str!("../../../../../tests/fixtures/lsp/postfix-wire-operations.kgr");
 
 fn accept(text: &str, operand: &str, keyword: &str, snippet: &str) {
+    accept_prefix(text, operand, keyword, keyword, snippet);
+}
+
+fn accept_prefix(text: &str, operand: &str, prefix: &str, keyword: &str, snippet: &str) {
     let scratch = Scratch::new();
     let (mut client, file) = open(&scratch, text, true, InsertTextMode::AS_IS);
-    let anchor = format!("{operand}.{keyword}");
+    let anchor = format!("{operand}.{prefix}");
     let end = find_range(text, &anchor).end;
-    let menu = items(&mut client, &file, end);
+    let menu = if prefix.is_empty() {
+        triggered_items(&mut client, &file, end, ".")
+    } else {
+        items(&mut client, &file, end)
+    };
     let mut candidates = menu.iter().filter(|item| {
         item.kind == Some(CompletionItemKind::SNIPPET)
             && item.filter_text.as_deref() == Some(keyword)
@@ -80,12 +88,49 @@ fn not_preserves_the_operand_and_competes_with_the_real_method(
 }
 
 #[rstest]
+#[case::condition("if ready. {}", "")]
+#[case::initializer("val disabled = ready.;", "")]
+#[case::argument("consume(ready.);", "")]
+#[case::partial("consume(ready.no);", "no")]
+#[case::returned("return ready.not;", "not")]
+#[case::tail("ready.not", "not")]
+fn not_in_value_position_never_adds_a_semicolon(#[case] draft: &str, #[case] prefix: &str) {
+    let text = if draft.ends_with("not") || draft.starts_with("return") {
+        format!("{SOURCE}\nfn disabled(ready: bool) -> bool {{ {draft} }}")
+    } else {
+        format!(
+            "{}\nfn consume(x: bool) {{}}",
+            SOURCE.replace("visit(n);", draft)
+        )
+    };
+    accept_prefix(&text, "ready", prefix, "not", "!ready$0");
+}
+
+#[rstest]
 #[case::immutable("val")]
 #[case::mutable("var")]
 fn bindings_keep_the_existing_semicolon_and_next_call(#[case] keyword: &str) {
     let text = SOURCE.replace("visit(n);", &format!("bump(n).{keyword};"));
     let snippet = format!("{keyword} ${{1:extracted}} = bump(n)$0");
     accept(&text, "bump(n)", keyword, &snippet);
+}
+
+#[rstest]
+#[case::partial_if("ready", "i", "if", "if ready {\n        $0\n    }")]
+#[case::branch("ready", "if", "if", "if ready {\n        $0\n    }")]
+#[case::partial_loop("values", "fo", "for", "for _ in values {\n        $0\n    }")]
+#[case::loop_body("values", "for", "for", "for _ in values {\n        $0\n    }")]
+#[case::immutable("bump(n)", "val", "val", "val ${1:extracted} = bump(n);$0")]
+#[case::mutable("bump(n)", "var", "var", "var ${1:extracted} = bump(n);$0")]
+#[case::negation("ready", "not", "not", "!ready;$0")]
+fn before_next_statement_preserves_the_gap_and_call(
+    #[case] operand: &str,
+    #[case] prefix: &str,
+    #[case] label: &str,
+    #[case] snippet: &str,
+) {
+    let text = SOURCE.replace("visit(n);", &format!("{operand}.{prefix} // keep"));
+    accept_prefix(&text, operand, prefix, label, snippet);
 }
 
 #[test]

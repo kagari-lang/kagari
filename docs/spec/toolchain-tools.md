@@ -597,13 +597,23 @@ completion update retains the other preferences.
 snippet support, independently of `completion.callableSnippets` (even `none`).
 For `ready.if;`, the snippet `textEdit` replaces `if`, an `additionalTextEdits`
 entry deletes `ready.`, and `;` stays outside both ranges. `filterText` is the
-bare keyword. The server sorts snippets after real fields and methods without
+bare keyword. `detail` always previews the rewrite (e.g. `!expr`); clients with
+label details also receive that preview in `labelDetails.description`.
+The server sorts snippets after real fields and methods without
 preselection or commit characters. Clients control final ranking and acceptance.
 Ordinary members and the async `.await` keyword are not receiver rewrites.
 
-A rewrite needs a complete, checked single-line operand, a statement or
-supported tail boundary and agreement across owning projects. `.if` and `.not`
-operate on booleans; `.val` and `.var` introduce a fresh binding; `.return`
+Rewrites require a complete, checked single-line operand and agreement across
+owning projects. Statement rewrites preserve an existing `;`. At a unit tail or
+before a separate statement on the next line, `.val`, `.var` and standalone
+`.not` supply their own `;`; `.if`, `.for` and `.match` do not. Before another
+statement, type a nonempty suffix prefix (e.g. `ready.i`): a bare dot may start
+a multiline member access.
+
+`.if` and `.not` operate on booleans. Only `.not` also rewrites a whole condition,
+initializer, call argument, return value or boolean function tail without adding
+`;`, including immediately after the dot. It does not rewrite part of `!x.not`
+or `a && x.not`. `.val` and `.var` introduce a fresh binding; `.return`
 requires a matching final value directly in a synchronous named function or
 method. `.for` uses the checked iterable as written. `.match` expands a concrete
 enum up to 64 variants, otherwise inserting an empty arm list. The explicit

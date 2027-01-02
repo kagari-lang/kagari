@@ -59,6 +59,17 @@ fn unique<'a>(menu: &'a [CompletionItem], label: &str) -> &'a CompletionItem {
 
 fn split(item: &CompletionItem, delete: Range, end: Position, snippet: &str) {
     assert_eq!(item.kind, Some(CompletionItemKind::SNIPPET));
+    let preview = match item.label.as_str() {
+        "if" => "if expr { … }",
+        "not" => "!expr",
+        "val" => "val name = expr;",
+        "var" => "var name = expr;",
+        "return" => "return expr;",
+        "for" => "for _ in expr { … }",
+        "match" => "match expr { … }",
+        other => panic!("unexpected postfix {other}"),
+    };
+    assert_eq!(item.detail.as_deref(), Some(preview));
     assert_eq!(item.filter_text.as_deref(), Some(item.label.as_str()));
     assert!(item.preselect.is_none());
     assert!(item.commit_characters.is_none());
@@ -92,6 +103,7 @@ fn full_if_ranks_after_real_methods_and_applies_once_before_resolve() {
         end,
         "if ifx {\n        $0\n    }",
     );
+    assert!(branch.label_details.is_none());
     let imported = unique(&menu, "if_other");
     assert_eq!(imported.kind, Some(CompletionItemKind::METHOD));
     assert!(imported.additional_text_edits.is_some());
@@ -211,6 +223,9 @@ fn unsafe_operands_and_non_prefixes_do_not_rewrite_the_receiver() {
         ("ifx.ifx", "ifx."),
         ("ifx.ifx", "ifx.if"),
         ("ifx.ifx", "ifx.ifx"),
+        ("ifx.\n        ifx()", "ifx."),
+        ("ifx.i\n        (true)", "ifx.i"),
+        ("pred(false).if\n    pred(1)", "pred(false).if"),
         ("ifx.other", "ifx.other"),
         ("ifx.if()", "ifx.if"),
         ("!ifx.if", "!ifx.if"),
@@ -231,6 +246,9 @@ fn unsafe_operands_and_non_prefixes_do_not_rewrite_the_receiver() {
                 .any(|i| i.label == "if" || i.filter_text.as_deref() == Some("if")),
             "{expression}: {menu:?}"
         );
+        if expression == "ifx.\n        ifx()" {
+            assert_eq!(unique(&menu, "ifx").kind, Some(CompletionItemKind::METHOD));
+        }
         if expression == "ifx.ifx" {
             let method = unique(&menu, "ifx");
             check_primary(method, true, "ifx()$0", "");
@@ -365,7 +383,16 @@ fn same_bytes_do_not_keep_a_postfix_offer_alive_across_versions_reopens_or_opt_o
 fn resolve_preserves_both_edits_and_rejects_tampering_and_stale_inputs() {
     let scratch = Scratch::new();
     let text = MEMBERS.replace("ifx.ifx()", "pred(1).if");
-    let (mut client, file) = open(&scratch, &text, true, InsertTextMode::AS_IS);
+    let root = scratch.package("postfix", &text);
+    let file = file_uri(&root.join("root.kgr"));
+    let caps = from_value(json!({"textDocument": {"completion": {"completionItem": {
+        "snippetSupport": true, "labelDetailsSupport": true,
+        "resolveSupport": {"properties": ["documentation", "additionalTextEdits"]}
+    }}}}))
+    .unwrap();
+    let mut client =
+        TestLspClient::start_with_capabilities(&scratch.0, &[&root], Hooks::default(), caps);
+    client.open(&file, 1, &text);
     let end = find_range(&text, "pred(1).if").end;
     let menu = items(&mut client, &file, end);
     let branch = unique(&menu, "if");
@@ -393,7 +420,13 @@ fn resolve_preserves_both_edits_and_rejects_tampering_and_stale_inputs() {
     missing.additional_text_edits = None;
     let mut filter = branch.clone();
     filter.filter_text = Some("pred(1).if".into());
-    for altered in [primary, deletion, missing, filter] {
+    let mut preview = branch.clone();
+    preview.detail = None;
+    let mut label = branch.clone();
+    let details = label.label_details.as_mut().unwrap();
+    assert_eq!(details.description, branch.detail);
+    details.description = None;
+    for altered in [primary, deletion, missing, filter, preview, label] {
         let error = client
             .roundtrip::<ResolveCompletionItem>(altered)
             .unwrap_err();

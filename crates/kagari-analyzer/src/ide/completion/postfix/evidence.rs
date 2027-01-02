@@ -1,6 +1,9 @@
 //! Project a checked operand into evidence comparable across independent lowerings.
 
-use super::syntax::{Recovery, Site};
+use super::{
+    Boundary,
+    syntax::{Recovery, Site},
+};
 use crate::{
     file::{FileFacts, FileQueries},
     ide::type_origins::{TypeOrigins, TypeTargets},
@@ -273,7 +276,7 @@ fn receiver(
     }
     let (field, receiver) = field?;
     let body = facts.typed.body(owner)?;
-    let mut return_only = !site.statement_context;
+    let mut return_only = false;
     if body.is_valid() {
         return Some((receiver, return_only));
     }
@@ -316,10 +319,12 @@ fn receiver(
             // A partial `.ret;` discards the final value, leaving a unit
             // block. Only returning the value can repair this diagnostic.
             (DiagnosticKind::ReturnTypeMismatch { .. }, BodySourceKind::Block)
-                if site.statement_context && site.recovery == Recovery::Field && !return_only =>
+                if matches!(site.boundary, Some(Boundary::Statement { .. }))
+                    && site.recovery == Recovery::Field
+                    && !return_only =>
             {
                 return_only = true;
-                site.direct?.index()
+                site.direct?.0.index()
             }
             _ => return None,
         };

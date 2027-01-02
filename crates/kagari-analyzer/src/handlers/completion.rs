@@ -25,8 +25,9 @@ use kagari_source::{
     source::SourceFile,
 };
 use lsp_types::{
-    CompletionItem, CompletionItemKind, CompletionList, CompletionTextEdit, Documentation,
-    InsertTextFormat, MarkupContent, MarkupKind, Position, Range, TextEdit, Uri,
+    CompletionItem, CompletionItemKind, CompletionItemLabelDetails, CompletionList,
+    CompletionTextEdit, Documentation, InsertTextFormat, MarkupContent, MarkupKind, Position,
+    Range, TextEdit, Uri,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, to_value};
@@ -161,6 +162,7 @@ pub(crate) fn run(
                         continue;
                     };
                     data.postfix = true;
+                    detail = Some(plan.operation.preview().into());
                     additional_text_edits = Some(vec![deletion]);
                     Some(snippet)
                 }
@@ -180,10 +182,15 @@ pub(crate) fn run(
                 }
             };
             let (edit, format) = render::primary_edit(edit_range, spelling, snippet);
-            let mut label_details = if request.client.completion_labels {
-                detail.as_deref().and_then(render::signature)
-            } else {
+            let mut label_details = if !request.client.completion_labels {
                 None
+            } else if data.postfix {
+                Some(CompletionItemLabelDetails {
+                    description: detail.clone(),
+                    ..Default::default()
+                })
+            } else {
+                detail.as_deref().and_then(render::signature)
             };
             let import = route
                 .map(|route| (route.rank, &route.path, route.import.as_ref()))

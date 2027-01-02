@@ -670,12 +670,14 @@ fn postfix_owners(
     (client, file, b)
 }
 
-#[test]
-fn postfix_wire_requires_agreement_on_the_inner_call_not_just_its_type() {
+#[rstest]
+#[case::terminated(";")]
+#[case::before_call("\n    check(1);")]
+fn postfix_wire_requires_agreement_on_the_inner_call_not_just_its_type(#[case] after: &str) {
     let workspace = Scratch::new();
-    let source = POSTFIX_SHARED;
+    let source = POSTFIX_SHARED.replace(".ifx();", &format!(".ifx(){after}"));
     // `check` is the same parameter in both views. Only the inner call differs.
-    let (mut client, file, b) = postfix_owners(&workspace, source, LIB_BEFORE);
+    let (mut client, file, b) = postfix_owners(&workspace, &source, LIB_BEFORE);
     let disputed = MarkedSource::new(&source.replace(".ifx()", ".if$0"));
     client.open(&file, 1, &disputed.text);
     let menu = completion_items(&mut client, &file, disputed.caret(0));
@@ -717,6 +719,7 @@ fn postfix_wire_requires_agreement_on_the_inner_call_not_just_its_type() {
 
 #[rstest]
 #[case::negate("not", "bool", "ifx")]
+#[case::initializer("not", "bool", "not")]
 #[case::immutable("val", "bool", "ifx")]
 #[case::mutable("var", "bool", "ifx")]
 #[case::exit("return", "bool", "ifx")]
@@ -736,6 +739,11 @@ fn postfix_wire_disagreement_filters_only_the_rewrite(
     let text = POSTFIX_SHARED
         .replace("-> bool) {", &signature)
         .replace(".ifx();", &format!(".{keyword}$0;"));
+    let text = if member == "not" {
+        text.replace("check(source())", "val disabled = check(source())")
+    } else {
+        text
+    };
     let disputed = MarkedSource::new(&text);
     let shared = MarkedSource::new(&text.replace("source()", "42"));
     let (mut client, file, b) = postfix_owners(&workspace, &disputed.text, LIB_BEFORE);

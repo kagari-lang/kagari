@@ -32,17 +32,19 @@ fn apply_match(
 }
 
 #[rstest]
-#[case::prelude("", "todo()")]
-#[case::shadowed(", todo: bool", "core::panic::todo()")]
+#[case::prelude("", "todo()", ";")]
+#[case::before_call("", "todo()", "")]
+#[case::shadowed(", todo: bool", "core::panic::todo()", ";")]
 fn match_expands_all_payload_shapes_and_rechecks_the_applied_document(
     #[case] parameter: &str,
     #[case] call: &str,
+    #[case] terminator: &str,
 ) {
     let source = SOURCE.replace(
         "fn run(code: i32)",
         &format!("fn run(code: i32{parameter})"),
     );
-    let draft = source.replace("fetch(code);", "fetch(code).match;");
+    let draft = source.replace("fetch(code);", &format!("fetch(code).match{terminator}"));
     let scratch = Scratch::new();
     let (mut client, file) = open(&scratch, &draft, true, InsertTextMode::AS_IS);
     let expected = format!(
@@ -52,7 +54,10 @@ fn match_expands_all_payload_shapes_and_rechecks_the_applied_document(
     let snippet = format!("{}$0", expected.replace("{ .. }", r"{ .. \}"));
     let applied = apply_match(&mut client, &file, &draft, "fetch(code)", &snippet);
     let expanded = applied.replace("$0", "").replace(r"\}", "}");
-    assert_eq!(expanded, source.replace("fetch(code)", &expected));
+    assert_eq!(
+        expanded,
+        source.replace("fetch(code);", &format!("{expected}{terminator}"))
+    );
     let checked = format!("{expanded}\nfn control() {{ val sentinel: bool = 1; }}\n");
     recheck(&mut client, &file, &checked);
     for (name, pattern) in [

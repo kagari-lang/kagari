@@ -141,6 +141,45 @@ fn statement_terminators_follow_the_completed_expression_kind() {
 }
 
 #[test]
+fn invalid_attached_field_keyword_does_not_consume_the_next_line() {
+    for keyword in ["if", "for", "match", "val", "var"] {
+        let text = format!("fn f() {{ value.{keyword} // keep\r\n    next(); }}");
+        let parsed = parse(
+            &common::source(&text),
+            ParseOptions::default(),
+            &Default::default(),
+        )
+        .unwrap();
+        let module = parsed.module();
+        let body = common::first_function(&module).body().unwrap();
+        let diagnostics = parsed.diagnostics();
+        assert_eq!(diagnostics.len(), 2, "{keyword}: {diagnostics:?}");
+        assert_eq!(diagnostics[0].kind, DiagnosticKind::ExpectedFieldName);
+        assert_eq!(
+            diagnostics[1].kind,
+            DiagnosticKind::ExpectedStatementTerminator
+        );
+        let mut statements = body.statements();
+        let Some(StmtView::ExprStmt(first)) = statements.next() else {
+            panic!("{keyword}")
+        };
+        assert!(
+            matches!(first.expr(), Some(ExprView::FieldExpr(field)) if field.name_text().is_none())
+        );
+        let Some(StmtView::ExprStmt(next)) = statements.next() else {
+            panic!("{keyword}")
+        };
+        assert!(matches!(next.expr(), Some(ExprView::CallExpr(_))));
+        assert_eq!(
+            &text[next.body_span().start..next.body_span().end],
+            "next();"
+        );
+        assert!(statements.next().is_none());
+    }
+    common::parse_ok("fn f() { value.\n    next(); }");
+}
+
+#[test]
 fn bare_block_separates_a_grouped_tail_only_at_statement_start() {
     for block in [
         "if ok { return true; }",
