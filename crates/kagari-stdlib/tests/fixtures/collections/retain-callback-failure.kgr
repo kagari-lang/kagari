@@ -6,7 +6,7 @@ static var CALLS: i32 = 0;
 
 struct Item {
     val key: i32,
-    val tag: i32
+    val tag: i32,
 }
 
 impl PartialEq for Item {
@@ -28,32 +28,39 @@ fn tick() {
 pub fn retain_attempt() {
     CALLS = 0;
     RETAINED = Vec::from([1, 2, 3, 4]);
-    RETAINED.retain(
-        |value| {
-            tick();
-            value != 1
-        }
-    );
+    RETAINED.retain(|value| {
+        tick();
+        value != 1
+    });
 }
 
-pub fn retained() ->(i32, u64, i32, i32, i32) {
-    (CALLS, RETAINED.len(), RETAINED[0], RETAINED[1], RETAINED[2])
+pub fn retained() -> (i32, u64, i32, i32, i32, i32) {
+    (CALLS, RETAINED.len(), RETAINED[0], RETAINED[1], RETAINED[2], RETAINED[3])
 }
 
 pub fn dedup_attempt() {
     CALLS = 0;
-    DEDUPED = Vec::from(
-        [
-            Item { key: 1, tag: 10 },
-            Item { key: 1, tag: 11 },
-            Item { key: 2, tag: 20 },
-            Item { key: 2, tag: 21 },
-            Item { key: 3, tag: 30 }
-        ]
-    );
+    DEDUPED =
+        Vec::from(
+            [
+                Item { key: 1, tag: 10 },
+                Item { key: 1, tag: 11 },
+                Item { key: 2, tag: 20 },
+                Item { key: 2, tag: 21 },
+                Item { key: 3, tag: 30 },
+            ],
+        );
     DEDUPED.dedup();
 }
 
-pub fn deduped() ->(i32, u64, i32, i32, i32, i32) {
-    (CALLS, DEDUPED.len(), DEDUPED[0].tag, DEDUPED[1].tag, DEDUPED[2].tag, DEDUPED[3].tag)
+pub fn deduped() -> (i32, u64, i32, i32, i32, i32, i32) {
+    (
+        CALLS,
+        DEDUPED.len(),
+        DEDUPED[0].tag,
+        DEDUPED[1].tag,
+        DEDUPED[2].tag,
+        DEDUPED[3].tag,
+        DEDUPED[4].tag,
+    )
 }

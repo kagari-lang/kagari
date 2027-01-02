@@ -964,8 +964,15 @@ cursor on exhaustion. Only a fused cursor bypasses collection read checks.
   sort stages a run in a second buffer before
   copying a complete permutation back. A later comparison failure
   can leave earlier merges in place, never a lost or duplicated element.
-  `retain` and `dedup` preserve completed removals. The first committed reorder
-  or removal invalidates old cursors, not entry to the guarded method.
+  `retain` and `dedup` use two indices and no scratch storage. Slots before
+  `kept` are survivors in encounter order, `[kept, current)` contains rejects,
+  and the unread suffix is untouched. An accepted item swaps with the first
+  reject if there is a gap. All original edges remain traced through the last
+  callback. A single `Buffer.release` then clears the rejected suffix before
+  publishing the shorter length. Precheck the next revision at the first
+  rejection; publish it immediately after a swap or truncation, with no call
+  or back edge between mutation and publication. Rejection alone does not
+  invalidate a cursor. See [failure and quota semantics](../spec/collection-access.md#foundation-algorithms).
 - [VecDeque](../../library/std/std/collections/sequence/deque.kgr) owns the
   head and circular addressing. `index_set` checks the write guard and logical
   bounds before translating the offset from the current head. Replacement

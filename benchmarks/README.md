@@ -1309,6 +1309,19 @@ when the walk no longer exists), Runtime call replays, other effects,
 general Native invocations, allocations, charged
 bytes and collections on one warm call. See [collection evidence](../docs/performance/collections.md).
 
+### Vec compaction
+
+Build [vec_compaction](examples/vec_compaction/main.rs) instead of `storage_baseline`
+with the same feature pairs and `--reverse` protocol above. Use identical harness
+and fixture files on the original, lazy-scratch and zero-scratch revisions.
+`retain` and `dedup` reject none (`all`), only the second item (`one`) or three
+in four (`dense`) of 65,536 elements. `build,control` measures construction alone.
+Both source and stripped VM/eager JIT runs check length and every element against
+Rust. Only stripped calls are sampled: after three warmups, eleven fixed batches
+(2 VM or 8 JIT calls) or one `jit-dump` call. Fresh vectors for compaction, idle
+GC and result checks are outside each window. Rows use
+`cancellation,backend,operation,shape`; `work` starts with replays (no Host column).
+
 ## Frontend
 
 ```sh

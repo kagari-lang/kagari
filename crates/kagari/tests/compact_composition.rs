@@ -32,6 +32,10 @@ mod map_entry_record;
 mod language;
 
 #[cfg(feature = "stdlib")]
+#[path = "compact_composition/compaction.rs"]
+mod compaction;
+
+#[cfg(feature = "stdlib")]
 #[path = "compact_composition/domains.rs"]
 mod domains;
 

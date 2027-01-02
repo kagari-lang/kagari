@@ -1,0 +1,109 @@
+struct Row {
+    val bytes: [u8],
+}
+
+static val ROWS: Vec<Row> = Vec::from_fn(8, |i| Row { bytes: [i as u8; 4096] });
+static val CURSOR: std::collections::VecIter<Row> = ROWS.iter();
+static var EXTRA: [u8] = [];
+static var CALLS: u64 = 0;
+static var REQUEST: u64 = 0;
+
+fn visit(id: u8) {
+    CALLS += 1u64;
+    if id == 7u8 {
+        if REQUEST == 0u64 {
+            std::io::print("cancel compaction");
+        } else {
+            EXTRA = [id; REQUEST];
+        }
+    }
+}
+
+impl PartialEq for Row {
+    fn eq(self, other: Self) -> bool {
+        val id = other.bytes[0];
+        visit(id);
+        (self.bytes[0] < 7u8) == (id < 7u8)
+    }
+}
+
+impl Eq for Row {}
+
+pub fn prepare() -> bool {
+    ROWS.len() == 8 && ROWS[7].bytes[4095] == 7u8 && CURSOR.next().unwrap().bytes[0] == 0u8
+}
+
+pub fn compact(dedup: bool, request: u64) {
+    CALLS = 0;
+    REQUEST = request;
+    if dedup {
+        ROWS.dedup();
+    } else {
+        ROWS.retain(|row| {
+            val id = row.bytes[0];
+            visit(id);
+            id == 1u8 || id == 7u8
+        });
+    }
+}
+
+pub fn next_id() -> u8 {
+    CURSOR.next().unwrap().bytes[0]
+}
+
+pub fn inspect(dedup: bool, completed: bool) -> bool {
+    assert_eq(
+        CALLS,
+        if dedup {
+            7u64
+        } else {
+            8u64
+        },
+    );
+    if completed {
+        val first = if dedup {
+            0u8
+        } else {
+            1u8
+        };
+        assert_eq(EXTRA.len(), REQUEST);
+        if REQUEST > 0u64 {
+            assert_eq(EXTRA[REQUEST - 1u64], 7u8);
+        }
+        EXTRA = [];
+        return ROWS.len() == 2 && ROWS[0].bytes[0] == first && ROWS[1].bytes[0] == 7u8;
+    }
+    if ROWS.len() != 8 || !EXTRA.is_empty() {
+        return false;
+    }
+    for i in 0u64..8u64 {
+        val expected = if !dedup && i < 2u64 {
+            1u64 - i
+        } else {
+            i
+        };
+        assert_eq(ROWS[i].bytes[4095], expected as u8);
+    }
+    true
+}
+
+pub fn reuse(bytes: u64) -> bool {
+    EXTRA = [42u8; bytes];
+    ROWS.len() == 2 && ROWS[1].bytes[4095] == 7u8 && EXTRA[bytes - 1u64] == 42u8
+}
+
+pub fn sparse(dedup: bool) -> bool {
+    val values: Vec<u32> = Vec::from_fn(16384, |i| i as u32);
+    if dedup {
+        values[1] = 0u32;
+        values.dedup();
+    } else {
+        values.retain(|value| value != 1u32);
+    }
+    assert_eq(values.len(), 16383u64);
+    assert_eq(values[0], 0u32);
+    for i in 1u64..values.len() {
+        assert_eq(values[i], (i + 1u64) as u32);
+    }
+    true
+}

@@ -141,6 +141,36 @@ publication probes without work counters, entry page offsets moved from
 `0x0b0` to `0xd30` with identical alignment modulo 64. Placement is the
 working explanation; the specific CPU aliasing mechanism was not isolated.
 
+## Vec compaction: scratch versus live payloads
+
+[Matched calls](../../benchmarks/README.md#vec-compaction) against `3e915e7a0`,
+same machine, toolchain, locked Release settings and CPU 6 as the storage
+controls. Fresh target per arm, default jobs, warm dependencies for cancellation
+on. Seven serial rounds rotating the three arms and reversing within pairs;
+mean process system load 16.95%. Exclude export, link, compaction input setup,
+idle GC and verification. Warm paired ratios across VM, eager Cranelift and
+both cancellation configurations for 65,536 `i32` elements:
+
+| Shape | Two-pointer / original | Lazy tables / original |
+| --- | ---: | ---: |
+| Keep all | 0.4385–0.7067 | 0.3997–0.6729 |
+| Reject only the second | 0.5199–0.7794 | 1.0075–1.0332 |
+| Reject three in four | 0.1917–0.5043 | 0.9963–1.0308 |
+| Construction control | 0.9780–1.0319 | 0.9891–1.0122 |
+
+Separate locked dev `jit-dump` calls with warm dependencies showed `retain`
+falling from four allocations (1,048,624 B) to two (32 B), and `dedup` from
+three (1,048,608 B) to one (16 B). Construction work matched. Lazy tables
+were faster when retaining everything but cost an extra MiB even for one
+rejection. The two-pointer implementation keeps the original multiset through
+callback failure without either table.
+
+The [quota witness](../../crates/kagari/tests/fixtures/measurements/compaction-quota.kgr)
+keeps eight 4 KiB payloads live through the last callback. A 24 KiB draw fits
+at 64 KiB but not 48 KiB, where immediate release previously succeeded.
+An 8 KiB draw fits at 48 KiB. After truncation to two survivors and full GC,
+a 38 KiB draw fits. See the [failure contract](../spec/collection-access.md#foundation-algorithms).
+
 ## Spatial neighborhood selection
 
 The [spatial package](../spec/packages.md#reloadable-domain-packages) targets

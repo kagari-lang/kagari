@@ -151,7 +151,11 @@ the new item may already be present. Inspect the heap before retrying.
   `Eq` or `Hash`.
 - **Sorting**: Import `ListExt` for non-mutating `sorted` / `sorted_by` /
   `sorted_by_key`, and `MutableListExt` for in-place `sort` / `sort_by` /
-  `sort_by_key`. On concrete `Vec`, `retain` and `dedup` also mutate in place.
+  `sort_by_key`.
+- **Filtering in place**: `Vec.retain` and `Vec.dedup` need no temporary index
+  tables. Rejected elements still count against the heap quota until all
+  callbacks succeed. If a callback fails, every original element remains in
+  the vector, but some may have moved.
 - **Cursor invalidation**: Structurally growing, removing, or reordering a
   collection while holding an active cursor traps on that cursor's next read.
 

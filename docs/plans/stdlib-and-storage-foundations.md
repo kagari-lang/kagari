@@ -78,11 +78,8 @@ library (`S1`–`S3`) plus reloadable ordinary domain packages (`S4`).
   when `used != 0`, plus $O(1)$ clear when `used == 1`); (c) full cached
   `row.hash == hash` check preserved; (d) `table_eq` asymmetric reentrancy and
   reload-selected `Hash`/`Eq` with cached-hash rebuilds preserved.
-- **Zero-scratch compaction & atomic small-run sort (`C3`):** `retain`/`dedup`
-  use two-pointer `Buffer.swap` + deferred suffix `Buffer.release` (preserving
-  full original multiset until truncation; publish `revision` immediately after
-  each destructive op); small-run insertion sort uses atomic
-  `Buffer.shift_right` (100% permutation-on-failure preserved).
+- **Atomic small-run sort (`C3`):** use `Buffer.shift_right` to preserve the
+  [permutation on failure](../spec/collection-access.md#foundation-algorithms).
 - **Layout honesty:** `GROUP_WORDS = 3` (`SlotMap::Key(2)`, `Vec2(2)`, `Vec3(3)`, scalar `HashRow<i64, i64>(3)`);
   `Vec4`/`Quat`/`Mat3`/`Mat4` spill on VM and require VM+JIT benchmarks.
 
@@ -97,7 +94,7 @@ without bumping format or ABI versions.
 
 | Step | Scope | Key deliverables & exit criteria |
 | :-: | :--- | :--- |
-| **9** | **`C3` compaction & sort trials** | Independently benchmark & land: (a) two-pointer `Buffer.swap` + deferred suffix `release` vs lazy scratch on `retain`/`dedup` (including `[1,2,3,4]` → `[2,1,3,4]` trap witness & allocating-callback quota); (b) direct `Ord::cmp` + atomic `Buffer.shift_right` small-run insertion sort. |
+| **9b** | **`C3` sort** | Independently benchmark direct `Ord::cmp` and atomic `Buffer.shift_right` small-run insertion sort. |
 | **10** | **`HashMap` 2×2 trial (`C2` + `value HashRow`)** | Benchmark all 4 arms `{RefRow, value HashRow} × {dense positions/slots, ctrl:[u8]}` on VM+JIT, cancel off/on, collisions, 128-stride, tombstones, singleton erase/reinsert, sparse vs dense scans, rebuild peak quota and forced-GC release; land winning configuration(s). |
 | **11** | **Remaining `S2` micro-trials** | Measure `Vec`/`VecDeque` `0 → 4` initial growth, `hash_bucket` mixing and H2 extraction independently. Land only wins with clean negative controls. Do not reserve the input length for duplicate-heavy table constructors: it violates the existing [quota control](../../crates/kagari-stdlib/src/tests/execution/library_collections/array_constructors.rs). |
 | **12** | **`S3` tree fanout** | Select `B` empirically for [sorted collections](../spec/collection-access.md#sorted-maps-and-sets). Compare insert/delete, hits/misses and short/full ranges, including peak quota and GC; recheck split/merge witnesses at the chosen fanout. |

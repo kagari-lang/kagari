@@ -137,7 +137,8 @@ fn main() {
 ## 自定义键与排序
 
 - **自定义哈希键**：在用作 `HashMap`/`HashSet` 键的自定义结构体或枚举上添加 `#[derive(PartialEq, Eq, Hash)]`。键存放在表中期间，请勿修改参与相等性与哈希计算的字段。浮点数（`f32`/`f64`）不实现 `Eq` 与 `Hash`。
-- **排序**：导入 `ListExt` 获取不改原容器的 `sorted` / `sorted_by` / `sorted_by_key`；导入 `MutableListExt` 获取原地排序 `sort` / `sort_by` / `sort_by_key`。具体 `Vec` 还支持原地 `retain` 与 `dedup`。
+- **排序**：导入 `ListExt` 获取不改原容器的 `sorted` / `sorted_by` / `sorted_by_key`；导入 `MutableListExt` 获取原地排序 `sort` / `sort_by` / `sort_by_key`。
+- **原地筛选**：`Vec.retain` 与 `Vec.dedup` 不需要临时索引表。在所有回调成功前，待删除元素仍占用堆配额。如果回调失败，原有元素全部保留，但顺序可能改变。
 - **游标失效**：持有活跃迭代游标期间若通过其他别名对容器执行增删或重排，游标在下次读取时会安全触发 Trap。
 
 ## 延伸阅读

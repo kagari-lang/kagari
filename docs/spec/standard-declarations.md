@@ -544,8 +544,8 @@ and [payload accounting](host-interop.md#native-payload-accounting).
 
 Vec sorting, compaction and hash probes run in Script. A guard protects the
 logical owner across callbacks without lending a Rust slice. Stable sorting
-preserves the multiset on failure; completed removals and callback effects
-remain visible. See [algorithm guarantees](collection-access.md#foundation-algorithms).
+and compaction preserve the multiset on callback failure; completed reorders
+and callback effects remain visible. See [algorithm guarantees](collection-access.md#foundation-algorithms).
 
 Core adapters store cursors, callbacks and progress in ordinary Script objects
 and closures. Zip and chain retain both cursors. Construction performs no

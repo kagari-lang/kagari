@@ -749,53 +749,30 @@ impl<T> Vec<T> {
         if start >= length {
             return;
         }
-        // Only the unvisited suffix can be permuted. Track displaced slots in
-        // both directions so callbacks still see encounter order in linear time.
-        val positions = [0u64; length];
-        val originals = [0u64; length];
         var kept = start;
-        var original = start;
+        var current = start;
         var revision = self.revision;
-        while original < length {
-            val current = mapped_slot(positions, original);
-            val keep = accept(kept, self.buffer.read(current));
-            val target = if keep {
-                kept
-            } else {
-                self.length - 1u64
-            };
-            if !keep && self.length == length {
+        while current < length {
+            // [kept, current) holds only rejected items; the suffix is untouched.
+            if accept(kept, self.buffer.read(current)) {
+                if kept != current {
+                    self.buffer.swap(kept, current);
+                    self.revision = revision;
+                }
+                kept += 1u64;
+            } else if kept == current {
                 revision += 1u64;
                 if revision == 0u64 {
                     core::iter::fail_overflow();
                 }
             }
-            if current != target {
-                val displaced = mapped_slot(originals, target);
-                positions[displaced] = current + 1u64;
-                originals[current] = displaced + 1u64;
-                // A swap is itself a valid reorder if cancellation precedes release.
-                self.buffer.swap(current, target);
-                self.revision = revision;
-            }
-            if keep {
-                kept += 1u64;
-            } else {
-                self.buffer.release(target, 1u64);
-                self.length = target;
-                self.revision = revision;
-            }
-            original += 1u64;
+            current += 1u64;
         }
-    }
-}
-
-fn mapped_slot(mapping: [u64], index: u64) -> u64 {
-    val encoded = mapping[index];
-    if encoded == 0u64 {
-        index
-    } else {
-        encoded - 1u64
+        if kept < length {
+            self.buffer.release(kept, length - kept);
+            self.length = kept;
+            self.revision = revision;
+        }
     }
 }
 

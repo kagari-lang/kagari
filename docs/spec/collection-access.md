@@ -524,12 +524,24 @@ Sorting is stable. Key selectors run during comparisons without an implicit
 cached-key prepass. In-place algorithms preserve container identity and do not
 promise rollback on callback failure, receiver failure or cancellation.
 Vec sorting preserves the original element multiset; its order may change
-on failure. `retain` and `dedup` process elements in encounter order and keep
-survivors in order on success. On failure, completed removals stay committed;
-the accepted prefix retains its order and the unvisited suffix retains its
-values but is not guaranteed to retain its order. Completed callback effects
-remain visible.
-Comparator consistency is the caller's obligation; comparison counts are unspecified.
+on failure. Comparator consistency is the caller's obligation; comparison
+counts are unspecified.
+
+`retain` and `dedup` process elements in encounter order and preserve survivor
+order. Compaction uses no scratch allocation: it advances two indices and
+uses `Buffer.swap` to move survivors over rejected items. This does not exempt
+callbacks, closures or element transport from ordinary allocation charges.
+Only after the scan succeeds does one `Buffer.release` clear the rejected
+suffix and commit the shorter length. Rejected objects count against the
+live heap quota until that commit, so a later allocating callback can fail
+even if the final vector would fit.
+
+On a trap or cancellation before truncation, the original length and full
+multiset remain, including all rejected items. The accepted prefix stays in
+order, rejects may have moved and unvisited elements remain in their original
+slots. Completed swaps and callback effects stand. For example, rejecting 1,
+accepting 2 and trapping on 3 in `[1, 2, 3, 4]` leaves `[2, 1, 3, 4]` and
+invalidates live cursors. A rejection without a swap or truncation does not.
 
 Vec sorting, `retain` and `dedup` enter an exclusive guard on the shared
 sequence. Callbacks cannot access its slots through another alias, but unrelated
