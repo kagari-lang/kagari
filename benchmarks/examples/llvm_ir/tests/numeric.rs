@@ -81,7 +81,7 @@ macro_rules! compare {
 }
 
 #[test]
-#[ignore = "requires KAGARI_LLVM_BIN with LLVM 22.1.8 and a local linker"]
+#[ignore = "requires KAGARI_LLVM_BIN with LLVM 23.x and a local linker"]
 fn integer_domains() {
     let cancel = CancellationToken::default();
     let session = SourceSession::core(None, &cancel).unwrap();
@@ -120,7 +120,7 @@ fn integer_domains() {
 }
 
 #[test]
-#[ignore = "requires KAGARI_LLVM_BIN with LLVM 22.1.8 and a local linker"]
+#[ignore = "requires KAGARI_LLVM_BIN with LLVM 23.x and a local linker"]
 fn float_domains() {
     let cancel = CancellationToken::default();
     let session = SourceSession::core(None, &cancel).unwrap();
@@ -155,7 +155,7 @@ fn float_domains() {
 }
 
 #[test]
-#[ignore = "requires KAGARI_LLVM_BIN with LLVM 22.1.8 and a local linker"]
+#[ignore = "requires KAGARI_LLVM_BIN with LLVM 23.x and a local linker"]
 fn scalar_dispatch() {
     let cancel = CancellationToken::default();
     let session = SourceSession::core(None, &cancel).unwrap();
@@ -211,7 +211,7 @@ fn scalar_dispatch() {
 }
 
 #[test]
-#[ignore = "requires KAGARI_LLVM_BIN with LLVM 22.1.8 and a local linker"]
+#[ignore = "requires KAGARI_LLVM_BIN with LLVM 23.x and a local linker"]
 fn multiple_data_columns() {
     let cancel = CancellationToken::default();
     let session = SourceSession::core(None, &cancel).unwrap();

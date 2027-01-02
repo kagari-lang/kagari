@@ -9,7 +9,8 @@ import time
 
 
 ROOT = Path(__file__).resolve().parents[1]
-VERSION = "22.1.8"
+MAJOR = "23"
+SEMVER_RE = re.compile(rf"^{MAJOR}\.[0-9]+\.[0-9]+$")
 TRIPLE = "x86_64-pc-windows-msvc"
 LAYOUT = "e-m:w-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-f80:128-n8:16:32:64-S128"
 
@@ -92,7 +93,7 @@ define i32 @{name}(ptr %c, ptr %in, ptr %out) nounwind uwtable {{
     run(tools["opt"], "-S", "-verify-each", f"-passes=default<O{level}>", source, "-o", optimized)
     run(tools["llc"], f"-O{level}", f"-mtriple={TRIPLE}", "-mcpu=x86-64", "-mattr=+sse2",
         "-function-sections", "-filetype=obj", f"-pass-remarks-output={report}",
-        "-pass-remarks-filter=prologepilog", optimized, "-o", obj)
+        "-pass-remarks-filter=prolog-epilog", optimized, "-o", obj)
     elapsed = time.perf_counter() - start
     remarks = report.read_text()
     assert capture(r"^Function:\s+(\w+)$", remarks) == name
@@ -173,10 +174,11 @@ def main() -> None:
     tools = {name: args.llvm_bin / name for name in names}
     tools["lld-link"] = args.lld_link
     for path in tools.values():
-        version = run(path, "--version").splitlines()[0]
-        if VERSION not in version.split():
-            raise ValueError(f"{path} needs {VERSION}, got {version}")
-    print(f"LLVM and LLD {VERSION}, {TRIPLE}, x86-64 +sse2")
+        lines = run(path, "--version").splitlines()
+        line = lines[1] if lines and lines[0].strip() == "LLVM (http://llvm.org/):" and len(lines) > 1 else (lines[0] if lines else "")
+        if not any(SEMVER_RE.match(word) for word in line.split()):
+            raise ValueError(f"{path} needs LLVM/LLD {MAJOR}.x, got {line}")
+    print(f"LLVM and LLD {MAJOR}.x, {TRIPLE}, x86-64 +sse2")
     (ROOT / "target").mkdir(exist_ok=True)
     for level in (0, 2):
         with tempfile.TemporaryDirectory(dir=ROOT / "target") as folder:

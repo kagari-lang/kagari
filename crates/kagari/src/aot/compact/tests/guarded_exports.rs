@@ -214,7 +214,7 @@ fn independent_image_requires_ordinary_calls_before_entry() {
 
 #[rstest]
 #[case::reloadable_cranelift(AotBackend::Cranelift { jobs: NonZeroUsize::MIN })]
-#[ignore = "requires KAGARI_LLVM_BIN and lld-link 22.1.8"]
+#[ignore = "requires KAGARI_LLVM_BIN and lld-link 23.x"]
 #[case::static_llvm_package(AotBackend::Llvm)]
 fn package_range_loops_execute_as_native_entries(#[case] backend: AotBackend) {
     let cancel = CancellationToken::default();
