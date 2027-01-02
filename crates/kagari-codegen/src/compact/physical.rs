@@ -11,7 +11,9 @@ pub mod numeric;
 use super::guards::Guards;
 use crate::diagnostic::BackendCompileError;
 use kagari_exec::{
-    abi::representation::ValueType, jit::JitTrap, numeric_exec::payload::comparison::Comparison,
+    abi::{native_call::LeafHelper, representation::ValueType},
+    jit::JitTrap,
+    numeric_exec::payload::comparison::Comparison,
 };
 use kagari_types::arithmetic::OverflowPolicy;
 
@@ -50,7 +52,7 @@ pub enum Bin {
 pub enum Float<V> {
     Arithmetic(Math, V),
     Div(V),
-    Leaf { offset: usize, rhs: V },
+    Leaf { helper: LeafHelper, rhs: V },
     Neg,
     Compare(Comparison, V),
     Resize,
@@ -95,7 +97,7 @@ pub trait Emit {
 
     fn checked(&mut self, op: Math, signed: bool, x: Self::V, y: Self::V) -> (Self::V, Self::V);
 
-    fn word_leaf(&mut self, offset: usize, a: Self::V, b: Self::V) -> Self::V;
+    fn word_leaf(&mut self, helper: LeafHelper, a: Self::V, b: Self::V) -> Self::V;
 
     fn float(&mut self, bits: u32, op: Float<Self::V>, x: Self::V) -> Self::V;
 

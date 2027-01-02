@@ -217,21 +217,21 @@ fn verify_deployment(directory: &Path, cancel: &CancellationToken) -> Result<Dep
     )
     .map_err(|error| AotError(error.to_string()))?;
     let manifest = decoded.metadata();
-    if manifest.cancellation != EXECUTION_CANCELLATION {
+    if manifest.identity.cancellation != EXECUTION_CANCELLATION {
         return Err(AotError(
             "bundle execution cancellation policy mismatch".into(),
         ));
     }
     let bytecode = read_bounded(&directory.join(BYTECODE_FILE), MAX_ENVELOPE_BYTES, cancel)?;
-    if hash(&bytecode).as_bytes() != &manifest.bytecode_digest {
+    if hash(&bytecode).as_bytes() != &manifest.identity.bytecode_digest {
         return Err(AotError("bundle bytecode digest mismatch".into()));
     }
     check_cancel(cancel)?;
     if image_digest(
-        manifest.updates,
+        manifest.identity.updates,
         File::open(directory.join(IMAGE_FILE))?,
         cancel,
-    )? != manifest.image_digest
+    )? != manifest.deployment.image_digest
     {
         return Err(AotError(
             "bundle image is empty or its digest differs".into(),
@@ -242,7 +242,7 @@ fn verify_deployment(directory: &Path, cancel: &CancellationToken) -> Result<Dep
     if artifact.kind() != ArtifactKind::Package {
         return Err(AotError("AOT bundle requires a bytecode package".into()));
     }
-    let updates = manifest.updates;
+    let updates = manifest.identity.updates;
     let bodies = bundle::verify_bodies(decoded, artifact.program(), cancel)
         .map_err(|error| AotError(error.to_string()))?;
     Ok(Deployment {

@@ -1,0 +1,22 @@
+[package]
+name = "kagari-wasm-pack"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+publish = false
+
+[features]
+cancellation = ["kagari-codegen-wasm/cancellation", "kagari-wasm-aot/cancellation"]
+
+[dependencies]
+kagari-base.workspace = true
+kagari-bytecode.workspace = true
+kagari-exec.workspace = true
+kagari-codegen-wasm = { path = "../kagari-codegen-wasm" }
+kagari-wasm-aot = { path = "../kagari-wasm-aot" }
+tempfile = "3"
+blake3 = "1"
+
+[dev-dependencies]
+kagari = { workspace = true, default-features = false, features = ["source"] }
+kagari-source.workspace = true

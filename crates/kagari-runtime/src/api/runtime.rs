@@ -9,6 +9,8 @@ mod host;
 mod native;
 pub(crate) mod reflection;
 
+#[cfg(all(feature = "wasm-backend", target_arch = "wasm32"))]
+use std::sync::Weak;
 use std::{any::Any, marker::PhantomData, sync::Arc, task::Waker};
 
 #[cfg(feature = "gc-stress")]
@@ -43,6 +45,48 @@ pub struct Runtime {
 }
 
 impl Runtime {
+    /// Attach a trusted fixed-frame executor to this actor. The selector
+    /// receives actor ID, defining image and wire body. Zero declines.
+    /// `limit` bounds logical depth across both tiers and Host reentry.
+    /// Use `u32::MAX` to rely on the actor's execution storage budget.
+    ///
+    /// # Safety
+    /// The selected code must implement the exact verified body in this
+    /// instance's memory. The synchronous driver must never retain pointers,
+    /// access another activation or resume an instance after an engine trap.
+    #[cfg(all(feature = "wasm-backend", target_arch = "wasm32"))]
+    pub unsafe fn install_wasm(
+        &mut self,
+        actor: u32,
+        limit: u32,
+        select: fn(u32, u64, u32) -> u32,
+        invoke: unsafe fn(u32, u32, u32, u32, u32) -> i32,
+    ) -> u64 {
+        self.vm.install_wasm(actor, limit, select, invoke)
+    }
+
+    /// Defining image, wire body and weak lease for each active binding.
+    #[cfg(all(feature = "wasm-backend", target_arch = "wasm32"))]
+    pub fn wasm_units(&self) -> impl Iterator<Item = (u64, u32, Weak<dyn Any>)> + '_ {
+        self.vm.wasm_units()
+    }
+
+    /// Non-reentrant signal reader sampled only at execution polls.
+    #[cfg(all(
+        feature = "wasm-backend",
+        feature = "cancellation",
+        target_arch = "wasm32"
+    ))]
+    pub fn wasm_signal(&mut self, sample: fn(u32) -> bool) {
+        self.vm.wasm_signal(sample);
+    }
+
+    /// Number of compiled and interpreted fresh entries since installation.
+    #[cfg(all(feature = "wasm-backend", target_arch = "wasm32"))]
+    pub fn wasm_entries(&self) -> (u64, u64) {
+        self.vm.wasm_entries()
+    }
+
     pub(super) fn new(vm: Vm) -> Self {
         Self { vm, watchdog: None }
     }

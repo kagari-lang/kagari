@@ -41,6 +41,7 @@ use kagari_exec::{
         GroupResult, JitBlock, JitBody, JitEntry, JitImage, JitInstruction, JitSlot, JitTrap,
         JumpKind, NativeSsa, PollSite, ScalarCondition, ScalarOperand, ScalarTerminator, Selection,
     },
+    layout::TargetLayout,
     protocol_exec::hashing::ScalarHash,
     roots::LocalRoots,
 };
@@ -139,6 +140,18 @@ pub fn project_image(
     )
 }
 
+/// Consume an unlinked seal so foreign storage choices cannot escape
+/// into a host installation. Preserve wire numbering on optional misses.
+pub fn project_for_target(
+    mut program: VerifiedCompactProgram,
+    target: TargetLayout,
+    cancel: &CancellationToken,
+) -> Result<Vec<Option<JitBody>>, ProjectionError> {
+    check(cancel)?;
+    program.retarget(target, cancel)?;
+    project_image(&program, cancel)
+}
+
 fn project_bodies(
     program: &VerifiedCompactProgram,
     request: ProjectionRequest,
@@ -202,7 +215,8 @@ pub fn project(
     check(cancel)?;
     let invalid = || ProjectionError::Function(id);
     let function = program.function(id).ok_or_else(invalid)?;
-    let pc_limit = if EXECUTION_CANCELLATION {
+    let target = program.storage_layouts().target();
+    let pc_limit = if EXECUTION_CANCELLATION && target.packed_polls() {
         PollSite::PC_LIMIT
     } else {
         JitTrap::PC_LIMIT

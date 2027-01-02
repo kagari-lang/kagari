@@ -14,6 +14,11 @@ use thiserror::Error;
 /// Entries are indexed by a zero-based u32. No value is reserved in this table.
 pub const MAX_PORTABLE_IDENTITY_RECORDS: usize = (u32::MAX as usize).saturating_add(1);
 
+fn fits_record_count(count: usize) -> bool {
+    // Check the last index directly, even when usize cannot express 2^32.
+    u32::try_from(count.saturating_sub(1)).is_ok()
+}
+
 fn records<'de, D, T>(deserializer: D) -> Result<Vec<T>, D::Error>
 where
     D: Deserializer<'de>,
@@ -140,7 +145,7 @@ impl PortableDefinitionTable {
                 if !required.insert(id) {
                     break;
                 }
-                if required.len() > MAX_PORTABLE_IDENTITY_RECORDS {
+                if !fits_record_count(required.len()) {
                     return Err(PortableDefinitionError::RecordLimit);
                 }
                 current = id.parent();
@@ -258,9 +263,9 @@ impl PortableDefinitionTable {
     }
 
     fn within_record_limit(&self) -> bool {
-        self.modules.len() <= MAX_PORTABLE_IDENTITY_RECORDS
-            && self.symbols.len() <= MAX_PORTABLE_IDENTITY_RECORDS
-            && self.nodes.len() <= MAX_PORTABLE_IDENTITY_RECORDS
+        [self.modules.len(), self.symbols.len(), self.nodes.len()]
+            .into_iter()
+            .all(fits_record_count)
     }
 
     fn checked_symbols(
@@ -479,10 +484,13 @@ mod tests {
 
     #[test]
     fn table_length_prefix_is_bounded_before_elements_are_decoded() {
+        assert!(fits_record_count(0));
+        assert!(fits_record_count(MAX_PORTABLE_IDENTITY_RECORDS));
         // Supply the actual declared length without allocating the elements.
         let Some(oversized) = MAX_PORTABLE_IDENTITY_RECORDS.checked_add(1) else {
             return;
         };
+        assert!(!fits_record_count(oversized));
         let elements = repeat_n(0u8, oversized);
         let error = records::<_, u8>(SeqDeserializer::<_, ValueError>::new(elements)).unwrap_err();
         assert_eq!(

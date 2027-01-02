@@ -11,6 +11,7 @@ description = "Virtual machine, garbage collector and host bindings for Kagari"
 [features]
 gc-stats = []
 default = []
+wasm-backend = []
 debugger = []
 gc-stress = ["kagari-exec/gc-stress"]
 jit-call-controls = ["kagari-exec/jit-call-controls"]

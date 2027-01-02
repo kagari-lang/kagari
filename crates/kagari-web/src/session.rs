@@ -3,6 +3,12 @@ mod result;
 #[cfg(test)]
 mod tests;
 
+#[cfg(all(
+    feature = "wasm-backend",
+    target_arch = "wasm32",
+    target_os = "unknown"
+))]
+use crate::wasm::{self, Actor};
 use crate::{
     ARTIFACT_BYTES,
     output::{self, Output},
@@ -26,6 +32,13 @@ use std::{
     fmt::Display,
     sync::{Arc, Mutex},
 };
+#[cfg(all(
+    feature = "wasm-backend",
+    feature = "cancellation",
+    target_arch = "wasm32",
+    target_os = "unknown"
+))]
+use wasm_bindgen::JsValue;
 
 pub(super) struct Session {
     engine: Engine,
@@ -34,12 +47,22 @@ pub(super) struct Session {
     // Drop the task (which requests cancellation) before destroying its actor.
     active: Option<EntryTask>,
     runtime: Option<Runtime>,
+    #[cfg(all(
+        feature = "wasm-backend",
+        target_arch = "wasm32",
+        target_os = "unknown"
+    ))]
+    wasm: Option<Actor>,
     output: Arc<Mutex<Output>>,
 }
 
 impl Session {
     pub(super) fn new() -> Result<Self, String> {
         let output = Arc::new(Mutex::new(Output::default()));
+        Self::with_output(output)
+    }
+
+    fn with_output(output: Arc<Mutex<Output>>) -> Result<Self, String> {
         let bindings = output::bindings(Arc::clone(&output));
         let cancel = CancellationToken::default();
         #[cfg(feature = "source")]
@@ -61,6 +84,12 @@ impl Session {
             source,
             active: None,
             runtime: None,
+            #[cfg(all(
+                feature = "wasm-backend",
+                target_arch = "wasm32",
+                target_os = "unknown"
+            ))]
+            wasm: None,
             output,
         })
     }
@@ -116,6 +145,14 @@ impl Session {
         let Some(runtime) = &mut self.runtime else {
             return self.reject("WEB_NO_PROGRAM", "compile or load an artifact first");
         };
+        #[cfg(all(
+            feature = "wasm-backend",
+            target_arch = "wasm32",
+            target_os = "unknown"
+        ))]
+        if let Some(actor) = &mut self.wasm {
+            actor.sync();
+        }
         let response = match runtime.start_entry() {
             Ok(task) => {
                 self.active = Some(task);
@@ -131,7 +168,23 @@ impl Session {
             return self.reject("WEB_NO_RUN", "start a run first");
         };
         let runtime = self.runtime.as_mut().expect("active entry owns an actor");
+        #[cfg(all(
+            feature = "wasm-backend",
+            target_arch = "wasm32",
+            target_os = "unknown"
+        ))]
+        if let Some(actor) = &mut self.wasm {
+            actor.sync();
+        }
         let status = runtime.drive_ready();
+        #[cfg(all(
+            feature = "wasm-backend",
+            target_arch = "wasm32",
+            target_os = "unknown"
+        ))]
+        if let Some(actor) = &mut self.wasm {
+            actor.sync();
+        }
         // Actor readiness describes all tasks; it cannot tell us how this entry ended.
         let response = if let Some(outcome) = task.outcome() {
             self.active.take();
@@ -170,6 +223,14 @@ impl Session {
         // work and releases its roots without running queued script during reset.
         self.active = None;
         self.runtime = None;
+        #[cfg(all(
+            feature = "wasm-backend",
+            target_arch = "wasm32",
+            target_os = "unknown"
+        ))]
+        {
+            self.wasm = None;
+        }
         self.respond(Response::new("idle"))
     }
 
@@ -182,9 +243,33 @@ impl Session {
         product: VerifiedCompactProgram,
         link_error: impl FnOnce(&LinkError) -> WebError,
     ) -> String {
+        #[cfg(all(
+            feature = "wasm-backend",
+            target_arch = "wasm32",
+            target_os = "unknown"
+        ))]
+        let prepared = wasm::prepare(&product);
         let response = match self.engine.link(product, &CancellationToken::default()) {
             Ok(program) => {
-                self.runtime = Some(program.runtime(Default::default()));
+                #[cfg(all(
+                    feature = "wasm-backend",
+                    target_arch = "wasm32",
+                    target_os = "unknown"
+                ))]
+                {
+                    let program = program.into_shared();
+                    let mut runtime = program.runtime(Default::default());
+                    self.wasm = Actor::new(program, &mut runtime, prepared);
+                    self.runtime = Some(runtime);
+                }
+                #[cfg(not(all(
+                    feature = "wasm-backend",
+                    target_arch = "wasm32",
+                    target_os = "unknown"
+                )))]
+                {
+                    self.runtime = Some(program.runtime(Default::default()));
+                }
                 Response::new("ready")
             }
             Err(error) => Response::error(link_error(&error)),
@@ -198,5 +283,61 @@ impl Session {
 
     fn respond(&self, response: Response) -> String {
         output::respond(&self.output, response)
+    }
+}
+
+#[cfg(all(
+    feature = "wasm-backend",
+    target_arch = "wasm32",
+    target_os = "unknown"
+))]
+impl Session {
+    pub(super) fn fork(&self, fixed: bool) -> Result<Self, String> {
+        let (runtime, actor) = self
+            .wasm
+            .as_ref()
+            .and_then(|a| a.fork(fixed))
+            .ok_or_else(|| self.reject("WEB_NO_PROGRAM", "no actor available"))?;
+        let mut fork = Self::with_output(self.output.clone())?;
+        fork.runtime = Some(runtime);
+        fork.wasm = Some(actor);
+        Ok(fork)
+    }
+
+    pub(super) fn patch(&mut self, bytes: &[u8], compile: bool) -> String {
+        if self.active.is_some() {
+            return self.reject("WEB_BUSY", "active actor");
+        }
+        if bytes.len() > ARTIFACT_BYTES {
+            return self.reject("WEB_ARTIFACT_LIMIT", "patch too large");
+        }
+        let Some(actor) = &mut self.wasm else {
+            return self.reject("WEB_NO_PROGRAM", "no actor available");
+        };
+        match actor.patch(bytes, compile) {
+            Ok(()) => self.respond(Response::new("ready")),
+            Err(error) => self.reject("WEB_PATCH", error),
+        }
+    }
+
+    #[cfg(feature = "cancellation")]
+    pub(super) fn signal(&mut self, buffer: JsValue) -> bool {
+        match (&self.wasm, &mut self.runtime) {
+            (Some(actor), Some(runtime)) => actor.signal(runtime, buffer),
+            _ => false,
+        }
+    }
+
+    pub(super) fn wasm_stats(&self) -> Vec<u64> {
+        let (compiled, vm) = self
+            .runtime
+            .as_ref()
+            .map(Runtime::wasm_entries)
+            .unwrap_or_default();
+        vec![
+            compiled,
+            vm,
+            self.wasm.as_ref().map_or(0, |a| a.slots() as u64),
+        ]
     }
 }

@@ -55,7 +55,7 @@ impl EnumStorage {
         has_buffer: bool,
     ) -> Self {
         let (storage, buffer) = Self::candidate(variants, packed);
-        Self::bind(storage, buffer, usize::BITS, has_buffer)
+        Self::bind(storage, buffer, packed.target().root_bits(), has_buffer)
     }
 
     fn bind(storage: Self, buffer: Option<u8>, root_bits: u32, has_buffer: bool) -> Self {
@@ -397,7 +397,7 @@ impl ModuleLayout {
                     plan.buffer = None;
                     plan.storage = bound;
                 } else {
-                    plan.bind(usize::BITS, has_buffer);
+                    plan.bind(packed.target().root_bits(), has_buffer);
                     storage.insert(ty.clone(), plan.storage);
                 }
             }

@@ -1,0 +1,138 @@
+use bridge::{Loan, borrowed};
+
+use core::cmp::PartialOrd;
+
+struct Point {
+    var x: i32,
+}
+
+fn read(p: Point) -> i32 {
+    p.x
+}
+
+fn build(n: i32) -> Point {
+    val x = Point { x: n };
+    val y = Point { x: read(x) + 2 };
+    val z = Point { x: read(y) + 3 };
+    val list = [x, y, z];
+    list[2]
+}
+
+fn update(p: Point, n: i32) {
+    val changed = build(n);
+    p.x += read(changed);
+}
+
+fn middle(n: i32) -> i32 {
+    read(build(n))
+}
+
+pub fn nested(n: i32) -> i32 {
+    if n < 0 {
+        return 1 + nested(n + 1);
+    }
+    val row = [build(n), build(n), build(n), build(n), build(n), build(n), build(n), build(n)];
+    val count = [n, n, n, n, n, n, n, n, n, n, n, n, n, n, n, n];
+    read(row[7]) - count[15] - 5 + 12 / n
+}
+
+struct View {
+    val items: [Point],
+    var pending: Point,
+    var count: i64,
+}
+
+static val SAVED: [Point] = [Point { x: 0 }; 129];
+
+trait ReadView {
+    fn at(self, index: u64) -> i32;
+}
+
+impl ReadView for View {
+    fn at(self, index: u64) -> i32 {
+        self.items[index].x
+    }
+}
+
+fn inspect(view: ReadView, index: u64) -> i32 {
+    view.at(index)
+}
+
+fn cards(size: u64) -> i32 {
+    val p = Point { x: 7 };
+    val items = [p; size];
+    val view = View { items: items, pending: p, count: 99i64 };
+    val readonly: ReadView = view;
+    view.pending = build(6);
+    view.count += 1;
+    val first = build(4);
+    val last = build(8);
+    items[0] = first;
+    items[size - 1] = last;
+    val check = build(2);
+    inspect(readonly, 0) +
+        inspect(readonly, size - 1) +
+        view.pending.x +
+        (view.count as i32) +
+        check.x
+}
+
+enum Marker {
+    Empty,
+    Value(i32),
+}
+
+fn boxed(n: i32) -> i32 {
+    val items = [Marker::Empty; 65];
+    items[64] = Marker::Value(n);
+    val check = build(2);
+    unbox(items[64]) + check.x
+}
+
+fn unbox(item: Marker) -> i32 {
+    match item {
+        Marker::Value(x) => x,
+        Marker::Empty => 0,
+    }
+}
+
+fn prefix(index: u64) -> i32 {
+    SAVED[64] = build(37);
+    SAVED[index] = build(0);
+    0
+}
+
+fn swap(n: i32, left: i32, right: i32) -> i32 {
+    if n > 0 {
+        return swap(n - 1, right, left);
+    }
+    left
+}
+
+pub fn run(loan: Loan, n: i32) -> i32 {
+    if n > 1000 {
+        return swap(n, 11, 19);
+    }
+    if n > 200 {
+        return prefix(4294967296u64);
+    }
+    if n > 150 {
+        return SAVED[64].x;
+    }
+    if n == 50 {
+        return boxed(n);
+    }
+    if n > 50 {
+        return cards(n as u64);
+    }
+    val p = Point { x: n };
+    update(p, n);
+    val x = middle(n);
+    val z = borrowed(loan, n);
+    val y = read(p);
+    x + y + z
+}
+
+pub fn main() -> i32 {
+    nested(1)
+}

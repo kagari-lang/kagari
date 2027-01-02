@@ -246,7 +246,12 @@ impl Analysis {
         let mut has_polls = false;
         for site in Poll::sites(body) {
             check_cancel(cancel)?;
-            if site.in_frame(&body.ssa.working, input).is_none() {
+            let valid = if budget.target.packed_polls() {
+                site.in_frame(&body.ssa.working, input).is_some()
+            } else {
+                body.ssa.working.scopes.is_empty() && site.word().is_some()
+            };
+            if !valid {
                 return Err(BackendCompileError::unsupported(
                     "native poll origin is out of range",
                 ));

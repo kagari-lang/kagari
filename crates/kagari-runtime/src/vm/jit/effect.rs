@@ -42,7 +42,7 @@ pub(super) unsafe extern "C" fn native_effect(runtime: *mut c_void, pc: usize) -
 }
 
 impl Execution<'_> {
-    fn run_jit_effect(
+    pub(in crate::vm) fn run_jit_effect(
         &mut self,
         pc: usize,
         origin: &mut FaultOrigin,

@@ -6,6 +6,7 @@ use kagari_base::cancellation::CancellationToken;
 use kagari_exec::{
     abi::representation::ValueType,
     jit::{CallArgs, JitBody, JitSlot, ScalarSnapshot},
+    layout::TargetLayout,
     numeric_exec::payload::comparison::Comparison,
 };
 
@@ -65,6 +66,10 @@ pub trait Memory: Emit {
     type Miss: Copy;
 
     fn body(&self) -> &JitBody;
+
+    fn target(&self) -> TargetLayout {
+        TargetLayout::NATIVE64
+    }
 
     fn direct_heap(&self) -> bool;
 

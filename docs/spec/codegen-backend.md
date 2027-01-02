@@ -303,6 +303,106 @@ their original call edges. An entered body never
 restarts through another backend. AOT deployment pairs the exact artifact,
 manifest and trusted dynamic library. See [JIT](jit.md) and [AOT](aot.md).
 
+## Core WebAssembly scalar producer
+
+[`project_for_target`](../../crates/kagari-bytecode/src/native/jit.rs) consumes
+an unlinked verification seal. For `TargetLayout::WASM32`, the
+[producer](../../crates/kagari-codegen-wasm/src/lib.rs) accepts root-free
+scalar bodies and their complete acyclic direct calls in a static installation.
+The caller must keep these bindings fixed. A missing export requests VM
+execution before entry. Managed operations, recursive calls, Runtime transfers
+and bodies exceeding the emitter's limits stay on that route. Compilation
+cancellation aborts the image. Only the banked variant below can enter a Runtime actor.
+
+Each module imports unshared wasm32 `memory` (at least one page), an actor
+`dispatch` table (zero or more `funcref` entries), and three noncollecting
+binary leaves from `kagari`. The operands and result of `kagari_hash_scalar`,
+`kagari_f32_rem` and `kagari_f64_rem` use `i64`, `f32` and `f64` respectively.
+The module has no start function or active segments. It uses Core Wasm with
+sign extension, saturating conversions, multi-value and bulk memory.
+
+An exported `entry_<wire>` accepts three `i32` offsets into that memory
+and returns an `i32` status. The caller supplies valid disjoint regions for
+the [context](../../crates/kagari-codegen-wasm/src/abi.rs), argument words
+and output words. Each bank word occupies eight little-endian bytes.
+Signed I32 values extend their sign, while `u8`, `u16` and `u32` use
+zero-extended I64 carriers. Float transfers preserve the exact IEEE bits.
+[Arithmetic and conversions](value-semantics.md#explicit-integer-arithmetic)
+obey the verified product's overflow policy.
+
+| Context byte offset | Meaning |
+| --- | --- |
+| 0, 4 | Current logical depth and limit, both unsigned i32 |
+| 8 | i32 address of the cancellation byte when polling is enabled |
+| 12 | Actual terminal Return word PC on success, i32 |
+| 16 | i64 encoded `JitTrapOrigin` on failure, zero for a local failure |
+
+Private cores return a payload and control word as two i64 results using
+the [shared call protocol](../../crates/kagari-codegen/src/compact/physical/call.rs).
+Public status zero publishes the return PC and the result, including the
+trailing `GroupResult::marker()` for a group. Failure leaves the output
+and return PC untouched. Negative statuses carry the trap and 24-bit word
+PC. Positive status 8 rejects entry at the logical depth limit before
+incrementing. An admitted core restores depth once on every exit.
+Enabled polls read the pointed-to byte before calls and on taken loop
+edges. A script fault exits through generated control flow. Engine faults
+invalidate the instance.
+
+### Core Wasm fixed frames
+
+The default-off Runtime feature `wasm-backend` accepts trusted
+`emit_banked` output on wasm32. The actor selects a wrapper by the
+defining image and original body address at fresh synchronous admission.
+A missing wrapper leaves the admitted frame to the VM. All calls, including
+ordinary calls to compiled functions, use the adopted Runtime bindings.
+The producer performs no cross-body expansion. The Runtime uses its own
+memory32 instance for both banks and all managed objects.
+
+The [context](../../crates/kagari-exec/src/abi/wasm.rs) additionally
+contains the Reference Bank and Scalar Bank bases at offsets 24 and 28,
+and an eight-byte scalar reply at 32. A synchronous import
+`kagari_transfer(ctx, arg, kind) -> i32` uses four i32 carriers. Effect
+and call requests name the original instruction word. The barrier
+request names an already modified parent. A call checks cancellation once
+in Runtime. An enabled loop poll reads the borrowed signal byte.
+Logical depth counts admitted frames including interpreted children and
+Host reentry. An explicit embedder depth limit applies across both tiers.
+Deep ordinary calls continue in the iterative VM before entering another
+compiled wrapper. The browser and Static hosts rely on Runtime's stack
+byte budget for Script depth. Each activation owns its fault, output and
+guard floor. No engine trap permits instance reuse.
+
+Verified fields and fixed arrays use the target heap layout. An index
+must pass its unsigned full-width bounds check or have a proven in-range
+guard before narrowing to a linear address. Earlier stores survive a trap.
+
+A certified scalar self-tail edge requests restart at its original word.
+Runtime checks the adopted target and frame. An eligible restart polls
+once before copying the outgoing snapshot to the parameter prefix. Status
+7 branches to an ordinary Core loop with the same logical depth. A refused
+restart uses ordinary call dispatch and its single poll. No Wasm tail-call
+extension is required.
+
+### Browser Wasm-JIT
+
+The optional `kagari-web/wasm-backend` feature accepts source and
+artifact-only builds. Generated children import the owning wasm-bindgen
+memory and a private actor table. Compilation requires appropriate CSP
+permission (typically `'wasm-unsafe-eval'`). Children have no start,
+data or element sections. JavaScript borrows fresh buffer views for each
+transfer. Compilation, validation or table allocation failure leaves VM
+execution available before entry. A fatal engine trap requires a fresh Worker.
+
+Every table slot accepts three memory32 pointers (context, argument window,
+output) and returns i32 status. The interpreter trampoline returns 9 before
+execution. The host never retries a failed body. `BrowserSession.patch`
+accepts binary patches against the exact predecessor with write authority
+limited to the application root. A rejected patch leaves the publication
+unchanged. `fork_actor(false)` subscribes an isolated actor to that publication.
+A fixed fork keeps its initial bindings. Both share the browser output sink.
+[Call selection](module-activation.md#live-installations-and-call-selection)
+applies even inside retained compiled closures.
+
 ## Current Cranelift subset
 
 JIT and AOT handle eligible synchronous bodies with Compact control flow,

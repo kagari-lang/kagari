@@ -1,0 +1,153 @@
+use core::cmp::PartialOrd;
+
+use core::hash::Hash;
+
+pub fn add(x: i64, y: i64) -> i64 {
+    x + y
+}
+
+pub fn sub(x: i64, y: i64) -> i64 {
+    x - y
+}
+
+pub fn mul(x: i64, y: i64) -> i64 {
+    x * y
+}
+
+pub fn uadd(x: u64, y: u64) -> u64 {
+    x + y
+}
+
+pub fn usub(x: u64, y: u64) -> u64 {
+    x - y
+}
+
+pub fn umul(x: u64, y: u64) -> u64 {
+    x * y
+}
+
+pub fn divide(x: i64, y: i64) -> i64 {
+    x / y
+}
+
+pub fn remainder(x: i64, y: i64) -> i64 {
+    x % y
+}
+
+pub fn intermediate(x: i64, y: i64) -> i64 {
+    (x + 3i64) / y - 4i64
+}
+
+pub fn shifted(x: u8, y: i64) -> u8 {
+    x << y
+}
+
+pub fn byte(x: u8, y: u8) -> u8 {
+    x + y
+}
+
+pub fn short(x: u16, y: u16) -> u16 {
+    x * y
+}
+
+pub fn word(x: u32, y: u32) -> u32 {
+    x + y
+}
+
+pub fn narrow(x: i8, y: i8) -> i8 {
+    x * y
+}
+
+pub fn sat_i8(x: f64) -> i8 {
+    x as i8
+}
+
+pub fn sat_i16(x: f64) -> i16 {
+    x as i16
+}
+
+pub fn sat_u8(x: f64) -> u8 {
+    x as u8
+}
+
+pub fn sat_u16(x: f64) -> u16 {
+    x as u16
+}
+
+pub fn sat_u32(x: f32) -> u32 {
+    x as u32
+}
+
+pub fn rem32(x: f32, y: f32) -> f32 {
+    x % y
+}
+
+pub fn rem64(x: f64, y: f64) -> f64 {
+    x % y
+}
+
+pub fn neg32(x: f32) -> f32 {
+    -x
+}
+
+pub fn neg64(x: f64) -> f64 {
+    -x
+}
+
+pub fn numeric_hash(x: i32) -> i64 {
+    x.hash()
+}
+
+pub fn choose(x: i32, y: i32) -> i32 {
+    if x < y {
+        return x;
+    }
+    y
+}
+
+pub fn loop_until(x: i32, y: i32) -> i32 {
+    var i = x;
+    while i < y {
+        i = i + 1;
+    }
+    i
+}
+
+pub fn nested(x: i64, y: i64) -> i64 {
+    divide(x, y) + 1i64
+}
+
+pub fn managed(values: [i32]) -> i32 {
+    values[0]
+}
+
+pub fn narrow_div(x: i8, y: i8) -> i8 {
+    x / y
+}
+
+pub fn narrow_rem(x: i8, y: i8) -> i8 {
+    x % y
+}
+
+pub fn as_float(x: u32) -> f64 {
+    x as f64
+}
+
+pub fn unordered(x: f64, y: f64) -> bool {
+    x / y != x / y
+}
+
+pub fn outer(x: i64, y: i64) -> i64 {
+    nested(x + 1i64, y) + 2i64
+}
+
+pub fn recursive(n: i32) -> i32 {
+    if n < 1 {
+        return 0;
+    }
+    recursive(n - 1) + 1
+}
+
+pub fn needs_recursive(n: i32) -> i32 {
+    recursive(n) + 2
+}

@@ -1,8 +1,9 @@
-//! Address-free metadata for a baseline Windows x64 Compact native image.
+//! Address-free metadata for sparse, independently admitted Compact images.
 
 use crate::abi::{
     native_call::EXECUTION_CANCELLATION,
     version::{KAGARI_RUNTIME_ABI_VERSION, KAGARI_RUNTIME_HELPER_ABI_VERSION},
+    wasm::Context,
 };
 
 pub const MAGIC: [u8; 4] = *b"KGAO";
@@ -41,32 +42,26 @@ pub enum UpdateMode {
     Reloadable,
 }
 
-/// Metadata for one image and its complete bytecode product. The bodies are
-/// sorted by function slot and may cover only a subset of the program.
+/// Target-independent contracts and a sparse table in wire order.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct NativeBundleManifest {
+pub struct BundleIdentity<B> {
     pub magic: [u8; 4],
     pub format: u16,
     pub build_contract: String,
     pub runtime_abi: String,
     pub helper_abi: String,
-    pub target: String,
-    /// Execution cancellation policy of the native-code producer.
     pub cancellation: bool,
     pub updates: UpdateMode,
     pub bytecode_digest: [u8; 32],
-    pub image_digest: [u8; 32],
-    pub bodies: Vec<NativeBody>,
+    pub bodies: Vec<B>,
 }
 
-impl NativeBundleManifest {
-    /// Prepare fixed deployment metadata without sorting or admitting bodies.
-    /// The publisher fills `image_digest` after linking the image.
+impl<B> BundleIdentity<B> {
     pub fn new(
         build_contract: &str,
         updates: UpdateMode,
         bytecode_digest: [u8; 32],
-        bodies: Vec<NativeBody>,
+        bodies: Vec<B>,
     ) -> Self {
         Self {
             magic: MAGIC,
@@ -74,14 +69,101 @@ impl NativeBundleManifest {
             build_contract: build_contract.into(),
             runtime_abi: KAGARI_RUNTIME_ABI_VERSION.into(),
             helper_abi: KAGARI_RUNTIME_HELPER_ABI_VERSION.into(),
-            target: TARGET.into(),
             cancellation: EXECUTION_CANCELLATION,
             updates,
             bytecode_digest,
-            image_digest: [0; 32],
             bodies,
         }
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BodyIdentity {
+    pub function: u32,
+    pub module: u32,
+    pub entry_pc: u32,
+}
+
+impl NativeBody {
+    pub fn identity(self) -> BodyIdentity {
+        BodyIdentity {
+            function: self.function,
+            module: self.module,
+            entry_pc: self.entry_pc,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WindowsDeployment {
+    pub target: String,
+    pub image_digest: [u8; 32],
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NativeBundleManifest {
+    pub identity: BundleIdentity<NativeBody>,
+    pub deployment: WindowsDeployment,
+}
+
+impl NativeBundleManifest {
+    /// The publisher fills the image digest after linking the DLL.
+    pub fn new(
+        build_contract: &str,
+        updates: UpdateMode,
+        bytecode_digest: [u8; 32],
+        bodies: Vec<NativeBody>,
+    ) -> Self {
+        Self {
+            identity: BundleIdentity::new(build_contract, updates, bytecode_digest, bodies),
+            deployment: WindowsDeployment {
+                target: TARGET.into(),
+                image_digest: [0; 32],
+            },
+        }
+    }
+}
+
+pub const WASM_TARGET: &str = "wasm32-unknown-unknown";
+pub const CHILD_FILE: &str = "program.wasm";
+pub const RUNTIME_FILE: &str = "runtime.wasm";
+
+/// Feature bits in order: multi-value, sign extension, nontrapping
+/// float-to-int, bulk memory and reference types, on top of Core 1.
+pub const CORE_FEATURES: u32 = 0b11111;
+pub const SLOT_CONTRACT: &str = "kagari.fixed.v1/driver.select+enter/entry_N/run(i32)->i32";
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WasmDeployment {
+    pub target: String,
+    pub image_digest: [u8; 32],
+    pub runtime_digest: [u8; 32],
+    pub features: u32,
+    pub memory_min_pages: u32,
+    pub table_min_entries: u32,
+    pub context_bytes: u32,
+    pub slot_contract: String,
+}
+
+impl WasmDeployment {
+    pub fn new(image_digest: [u8; 32], runtime_digest: [u8; 32]) -> Self {
+        Self {
+            target: WASM_TARGET.into(),
+            image_digest,
+            runtime_digest,
+            features: CORE_FEATURES,
+            memory_min_pages: 1,
+            table_min_entries: 0,
+            context_bytes: size_of::<Context>() as u32,
+            slot_contract: SLOT_CONTRACT.into(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WasmBundleManifest {
+    pub identity: BundleIdentity<BodyIdentity>,
+    pub deployment: WasmDeployment,
 }
 
 /// The single DLL data export for a reloadable native image.

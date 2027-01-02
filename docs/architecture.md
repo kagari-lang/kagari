@@ -55,6 +55,10 @@ live receiver and an authorized loan on the calling actor.
 | `kagari-compiler`, `kagari-mir` | Admit checked inputs, specialize and lower, verify and transform typed control flow, emit Compact. |
 | `kagari-bytecode` | Editable executable records, wire formats, relocation, independent verification, inspection and native projection. |
 | `kagari-codegen`, `kagari-codegen-cranelift`, `kagari-codegen-llvm` | Build a working graph from the projection, lower physical operations and produce Cranelift JIT/AOT or LLVM AOT target code. |
+| `kagari-codegen-wasm` | Lower [Compact projections](architecture/native.md#wasm-scalar-lowering) to Core Wasm. The test-only `kagari-wasm-oracle` package compares execution with the VM. |
+| `kagari-wasm-pack` | Project a verified package for memory32 and publish a [static bundle](spec/aot.md#portable-wasm-bundles) offline. |
+| `kagari-wasm-aot` | Check the trusted manifest pin and both modules before creating the compiler-free Wasmtime Store. |
+| `kagari-wasm-runtime` | Supply the compiler-free memory32 actor and fixed-frame helper exports for a Wasm Store. |
 | `kagari-runtime` | Link verified products, publish updates, drive the VM and tasks, trace actor state and enforce Native and Host access. |
 | `kagari-dap` | Frame DAP messages and map wire IDs to one Runtime debugger endpoint. Embedders select the actor and authorize source snapshots. |
 | `kagari-image-data`, `kagari-core-image`, `kagari-stdlib` | Supply immutable bundled platform bytes, Core/Alloc image evidence and optional Std providers without coupling consumers to a compiler. |
@@ -810,9 +814,21 @@ binds logical rules for the selected body while preserving hit counts. See
 ### Browser hosting
 
 [`kagari-web`](../crates/kagari-web/README.md) runs the compiler and interpreter
-on WebAssembly; it does not compile scripts to WebAssembly. Its default `source`
+on WebAssembly. Its default `source`
 feature accepts virtual sources. The artifact-only build needs no frontend.
 A Worker owns the actor and rooted conversions. Messages carry bounded data,
 not heap handles. A busy Worker cannot process its own cancellation message.
 Playground Stop/Reset replaces the Worker without guaranteeing cleanup, rollback
 or delivery of queued output.
+
+The opt-in [browser producer](../crates/kagari-web/src/wasm.rs) compiles
+verified supplied bodies before their seals are consumed. A publication
+shares immutable modules and weak code-unit leases. Each actor owns a
+[separate dispatch table](../crates/kagari-web/src/dispatch.js) with a
+free list indexed independently of Rust's indirect table. The key is
+the defining image and local body. An added ordinary body at local 2 in
+a patch therefore cannot take an older closure's slot 2. Staging exposes
+an entire set of rows in one synchronous operation. Runtime selects only
+adopted definitions. A fresh fork links the active directory of its initial
+revision, excluding slots retained only by other actors. Dead rows are
+cleared before reuse at turn boundaries.

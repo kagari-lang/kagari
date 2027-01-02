@@ -59,14 +59,15 @@ pub fn field<B: Memory>(
     layout: FieldLayout,
     transfer: Transfer,
 ) -> Result<(), BackendCompileError> {
-    let word = layout
-        .word(transfer)
+    let offset = layout
+        .offset(b.target(), transfer)
         .ok_or_else(|| invalid("invalid managed field transfer"))?;
-    if !b.direct_heap() {
+    if !b.direct_heap()
+        || (matches!(layout.shape, FieldShape::Variant(_)) && !b.target().inline_enum())
+    {
         return b.effect_at(Recovery::Always, effect(pc, None, transfer));
     }
     let ptr = b.root(receiver)?;
-    let offset = heap::HEADER + word * 8;
     let variant = matches!(layout.shape, FieldShape::Variant(_));
     let miss = if let FieldShape::Variant(tag) = layout.shape
         && !b.guards().selected(pc)
@@ -98,11 +99,21 @@ pub fn field<B: Memory>(
     };
     match transfer {
         Transfer::ReadRoot(dst) => {
-            let word = field_word(b, ptr, offset);
+            let bits = b.target().root_bits();
+            let word = b.load(
+                ptr,
+                Load {
+                    area: Area::Field,
+                    bits,
+                    offset,
+                },
+            );
+            let word = b.resize(word, 64, false);
             b.set_root(dst, word)?;
         }
         Transfer::WriteRoot(src) => {
             let word = b.root(src)?;
+            let word = b.resize(word, b.target().root_bits(), false);
             b.store(ptr, offset, Area::Field, word);
             // Only a new edge can make this parent need another scan.
             if b.immediate(src).is_none() {
@@ -588,7 +599,8 @@ fn barrier<B: Memory>(b: &mut B, parent: B::V, position: Option<B::V>) {
         let minimum = b.int(64, 1 << heap::CARD_SHIFT);
         let carded = b.cmp(Comparison::Ge, false, count, minimum);
         b.when(carded, false, |b| {
-            let bytes = bin(b, Bin::Shl, count, 3);
+            let shift = b.target().pointer_bytes().ilog2();
+            let bytes = bin(b, Bin::Shl, count, i64::from(shift));
             let data = add(b, parent, i64::from(heap::HEADER));
             let tail = b.bin(Bin::Arithmetic(Math::Add), data, bytes);
             let card = bin(
@@ -629,13 +641,18 @@ fn indexed<B: Memory>(
         }
         return Ok(());
     }
-    let base = b.address(pc, ptr, heap::HEADER, position, kind.width());
+    let stride = if kind == ArrayKind::Ref {
+        b.target().pointer_bytes() as usize
+    } else {
+        kind.width()
+    };
+    let base = b.address(pc, ptr, heap::HEADER, position, stride);
     let area = if kind == ArrayKind::Ref {
         Area::Roots
     } else {
         Area::Elements
     };
-    let width = kind.width() as u32 * 8;
+    let width = stride as u32 * 8;
     let vacant = matches!(receiver, Receiver::Window(_));
     match action {
         Move::WriteWide { tag, payload } => store_wide(b, base, 0, tag, payload),

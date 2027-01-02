@@ -5,8 +5,21 @@ mod protocol;
 mod session;
 #[cfg(test)]
 mod tests;
+#[cfg(all(
+    feature = "wasm-backend",
+    target_arch = "wasm32",
+    target_os = "unknown"
+))]
+mod wasm;
 
 use crate::session::Session;
+#[cfg(all(
+    feature = "wasm-backend",
+    feature = "cancellation",
+    target_arch = "wasm32",
+    target_os = "unknown"
+))]
+use wasm_bindgen::JsValue;
 #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
 use wasm_bindgen::prelude::wasm_bindgen;
 
@@ -70,5 +83,36 @@ impl BrowserSession {
     /// Drain pending output without advancing execution.
     pub fn drain_output(&mut self) -> String {
         self.session.drain_output()
+    }
+}
+
+#[cfg(all(
+    feature = "wasm-backend",
+    target_arch = "wasm32",
+    target_os = "unknown"
+))]
+#[wasm_bindgen]
+impl BrowserSession {
+    /// Apply an independently encoded Compact patch to the root module.
+    pub fn patch(&mut self, bytes: &[u8], compile: bool) -> String {
+        self.session.patch(bytes, compile)
+    }
+
+    /// Share a publication with another isolated actor in this Worker.
+    pub fn fork_actor(&self, fixed: bool) -> Result<BrowserSession, String> {
+        Ok(Self {
+            session: self.session.fork(fixed)?,
+        })
+    }
+
+    /// Sample byte zero of a shared signal at automatic execution polls.
+    #[cfg(feature = "cancellation")]
+    pub fn set_cancel_signal(&mut self, buffer: JsValue) -> bool {
+        self.session.signal(buffer)
+    }
+
+    /// Compiled entries, interpreted entries and occupied table slots.
+    pub fn wasm_stats(&self) -> Vec<u64> {
+        self.session.wasm_stats()
     }
 }

@@ -36,6 +36,62 @@ slot have different lifetimes. A transfer can invalidate all derived addresses.
   or a portable process address. The [builder and pass proposals](../plans/proposals/shared-codegen.md)
     remain under review.
 
+## Wasm scalar lowering
+
+The [scalar producer](../spec/codegen-backend.md#core-webassembly-scalar-producer)
+uses the unexpanded graph and shared guards. Target storage belongs to
+`StorageLayouts`. Retargeting derives application carriers and placement
+from the sealed declarations without repeating wire verification. Symbolic
+`LeafHelper` values select native context fields or Wasm imports. Wasm
+polls use unexpanded word PCs without native inline-origin packing.
+
+[Structuring](../../crates/kagari-codegen-wasm/src/structure.rs) visits
+the dominator tree iteratively. Straight jumps to a sole dominated child
+fall through after the edge copies. Other forward targets get blocks at
+their immediate dominator. A backedge to a dominating header gets a loop.
+A backward edge to a non-dominator triggers component analysis among
+sibling subtrees at each level. Only cyclic groups need state dispatch,
+so a two-entry cycle inside a natural loop retains the outer loop and can
+branch to distinct outer exits. The test baseline dispatches the whole body.
+
+[Edge lowering](../../crates/kagari-codegen-wasm/src/control.rs) reads
+all join inputs onto the operand stack before writing any destination.
+For a swap, sequential writes would turn `(a, b)` into `(b, b)`. The
+taken edge instead installs `(b, a)` and the untaken edge keeps both inputs.
+A switch shares one edge block per distinct target. The isolated
+[VM oracle](../../crates/kagari-codegen-wasm/tests/oracle/tests/differential.rs)
+uses independently decoded stripped products and the same Wasmtime host as
+the graph tests.
+
+### Wasm execution
+
+The [fixed-frame bridge](../../crates/kagari-runtime/src/vm/wasm.rs)
+borrows an actor during one synchronous entry. The unexpanded projection
+keeps original bank homes. Root copies and outgoing arguments are written
+directly into the Reference Bank. Scalar locals mirror their original
+homes for effects. When VM locals use component storage, entry exports
+the arguments into Compact cells before shrinking the banks. A declined
+entry restores the VM extents and imports those cells before dispatch.
+The existing call and effect handlers publish suspended
+or input masks before any collection. A poll retires the mask once and
+clears dead slots. Successful transfers reacquire both banks before the
+next use, even when reentry moved the vectors. A returned reference stays
+in its verified Return slot through the ordinary checked handoff.
+
+[Managed accesses](../../crates/kagari-codegen/src/compact/physical/access.rs)
+use target byte offsets. After the eight-byte header, two references and
+an i64 start at 8, 12 and 16 on memory32 or 8, 16 and 24 on native64.
+The scalar tail always rounds up to eight-byte alignment. A reference
+array's card byte follows its physical extent at
+`base + 8 + pointer_bytes * extent + (index >> 6)`. A queued parent still
+needs the card write. The noncollecting remember callback can request a
+full collection after a committed write without replaying it. Memory32
+keeps enums boxed and delegates variant checks to Runtime.
+
+The [guest](../../crates/kagari-wasm-runtime/src/lib.rs) and the generated
+child share memory in the [Wasmtime test](../../crates/kagari-codegen-wasm/tests/oracle/tests/mixed.rs).
+The test provider holds an exclusive loan while reentering Script.
+
 ## Admission and publication
 
 * **Host entry.** A bound public handle is not an executable pointer. Validate

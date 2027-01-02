@@ -15,7 +15,7 @@ use self::directory::{Owner, Records};
 use crate::{
     catalog::check,
     native::{
-        jit::{ProjectionFacts, ProjectionRequest},
+        jit::{ProjectionFacts, ProjectionRequest, project_image},
         scalar::ProjectionError,
     },
     program::{
@@ -28,7 +28,8 @@ use crate::{
 };
 use kagari_base::{cancellation::CancellationToken, identity::ModuleIdentity};
 use kagari_exec::{
-    exec_types::ConcreteFunctionIdentity, ids::FunctionRef, layout::storage::StorageLayouts,
+    exec_types::ConcreteFunctionIdentity, ids::FunctionRef, jit::JitBody,
+    layout::storage::StorageLayouts,
 };
 use kagari_types::{
     arithmetic::OverflowPolicy,
@@ -226,6 +227,15 @@ impl VerifiedPatchBodies {
     /// from the linker parts for resolved function indices.
     pub fn program(&self) -> &CompactProgram {
         self.verified.program()
+    }
+
+    /// Project supplied definitions in their original patch-local order.
+    /// Installed references can only be called through the linker.
+    pub fn project(
+        &self,
+        cancel: &CancellationToken,
+    ) -> Result<Vec<Option<JitBody>>, ProjectionError> {
+        project_image(&self.verified, cancel)
     }
 
     /// Bind once using patch-local function indices, including installed

@@ -9,7 +9,9 @@ use kagari_codegen::{
     diagnostic::BackendCompileError,
 };
 use kagari_exec::{
-    abi::representation::ValueType, jit::JitTrap, numeric_exec::payload::comparison::Comparison,
+    abi::{native_call::LeafHelper, representation::ValueType},
+    jit::{JitTrap, JitVmCtx},
+    numeric_exec::payload::comparison::Comparison,
 };
 use kagari_types::arithmetic::OverflowPolicy;
 use std::{
@@ -68,7 +70,8 @@ fn fp(bits: u32) -> &'static str {
 }
 
 impl Function<'_> {
-    fn scalar_leaf(&mut self, bits: u32, ty: &str, offset: usize, x: Reg, y: Reg) -> Reg {
+    fn scalar_leaf(&mut self, bits: u32, ty: &str, helper: LeafHelper, x: Reg, y: Reg) -> Reg {
+        let offset = JitVmCtx::leaf_offset(helper);
         let address = self.tmp(64, format_args!("getelementptr i8, ptr %ctx, i64 {offset}"));
         let leaf = self.tmp(64, format_args!("load ptr, ptr {address}"));
         self.tmp(bits, format_args!("call {ty} {leaf}({ty} {x}, {ty} {y})"))
@@ -93,8 +96,8 @@ impl Function<'_> {
 impl Emit for Function<'_> {
     type V = Reg;
 
-    fn word_leaf(&mut self, offset: usize, a: Reg, b: Reg) -> Reg {
-        self.scalar_leaf(64, "i64", offset, a, b)
+    fn word_leaf(&mut self, helper: LeafHelper, a: Reg, b: Reg) -> Reg {
+        self.scalar_leaf(64, "i64", helper, a, b)
     }
 
     fn guards(&self) -> &Guards {
@@ -219,9 +222,9 @@ impl Emit for Function<'_> {
                 let y = self.fp_input(rhs);
                 self.tmp(bits, format_args!("fdiv {ty} {input}, {y}"))
             }
-            Float::Leaf { offset, rhs } => {
+            Float::Leaf { helper, rhs } => {
                 let y = self.fp_input(rhs);
-                self.scalar_leaf(bits, ty, offset, input, y)
+                self.scalar_leaf(bits, ty, helper, input, y)
             }
         };
         self.tmp(bits, format_args!("bitcast {ty} {result} to i{bits}"))

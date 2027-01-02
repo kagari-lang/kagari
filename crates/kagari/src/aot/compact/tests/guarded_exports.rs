@@ -63,7 +63,7 @@ fn reloadable_package_keeps_cross_module_value_calls_native() {
     .unwrap()
     .metadata()
     .clone();
-    shorter.bodies.remove(0);
+    shorter.identity.bodies.remove(0);
     write_manifest(&output, &shorter);
     verify_deployment(&output, &cancel).unwrap();
     // SAFETY: the original trusted DLL is unchanged and no entry is invoked.

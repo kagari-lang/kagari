@@ -124,6 +124,13 @@ compilation and queued or waiting task cancellation. A Worker executing an
 infinite loop cannot process its own cancellation message in either mode.
 Playground Stop/Reset terminate and replace the Worker.
 
+With both `wasm-backend` and `cancellation`, a cross-origin isolated
+Worker can register a separate SharedArrayBuffer on an installed actor.
+A nonzero first byte requests cancellation at execution polls. The VM
+and banked Wasm sample the same byte into the active token. Generated
+loops dereference the token flag. Runtime calls own their own polls.
+The script heap and Rust linear memory stay unshared.
+
 ### Scalar self-tail replacement
 
 The implementation can reuse the current frame for a verified self-tail call.

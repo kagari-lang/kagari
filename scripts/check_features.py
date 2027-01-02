@@ -363,6 +363,8 @@ def check_web_cancellation_boundaries(output: Path, *, jobs: int = 1) -> None:
         ("source-cancellation", ("--no-default-features", "--features", "source,cancellation"), True, True),
         ("artifact-only-cancellation", ("--no-default-features", "--features", "cancellation"), True, False),
         ("default", (), False, True),
+        ("wasm-jit", ("--features", "wasm-backend"), False, True),
+        ("wasm-artifact", ("--no-default-features", "--features", "wasm-backend,cancellation"), True, False),
     )
 
     def check_case(case):
@@ -380,10 +382,16 @@ def check_web_cancellation_boundaries(output: Path, *, jobs: int = 1) -> None:
             else:
                 assert not has_cancel, (label, package, "cancellation unexpectedly enabled")
         check_debugger_isolation(f"web-{label}", enabled, cancellation=expect_cancel)
+        jit = label.startswith("wasm-")
+        assert ("wasm-backend" in enabled["kagari-runtime"]) == jit, label
+        for package in ("kagari-codegen-wasm", "wasm-encoder", "wasmparser"):
+            assert (package in enabled) == jit, (label, package)
+        assert not {"wasmtime", "kagari-codegen-cranelift", "kagari-codegen-llvm"} & enabled.keys(), label
         if expect_source:
             assert {"kagari", "kagari-compiler", "kagari-source"} <= enabled.keys(), (label, "missing source graph")
         else:
-            assert not frontend & enabled.keys(), (label, "frontend dependencies", frontend & enabled.keys())
+            forbidden = frontend - {"kagari-codegen"} if jit else frontend
+            assert not forbidden & enabled.keys(), (label, "frontend dependencies", forbidden & enabled.keys())
 
     run_parallel([lambda c=c: check_case(c) for c in cases], jobs=jobs)
     print("Web source and frontend-free artifact graphs keep cancellation opt-in", flush=True)
@@ -421,8 +429,24 @@ def check_crate_boundaries(output: Path = OUTPUT, *, jobs: int = 1) -> None:
     check_shared_layer_boundaries(output, workspace, jobs=jobs)
     check_semantic_feature_boundaries(output, jobs=jobs)
     check_library_source_boundaries(output, jobs=jobs)
-    backends = {"kagari-codegen-cranelift", "kagari-codegen-llvm"}
+    wasm_tests = {"wasmparser", "wasmtime"}
+    wasm = wasm_tests | {"kagari-codegen-wasm", "wasm-encoder", "wasm-bindgen"}
+    for package in ("kagari-cli", "kagari", "kagari-capi", "kagari-runtime"):
+        graph = read_workspace_graph(
+            output, f"{package}-default-native", package, edges="normal,build", features=(),
+        )
+        assert not graph & wasm, (package, graph & wasm)
+    print("Default CLI, SDK, C API and Runtime graphs exclude Wasm producers and engines", flush=True)
+    backends = {"kagari-codegen-cranelift", "kagari-codegen-llvm", "kagari-codegen-wasm"}
     compiling = backends | {"kagari-mir", "kagari-compiler", "kagari-codegen"}
+    loader = read_feature_graph(
+        output, "wasm-static-loader", "kagari-wasm-aot", ("--all-features",),
+        edges="normal,build,dev",
+    )
+    forbidden = source | compiling | {"kagari", "kagari-runtime", "kagari-wasm-pack"}
+    assert not forbidden & loader.keys(), ("Wasm loader", forbidden & loader.keys())
+    assert {"wasmtime", "wasmparser", "kagari-bytecode"} <= loader.keys()
+    print("Static Wasmtime loader and tests exclude Kagari compilers and producers", flush=True)
     check_sdk_execution_boundaries(output, source, compiling, jobs=jobs)
     capi = workspace["kagari-capi"]
     assert capi["features"]["default"] == []
@@ -436,8 +460,9 @@ def check_crate_boundaries(output: Path = OUTPUT, *, jobs: int = 1) -> None:
         "runtime": source | compiling,
         "compiler": source | backends | {"kagari-runtime", "kagari", "kagari-core-image"},
         "codegen": source | execution | backends | {"kagari-compiler"},
-        "codegen-cranelift": source | execution | {"kagari-compiler", "kagari-codegen-llvm"},
-        "codegen-llvm": source | execution | {"kagari-compiler", "kagari-codegen-cranelift"},
+        "codegen-cranelift": source | execution | wasm | {"kagari-compiler", "kagari-codegen-llvm"},
+        "codegen-wasm": source | execution | wasm_tests | {"kagari-compiler", "kagari-codegen-cranelift", "kagari-codegen-llvm"},
+        "codegen-llvm": source | execution | wasm | {"kagari-compiler", "kagari-codegen-cranelift"},
     }
     tools = {"kagari-format", "kagari-lint"}
     for forbidden in constraints.values():

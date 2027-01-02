@@ -50,7 +50,9 @@ use kagari_base::{
 use kagari_exec::{
     abi::representation::{SlotBank, SlotType},
     ids::FunctionRef,
-    layout::{EnumLayout, StructLayout, logical::Applications, storage::StorageLayouts},
+    layout::{
+        EnumLayout, StructLayout, TargetLayout, logical::Applications, storage::StorageLayouts,
+    },
 };
 use kagari_types::{
     scalar::BuiltinType,
@@ -547,6 +549,67 @@ impl VerifiedCompactProgram {
         Self::assemble(program, admission, StorageLayouts::default(), cancel)
     }
 
+    /// Reuse the verification seal. Recompute only physical decisions and
+    /// their dependent carrier facts, never the wire or operand proofs.
+    pub(crate) fn retarget(
+        &mut self,
+        target: TargetLayout,
+        cancel: &CancellationToken,
+    ) -> Result<(), Cancelled> {
+        if self.storage_layouts.target() != target {
+            let (applications, storage, layouts) = Self::placement(
+                &self.program,
+                &self.layout_definitions,
+                StorageLayouts::for_target(target),
+                cancel,
+            )?;
+            self.applications = Arc::new(applications);
+            self.storage_layouts = storage;
+            self.layouts = layouts;
+        }
+        Ok(())
+    }
+
+    fn placement(
+        program: &CompactProgram,
+        layout_definitions: &HashMap<Ty, Row>,
+        storage: StorageLayouts,
+        cancel: &CancellationToken,
+    ) -> Result<(Applications, StorageLayouts, Vec<ModuleLayout>), Cancelled> {
+        let lookup = |ty: &Ty| program.layout_definition(*layout_definitions.get(ty)?);
+        let definitions = program.modules.iter().flat_map(|m| &m.layouts);
+        let enumerations = definitions.clone().filter_map(Layout::enumeration);
+        let products = definitions
+            .filter_map(Layout::structure)
+            .filter(|s| s.is_value);
+        let mut applications = Applications::derive(
+            products
+                .map(StructLayout::application)
+                .chain(enumerations.clone().map(EnumLayout::application)),
+            |ty| lookup(ty)?.structure(),
+            |ty| lookup(ty)?.enumeration(),
+            program.functions.iter().flat_map(|body| {
+                body.refs
+                    .iter()
+                    .map(SlotType::semantic_type)
+                    .chain([&body.signature.result])
+            }),
+            cancel,
+        )?;
+        let storage_layouts = storage
+            .with_enums(enumerations, cancel)
+            .and_then(|layouts| layouts.with_products(&applications, cancel))?;
+
+        let layouts = ModuleLayout::derive(
+            program,
+            layout_definitions,
+            &mut applications,
+            &storage_layouts,
+            cancel,
+        )?;
+        Ok((applications, storage_layouts, layouts))
+    }
+
     fn assemble(
         mut program: CompactProgram,
         admission: Admission,
@@ -602,39 +665,9 @@ impl VerifiedCompactProgram {
             park_liveness.push(verified.park_liveness);
             self_tail_calls.push(verified.self_tail_calls);
         }
-        let definitions = program.modules.iter().flat_map(|m| &m.layouts);
-        let enumerations = definitions.clone().filter_map(Layout::enumeration);
-        let products = definitions
-            .filter_map(Layout::structure)
-            .filter(|s| s.is_value);
-        let mut applications = Applications::derive(
-            products
-                .map(StructLayout::application)
-                .chain(enumerations.clone().map(EnumLayout::application)),
-            |ty| lookup(ty)?.structure(),
-            |ty| lookup(ty)?.enumeration(),
-            program.functions.iter().flat_map(|body| {
-                body.refs
-                    .iter()
-                    .map(SlotType::semantic_type)
-                    .chain([&body.signature.result])
-            }),
-            cancel,
-        )
-        .map_err(|_| VerifyError::Cancelled)?;
-        let storage_layouts = storage
-            .with_enums(enumerations, cancel)
-            .and_then(|layouts| layouts.with_products(&applications, cancel))
-            .map_err(|_| VerifyError::Cancelled)?;
-
-        let layouts = ModuleLayout::derive(
-            &program,
-            &layout_definitions,
-            &mut applications,
-            &storage_layouts,
-            cancel,
-        )
-        .map_err(|_| VerifyError::Cancelled)?;
+        let (applications, storage_layouts, layouts) =
+            Self::placement(&program, &layout_definitions, storage, cancel)
+                .map_err(|_| VerifyError::Cancelled)?;
         cancel.check().map_err(|_| VerifyError::Cancelled)?;
         Ok(Self {
             diagnostics_preserved: diagnostics == Diagnostics::Complete,

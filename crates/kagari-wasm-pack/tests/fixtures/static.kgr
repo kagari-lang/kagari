@@ -1,0 +1,21 @@
+fn twice(n: i32) -> i32 {
+    n * 2
+}
+
+fn depth(n: i32) -> i32 {
+    if n == 0 {
+        return 0;
+    }
+    1 + depth(n - 1)
+}
+
+pub fn run(n: i32) -> i32 {
+    if n == 256 {
+        return depth(n);
+    }
+    twice(n) + 2
+}
+
+fn main() -> i32 {
+    run(20)
+}

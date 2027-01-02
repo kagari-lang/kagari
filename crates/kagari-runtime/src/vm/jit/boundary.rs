@@ -1,5 +1,7 @@
 //! Cross the C boundary while the supplying frame is still rooted.
 //! VM and native components have independent positions and eligibility.
+#[cfg(all(feature = "wasm-backend", target_arch = "wasm32"))]
+use super::{JitBanks, JitTrap};
 use crate::{
     code::PreparedFunc,
     heap::GcSlot,
@@ -419,5 +421,27 @@ impl Execution<'_> {
             components.root.unwrap_or(GcSlot::NULL);
         self.scratch.scalars[start..start + words.len()].copy_from_slice(words);
         Ok(())
+    }
+}
+
+#[cfg(all(feature = "wasm-backend", target_arch = "wasm32"))]
+impl Execution<'_> {
+    /// Reborrow just the two banks for a frame without a machine segment.
+    pub(in crate::vm) fn fixed_window(&mut self) -> (*mut u8, *mut u64) {
+        let mut banks = JitBanks::default();
+        self.refresh_jit_banks(&mut banks);
+        (banks.roots.cast(), banks.scalars)
+    }
+
+    /// An admitted frame cannot report an inlined origin.
+    pub(in crate::vm) fn fixed_fault(
+        &mut self,
+        status: i32,
+        origin: &mut super::FaultOrigin,
+    ) -> Fault {
+        let Some((trap, pc)) = JitTrap::from_status(status) else {
+            return Fault::InvalidEntry;
+        };
+        self.native_trap(trap, pc, 0, origin)
     }
 }

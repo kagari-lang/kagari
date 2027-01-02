@@ -1,0 +1,3 @@
+pub host struct Loan {}
+
+pub native fn borrowed(loan: Loan, n: i32) -> i32;
