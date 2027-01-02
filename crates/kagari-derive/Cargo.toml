@@ -3,6 +3,8 @@ name = "kagari-derive"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
+description = "Derive macros for Kagari host types and value conversions"
 
 [lib]
 proc-macro = true

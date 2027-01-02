@@ -6,9 +6,10 @@ description: Build the kg CLI from source and verify your toolchain.
 import { Steps } from '@astrojs/starlight/components';
 import { page, source } from '@site/links.mjs';
 
-Kagari is currently built directly from its Git repository. Do not use
-`cargo install kagari-cli`—published crates.io reservation packages are not
-functional toolchain releases yet.
+The Rust SDK package is `kagari`. The CLI package is `kagari-cli` and installs
+the `kg` command. Once 0.1 is available on crates.io, use `cargo add kagari@0.1`
+or `cargo install --locked kagari-cli --version 0.1`. Until then, build from
+source; reservation packages are not functional releases.
 
 ## Prerequisites
 

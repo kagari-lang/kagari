@@ -3,6 +3,8 @@ name = "kagari"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
+description = "Rust SDK for embedding Kagari, a statically typed scripting language with hot reload"
 
 [features]
 default = ["source", "native"]
@@ -43,7 +45,7 @@ postcard = { workspace = true, optional = true, features = ["use-std"] }
 blake3 = { version = "1", optional = true }
 kagari-types.workspace = true
 kagari-source = { workspace = true, optional = true }
-kagari-stdlib = { path = "../kagari-stdlib", optional = true, default-features = false }
+kagari-stdlib = { workspace = true, optional = true }
 kagari-derive = { workspace = true, optional = true }
 kagari-package = { workspace = true, optional = true }
 kagari-codegen = { workspace = true, optional = true }

@@ -3,6 +3,8 @@ name = "kagari-types"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
+description = "Type representations and numeric semantics for Kagari"
 
 [dependencies]
 kagari-base.workspace = true

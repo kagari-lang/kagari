@@ -38,13 +38,20 @@ export async function digest(files, root) {
   return hash.digest('hex');
 }
 
+export function isBundledImage(name) {
+  return name === 'crates/kagari-core-image/core.map'
+    || (name.startsWith('crates/kagari-image-data/image/') && name.endsWith('.kbc'))
+    || (name.startsWith('crates/kagari-stdlib/image/') && name.endsWith('.map'));
+}
+
 // Match the product builder's conservative Rust closure, including newly added
 // files. Checking a site needs no installed Rust tools: their verified identity is
 // retained in the build record, while source/toolchain configuration is hashed here.
 export async function rustInputFiles(root = repositoryRoot) {
   const trees = await Promise.all(['crates', 'library'].map((name) => walk(join(root, name), new Set(['target', '.git']))));
   const files = trees.flat()
-    .filter((path) => /\.(rs|kgr)$/u.test(path) || basename(path) === 'Cargo.toml');
+    .filter((path) => /\.(rs|kgr)$/u.test(path) || basename(path) === 'Cargo.toml'
+      || isBundledImage(relative(root, path).replaceAll('\\', '/')));
   for (const name of ['Cargo.toml', 'Cargo.lock', 'rust-toolchain', 'rust-toolchain.toml', '.cargo/config', '.cargo/config.toml']) {
     const path = join(root, name);
     try {

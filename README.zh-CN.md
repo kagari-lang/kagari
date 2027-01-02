@@ -255,6 +255,8 @@ Kagari 提供完整的工程化工具链，而不只是一个裸解释器：
 
 ## 快速上手
 
+0.1 版的 Rust SDK 包名为 `kagari`（`cargo add kagari@0.1`），命令行工具包名为 `kagari-cli`（`cargo install --locked kagari-cli --version 0.1`）。在这两个版本发布之前，请按下文从源码构建。
+
 ### 命令行（`kg`）
 
 使用 `cargo build --release -p kagari-cli --bin kg` 构建（默认包含 Cranelift JIT；添加 `--no-default-features` 可构建纯 VM 二进制；设置 `CARGO_PROFILE_RELEASE_LTO=false` 可加快本地链接）。

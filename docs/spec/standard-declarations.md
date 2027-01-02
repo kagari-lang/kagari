@@ -169,7 +169,7 @@ Editor views, image generation and source installation use that same text.
 Source anchors still require exact URI, length and fingerprint matches.
 Project files and Host declarations retain their original text.
 
-[`crates/kagari-core-image/core.kbc`](../../crates/kagari-core-image/core.kbc) and
+[`crates/kagari-image-data/image/core.kbc`](../../crates/kagari-image-data/image/core.kbc) and
 [`crates/kagari-core-image/core.map`](../../crates/kagari-core-image/core.map)
 are paired build products of the same checked `library/core` source. The compiler
 checks authored declarations against callback-free evidence from the verified

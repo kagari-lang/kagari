@@ -3,6 +3,7 @@ name = "kagari-reflect"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+publish = false
 description = "Read-only Kagari frontend queries for Rust source generators"
 
 [dependencies]

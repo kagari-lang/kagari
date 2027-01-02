@@ -193,9 +193,10 @@ both source preparation and portable linking.
 
 The [generator](../crates/kagari/examples/generate_standard_image.rs) checks the
 bundled `library/core` source and binds fresh core evidence without using the old
-embedded core image. It writes [`core.kbc`](../crates/kagari-core-image/core.kbc)
-and the exact [`core.map`](../crates/kagari-core-image/core.map) together.
-The full run also generates a [KBC and map per Std group](../crates/kagari-stdlib/image).
+embedded core image. It writes [all KBC files](../crates/kagari-image-data/image)
+to `kagari-image-data`. The matching selector maps stay with their providers:
+[`core.map`](../crates/kagari-core-image/core.map) for Core and
+[one map per generated group](../crates/kagari-stdlib/image) for Std.
 Group installation shares the checked Core and Alloc seed and resolves
 collection dependencies before JSON and random. Include `std-log` explicitly
 to generate or check the optional log image alongside the six standard groups.

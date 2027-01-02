@@ -302,6 +302,10 @@ Kagari ships an integrated developer experience rather than a bare interpreter:
 
 ## Quick Start
 
+For the 0.1 release, the Rust SDK is `kagari` (`cargo add kagari@0.1`) and the
+CLI is `kagari-cli` (`cargo install --locked kagari-cli --version 0.1`).
+Until those versions are available, build from the checkout as shown below.
+
 ### CLI (`kg`)
 
 Build the CLI with `cargo build --release -p kagari-cli --bin kg` (Cranelift JIT

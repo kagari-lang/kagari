@@ -5,6 +5,8 @@ name = "kagari-runtime"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
+description = "Virtual machine, garbage collector and host bindings for Kagari"
 
 [features]
 gc-stats = []

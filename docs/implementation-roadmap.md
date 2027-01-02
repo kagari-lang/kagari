@@ -250,8 +250,7 @@ lowering first.
   deoptimization and [nursery research](plans/proposals/jit-and-nursery.md) stay
   unactivated; [shared codegen](plans/proposals/shared-codegen.md) rejected `CG01–05` in favor of incremental `Emit`/`Memory` extensions).
 - **Cranelift AOT:** prove compiler-free Windows x64 DLL entry with reused
-  public SDK handles across updates and old-generation cleanup; replace
-  workspace source fingerprints with a packaged build contract before release.
+  public SDK handles across updates and old-generation cleanup.
 - **LLVM AOT ([LA02–LA09](plans/llvm-aot.md)):** LA02 remains open—run full
   and partial Static Windows DLLs under both entry policies with nested calls,
   GC during reentry, invalid bundles and update rejection.

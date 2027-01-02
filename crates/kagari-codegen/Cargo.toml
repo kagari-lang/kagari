@@ -3,6 +3,8 @@ name = "kagari-codegen"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
+description = "Shared native code generation for Kagari"
 
 [features]
 default = []

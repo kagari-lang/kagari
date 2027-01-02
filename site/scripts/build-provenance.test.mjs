@@ -113,7 +113,12 @@ test('Rust provenance closure tracks new/removed sources, lock/config/toolchain 
   await put(root, 'Cargo.lock', '# locked');
   const current = async () => digest(await rustInputFiles(root), root);
   const original = await current();
-  for (const name of ['crates/example/src/new.rs', 'crates/example/input.kgr', 'library/core/core/cmp.kgr', 'crates/new/Cargo.toml', '.cargo/config.toml', 'rust-toolchain.toml']) {
+  for (const name of [
+    'crates/example/src/new.rs', 'crates/example/input.kgr', 'library/core/core/cmp.kgr',
+    'crates/new/Cargo.toml', '.cargo/config.toml', 'rust-toolchain.toml',
+    'crates/kagari-image-data/image/core.kbc', 'crates/kagari-core-image/core.map',
+    'crates/kagari-image-data/image/log.kbc', 'crates/kagari-stdlib/image/log.map',
+  ]) {
     await put(root, name, 'new input');
     assert.notEqual(await current(), original, name);
     await rm(join(root, name));

@@ -59,8 +59,9 @@ def environment(binaries, options):
     paths = [*binaries, *Path("scripts").glob("scale04*.py"), Path("scripts/mega_scale.py"),
              Path("scripts/hot_startup.py"), Path("Cargo.lock"),
              Path("crates/kagari-cli/tests/fixtures/diamond-entry.kgr"),
-             *Path("crates/kagari-core-image").glob("core.*"),
-             *Path("crates/kagari-stdlib/image").glob("*")]
+             *Path("crates/kagari-image-data/image").glob("*.kbc"),
+             Path("crates/kagari-core-image/core.map"),
+             *Path("crates/kagari-stdlib/image").glob("*.map")]
     return dict(machine=machine, options=options, inputs={str(p): digest(p.read_bytes()) for p in paths},
                 graph=files(Path("crates/kagari/tests/fixtures/sdk/graph")),
                 diff=digest(subprocess.check_output(["git", "diff", "--binary", "HEAD", "--",

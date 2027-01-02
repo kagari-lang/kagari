@@ -5,6 +5,7 @@ import { writeSync } from 'node:fs';
 import { lstat, mkdir, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { isBundledImage } from './files.mjs';
 
 export const repositoryRoot = fileURLToPath(new URL('../../', import.meta.url));
 export const productsRoot = join(repositoryRoot, 'target/wasm-browser');
@@ -142,7 +143,7 @@ export async function productInputs(identity) {
       if (entry.isDirectory()) {
         if (!['target', '.git'].includes(entry.name)) await visit(path, name);
       } else if (entry.isFile() && (/\.(rs|kgr)$/u.test(name) || entry.name === 'Cargo.toml'
-          || (prefix === 'crates/kagari-stdlib/image' && /\.(kbc|map)$/u.test(name)))) {
+          || isBundledImage(name))) {
         files[name] = sha256(await readFile(path));
       }
     }
@@ -151,8 +152,7 @@ export async function productInputs(identity) {
   await visit(join(repositoryRoot, 'library'), 'library');
   for (const name of [
     'Cargo.toml', 'Cargo.lock', 'rust-toolchain', 'rust-toolchain.toml', '.cargo/config', '.cargo/config.toml',
-    'site/scripts/wasm-products.mjs',
-    'crates/kagari-core-image/core.kbc', 'crates/kagari-core-image/core.map',
+    'site/scripts/wasm-products.mjs', 'site/scripts/files.mjs',
   ]) {
     const bytes = await optionalFile(join(repositoryRoot, name));
     files[name] = bytes === null ? null : sha256(bytes);

@@ -5,6 +5,8 @@ name = "kagari-cli"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
+description = "Command-line tool (kg) for building, running and testing Kagari programs"
 
 [[bin]]
 name = "kg"

@@ -3,6 +3,8 @@ name = "kagari-base"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
+description = "Identifiers, spans and cancellation primitives for Kagari"
 
 [dependencies]
 thiserror.workspace = true

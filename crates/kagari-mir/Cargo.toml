@@ -3,6 +3,8 @@ name = "kagari-mir"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
+description = "Typed control flow and optimization passes for Kagari"
 
 [dependencies]
 kagari-types.workspace = true

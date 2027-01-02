@@ -21,15 +21,16 @@ fn main() -> Result<(), Box<dyn Error>> {
         core_only || !cfg!(feature = "stdlib"),
         &CancellationToken::default(),
     )?;
+    let image_dir = crates.join("kagari-image-data/image");
     for image in images {
-        let directory = match image.stem {
+        let map_dir = match image.stem {
             "core" => crates.join("kagari-core-image"),
             // All remaining stems come from the compiled Std group inventory.
             _ => crates.join("kagari-stdlib/image"),
         };
-        for (extension, expected) in [
-            ("kbc", image.bytes.as_slice()),
-            ("map", image.map.as_bytes()),
+        for (directory, extension, expected) in [
+            (&image_dir, "kbc", image.bytes.as_slice()),
+            (&map_dir, "map", image.map.as_bytes()),
         ] {
             let path = directory.join(format!("{}.{extension}", image.stem));
             if check {
