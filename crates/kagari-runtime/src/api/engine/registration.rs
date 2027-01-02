@@ -1,6 +1,7 @@
 use std::{
     any::Any,
     collections::{BTreeMap, BTreeSet},
+    mem,
     sync::Arc,
 };
 
@@ -38,10 +39,10 @@ use crate::{
             storage::{NativeStorageFault, StorageType, StorageUse, valid_storage},
         },
         bundled::CompactProviders,
-        provider::{Callback, RecordContract},
+        provider::{Callback, HostInputs, RecordContract},
         shared::collections::ViewStorage,
     },
-    vm::conversion::{derive::RecordDefinition, named::RecordSchema},
+    vm::conversion::{derive::RecordDefinition, named::RecordSchema, schema::RecordIdentity},
 };
 
 use super::Engine;
@@ -55,6 +56,7 @@ pub struct HostPackage<'a> {
     declarations: BTreeMap<&'a DefinitionId, &'a NativeDeclaration>,
     storage: BTreeMap<&'a DefinitionId, &'a TypeDeclaration>,
     record_storage: Vec<(DefinitionId, Vec<StorageUse>)>,
+    callback_records: Vec<(DefinitionId, RecordIdentity)>,
     host: Option<HostBindings>,
     native: NativeBindings,
 }
@@ -115,13 +117,14 @@ impl<'a> HostPackage<'a> {
     pub fn bind_callback(
         &mut self,
         id: &DefinitionId,
-        callback: Callback,
+        mut callback: Callback,
     ) -> Result<(), InstallError> {
         let authorized = self.declarations.get(id).ok_or_else(|| undeclared(id))?;
         let function = &authorized.function;
         // NativeBindings::insert compares the parameters and concrete provider
         // result. A callback must also match the public return type here.
         if !callback
+            .values
             .storage
             .iter()
             .all(|usage| self.native.storage().admits(usage))
@@ -132,31 +135,55 @@ impl<'a> HostPackage<'a> {
             return Err(native_error(id, NativeLinkFault::Mismatch));
         }
         if let Some(host) = &callback.host {
-            let snapshot = |id: &DefinitionId| self.native.storage().is_snapshot(id);
-            let valid = if host.method {
-                host_value_method(authorized, snapshot)
-            } else {
-                host_value_function(authorized, snapshot)
-            };
-            if !valid {
-                return Err(native_error(id, NativeLinkFault::Mismatch));
-            }
-            for &(index, payload) in &host.payloads {
-                let Some(TyKind::Host(owner)) =
-                    callback.signature().params.get(index).map(Ty::kind)
-                else {
-                    return Err(native_error(id, NativeLinkFault::Mismatch));
-                };
+            let storage = self.native.storage();
+            let mismatch = || native_error(id, NativeLinkFault::Mismatch);
+            let registry = |owner: &DefinitionId| {
                 self.host
                     .as_ref()
-                    .ok_or(HostFault::MissingSchema)
-                    .and_then(|registry| registry.check_payload(&owner.declaration, payload))
-                    .map_err(|source| host_error(&owner.declaration, source))?;
+                    .ok_or_else(|| host_error(owner, HostFault::MissingSchema))
+            };
+            match &host.inputs {
+                HostInputs::Retained(hosts) => {
+                    if !host_value_function(authorized, |id| storage.contains(id)) {
+                        return Err(mismatch());
+                    }
+                    for (owner, payload) in hosts {
+                        registry(owner)?
+                            .check_sdk_payload(owner, *payload)
+                            .map_err(|source| host_error(owner, source))?;
+                    }
+                }
+                HostInputs::Loans { method, payloads } => {
+                    let snapshot = |id: &DefinitionId| storage.is_snapshot(id);
+                    let valid = if *method {
+                        host_value_method(authorized, snapshot)
+                    } else {
+                        host_value_function(authorized, snapshot)
+                    };
+                    if !valid {
+                        return Err(mismatch());
+                    }
+                    for &(index, payload) in payloads {
+                        let Some(TyKind::Host(owner)) =
+                            callback.signature().params.get(index).map(Ty::kind)
+                        else {
+                            return Err(mismatch());
+                        };
+                        registry(&owner.declaration)?
+                            .check_payload(&owner.declaration, payload)
+                            .map_err(|source| host_error(&owner.declaration, source))?;
+                    }
+                }
             }
         }
+        // Records may be bound later. Only a successfully bound callback can
+        // impose requirements on the completed installation.
+        let records = mem::take(&mut callback.values.records);
         self.native
             .bind_operation((*authorized).clone(), callback.into_operation())
-            .map_err(|source| native_error(id, source))
+            .map_err(|source| native_error(id, source))?;
+        self.callback_records.extend(records);
+        Ok(())
     }
 
     /// Consume the same prepared schema graph used to declare SDK provider types.
@@ -290,6 +317,7 @@ impl<'a> HostPackage<'a> {
             declarations,
             storage,
             record_storage: Vec::new(),
+            callback_records: Vec::new(),
         })
     }
 
@@ -499,6 +527,12 @@ impl<'a> HostPackage<'a> {
                 if !self.native.storage().admits(&usage) {
                     return Err(InstallError::RecordSchema(root));
                 }
+            }
+        }
+        for (id, identity) in self.callback_records {
+            poll(cancel)?;
+            if self.native.records.definition(&id, identity).is_none() {
+                return Err(InstallError::RecordSchema(id));
             }
         }
         for id in self.declarations.into_keys() {

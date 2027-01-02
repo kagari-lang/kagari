@@ -1,4 +1,7 @@
-use std::fmt::{self, Display, Formatter};
+use std::{
+    fmt::{self, Display, Formatter},
+    sync::Arc,
+};
 
 use kagari_base::{identity::definition::DefinitionId, span::Span};
 
@@ -119,6 +122,9 @@ pub enum DiagnosticKind {
     InvalidNumericCast {
         from: String,
         to: String,
+    },
+    UnavailableHostDeclarations {
+        reason: Arc<str>,
     },
     InvalidNativeSignature {
         function: String,
@@ -542,6 +548,7 @@ impl Display for DiagnosticKind {
                 write!(f, "unknown type annotation `{type_name}`")
             }
             Self::InvalidNumericCast { from, to } => write!(f, "cannot cast {from} to {to}"),
+            Self::UnavailableHostDeclarations { reason } => f.write_str(reason),
             Self::InvalidNativeSignature { function, binding } => write!(
                 f,
                 "native declaration `{function}` does not match engine binding `{binding}`"

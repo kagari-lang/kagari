@@ -16,7 +16,9 @@ use kagari_bytecode::{
     verify::{Rule, VerifiedCompactProgram, VerifyError},
     word::{Opcode, Operands},
 };
-use kagari_exec::{abi::representation::SlotType, ids::FunctionRef};
+use kagari_exec::{
+    abi::representation::SlotType, exports::path::PublicPathError, ids::FunctionRef,
+};
 use kagari_source::source::SourceFile;
 use kagari_types::{
     arithmetic::OverflowPolicy, scalar::BuiltinType, ty::Ty, visibility::Visibility,
@@ -75,7 +77,7 @@ fn frozen_and_shared_actors_use_one_lineage_without_accepting_foreign_handles() 
     ));
     assert!(matches!(
         program.bind::<(), i32>("status::"),
-        Err(BindError::Missing)
+        Err(BindError::Path(PublicPathError::InvalidPath))
     ));
     let dynamic = program.function("status").unwrap();
     let read = program.bind::<(), i32>("status").unwrap();

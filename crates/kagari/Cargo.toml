@@ -72,6 +72,11 @@ kagari-codegen-cranelift.workspace = true
 tokio = { version = "1", features = ["rt-multi-thread", "sync"] }
 
 [[example]]
+name = "plugin_host"
+required-features = ["source", "cancellation"]
+test = true
+
+[[example]]
 name = "async_tasks"
 required-features = ["source"]
 

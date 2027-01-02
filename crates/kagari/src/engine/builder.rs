@@ -208,9 +208,9 @@ impl EngineBuilder {
         self
     }
 
-    /// Enable package compilation reuse in a host-selected private directory.
+    /// Cache disk packages and loose files in a host-selected private directory.
     /// Resolve a relative path when building this engine. The directory is the
-    /// store root itself. No disk cache is opened until package compilation.
+    /// store root itself. Debug-server compilation bypasses the cache.
     #[cfg(feature = "source")]
     pub fn with_compile_cache_dir(mut self, dir: impl AsRef<Path>) -> Self {
         self.cache = Policy::Directory(dir.as_ref().to_owned());

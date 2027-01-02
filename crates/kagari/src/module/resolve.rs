@@ -16,9 +16,9 @@ use kagari_runtime::{
 };
 use kagari_types::{
     callable::Signature,
-    declaration::{FnSignatureCore, Param},
+    declaration::{FnSignatureCore, Param, TypeKind},
     language::binding,
-    ty::{Ty, TyKind},
+    ty::{NominalTy, Ty, TyKind},
 };
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -124,7 +124,7 @@ impl TypeIndex {
             }
         }
         let mut owners = BTreeMap::new();
-        let mut declarations = BTreeSet::new();
+        let mut types = Types::default();
         for module in modules {
             cancel.check()?;
             module.resolve_views(&mut providers, cancel)?;
@@ -138,9 +138,7 @@ impl TypeIndex {
                     module.builder.path
                 )));
             }
-            for entry in &module.builder.declarations {
-                declarations.insert(entry.declaration.clone());
-            }
+            types.index(&module.builder.declarations);
         }
         for owner in owners.keys() {
             cancel.check()?;
@@ -162,19 +160,19 @@ impl TypeIndex {
             let graph = (script.prepare)(&script.owner, &providers)?;
             providers.insert(&graph)?;
             collect_demands(&graph, &mut demands)?;
-            for (id, _, _) in graph.declarations() {
+            for (id, _, definition) in graph.declarations() {
                 if owners.contains_key(id.module()) {
                     return Err(Error::Configuration(format!(
                         "script record conflicts with provider owner {id:?}"
                     )));
                 }
-                declarations.insert(id.clone());
+                types.0.insert(id.clone(), definition.shape().kind);
             }
             records.push(graph);
         }
         Ok((
             Self {
-                types: Types(declarations),
+                types,
                 demands,
                 providers,
             },
@@ -185,47 +183,72 @@ impl TypeIndex {
 
 /// Both callback resolution and contract import require the complete set of
 /// declarations before they can check recursive or cross-module references.
-pub(super) struct Types(pub(super) BTreeSet<DefinitionId>);
+/// Struct and value struct share a definition ID kind, not a storage category.
+#[derive(Default)]
+pub(super) struct Types(BTreeMap<DefinitionId, TypeKind>);
+
+/// Only an immediate parameter of a synchronous free function can be a callback.
+#[derive(Clone, Copy)]
+pub(super) enum TypeUse {
+    SyncFreeParameter,
+    Value,
+}
 
 impl Types {
-    fn validate_signature(&self, params: &[Ty], result: &Ty) -> Result<()> {
-        for ty in params {
-            self.validate(ty)?;
-        }
-        self.validate(result)
+    pub(super) fn index(&mut self, declarations: &[TypeDeclaration]) {
+        self.0.extend(
+            declarations
+                .iter()
+                .map(|item| (item.declaration.clone(), item.definition.shape().kind)),
+        );
     }
 
-    pub(super) fn validate(&self, ty: &Ty) -> Result<()> {
+    #[cfg(feature = "source")]
+    pub(super) fn is_native_storage(&self, id: &DefinitionId) -> bool {
+        self.0.get(id) == Some(&TypeKind::NativeStorage)
+    }
+
+    fn declared(&self, nominal: &NominalTy, kind: TypeKind) -> bool {
+        nominal.arguments.is_empty()
+            && nominal.associated_types.is_empty()
+            && self.0.get(&nominal.declaration) == Some(&kind)
+    }
+
+    fn validate_signature(&self, params: &[Ty], result: &Ty, param_use: TypeUse) -> Result<()> {
+        for ty in params {
+            self.validate(ty, param_use)?;
+        }
+        self.validate(result, TypeUse::Value)
+    }
+
+    pub(super) fn validate(&self, ty: &Ty, usage: TypeUse) -> Result<()> {
         let valid = match ty.kind() {
             TyKind::Builtin(_) => true,
-            TyKind::Array(element) => return self.validate(element),
+            TyKind::Function { params, result } if matches!(usage, TypeUse::SyncFreeParameter) => {
+                return self.validate_signature(params, result, TypeUse::Value);
+            }
+            TyKind::Array(element) => return self.validate(element, TypeUse::Value),
             TyKind::Tuple(elements) => {
                 for ty in elements {
-                    self.validate(ty)?;
+                    self.validate(ty, TypeUse::Value)?;
                 }
                 true
             }
-            TyKind::Host(host) => {
-                host.arguments.is_empty()
-                    && host.associated_types.is_empty()
-                    && self.0.contains(&host.declaration)
-            }
-            TyKind::Struct(nominal)
-            | TyKind::ValueStruct(nominal)
-            | TyKind::NativeObject(nominal)
-            | TyKind::Enum(nominal) => {
-                for ty in &nominal.arguments {
-                    self.validate(ty)?;
+            TyKind::Host(t) => self.declared(t, TypeKind::Host),
+            TyKind::Struct(t) => self.declared(t, TypeKind::Struct),
+            TyKind::ValueStruct(t) => self.declared(t, TypeKind::ValueStruct),
+            TyKind::NativeObject(t) => self.declared(t, TypeKind::NativeStorage),
+            TyKind::Enum(t) if t.arguments.is_empty() => self.declared(t, TypeKind::Enum),
+            TyKind::Enum(t) => {
+                for argument in &t.arguments {
+                    self.validate(argument, TypeUse::Value)?;
                 }
-                let id = &nominal.declaration;
-                nominal.associated_types.is_empty()
-                    && (if id == &binding::option_declaration() {
-                        nominal.arguments.len() == 1
-                    } else if id == &binding::result_declaration() {
-                        nominal.arguments.len() == 2
-                    } else {
-                        self.0.contains(id) && nominal.arguments.is_empty()
-                    })
+                t.associated_types.is_empty()
+                    && match t.arguments.len() {
+                        1 => t.declaration == binding::option_declaration(),
+                        2 => t.declaration == binding::result_declaration(),
+                        _ => false,
+                    }
             }
             _ => false,
         };
@@ -346,13 +369,13 @@ impl NativeModule {
                             "invalid adapter field for {demand}"
                         )));
                     }
-                    index.types.validate(&demand.entries)?;
+                    index.types.validate(&demand.entries, TypeUse::Value)?;
                 } else {
-                    index.types.validate(&field.ty)?;
+                    index.types.validate(&field.ty, TypeUse::Value)?;
                 }
             }
             for ty in item.definition.variants.iter().flat_map(|v| &v.payload) {
-                index.types.validate(ty)?;
+                index.types.validate(ty, TypeUse::Value)?;
             }
             #[cfg(feature = "source")]
             if index.providers.is_snapshot(&item.declaration) {
@@ -404,22 +427,28 @@ impl NativeModule {
                     }
                     // A Future is legal only as the outer result of an async
                     // callback. Validate its payload like any other return type.
-                    let output = match mode {
+                    let (output, param_use) = match mode {
+                        CallbackMode::Direct if function.receiver.is_none() => {
+                            (&operation.signature().result, TypeUse::SyncFreeParameter)
+                        }
                         CallbackMode::Direct
                         | CallbackMode::Projection(_)
-                        | CallbackMode::Index => &operation.signature().result,
+                        | CallbackMode::Index => (&operation.signature().result, TypeUse::Value),
                         CallbackMode::Async | CallbackMode::Pending => {
-                            operation.future_output().ok_or_else(|| {
+                            let output = operation.future_output().ok_or_else(|| {
                                 Error::Configuration(format!(
                                     "{} must return core::future::Future<R>",
                                     function.name
                                 ))
-                            })?
+                            })?;
+                            (output, TypeUse::Value)
                         }
                     };
-                    index
-                        .types
-                        .validate_signature(&operation.signature().params, output)?;
+                    index.types.validate_signature(
+                        &operation.signature().params,
+                        output,
+                        param_use,
+                    )?;
                     let signature = operation.signature().clone();
                     let access = operation.receiver();
                     let policy = operation.host_policy().cloned();
@@ -434,9 +463,11 @@ impl NativeModule {
                     policy,
                     bind,
                 } => {
-                    index
-                        .types
-                        .validate_signature(&signature.params, &signature.result)?;
+                    index.types.validate_signature(
+                        &signature.params,
+                        &signature.result,
+                        TypeUse::Value,
+                    )?;
                     let target = id.clone();
                     callbacks.push(Box::new(move |package| bind(package, &target)));
                     (signature, None, Some(policy))

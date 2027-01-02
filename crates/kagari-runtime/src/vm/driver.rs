@@ -39,7 +39,6 @@ use super::{
     parking::{ParkedChain, ParkedWatch},
     poll_heap,
     scratch::Loan,
-    statics::initializer_failure,
     watchdog::{ExecutionCancel, Watch},
 };
 #[cfg(test)]
@@ -836,8 +835,7 @@ impl Task {
         }
         let mut origin = FaultOrigin::Instruction;
         if let Err(fault) = self.resume(&mut execution, phase) {
-            return SliceOutcome::Terminal(Err(execution_error(
-                &mut execution,
+            return SliceOutcome::Terminal(Err(execution.fail_drive(
                 fault,
                 origin,
                 phase.location(),
@@ -871,18 +869,12 @@ impl Task {
             }
             Ok(RunOutcome::Waiting(pending)) => self.wait(&mut execution, pending),
             Err(fault) => {
-                return SliceOutcome::Terminal(Err(execution_error(
-                    &mut execution,
-                    fault,
-                    origin,
-                    None,
-                )));
+                return SliceOutcome::Terminal(Err(execution.fail_drive(fault, origin, None)));
             }
         };
         match next {
             Ok(phase) => SliceOutcome::Parked(phase),
-            Err(fault) => SliceOutcome::Terminal(Err(execution_error(
-                &mut execution,
+            Err(fault) => SliceOutcome::Terminal(Err(execution.fail_drive(
                 fault,
                 FaultOrigin::Instruction,
                 None,
@@ -1127,19 +1119,6 @@ fn parked_chain<'a>(
         Phase::Waiting { chain, .. } => Some(chain),
         Phase::Entry(_) | Phase::Cold(_) | Phase::Endpoint(_) | Phase::Pair(_) => None,
     }
-}
-
-fn execution_error(
-    execution: &mut Execution<'_>,
-    fault: Fault,
-    origin: FaultOrigin,
-    fallback: Option<Location>,
-) -> ExecutionError {
-    #[cfg(feature = "debugger")]
-    execution.debug_trap(&fault, 0);
-    let error = ExecutionError::at(fault, execution.location(origin).or(fallback));
-    execution.fail_initializers(|| initializer_failure(&error.fault, error.location.clone()));
-    error
 }
 
 pub(crate) fn future_output(ty: &Ty) -> Option<&Ty> {

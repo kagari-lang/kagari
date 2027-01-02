@@ -8,7 +8,9 @@ use kagari_types::callable::Signature;
 use crate::{
     native::{
         binding::{BoundThunk, NativeFault, arguments::ArgumentCursor},
-        provider::{ActorData, Callback, IntoCallback, Plain, ProviderIndex},
+        provider::{
+            ActorData, Callback, HostInputs, IntoCallback, Plain, ProviderIndex, ValueUses,
+        },
     },
     vm,
 };
@@ -82,10 +84,10 @@ macro_rules! infer {
         where
             $($param: PlainArg<$kind>, $kind: AllowsReturn<K>,)*
         {
-            let mut storage = Vec::new();
+            let mut uses = ValueUses::default();
             let signature = Signature {
-                params: vec![$($param::parameter(resolve, &mut storage)?),*],
-                result: R::result(resolve, &mut storage)?,
+                params: vec![$($param::parameter(resolve, &mut uses)?),*],
+                result: R::result(resolve, &mut uses)?,
             };
             let hosts: &[Option<TypeId>] = &[$($param::HOST),*];
             let thunk: Arc<BoundThunk> = Arc::new(move |mut cx, bases| {
@@ -113,12 +115,13 @@ macro_rules! infer {
                 output.finish(&mut cx)
             });
             if hosts.iter().all(Option::is_none) {
-                return Some(callback(signature, None, storage, thunk));
+                return Some(callback(signature, None, uses, thunk));
             }
             let payloads = hosts.iter().enumerate()
                 .filter_map(|(i, ty)| Some((i, (*ty)?)))
                 .collect();
-            Some(Callback::host(signature, vec![$($param::PASSING),*], false, payloads, storage, thunk))
+            let inputs = HostInputs::Loans { method: false, payloads };
+            Some(Callback::host(signature, vec![$($param::PASSING),*], inputs, uses, thunk))
         }
 
         prefix!($prepare, [] (), |_, _| []; $($param $kind $arg),*);

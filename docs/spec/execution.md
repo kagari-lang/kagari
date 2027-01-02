@@ -228,7 +228,11 @@ can claim an Endpoint directly. A synchronous handler can call
 
 ## Owned interpreter driving
 
-`Runtime::call` and `run_entry` drive synchronous entries. `submit` runs
+`Runtime::call`, `call_callback` and `run_entry` drive synchronous entries.
+`NativeCtx::call_callback` instead runs a nested synchronous suffix. The
+outer roots and suspended native stack maps remain live during argument
+conversion, execution and result conversion. Terminal failure arbitration
+covers all three steps. `submit` runs
 the selected factory once and queues its Future if admitted. `start_entry` queues
 the selected entry itself. Neither admission runs the queued body.
 `drive_ready` drains the ready FIFO until no task is ready. A task runs until

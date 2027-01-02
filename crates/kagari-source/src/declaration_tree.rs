@@ -30,6 +30,12 @@ use thiserror::Error;
 /// Default declaration export directory, relative to the project configuration.
 pub const DEFAULT_DIRECTORY: &str = "target/kagari/declarations";
 
+/// Inspect a candidate on a local discovery route without following links or
+/// Windows reparse points. Inspect parents before their children.
+pub fn inspect_entry(path: &Path) -> Result<Option<fs::FileType>, DeclarationTreeError> {
+    entry_kind(path)
+}
+
 /// Failure to validate, read, or publish a declaration tree.
 #[derive(Debug, Error)]
 pub enum DeclarationTreeError {

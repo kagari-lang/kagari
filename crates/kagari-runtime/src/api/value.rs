@@ -21,6 +21,51 @@ use crate::{
     },
 };
 
+/// A synchronous function value retained by its originating actor's root slab.
+/// Clones share the lease. Moving it between threads does not transfer execution
+/// authority. Generated closures keep their captures and body; named functions
+/// follow the actor's adopted publication.
+///
+/// Detached producers cannot accept actor-local callbacks, even though the
+/// lease itself is `Send + Sync`.
+///
+/// ```compile_fail,E0277
+/// use kagari_runtime::{compact::CallbackRoot, native::provider::{Async, IntoCallback}};
+/// fn async_func<A>(_: impl IntoCallback<Async, A>) {}
+/// async_func(|_: CallbackRoot<(), ()>| async {});
+/// ```
+///
+/// ```compile_fail,E0277
+/// use kagari_base::cancellation::CancellationToken;
+/// use kagari_runtime::{
+///     compact::{CallbackRoot, Completion, NativeFault},
+///     native::provider::{IntoCallback, Pending},
+/// };
+/// fn pending_func<A>(_: impl IntoCallback<Pending, A>) {}
+/// pending_func(|_: Completion<i32>, _: CancellationToken, _: CallbackRoot<(), ()>| {
+///     Ok::<_, NativeFault>(())
+/// });
+/// ```
+pub struct CallbackRoot<A, R> {
+    pub(super) root: TypedRoot,
+    signature: PhantomData<fn(A) -> R>,
+}
+
+impl<A, R> CallbackRoot<A, R> {
+    pub(crate) fn new(root: TypedRoot) -> Self {
+        Self {
+            root,
+            signature: PhantomData,
+        }
+    }
+}
+
+impl<A, R> Clone for CallbackRoot<A, R> {
+    fn clone(&self) -> Self {
+        Self::new(self.root.clone())
+    }
+}
+
 /// An immutable managed string. The lease keeps it live, but only the actor
 /// that issued the lease may resolve it or pass it to script.
 pub struct StringRoot(pub(super) TypedRoot);

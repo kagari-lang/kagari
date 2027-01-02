@@ -1,5 +1,6 @@
 //! Request admission, exact-input waiting and the single reply/cancellation registry.
 
+mod discovery;
 mod external_edits;
 pub(super) mod file_rename;
 mod presentation;
@@ -304,7 +305,9 @@ impl MainLoop<'_> {
             self.respond(Response::new_ok(id.clone(), Value::Null));
             return Ok(());
         };
-        if library::reserved(file.name()) && request.needs_editable_document() {
+        if (library::reserved(file.name()) || self.roots.standalone_readonly(file.name()))
+            && request.needs_editable_document()
+        {
             self.respond(Response::new_ok(id.clone(), Value::Null));
             return Ok(());
         }
@@ -566,7 +569,11 @@ impl MainLoop<'_> {
             self.roots.entries.keys().copied().collect()
         } else {
             let mut relevant = self.roots.dependencies(document.file.name());
-            if owners.contains(&ContextKey::Rootless) || document.request.is_text_only() {
+            if document.request.is_text_only()
+                || owners
+                    .iter()
+                    .any(|key| !matches!(key, ContextKey::Package(..)))
+            {
                 relevant.extend(self.roots.provisional_roots(document.file.name()));
             }
             relevant
@@ -708,14 +715,6 @@ impl MainLoop<'_> {
         }
     }
 
-    fn discovery_id(&self, root: u64) -> u64 {
-        match self.roots.entries[&root].state {
-            DiscoveryState::Committed(id)
-            | DiscoveryState::InFlight(id)
-            | DiscoveryState::Failed(id, _) => id,
-        }
-    }
-
     fn workspace_inputs(&self, views: Vec<Arc<ProjectView>>) -> WorkspaceInputs {
         // A quick fix commonly touches only the open file. Check editability on
         // the worker for actual targets instead of walking all files on main.
@@ -760,42 +759,6 @@ impl MainLoop<'_> {
                     }),
             }
         })
-    }
-
-    fn workspace_ready(&self, roots: &BTreeMap<u64, u64>) -> Result<bool, (ErrorCode, String)> {
-        let ready = self.discoveries(roots)?;
-        if ready {
-            for (key, slot) in &self.contexts {
-                if key.root().is_some_and(|id| roots.contains_key(&id))
-                    && let Err(ProjectionError::StaleHost { message, .. }) = &slot.input
-                {
-                    return Err((ErrorCode::RequestFailed, message.clone()));
-                }
-            }
-        }
-        Ok(ready)
-    }
-
-    fn discoveries(&self, requirements: &BTreeMap<u64, u64>) -> Result<bool, (ErrorCode, String)> {
-        let mut ready = true;
-        for (&root, &id) in requirements {
-            match self.roots.entries.get(&root).map(|root| &root.state) {
-                Some(DiscoveryState::Committed(active)) if *active == id => {
-                    ready &= !self.roots.entries[&root].gated();
-                }
-                Some(DiscoveryState::InFlight(active)) if *active == id => ready = false,
-                Some(DiscoveryState::Failed(active, error)) if *active == id => {
-                    return Err((ErrorCode::RequestFailed, error.clone()));
-                }
-                _ => {
-                    return Err((
-                        ErrorCode::ContentModified,
-                        "workspace discovery was superseded".into(),
-                    ));
-                }
-            }
-        }
-        Ok(ready)
     }
 
     fn document_stamp(&self, file: &SourceFile) -> DocumentStamp {
@@ -901,6 +864,12 @@ impl MainLoop<'_> {
                 )
             })
             .unwrap_or_default();
+        // A disabled list has no generation-bound sites. A concurrent rootless
+        // discovery cannot change it, so do not queue it behind a worker.
+        if matches!(request, DocumentRequest::CodeLens(_)) && code_lens.is_empty() {
+            self.respond(Response::new_ok(id, Value::Array(Vec::new())));
+            return;
+        }
         let completion = active
             .completion
             .map(|(_, input)| input)

@@ -1,0 +1,69 @@
+use app::invoke;
+use core::option::Option;
+use core::option::Option::{None, Some};
+use core::result::Result::{Err, Ok};
+use core::task::{Task, TaskScope};
+
+static var CHILD: Option<Task<i32>> = None;
+
+fn cancel_current() -> i32 {
+    match CHILD {
+        Some(task) => task.cancel(),
+        None => (),
+    };
+    42
+}
+
+async fn child(nested: bool) -> i32 {
+    if nested {
+        return invoke(cancel_current);
+    }
+    cancel_current()
+}
+
+pub fn launch(scope: TaskScope, nested: bool) -> bool {
+    match scope.spawn(child(nested)) {
+        Ok(task) => {
+            CHILD = Some(task);
+            true
+        },
+        Err(_) => false,
+    }
+}
+
+pub async fn observe() -> i32 {
+    match CHILD {
+        Some(task) => task.await,
+        None => -1,
+    }
+}
+
+fn deep(n: i32) -> i32 {
+    if n == 0 {
+        return 0;
+    }
+    deep(n - 1) + 1
+}
+
+fn overflow() -> i32 {
+    deep(512)
+}
+
+pub async fn scheduled() -> i32 {
+    invoke(overflow)
+}
+
+fn references(n: i32, live: [i32]) -> i32 {
+    if n == 0 {
+        return 0;
+    }
+    references(n - 1, live) + live[0]
+}
+
+fn ref_call() -> i32 {
+    references(14, [3])
+}
+
+pub fn recover() -> i32 {
+    ref_call() + 0
+}

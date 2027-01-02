@@ -1,0 +1,16 @@
+use alloc::string::String;
+
+pub host struct Player {
+    pub var hp: i32,
+}
+
+native fn register(first: i32, callback: fn(String) -> String, last: i32);
+
+pub fn install(player: Player) {
+    player.hp = player.hp + 1;
+    val handler = |text: String| {
+        player.hp = player.hp + 2;
+        text
+    };
+    register(7, handler, 11);
+}

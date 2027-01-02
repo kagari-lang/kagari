@@ -7,6 +7,7 @@ use kagari::{
     },
 };
 use kagari_derive::KagariValue;
+use kagari_exec::exports::path::PublicPathError;
 use kagari_types::{scalar::BuiltinType, ty::TyKind};
 
 const PATHS: &str = include_str!("../fixtures/sdk/struct-paths.kgr");
@@ -23,6 +24,25 @@ fn assert_signature_mismatch<T>(binding: kagari::Result<T>) {
         ),
         "{error:?}"
     );
+}
+
+#[test]
+fn optional_hooks_reject_invalid_paths_and_non_functions() -> kagari::Result<()> {
+    let engine = Engine::builder().build()?;
+    let program = engine.load_bytes(&engine.export_bytes(PATHS)?)?;
+    for (path, expected) in [
+        ("absent::", PublicPathError::InvalidPath),
+        ("api", PublicPathError::WrongTargetKind),
+        ("api::Entry", PublicPathError::WrongTargetKind),
+    ] {
+        assert!(
+            matches!(program.try_function(path), Err(Error::Bind(BindError::Path(error))) if error == expected)
+        );
+        assert!(
+            matches!(program.try_bind::<(), ()>(path), Err(Error::Bind(BindError::Path(error))) if error == expected)
+        );
+    }
+    Ok(())
 }
 
 #[test]

@@ -104,7 +104,7 @@ impl EditorWorkspace {
     /// Captures the tree before replacing generated inputs. Returns whether the
     /// effective sources, declaration evidence or implicit prelude selection changed.
     /// A stale Host declaration blocks analysis until the conflict is corrected.
-    /// A standalone workspace returns `false`.
+    /// Standalone files rediscover their nearest SDK publication.
     pub fn refresh_declarations(&mut self, cancel: &CancellationToken) -> Result<bool, String> {
         let required = self
             .disk_project
@@ -128,7 +128,7 @@ impl EditorWorkspace {
         cancel: &CancellationToken,
     ) -> Result<bool, String> {
         let Some(project) = &mut self.disk_project else {
-            return Ok(false);
+            return self.loose.refresh(&mut self.sources, cancel);
         };
         let (generated, mut evidence, profile) =
             project

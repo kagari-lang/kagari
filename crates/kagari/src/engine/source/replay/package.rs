@@ -1,5 +1,5 @@
 //! A staged directory supplies new bytes for the same logical manifest tree.
-use super::{ArtifactOptions, Edit, Origin, Replay, SourceSession, SourceState};
+use super::{ArtifactOptions, CapturedInput, Edit, Origin, Replay, SourceSession, SourceState};
 use crate::{
     Error, PackageInput, Result,
     engine::{
@@ -196,7 +196,10 @@ impl SourceState {
     ) -> Result<Option<Edit>> {
         let (base, previous, providers, prior) = match self {
             Self::Captured(capture) => {
-                (&capture.location, &capture.inputs, &capture.providers, None)
+                let CapturedInput::Package { location, inputs } = &capture.input else {
+                    return Err(Error::Configuration("expected a disk package".into()));
+                };
+                (location, inputs.as_ref(), &capture.providers, None)
             }
             Self::Checked(replay) => {
                 let Origin::Package(location) = &replay.origin else {

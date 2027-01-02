@@ -21,7 +21,7 @@ use crate::{
             NativeFault, NativeInvoker, NativeOutput, NativeValue, ResultEncoding,
             arguments::ArgumentCursor, snapshot::SnapshotScalar, storage::StorageUse,
         },
-        provider::{Callback, ProviderIndex},
+        provider::{Callback, ProviderIndex, ValueUses},
         shared::{
             Shared, SharedField, SharedType, Snapshot,
             projection::{Projection, ViewRegistration},
@@ -101,12 +101,12 @@ impl<T: Element> Projection for T {
         index: &ProviderIndex,
         field: SharedField<P, Self>,
     ) -> Option<Callback> {
-        let mut storage = Vec::new();
-        let parent = index.native::<Shared<P>>(&mut storage)?;
+        let mut values = ValueUses::default();
+        let parent = index.native::<Shared<P>>(&mut values.storage)?;
         let TyKind::NativeObject(owner) = parent.kind() else {
             return None;
         };
-        let target = Self::result(index, owner.declaration.module(), &mut storage)?;
+        let target = Self::result(index, owner.declaration.module(), &mut values.storage)?;
         let signature = Signature {
             params: vec![parent],
             result: target.clone(),
@@ -118,13 +118,13 @@ impl<T: Element> Projection for T {
                 host: None,
                 invoker: NativeInvoker::SnapshotScalar(SnapshotScalar::field(field, encode)),
                 encoding: ResultEncoding::Direct,
-                storage: storage.into_boxed_slice(),
+                values,
             });
         }
         Some(callback(
             signature,
             Some(ReferenceAccess::Shared),
-            storage,
+            values,
             Arc::new(move |mut cx, bases| {
                 let mut cursor = ArgumentCursor::new(bases);
                 let owner = cursor.retain::<Shared<P>>(&mut cx)?;

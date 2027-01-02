@@ -9,7 +9,7 @@ use crate::{
     language::diagnostics::project,
     main_loop::{Event, MainLoop, TraceContext, WorkerTrace},
     protocol::source_uri,
-    state::{ContextVersion, RunId},
+    state::{ContextKey, ContextVersion, RunId},
     transport::TraceEvent,
 };
 use kagari_base::cancellation::CancellationToken;
@@ -17,7 +17,7 @@ use kagari_lint::{lint_files, policy::Policy, registry::LintId};
 use kagari_source::{identity::FileId, source::SourceFile};
 use lsp_server::Notification;
 use lsp_types::{
-    Diagnostic, DiagnosticTag, PublishDiagnosticsParams, Uri,
+    Diagnostic, DiagnosticSeverity, DiagnosticTag, PublishDiagnosticsParams, Uri,
     notification::{Notification as NotificationMethod, PublishDiagnostics},
 };
 use serde::Serialize;
@@ -275,6 +275,45 @@ impl MainLoop<'_> {
                 || !self.roots.committed(key.root())
                 || run.submitted.contains(&(slot.version, priority))
             {
+                continue;
+            }
+            // Acquisition failures have no semantic view. Stamp their contribution
+            // like open analysis so repair, edits and close invalidate it normally.
+            if matches!(key, ContextKey::Standalone(..))
+                && let Some(ContextOutcome::Failed(message)) = &slot.outcome
+            {
+                run.submitted.insert((slot.version, priority));
+                for &id in slot
+                    .files
+                    .iter()
+                    .filter(|&&id| (Some(id) == focus) == priority)
+                {
+                    let Some(file) = physical.file(id) else {
+                        continue;
+                    };
+                    let Some(document) = self.text.open.get(&id) else {
+                        continue;
+                    };
+                    let diagnostic = Diagnostic {
+                        source: Some("kagari-host".into()),
+                        severity: Some(DiagnosticSeverity::ERROR),
+                        message: message.clone(),
+                        ..Default::default()
+                    };
+                    let update = DiagnosticUpdate {
+                        run: run.id,
+                        file: id,
+                        source: DiagnosticSource::Sema,
+                        context: key.clone(),
+                        version: slot.version,
+                        stamp: DiagnosticInputStamp::Open {
+                            revision: file.revision(),
+                            client_version: document.version,
+                        },
+                        items: vec![diagnostic],
+                    };
+                    let _ = self.emit.send(Event::Diagnostics(vec![update], None));
+                }
                 continue;
             }
             let analysis = match &slot.outcome {

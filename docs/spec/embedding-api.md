@@ -441,6 +441,54 @@ heap and defaults to `usize::MAX`. Actual frame and bank storage, retained
 images and machine stack space determine which calls fit. The number of
 calls that fit can differ across targets and optimization modes.
 
+### Retained script callbacks
+
+A synchronous `func_with_ctx` can receive a script function by value as
+`CallbackRoot<A, R>`. For example, `CallbackRoot<(i32,), i32>` accepts
+`fn(i32) -> i32`. Store it in actor data or another host-owned registry.
+Clones share one root lease without requiring `A` or `R` to be cloneable.
+The lease is `Send + Sync` and may outlive the actor, but calling it on
+another actor, even a sibling, fails with `StaleHandle`. Retention checks
+the entire captured graph, not just the signature: capturing a scoped Host
+loan cannot turn it into a durable capability.
+
+`Runtime::call_callback(&hook, args)` and `call_callback_with_cancel` use
+normal synchronous entry, including publication adoption, the one-shot
+watchdog and conversion limits. The signature uses the same sealed carriers
+as typed calls: scalars, unit, owned strings, collections, records, options,
+results and supported typed roots with their exact storage obligations.
+Detached producers (`async_func` and `pending_func`) cannot receive a
+callback. A callback signature cannot carry Futures or task scopes.
+For `fn(Buffer) -> ()`, register `Buffer` and receive a
+`CallbackRoot<(HostRoot<Buffer>,), ()>`. Pass `(&buffer_root,)` when
+invoking it. The [Host policy](host-interop.md#function-registration)
+checks durable handles without lending the Rust payload at registration.
+
+Inside a synchronous provider, use `NativeCtx::call_callback(&hook, args)`
+after ending any actor-data or payload borrow. It returns `Result<R, NativeFault>`
+and shares the active turn's publication, cancellation token, conversion limits
+and execution storage. A publication made by the provider becomes visible only
+on the next outer entry. An ordinary inner trap releases the nested frames and
+can be handled by the provider. Observed cancellation, stack exhaustion,
+allocation failure and terminal resource limits still fail the outer operation
+even when the provider returns success. Neither case rolls back completed effects.
+
+[Call selection](module-activation.md#live-installations-and-call-selection)
+depends on the retained value. If a closure computes `10 + helper()` and
+an update changes `10` to `20` and `helper()` from `1` to `2`, the old
+closure returns `12` rather than `11`; registering the new closure gives
+`22`. A retained named `helper` returns `2`. The host chooses whether to
+keep or replace its registrations.
+
+The [plugin host](../../crates/kagari/examples/plugin_host/main.rs) gives each
+plugin an independent installation and actor. Its registry stores routing IDs,
+not callback roots. A command from a shortcut runs in a later host tick and
+checks both plugin generations. `KeepCallbacks` publishes to the same actor;
+`Reregister` stages setup and checks route conflicts before swapping actors.
+A failed setup leaves the old routes intact. Unloading removes routes before
+calling optional `teardown`, so a teardown trap cannot keep them live.
+These are host policies, not Runtime guarantees about application state.
+
 ### Registered module identity
 
 The [resolved module declarations](../../crates/kagari/src/module.rs)
@@ -793,6 +841,14 @@ actors created from the linked program. A foreign program, wrong carrier or
 foreign actor-local root rejects at its corresponding binding or invocation
 boundary.
 
+For optional hooks, `Program::try_bind`, `try_bind_async`, `try_bind_scoped`
+and `try_function` perform the same single-publication lookup as their required
+counterparts. Only `NotFound` (`BindError::Missing`) returns `Ok(None)`.
+A malformed path, wrong target kind or inconsistent graph returns
+`BindError::Path` with the original lookup error. Signature and Host failures
+remain errors. For example, a missing `teardown` can be skipped, but a public
+module named `teardown` cannot stand in for the hook.
+
 `function_metadata` and `public_type` expose the declared public surface.
 `bind_struct::<A>(function)` resolves the verified signature and public
 struct or value-struct layout in one publication. A public closed alias
@@ -909,21 +965,32 @@ failure is not a passing case.
 
 ### Package compilation cache
 
-SDK package compilation defaults to no disk cache. On `Engine::builder()`,
-choose `with_compile_cache()` for the project's `target/kagari/` or
-`with_compile_cache_dir(path)` for that exact store root. Relative cache
-paths use the working directory at engine construction. The last setting
-wins. Use a directory private to trusted local writers. Loose files,
-explicit exports and artifact loads do not consult this store.
+SDK compilation defaults to no disk cache. On `Engine::builder()`, choose
+`with_compile_cache()` for disk packages in the project's `target/kagari/`
+or `with_compile_cache_dir(path)` for disk packages and `compile_file` in
+that exact store root. Relative cache paths use the working directory at
+engine construction. The last setting wins. Use a directory private to
+trusted local writers. A configured debug server bypasses the cache.
+In-memory compilation, captured packages, explicit exports and artifact
+loads do not consult this store.
 
-Every disk compile captures current source and resolves dependencies. Exact
-reuse verifies the complete package and links the current Host callbacks.
-After an edit the compiler can reuse checked bodies from the last two
-generations. These private records can contain source text.
-Missing or corrupt entries permit a rebuild. Invalid ownership and unsafe
-paths are errors. The program retains its startup inputs for first-edit
-recovery, even if files change or the cache disappears before the edit.
-This source capability belongs only to the compilation request.
+Loose files never create a workspace cache. With an explicit directory,
+each logical absolute filename has its own delivery. `compile_file` and
+`compile_file_with_cancel` read the file once per request. Exact reuse
+requires matching text, providers, compiler and analysis settings, overflow
+and artifact policy. `reload_source` can recover the installed baseline
+from that capture even after the file and cache are removed. It does not
+write edits to the store. `reload_changed` remains disk-package-only.
+
+Every disk package compile captures current source and resolves dependencies.
+After a package edit the compiler can reuse checked bodies from the last
+two generations. These private records can contain source text.
+
+For both inputs, exact reuse verifies the complete delivery and links the
+current Host callbacks. Missing or corrupt entries permit a rebuild. Invalid
+ownership and unsafe paths are errors. The program retains its startup
+inputs for first-edit recovery, even if files change or the cache disappears
+before the edit. This source capability belongs only to the compilation request.
 
 The same host loop works for all three cache settings. A directory
 selects its own `Kagari.toml` without searching ancestors.

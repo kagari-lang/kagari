@@ -16,7 +16,37 @@ use crate::{
     native::{binding::storage::StorageUse, provider::ProviderIndex},
 };
 
-use super::derive::{DerivedSchemas, RecordDefinition, RecordRegistration};
+use super::{
+    derive::{DerivedSchemas, RecordDefinition, RecordKind, RecordRegistration},
+    named::{Record, RecordSchema},
+};
+
+/// The authority required by a particular codec, independent of its script type.
+pub(crate) enum RecordIdentity {
+    Derived(TypeId),
+    Named {
+        marker: TypeId,
+        data: TypeId,
+        kind: RecordKind,
+    },
+    #[cfg(feature = "serde")]
+    Serde(TypeId),
+}
+
+impl RecordIdentity {
+    pub(super) fn named<S: RecordSchema, T: Record>() -> Self {
+        Self::Named {
+            marker: TypeId::of::<S>(),
+            data: TypeId::of::<T>(),
+            kind: T::RECORD_KIND,
+        }
+    }
+
+    #[cfg(feature = "serde")]
+    pub(super) fn serde<S: RecordSchema>() -> Self {
+        Self::Serde(TypeId::of::<S>())
+    }
+}
 
 /// Host-side registration carries no executable wire metadata or Rust object layout.
 #[derive(Debug, Default)]
@@ -155,19 +185,28 @@ impl RecordSchemas {
         Ok(derived.storage)
     }
 
-    #[cfg(feature = "serde")]
-    pub(crate) fn definition<T: 'static>(&self, id: &DefinitionId) -> Option<&TypeDef> {
-        let contract = self.declarations.get(id)?;
-        (contract.carrier == TypeId::of::<T>()).then_some(&contract.definition)
-    }
-
-    pub(crate) fn definition_for_value<S: 'static, T: 'static>(
+    pub(crate) fn definition(
         &self,
         id: &DefinitionId,
+        identity: RecordIdentity,
     ) -> Option<&TypeDef> {
-        let contract = self.declarations.get(id)?;
-        (contract.carrier == TypeId::of::<S>() || contract.data_type == Some(TypeId::of::<T>()))
-            .then_some(&contract.definition)
+        let schema = self.declarations.get(id)?;
+        let matches = match identity {
+            RecordIdentity::Derived(data) => schema.data_type == Some(data),
+            RecordIdentity::Named { marker, data, kind } => {
+                (schema.carrier == marker || schema.data_type == Some(data))
+                    && schema.definition.kind == kind.definition()
+            }
+            #[cfg(feature = "serde")]
+            RecordIdentity::Serde(marker) => {
+                schema.carrier == marker
+                    && matches!(
+                        schema.definition.kind,
+                        TypeDefKind::Struct | TypeDefKind::Enum
+                    )
+            }
+        };
+        matches.then_some(&schema.definition)
     }
 
     pub(crate) fn for_declaration(&self, id: &DefinitionId) -> Option<&TypeDef> {

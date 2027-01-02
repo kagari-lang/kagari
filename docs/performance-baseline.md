@@ -16,6 +16,7 @@ owns open work. A measured result is not necessarily a passing result.
 | Where does compilation spend time? | [Frontend](performance/frontend.md): lexer and tree experiments, semantic queries, handoff, MIR and derive. |
 | When does the user see a correct answer? | [Feedback](performance/feedback.md): resident checking, invalidation, LSP over stdio and formatting. |
 | Why is a small application slow to start? | [Startup](performance/startup.md): admission versus installation, failed pruning, Host costs, modular bytecode, browser and SDK controls. |
+| What does a standalone plugin cost? | [Plugin host](performance/plugin-host.md): 50 loose installations, explicit cache, idle actors, first edit, repeated reload and unload. |
 | Why did the Windows VM lose ground to Lua? | [Interpreter regression](performance/vm-regression.md): full AWFY score, untaken tuple and `u64` controls, x64 dispatch, closures and short slices. |
 | Which interpreter changes missed? | [Interpreter](performance/interpreter.md): IP12 lifecycle, bytecode gates, dispatch and propagation. [Records](performance/records.md): IP20 packet and text production. See [open interpreter gates](implementation-roadmap.md#interpreter-performance-follow-up). |
 | Which snapshot projections pay off? | [Host interop](performance/host-interop.md) compares scalar reads and list indexing against full scans and Value controls. |

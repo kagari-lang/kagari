@@ -133,7 +133,15 @@ impl MainLoop<'_> {
                         .then_some(id)
                 })
             })
-            .map_or(ContextKey::Rootless, ContextKey::RootLoose)
+            .map_or(ContextKey::Rootless, |id| {
+                self.roots.entries[&id]
+                    .graph
+                    .as_ref()
+                    .and_then(|graph| graph.standalone_selection(name))
+                    .map_or(ContextKey::RootLoose(id), |key| {
+                        ContextKey::Standalone(id, key.to_owned())
+                    })
+            })
     }
 
     pub(super) fn live_version(&self, key: &ContextKey) -> Option<ContextVersion> {
@@ -148,7 +156,9 @@ impl MainLoop<'_> {
         let mut files_by_context = BTreeMap::<_, BTreeSet<_>>::new();
         for file in self.text.open.keys().filter_map(|id| physical.file(*id)) {
             for key in self.context_keys(file) {
-                if key == ContextKey::Rootless && self.roots.awaiting_binding(file.name()) {
+                if !matches!(key, ContextKey::Package(..))
+                    && self.roots.awaiting_binding(file.name(), key.root())
+                {
                     continue;
                 }
                 files_by_context.entry(key).or_default().insert(file.id());
@@ -202,7 +212,9 @@ impl MainLoop<'_> {
                     .map_err(|error| error.to_string())
                     .and_then(|snapshot| include_builtins(snapshot, &cancel))
                     .map_err(ProjectionError::Input),
-                ContextKey::RootLoose(id) | ContextKey::Package(id, _) => {
+                ContextKey::RootLoose(id)
+                | ContextKey::Standalone(id, _)
+                | ContextKey::Package(id, _) => {
                     let root = &self.roots.entries[id];
                     if !matches!(root.state, DiscoveryState::Committed(_)) {
                         continue;

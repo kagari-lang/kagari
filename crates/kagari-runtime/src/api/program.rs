@@ -61,11 +61,23 @@ pub enum BindError {
     #[error("no closed implementation at the verified public function path")]
     Missing,
 
+    #[error("invalid public function lookup: {0:?}")]
+    Path(PublicPathError),
+
     #[error("the named implementation does not match the requested signature")]
     Signature,
 
     #[error(transparent)]
     Host(#[from] HostFault),
+}
+
+impl From<PublicPathError> for BindError {
+    fn from(error: PublicPathError) -> Self {
+        match error {
+            PublicPathError::NotFound => Self::Missing,
+            other => Self::Path(other),
+        }
+    }
 }
 
 /// Stable named slot with its introduction and lineage proof; owns no code.
@@ -386,10 +398,7 @@ impl SharedProgram {
     }
 
     fn binding(&self, path: &str) -> Result<ExportBinding, BindError> {
-        let (entry, image) = self
-            .publication
-            .bind_export(path)
-            .ok_or(BindError::Missing)?;
+        let (entry, image) = self.publication.bind_export(path)?;
         Ok(ExportBinding { entry, image })
     }
 
@@ -475,7 +484,7 @@ struct ExportBinding {
 impl ExportBinding {
     fn new(program: &Published, path: &str) -> Result<Self, BindError> {
         Ok(Self {
-            entry: program.bind_export(path).ok_or(BindError::Missing)?,
+            entry: program.bind_export(path)?,
             image: program.revision.clone(),
         })
     }
@@ -484,7 +493,18 @@ impl ExportBinding {
         self,
         leading: Option<&Ty>,
     ) -> Result<TypedFunc<A, R>, BindError> {
-        let signature = self.signature()?;
+        self.check_types::<A, R>(self.signature()?, leading)?;
+        Ok(TypedFunc {
+            entry: self.entry,
+            signature: PhantomData,
+        })
+    }
+
+    fn check_types<A: CallParameters, R: CallResult>(
+        &self,
+        signature: &Signature,
+        leading: Option<&Ty>,
+    ) -> Result<(), BindError> {
         let params = match (leading, signature.params.as_slice()) {
             (None, params) => params,
             (Some(expected), [first, tail @ ..]) if first == expected => tail,
@@ -493,10 +513,7 @@ impl ExportBinding {
         if !A::accepts(params, &self.image) || !R::accepts_result(&signature.result, &self.image) {
             return Err(BindError::Signature);
         }
-        Ok(TypedFunc {
-            entry: self.entry,
-            signature: PhantomData,
-        })
+        Ok(())
     }
 
     fn scoped<T: Any + Send, A: CallParameters, R: CallResult>(
@@ -507,27 +524,33 @@ impl ExportBinding {
             .host_bindings()
             .ok_or(HostFault::MissingSchema)?
             .check_schema::<T>(schema)?;
-        let function = self.typed::<A, R>(Some(schema.ty()))?;
-        Ok(ScopedFunc {
-            entry: function.entry,
-            schema: schema.clone(),
-            signature: PhantomData,
-        })
+        self.scoped_entry(self.signature()?, schema)
     }
 
     fn inferred_scope<T: Any + Send, A: CallParameters, R: CallResult>(
         self,
     ) -> Result<ScopedFunc<T, A, R>, BindError> {
-        let Some(TyKind::Host(id)) = self.signature()?.params.first().map(Ty::kind) else {
+        let signature = self.signature()?;
+        let Some(TyKind::Host(id)) = signature.params.first().map(Ty::kind) else {
             return Err(BindError::Signature);
         };
-        let schema = self
-            .image
-            .host_bindings()
-            .ok_or(HostFault::MissingSchema)?
-            .schema_for_declaration(&id.declaration)?
-            .clone();
-        self.scoped(&schema)
+        let hosts = self.image.host_bindings().ok_or(HostFault::MissingSchema)?;
+        let schema = hosts.schema_for_declaration(&id.declaration)?;
+        hosts.check_schema::<T>(schema)?;
+        self.scoped_entry(signature, schema)
+    }
+
+    fn scoped_entry<T: Any + Send, A: CallParameters, R: CallResult>(
+        &self,
+        signature: &Signature,
+        schema: &Arc<HostSchema>,
+    ) -> Result<ScopedFunc<T, A, R>, BindError> {
+        self.check_types::<A, R>(signature, Some(schema.ty()))?;
+        Ok(ScopedFunc {
+            entry: self.entry,
+            schema: schema.clone(),
+            signature: PhantomData,
+        })
     }
 
     fn check_signature(
@@ -547,7 +570,7 @@ impl ExportBinding {
             .image
             .resolve_named(&self.entry)
             .and_then(|slot| self.image.function(slot))
-            .ok_or(BindError::Missing)?;
+            .ok_or(PublicPathError::InvalidGraph)?;
         if body.is_async {
             return Err(BindError::Signature);
         }

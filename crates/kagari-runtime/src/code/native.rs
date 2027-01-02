@@ -32,7 +32,8 @@ use crate::{
     native::{
         binding::{
             NativeBindings, NativeInvoker, NativeLinkFault, PreparedNativeCall,
-            PreparedNativeResult, PreparedRefResult, ResultEncoding, storage::ManagedStorage,
+            PreparedNativeResult, PreparedRefResult, ResultEncoding, host::HostAdapter,
+            storage::ManagedStorage,
         },
         task::valid_task_storage,
     },
@@ -454,7 +455,10 @@ impl<'a> NativeTargets<'a> {
             .collect();
         let payload_tags = if matches!(
             invoker,
-            NativeInvoker::Plain(_) | NativeInvoker::Bound(_) | NativeInvoker::SnapshotScalar(_)
+            NativeInvoker::Plain(_)
+                | NativeInvoker::Bound(_)
+                | NativeInvoker::HostHandles(HostAdapter::Bound(_))
+                | NativeInvoker::SnapshotScalar(_)
         ) {
             storage.payload_tags(&import.signature.params)
         } else {

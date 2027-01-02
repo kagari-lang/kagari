@@ -18,7 +18,7 @@ use super::{
     ConversionLayout, ConversionMember, ConversionValue, at_member,
     derive::{RecordDefinition, RecordKind},
     element::{Element, Read, Resolve, Types, Write},
-    schema::RecordSchemas,
+    schema::{RecordIdentity, RecordSchemas},
     types::{Codec, Conversion, Decode, Encode, Reference},
 };
 
@@ -317,8 +317,8 @@ pub(super) fn nominal(declaration: DefinitionId) -> Ty {
 impl<S: RecordSchema, T: Record> Reference for NamedRecord<S, T> {}
 
 impl<S: RecordSchema, T: Record> Resolve for NamedRecord<S, T> {
-    fn resolve(_: Types<'_>) -> Option<Ty> {
-        Some(Self::ty())
+    fn resolve(types: Types<'_>) -> Option<Ty> {
+        types.record(Self::ty(), RecordIdentity::named::<S, T>())
     }
 }
 
@@ -333,11 +333,8 @@ fn named_schema<S: RecordSchema, T: Record>(
 ) -> Result<(Ty, &TypeDef), Fault> {
     let id = S::declaration();
     let schema = schemas
-        .definition_for_value::<S, T>(&id)
+        .definition(&id, RecordIdentity::named::<S, T>())
         .ok_or(Fault::InvalidAggregateLayout)?;
-    if schema.kind != T::RECORD_KIND.definition() {
-        return Err(Fault::InvalidAggregateLayout);
-    }
     Ok((T::RECORD_KIND.ty(id), schema))
 }
 

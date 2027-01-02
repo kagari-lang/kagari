@@ -166,9 +166,18 @@ impl<'a> Driver<'a> {
         source: SourceFile,
         cancel: &CancellationToken,
     ) -> CompileResult<SourceAnalysis> {
-        cancel.check().map_err(|_| EmbeddingError::Cancelled)?;
         let text = inputs::copy_source_text(source.text(), cancel)?;
-        let root = session.set_source(source.name(), text, SourceLayer::Base)?;
+        self.analyze_document(session, source.name(), text, cancel)
+    }
+
+    pub(super) fn analyze_document(
+        self,
+        session: &SourceSession,
+        name: &str,
+        text: String,
+        cancel: &CancellationToken,
+    ) -> CompileResult<SourceAnalysis> {
+        let root = session.set_source(name, text, SourceLayer::Base)?;
         let source = session.prepare_session_snapshot(cancel)?;
         session.analyze_snapshot(source, root, self, cancel)
     }

@@ -203,6 +203,7 @@ registry! {
     E0402 Interop InvalidNativeSignature { .. } => "invalid-native-signature", "Invalid Native signature";
     E0405 Interop CompoundAssignmentToHostField => "compound-assignment-to-host-field", "Compound assignment to a Host field";
     E0406 Interop InvalidHostStorage { .. } => "invalid-host-storage", "Host handle in Script storage";
+    E0407 Interop UnavailableHostDeclarations { .. } => "unavailable-host-declarations", "Host declarations are unavailable";
 
     E0501 Lowering InvalidLanguageRole { .. } => "invalid-language-role", "Invalid language role";
     E0502 Lowering UnresolvedConcreteType { .. } => "unresolved-concrete-type", "Lowering needs a concrete type";

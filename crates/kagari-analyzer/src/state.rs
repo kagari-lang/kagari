@@ -13,6 +13,7 @@ use serde_json::{Value, from_value};
 use std::{
     collections::{BTreeMap, BTreeSet},
     num::NonZeroUsize,
+    path::PathBuf,
     sync::Arc,
     time::Duration,
 };
@@ -21,6 +22,7 @@ use std::{
 pub(crate) enum ContextKey {
     Rootless,
     RootLoose(u64),
+    Standalone(u64, PathBuf),
     Package(u64, PackageSelection),
 }
 
@@ -28,7 +30,9 @@ impl ContextKey {
     pub(crate) fn root(&self) -> Option<u64> {
         match self {
             Self::Rootless => None,
-            Self::RootLoose(root) | Self::Package(root, _) => Some(*root),
+            Self::RootLoose(root) | Self::Standalone(root, _) | Self::Package(root, _) => {
+                Some(*root)
+            }
         }
     }
 }

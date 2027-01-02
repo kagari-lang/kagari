@@ -1,5 +1,6 @@
-use std::{ptr, slice};
+use std::{ops::ControlFlow, ptr, slice};
 
+use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::word::{Opcode, read::PreparedInstruction};
 use kagari_exec::ids::FunctionRef;
 use kagari_types::{callable::Signature, ty::TyKind};
@@ -13,7 +14,7 @@ use crate::{
 };
 
 use super::{
-    CallFrame, Execution, Fault, ReturnTo,
+    Argument, CallFrame, Execution, ExecutionError, Fault, ReturnTo, TypedRoot, Value, Vm,
     aggregate::value::Components,
     call::{CallHandoff, CallPrefix, Captures, ScriptCall},
     check_execution_cancel,
@@ -21,7 +22,125 @@ use super::{
     scratch::Registers,
 };
 
+struct CallbackEntry<'image> {
+    index: BodyIndex,
+    prepared: Option<&'image PreparedFunc>,
+    retained: Option<Selection>,
+    captures: Option<GcSlot>,
+}
+
+impl<'image> ResolvedClosure<'image, '_> {
+    fn admit(self, receiver: GcSlot) -> CallbackEntry<'image> {
+        match self {
+            Self::Active(index, body) => CallbackEntry {
+                index,
+                prepared: Some(body),
+                retained: None,
+                captures: body.closure_captures.is_some().then_some(receiver),
+            },
+            Self::Retained(lease) => CallbackEntry {
+                index: lease.body.local(),
+                prepared: None,
+                retained: Some(lease.clone()),
+                captures: Some(receiver),
+            },
+        }
+    }
+}
+
+// Resolve after conversion. No collection occurs between this lookup and
+// copying the capture banks. Never carry a heap table borrow into execution.
+fn resolve_callback<'image, 'heap>(
+    image: &'image Revision,
+    heap: &'heap GcHeap,
+    callback: &TypedRoot,
+) -> Result<(ResolvedClosure<'image, 'heap>, GcSlot), Fault> {
+    let receiver = heap.root_slot(callback.root())?;
+    let TyKind::Function { params, result } = callback.ty().kind() else {
+        return Err(Fault::InvalidCallable);
+    };
+    // SAFETY: the actor's root slab just resolved this live function value.
+    let target = unsafe {
+        resolve_closure(image, heap, receiver, None, |signature| {
+            signature.params == *params && signature.result == **result
+        })
+    }?;
+    Ok((target, receiver))
+}
+
+impl CallbackEntry<'_> {
+    fn reenter(
+        self,
+        execution: &mut Execution<'_>,
+        arguments: &[Argument<'_>],
+    ) -> Result<Value, ExecutionError> {
+        execution.reenter_admitted(
+            (self.index, self.prepared),
+            self.retained,
+            self.captures,
+            arguments,
+        )
+    }
+}
+
+impl Vm {
+    pub(crate) fn run_callback(
+        &mut self,
+        callback: &TypedRoot,
+        arguments: &[Argument<'_>],
+        cancel: &CancellationToken,
+    ) -> Result<Value, ExecutionError> {
+        self.with_prepared(
+            cancel,
+            |image, heap| {
+                let (target, receiver) = match resolve_callback(image, heap, callback) {
+                    Ok(resolved) => resolved,
+                    Err(fault) => return ControlFlow::Break(Err(fault.into())),
+                };
+                let (body, images) = match target {
+                    ResolvedClosure::Active(_, body) => (body, 0),
+                    ResolvedClosure::Retained(lease) => (lease.body.function(), 1),
+                };
+                ControlFlow::Continue((body.frame_extent(false), images, target.admit(receiver)))
+            },
+            |execution, entry| {
+                execution.run_outer(
+                    entry.index,
+                    entry.prepared,
+                    entry.retained,
+                    entry.captures,
+                    arguments,
+                )
+            },
+        )
+    }
+}
+
 impl<'image> Execution<'image> {
+    pub(super) fn reenter_callback(
+        &mut self,
+        callback: &TypedRoot,
+        arguments: &[Argument<'_>],
+    ) -> Result<Value, ExecutionError> {
+        self.check_cancel()?;
+        let (target, receiver) = resolve_callback(self.image, self.heap, callback)?;
+        target.admit(receiver).reenter(self, arguments)
+    }
+
+    /// # Safety
+    /// `receiver` must be a live, function-typed argument rooted below the
+    /// nested frame, in this execution's heap and lineage.
+    pub(super) unsafe fn reenter(
+        &mut self,
+        receiver: GcSlot,
+        arguments: &[Argument<'_>],
+    ) -> Result<Value, ExecutionError> {
+        self.check_cancel()?;
+        // SAFETY: the outer outgoing bank still roots this Native argument.
+        let target = unsafe { resolve_closure(self.image, self.heap, receiver, None, |_| true) }?;
+        target.admit(receiver).reenter(self, arguments)
+    }
+
     pub(super) fn make_closure(
         &mut self,
         frame: CallFrame,

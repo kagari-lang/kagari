@@ -102,7 +102,7 @@ Foreign SDKs succeed or fail on everyday ergonomics—not just raw FFI coverage:
 2. **First-class IDE completion for foreign hosts:** Expose
    `export_declarations` so any C++/C#/Python/TS/Go/Java host can dump
    `.kagari-host/declarations` + `std-profile.toml` for automatic VS Code / Zed
-   LSP discovery ([plugin-ergonomics.md](../plugin-ergonomics.md#4-standalone-kagari-host-discovery-in-analyzer-and-live-lsp)).
+   [LSP discovery](../../spec/packages.md#standalone-editor-publications).
 3. **Ergonomic data mapping across tiers:** Keep `Root` handles for hot live
    objects, expose zero-copy numeric array borrows (`std::span<float>`,
    `Span<float>`, NumPy buffer, `Float32Array`), and support one-call

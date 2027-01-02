@@ -142,7 +142,7 @@ impl WorkspaceSymbolWork {
         let profiles = self
             .roots
             .iter()
-            .map(|root| root.std_profile())
+            .flat_map(|root| root.std_profiles())
             .chain(self.rootless.then(Profile::default));
         for profile in profiles {
             files.extend(profile.documents().map(|file| file.id()));

@@ -1,4 +1,4 @@
-use std::{iter, ops::Range};
+use std::ops::Range;
 
 use kagari_exec::exec_types::ConcreteFunctionIdentity;
 
@@ -38,7 +38,7 @@ impl ConversionStage {
 impl ExecutionError {
     /// Whether an owned value failed conversion before or after the requested call.
     pub fn conversion_stage(&self) -> Option<ConversionStage> {
-        fault_chain(&self.fault).find_map(|fault| match fault {
+        self.fault.chain().find_map(|fault| match fault {
             Fault::Conversion { stage, .. } => Some(*stage),
             _ => None,
         })
@@ -86,26 +86,15 @@ impl ExecutionError {
     }
 
     fn task_failure(&self) -> Option<&TaskFailure> {
-        fault_chain(&self.fault).find_map(|fault| match fault {
+        self.fault.chain().find_map(|fault| match fault {
             Fault::TaskDependency(failure) => Some(failure.as_ref()),
             _ => None,
         })
     }
 }
 
-fn fault_chain(fault: &Fault) -> impl Iterator<Item = &Fault> {
-    iter::successors(Some(fault), |fault| match fault {
-        Fault::NativeCallback(error) => Some(&error.fault),
-        Fault::TaskDependency(error) => Some(&error.original.fault),
-        Fault::PairBranch(error) => Some(&error.fault),
-        Fault::ConversionMember { cause, .. } | Fault::Conversion { cause, .. } => Some(cause),
-        _ => None,
-    })
-}
-
 pub(crate) fn fault_kind(fault: &Fault) -> RuntimeErrorKind {
-    let fault = fault_chain(fault).last().expect("the original fault");
-    match fault {
+    match fault.original() {
         Fault::ArgumentCountMismatch { expected, actual } => {
             RuntimeErrorKind::ArgumentCountMismatch {
                 expected: *expected,

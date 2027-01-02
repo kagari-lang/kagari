@@ -16,7 +16,7 @@ use crate::{
     },
     vm::{Argument, Fault, Location, RuntimeLimits, Value, Vm, publication::SharedProgram},
 };
-use kagari_exec::ids::FunctionRef;
+use kagari_exec::{exports::path::PublicPathError, ids::FunctionRef};
 use kagari_types::visibility::Visibility;
 
 #[test]
@@ -82,7 +82,10 @@ fn a_source_free_patch_links_only_the_supplied_caller_and_uses_the_installed_slo
     assert_eq!(first.next.revision.epoch(), sibling.next.revision.epoch());
     assert_eq!(added_id(&first.next).local, added_id(&sibling.next).local);
     assert_ne!(added_id(&first.next), added_id(&sibling.next));
-    assert!(shared.bind_export("extra").is_none());
+    assert!(matches!(
+        shared.bind_export("extra"),
+        Err(PublicPathError::NotFound)
+    ));
     assert!(Arc::ptr_eq(&shared.snapshot(), &staged.revision));
     let original = staged.function_ref(&callee).unwrap();
     assert_eq!(
@@ -207,7 +210,10 @@ fn name_layout_and_cold_recipe_become_visible_together() {
         Err(Fault::Cancelled)
     ));
     assert_eq!(shared.snapshot().static_count(), 0);
-    assert!(shared.bind_export("read_count").is_none());
+    assert!(matches!(
+        shared.bind_export("read_count"),
+        Err(PublicPathError::NotFound)
+    ));
     assert_eq!(actor.statics.len(), 0);
     shared.publish_checked(prepare(), &cancel).unwrap();
     let (read, first) = shared.bind_export("read_count").unwrap();

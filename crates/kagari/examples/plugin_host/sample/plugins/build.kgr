@@ -1,0 +1,10 @@
+use editor::{Config, run_command, shortcut};
+
+pub fn setup(config: Config) {
+    if config.build_shortcut {
+        shortcut("Ctrl+B", |project| {
+            run_command("project.build", project);
+            project
+        });
+    }
+}

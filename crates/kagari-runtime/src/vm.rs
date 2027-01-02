@@ -35,7 +35,7 @@ mod tests;
 
 use std::{
     any::Any,
-    fmt,
+    fmt, iter,
     ops::ControlFlow,
     sync::{Arc, OnceLock},
 };
@@ -268,6 +268,34 @@ pub(super) enum Fault {
     InvalidStaticValue(u32),
 }
 
+impl Fault {
+    pub(crate) fn chain(&self) -> impl Iterator<Item = &Self> {
+        iter::successors(Some(self), |fault| match fault {
+            Self::NativeCallback(error) => Some(&error.fault),
+            Self::TaskDependency(error) => Some(&error.original.fault),
+            Self::PairBranch(error) => Some(&error.fault),
+            Self::ConversionMember { cause, .. } | Self::Conversion { cause, .. } => Some(cause),
+            _ => None,
+        })
+    }
+
+    pub(crate) fn original(&self) -> &Self {
+        self.chain().last().expect("the chain includes this fault")
+    }
+
+    /// Only codec diagnostics may decorate an already recorded callback failure.
+    fn conversion_callback(&self) -> Option<&Arc<ExecutionError>> {
+        let mut fault = self;
+        while let Self::Conversion { cause, .. } | Self::ConversionMember { cause, .. } = fault {
+            fault = cause;
+            if let Self::NativeCallback(error) = fault {
+                return Some(error);
+            }
+        }
+        None
+    }
+}
+
 /// A Compact execution or actor-access failure, distinct from a returned `Err`.
 #[derive(Debug, Clone, Error)]
 #[error("{}", .fault)]
@@ -362,18 +390,6 @@ impl Location {
 }
 
 impl ExecutionError {
-    /// A batch adapter runs script during conversion. Keep the outer stage
-    /// and field path while reporting the failing instruction inside the call.
-    fn conversion_location(mut fault: &Fault) -> Option<&Location> {
-        loop {
-            fault = match fault {
-                Fault::Conversion { cause, .. } | Fault::ConversionMember { cause, .. } => cause,
-                Fault::NativeCallback(error) => return error.location.as_ref(),
-                _ => return None,
-            };
-        }
-    }
-
     fn at(fault: Fault, fallback: Option<Location>) -> Self {
         match fault {
             Fault::NativeCallback(error) => match Arc::try_unwrap(error) {
@@ -405,7 +421,10 @@ impl ExecutionError {
                 }
             }
             fault => Self {
-                location: Self::conversion_location(&fault).cloned().or(fallback),
+                location: fault
+                    .conversion_callback()
+                    .and_then(|error| error.location.clone())
+                    .or(fallback),
                 fault,
             },
         }
@@ -615,12 +634,12 @@ impl Vm {
         let function = self.select_entry(cancel)?;
         self.with_prepared(
             cancel,
-            |image| {
+            |image, _| {
                 let (index, body) = image
                     .code
                     .direct_target(function)
                     .expect("linked entry slot");
-                ControlFlow::Continue((body.frame_extent(false), (index, body)))
+                ControlFlow::Continue((body.frame_extent(false), 0, (index, body)))
             },
             |execution, (index, body)| {
                 let ty = body.signature.result.clone();
@@ -694,11 +713,11 @@ impl Vm {
     ) -> Result<Value, ExecutionError> {
         self.with_prepared(
             cancel,
-            |image| {
+            |image, _| {
                 let Some((index, body)) = image.code.direct_target(function) else {
                     return ControlFlow::Break(Err(Fault::InvalidEntry.into()));
                 };
-                ControlFlow::Continue((body.frame_extent(false), (index, body)))
+                ControlFlow::Continue((body.frame_extent(false), 0, (index, body)))
             },
             |execution, (index, body)| execution.run_prepared(index, body, arguments),
         )
@@ -712,7 +731,7 @@ impl Vm {
     ) -> T {
         self.with_prepared(
             cancel,
-            |_| ControlFlow::Continue((banks, ())),
+            |_, _| ControlFlow::Continue((banks, 0, ())),
             |execution, ()| run(execution),
         )
     }
@@ -721,21 +740,23 @@ impl Vm {
     fn with_prepared<'image, I, T>(
         &'image mut self,
         cancel: &CancellationToken,
-        prepare: impl FnOnce(&'image Revision) -> ControlFlow<T, ([usize; 2], I)>,
+        prepare: impl FnOnce(&'image Revision, &GcHeap) -> ControlFlow<T, ([usize; 2], usize, I)>,
         run: impl FnOnce(&mut Execution<'_>, I) -> T,
     ) -> T {
-        let (banks, input) = match prepare(&self.view.revision) {
+        let (banks, images, input) = match prepare(&self.view.revision, &self.heap) {
             ControlFlow::Continue(value) => value,
             ControlFlow::Break(result) => return result,
         };
         let mut loan;
         let scratch = if let Some(scratch) = &mut self.dedicated {
-            if !scratch.reusable() || !scratch.fits_entry(self.limits.max_stack_bytes, banks) {
+            if !scratch.reusable()
+                || !scratch.fits_chain(self.limits.max_stack_bytes, banks, 1, images)
+            {
                 **scratch = Scratch::default();
             }
             scratch
         } else {
-            loan = Loan::take(self.limits.max_stack_bytes, banks);
+            loan = Loan::take_chain(self.limits.max_stack_bytes, banks, 1, images);
             loan.scratch()
         };
         let mut execution = Execution {
@@ -968,28 +989,45 @@ impl<'a> Execution<'a> {
         body: &PreparedFunc,
         arguments: &[Argument<'_>],
     ) -> Result<Value, ExecutionError> {
+        self.run_outer(index, Some(body), None, None, arguments)
+    }
+
+    fn run_outer(
+        &mut self,
+        index: BodyIndex,
+        prepared: Option<&PreparedFunc>,
+        retained: Option<Selection>,
+        closure: Option<GcSlot>,
+        arguments: &[Argument<'_>],
+    ) -> Result<Value, ExecutionError> {
         debug_assert!(self.scratch.frames.is_empty());
         let mut fault_origin = FaultOrigin::Instruction;
         let result = self
-            .enter_body(index, Some(body), None, None, arguments)
-            .and_then(|()| self.run_sync(0, &mut fault_origin, Some(body)))
+            .enter_body(index, prepared, retained, closure, arguments)
+            .and_then(|()| self.run_sync(0, &mut fault_origin, prepared))
             .and_then(|returned| self.finish(returned));
-        result.map_err(|fault| {
-            #[cfg(feature = "debugger")]
-            self.debug_trap(&fault, 0);
-            let error = ExecutionError::at(fault, self.location(fault_origin));
-            self.fail_initializers(|| initializer_failure(&error.fault, error.location.clone()));
-            // Discard failed frames after recording the real initializer
-            // failure. Drop handles abandoned initializers during unwinding.
-            self.release_drive_guards();
-            self.scratch.clear();
-            // A deep failed call can fill the budget with one bank, leaving
-            // no room for another bank to grow on a fresh root.
-            if matches!(error.fault, Fault::StackOverflow) {
-                *self.scratch = Scratch::default();
-            }
-            error
-        })
+        result.map_err(|fault| self.fail_drive(fault, fault_origin, None))
+    }
+
+    /// Finalize a failed outer call or task slice, never a nested reentry.
+    fn fail_drive(
+        &mut self,
+        fault: Fault,
+        origin: FaultOrigin,
+        fallback: Option<Location>,
+    ) -> ExecutionError {
+        #[cfg(feature = "debugger")]
+        self.debug_trap(&fault, 0);
+        let error = ExecutionError::at(fault, self.location(origin).or(fallback));
+        self.fail_initializers(|| initializer_failure(&error.fault, error.location.clone()));
+        self.release_drive_guards();
+        self.scratch.clear();
+        // A single bank can exhaust the byte budget and starve a different
+        // bank on the next drive, even after clearing all live frames.
+        if matches!(error.fault.original(), Fault::StackOverflow) {
+            *self.scratch = Scratch::default();
+        }
+        error
     }
 
     #[cfg(test)]

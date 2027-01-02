@@ -10,9 +10,10 @@ use kagari_types::ty::{Ty, TyKind};
 #[cfg(feature = "debugger")]
 use crate::debugger::DebugController;
 use crate::{
+    code::Revision,
     heap::{GcError, GcHeap, GcSlot},
     host::{
-        HostFault, HostHandle, HostRefKind, HostRefValue, HostSchema, HostType,
+        HostAccess, HostFault, HostHandle, HostRefKind, HostRefValue, HostSchema, HostType,
         store::MethodReceiver,
     },
 };
@@ -35,13 +36,39 @@ use super::{
 
 const STRING_COPY_BYTES: usize = 4096;
 
+fn sdk_host_schema<T: HostType>(image: &Revision) -> Result<&Arc<HostSchema>, Fault> {
+    image
+        .host_bindings()
+        .and_then(|bindings| bindings.sdk_schema::<T>())
+        .ok_or_else(|| HostFault::MissingSchema.into())
+}
+
+/// A completed Future keeps its proxy alive, not its registration. Check
+/// transfer on every read, including after the slot has been reused.
+pub(super) fn validate_sdk_host_result<T: HostType>(
+    image: &Revision,
+    heap: &GcHeap,
+    access: Option<&HostAccess<'_>>,
+    root: &TypedRoot,
+) -> Result<(), Fault> {
+    let slot = heap.root_slot(root.root())?;
+    if root.ty() != sdk_host_schema::<T>(image)?.ty() {
+        return Err(HostFault::SchemaMismatch.into());
+    }
+    // SAFETY: the checked actor-local root stays live throughout this non-collecting read.
+    let handle = unsafe { heap.host_handle(slot) }.ok_or(HostFault::StaleHandle)?;
+    access
+        .ok_or(HostFault::MissingSchema)?
+        .validate_transfer(handle, root.ty())?;
+    if handle.is_readonly() {
+        return Err(HostFault::Readonly.into());
+    }
+    Ok(())
+}
+
 impl Vm {
     pub(crate) fn sdk_host_schema<T: HostType>(&self) -> Result<&Arc<HostSchema>, Fault> {
-        self.view
-            .revision
-            .host_bindings()
-            .and_then(|bindings| bindings.sdk_schema::<T>())
-            .ok_or_else(|| HostFault::MissingSchema.into())
+        sdk_host_schema::<T>(&self.view.revision)
     }
 
     pub(crate) fn registered_receiver(
@@ -52,26 +79,6 @@ impl Vm {
             .as_mut()
             .ok_or(HostFault::MissingSchema)?
             .registered_receiver(handle)
-    }
-
-    /// A completed Future keeps its proxy alive, not its registration. Check
-    /// transfer on every read, including after the slot has been reused.
-    pub(crate) fn validate_sdk_host_result<T: HostType>(
-        &mut self,
-        root: &TypedRoot,
-    ) -> Result<(), Fault> {
-        let slot = self.heap.root_slot(root.root())?;
-        if root.ty() != self.sdk_host_schema::<T>()?.ty() {
-            return Err(HostFault::SchemaMismatch.into());
-        }
-        // SAFETY: the checked actor-local root stays live throughout this non-collecting read.
-        let handle = unsafe { self.heap.host_handle(slot) }.ok_or(HostFault::StaleHandle)?;
-        let access = self.host.as_mut().ok_or(HostFault::MissingSchema)?.access();
-        access.validate_transfer(handle, root.ty())?;
-        if handle.is_readonly() {
-            return Err(HostFault::Readonly.into());
-        }
-        Ok(())
     }
 
     pub(crate) fn insert_host<T: Any + Send>(

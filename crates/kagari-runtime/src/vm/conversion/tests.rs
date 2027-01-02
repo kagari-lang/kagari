@@ -1,13 +1,18 @@
+use std::sync::Arc;
+
 use super::{
-    ConversionLayout, ConversionValue, FieldTag,
-    types::{Conversion, Decode, Encode},
+    ConversionLayout, ConversionMember, ConversionValue, FieldTag, at_member,
+    types::{CallContext, Conversion, Decode, Encode},
 };
 use crate::{
     api::compact_fixture::{compile_fixture_with_foundation, foundation, stripped_product},
     code::{
         Published,
+        entry::CollectionCodec,
         tests::{empty_product, miri_fixture, verify},
     },
+    compact::{ConversionStage, NativeFault},
+    error::RuntimeErrorKind,
     heap::{GcError, storage::StringBuilder},
     vm::{
         Argument, Fault, RuntimeLimits, TypedRoot, Value, Vm,
@@ -62,6 +67,99 @@ fn string(vm: &mut Vm, text: &str) -> TypedRoot {
         ty: Ty::builtin(BuiltinType::String),
         // SAFETY: the allocation is fresh and no collection has intervened.
         root: unsafe { vm.heap.root(slot) }.unwrap(),
+    }
+}
+
+#[test]
+fn terminal_collection_reentry_preserves_the_conversion_path_and_original_failure() {
+    let cancel = CancellationToken::default();
+    let file = SourceFile::new(
+        "terminal-collection.kgr",
+        include_str!("../../../tests/fixtures/providers/terminal-collection.kgr"),
+    );
+    let draft = compile_fixture_with_foundation(file, None, |m| foundation(m, &[]), &cancel);
+    let product = VerifiedCompactProgram::new(draft, &cancel).unwrap();
+    let [from, to] = ["from_entries", "to_entries"].map(|name| function(&product, name).1);
+    let linked = link_core_fixture(product, &cancel);
+    let entries = Ty::array(Box::new(Ty::builtin(BuiltinType::I32)));
+    let adapter = CollectionCodec {
+        collection: Ty::array(Box::new(entries.clone())),
+        entries,
+        from_entries: linked.bind_named(&from).unwrap(),
+        to_entries: linked.bind_named(&to).unwrap(),
+    };
+    let mut vm = Vm::dedicated(linked.revision, RuntimeLimits::default());
+    vm.limits.max_stack_bytes = 4096;
+    for stage in [ConversionStage::Input { index: 1 }, ConversionStage::Output] {
+        vm.with_execution([0, 0], &cancel, |execution| {
+            let mut original = None;
+            let result = execution.with_reentry_result(|execution| {
+                let mut scope = Conversion::new(execution, Default::default());
+                let result = match stage {
+                    ConversionStage::Input { .. } => {
+                        adapter.construct(vec![1_i32], &mut scope, 0).map(drop)
+                    }
+                    ConversionStage::Output => {
+                        let value = vec![vec![1_i32]].encode(&mut scope, 0)?;
+                        adapter.export::<Vec<i32>>(value, &mut scope, 0).map(drop)
+                    }
+                };
+                original = scope.execution.scratch.reentry_failure.clone();
+                result.map_err(|fault| {
+                    let member = ConversionMember::Field("items".into());
+                    stage.failure(at_member(fault, member)).into()
+                })
+            });
+            let Err(NativeFault::Execution(error)) = result else {
+                panic!("expected a terminal adapter error");
+            };
+            let original = original.unwrap();
+            assert_eq!(error.kind(), RuntimeErrorKind::StackOverflow);
+            assert_eq!(error.conversion_stage(), Some(stage));
+            assert!(error.location().is_some());
+            assert!(error.to_string().contains("field items"));
+            let Fault::Conversion { cause, .. } = &error.fault else {
+                panic!("missing stage");
+            };
+            let Fault::ConversionMember { cause, .. } = cause.as_ref() else {
+                panic!("missing member");
+            };
+            assert!(matches!(cause.as_ref(), Fault::NativeCallback(inner) if Arc::ptr_eq(inner, &original)));
+            assert!(matches!(execution.check_reentry_failure(), Err(NativeFault::Execution(sticky))
+                if Arc::ptr_eq(&sticky, &error)));
+        });
+    }
+}
+
+#[test]
+fn successful_or_substituted_conversion_cannot_override_an_inner_terminal_error() {
+    let cancel = CancellationToken::default();
+    let (mut vm, _) = fixture(&cancel);
+    for substitute in [false, true] {
+        vm.with_execution([0, 0], &cancel, |execution| {
+            let mut first = None;
+            let result = execution.with_reentry_result(|execution| {
+                let Err(NativeFault::Execution(error)) =
+                    execution.with_reentry_result::<()>(|_| Err(Fault::StackOverflow.into()))
+                else {
+                    panic!("missing inner failure");
+                };
+                first = Some(Arc::clone(&error));
+                if substitute {
+                    let copy = Fault::NativeCallback(Arc::new((*error).clone()));
+                    return Err(ConversionStage::Output.failure(copy).into());
+                }
+                Ok(())
+            });
+            let first = first.unwrap();
+            assert!(
+                matches!(result, Err(NativeFault::Execution(error)) if Arc::ptr_eq(&first, &error))
+            );
+            assert!(
+                matches!(execution.check_reentry_failure(), Err(NativeFault::Execution(sticky))
+                if Arc::ptr_eq(&first, &sticky))
+            );
+        });
     }
 }
 

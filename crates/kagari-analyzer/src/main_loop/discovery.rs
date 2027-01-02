@@ -17,9 +17,10 @@ use crossbeam_channel::Sender;
 use kagari_analyzer::workspace::{
     discovery::{
         CommittedProjectGraph, DeclarationScan, DiscoveredGraphDelta, DiscoveryError,
-        discover_project,
+        OpenDocuments, discover_project,
     },
     physical::{possible_route, saved::SavedInputs},
+    standalone::generated,
 };
 use kagari_base::cancellation::CancellationToken;
 use kagari_package::{
@@ -55,6 +56,7 @@ pub(super) struct Roots {
 
 pub(super) struct Root {
     pub(super) path: PathBuf,
+    pub(super) rootless: bool,
     format: ProjectOptions,
     pub(super) graph: Option<Arc<CommittedProjectGraph>>,
     pub(super) state: DiscoveryState,
@@ -151,7 +153,11 @@ impl Root {
         let discovery = self.next_discovery;
         self.state = DiscoveryState::InFlight(discovery);
         self.capture_epoch = disk_epoch;
-        self.scan = scan;
+        self.scan = if self.rootless {
+            DeclarationScan::Rootless
+        } else {
+            scan
+        };
         self.cancel.cancel();
         self.cancel = CancellationToken::default();
         discovery
@@ -199,12 +205,23 @@ impl Roots {
     }
 
     pub(super) fn local(&self, name: &str) -> Option<u64> {
+        self.folder(name)
+            .or_else(|| self.manifest_declaration(name))
+            .or_else(|| {
+                let parent = Path::new(name).parent()?;
+                self.entries
+                    .iter()
+                    .find_map(|(&id, root)| (root.rootless && root.path == parent).then_some(id))
+            })
+    }
+
+    fn folder(&self, name: &str) -> Option<u64> {
         let path = Path::new(name);
         path.is_absolute()
             .then(|| {
                 self.entries
                     .iter()
-                    .filter(|(_, root)| path.starts_with(&root.path))
+                    .filter(|(_, root)| !root.rootless && path.starts_with(&root.path))
                     .max_by_key(|(_, root)| root.path.components().count())
                     .map(|(&id, _)| id)
             })
@@ -228,7 +245,8 @@ impl Roots {
             .is_absolute()
             .then(|| path.ancestors().last().expect("absolute path").to_owned());
         self.entries.iter().filter_map(move |(&id, root)| {
-            (root.graph.is_none()
+            (!root.rootless
+                && root.graph.is_none()
                 && matches!(root.state, DiscoveryState::InFlight(_))
                 && volume
                     .as_ref()
@@ -256,11 +274,26 @@ impl Roots {
             .collect()
     }
 
-    pub(super) fn awaiting_binding(&self, name: &str) -> bool {
-        self.provisional_roots(name).next().is_some()
+    // Manifest exports have provider scopes but no local package owners.
+    fn manifest_declaration(&self, name: &str) -> Option<u64> {
+        self.entries.iter().find_map(|(&id, root)| {
+            let graph = root.graph.as_ref()?;
+            graph.declaration_directory()?;
+            graph.contains_declaration_path(name).then_some(id)
+        })
+    }
+
+    pub(super) fn standalone_readonly(&self, name: &str) -> bool {
+        generated(name) && self.manifest_declaration(name).is_none()
+    }
+
+    pub(super) fn awaiting_binding(&self, name: &str, local: Option<u64>) -> bool {
+        // The loose root's own pending scan already gates its retained view.
+        self.provisional_roots(name).any(|id| Some(id) != local)
             || self.dependencies(name).into_iter().any(|id| {
                 let root = &self.entries[&id];
-                root.pending_overlays.is_empty()
+                Some(id) != local
+                    && root.pending_overlays.is_empty()
                     && !matches!(root.state, DiscoveryState::Committed(_))
             })
     }
@@ -276,6 +309,7 @@ impl Roots {
     pub(super) fn format_options(&self, name: &str) -> Vec<ProjectOptions> {
         self.exact_roots(name)
             .into_iter()
+            .filter(|id| !self.entries[id].rootless)
             .map(|id| self.entries[&id].format.clone())
             .collect()
     }
@@ -297,7 +331,16 @@ impl Roots {
 impl MainLoop<'_> {
     pub(super) fn add_root(&mut self, path: PathBuf) -> Option<u64> {
         let path = PathBuf::from(normalize_source_name(path.to_str()?).ok()?);
-        if self.roots.entries.values().any(|root| root.path == path) {
+        self.register_scope(path, false)
+    }
+
+    fn register_scope(&mut self, path: PathBuf, rootless: bool) -> Option<u64> {
+        if self
+            .roots
+            .entries
+            .values()
+            .any(|root| root.rootless == rootless && root.path == path)
+        {
             return None;
         }
         self.roots.next_id += 1;
@@ -305,7 +348,12 @@ impl MainLoop<'_> {
         self.roots.entries.insert(
             id,
             Root {
-                format: capture_project_options(&self.syntax, &path),
+                rootless,
+                format: if rootless {
+                    ProjectOptions::default()
+                } else {
+                    capture_project_options(&self.syntax, &path)
+                },
                 path,
                 graph: None,
                 state: DiscoveryState::Committed(0),
@@ -326,6 +374,70 @@ impl MainLoop<'_> {
         Some(id)
     }
 
+    fn retire_scope(&mut self, id: u64) {
+        if let Some(mut watch) = self
+            .roots
+            .entries
+            .remove(&id)
+            .and_then(|mut root| root.watch.take())
+        {
+            watch.retire(&mut self.outgoing);
+            if watch.has_pending_registration() {
+                self.roots.retired_watches.push(watch);
+            }
+        }
+    }
+
+    // Unfoldered parents are discovery lifetimes only, never workspace folders
+    // for package acquisition, tool options or external commands.
+    pub(super) fn reconcile_unfoldered(&mut self, owner: Option<(u64, u64)>) -> Vec<u64> {
+        self.text
+            .reconcile_declarations(|name| self.roots.standalone_readonly(name));
+        let mut parents: BTreeSet<_> = self
+            .text
+            .open_paths()
+            .iter()
+            .filter_map(|name| {
+                let path = Path::new(name);
+                if !path.is_absolute()
+                    || self.roots.folder(name).is_some()
+                    || self.roots.manifest_declaration(name).is_some()
+                    || self.text.sources.file_id(name).is_some_and(|file| {
+                        self.roots.entries.values().any(|root| {
+                            !root.rootless
+                                && root
+                                    .graph
+                                    .as_ref()
+                                    .is_some_and(|graph| !graph.owners(file).is_empty())
+                        })
+                    })
+                    || !path.extension().is_some_and(|ext| {
+                        ext == "kgr" || (cfg!(windows) && ext.eq_ignore_ascii_case("kgr"))
+                    })
+                {
+                    return None;
+                }
+                Some(path.parent()?.to_owned())
+            })
+            .collect();
+        let mut retired = Vec::new();
+        for (&id, root) in &self.roots.entries {
+            if root.rootless && !parents.remove(&root.path) {
+                retired.push((id, root.next_discovery));
+            }
+        }
+        for (id, attempt) in retired {
+            self.retire_scope(id);
+            if let Some(owner) = owner {
+                self.requests.resolve_parent(owner, id, attempt, false);
+            }
+        }
+        parents
+            .into_iter()
+            .filter_map(|path| self.register_scope(path, true))
+            .collect()
+    }
+
     pub(super) fn change_folders(&mut self, params: DidChangeWorkspaceFoldersParams) {
         let mut refresh_lenses = false;
         for path in params
@@ -334,21 +446,15 @@ impl MainLoop<'_> {
             .iter()
             .filter_map(|folder| local_file_path(&folder.uri))
         {
-            let id = self
+            if let Some((&id, root)) = self
                 .roots
                 .entries
                 .iter()
-                .find_map(|(&id, root)| (root.path == path).then_some(id));
-            let Some(mut root) = id.and_then(|id| self.roots.entries.remove(&id)) else {
-                continue;
-            };
-            refresh_lenses =
-                refresh_lenses || self.runnable_bindings_changed(root.graph.as_deref(), None);
-            if let Some(mut watch) = root.watch.take() {
-                watch.retire(&mut self.outgoing);
-                if watch.has_pending_registration() {
-                    self.roots.retired_watches.push(watch);
-                }
+                .find(|(_, root)| !root.rootless && root.path == path)
+            {
+                refresh_lenses =
+                    refresh_lenses || self.runnable_bindings_changed(root.graph.as_deref(), None);
+                self.retire_scope(id);
             }
         }
         for path in params
@@ -360,6 +466,9 @@ impl MainLoop<'_> {
             if let Some(id) = self.add_root(path) {
                 self.begin_discovery(id, DeclarationScan::RequireConfigured);
             }
+        }
+        for id in self.reconcile_unfoldered(None) {
+            self.begin_discovery(id, DeclarationScan::Rootless);
         }
         self.changed(Duration::ZERO);
         self.refresh_presentation(false, refresh_lenses);
@@ -381,6 +490,7 @@ impl MainLoop<'_> {
         let previous = root.graph.clone();
         let probe_watch = root.watch.is_some();
         let mut saved = SavedInputs::for_paths(root.saved_paths.iter().cloned());
+        let paths = self.text.open_paths();
         let overlays = self.text.overlays();
         let emit = self.emit.clone();
         let trace_enabled = self.trace.is_enabled();
@@ -401,7 +511,10 @@ impl MainLoop<'_> {
                 let started = trace_enabled.then(Instant::now);
                 let delta = discover_project(
                     &path,
-                    &overlays,
+                    OpenDocuments {
+                        paths: &paths,
+                        overlays: &overlays,
+                    },
                     previous.as_deref(),
                     scan,
                     &mut saved,
@@ -412,6 +525,10 @@ impl MainLoop<'_> {
                     },
                     &cancel,
                 )?;
+                if probe_watch && !delta.standalone_watches().is_empty() {
+                    target =
+                        WatchTarget::standalone(&path, delta.standalone_watches()).map(Box::new);
+                }
                 let elapsed = started.map(|started| started.elapsed());
                 Ok(Box::new(DiscoveryReport {
                     delta,
@@ -644,7 +761,7 @@ impl MainLoop<'_> {
                 self.text
                     .sources
                     .file_id(path)
-                    .filter(|file| self.text.open.contains_key(file))
+                    .filter(|file| self.text.has_overlay(*file))
                     .and_then(|file| physical.file(file))
                     .map(|file| file.revision())
             };
@@ -708,6 +825,7 @@ impl MainLoop<'_> {
             root.saved_paths.retain(|path| report.saved.observed(path));
             root.echoes.saved = (!root.saved_paths.is_empty()).then(|| report.saved.clone());
         }
+        let folder = !root.rootless;
         let status = match result
             .and_then(|report| report.delta.commit(&mut self.text.sources, &root.cancel))
         {
@@ -770,6 +888,15 @@ impl MainLoop<'_> {
         for other in affected {
             self.begin_discovery(other, DeclarationScan::AllowMissing);
         }
+        // Only a committed package binding proves ownership of an external
+        // overlay. Revisit it after worker-side spelling and topology checks.
+        if folder {
+            for added in self.reconcile_unfoldered(Some((id, discovery))) {
+                let attempt = self.begin_discovery(added, DeclarationScan::Rootless);
+                self.requests
+                    .resolve_parent((id, discovery), added, attempt, true);
+            }
+        }
         self.roots.prune_events();
         self.next_generation();
         self.synchronize_contexts();
@@ -820,7 +947,7 @@ impl MainLoop<'_> {
         if response.id == RequestId::from(FORMAT_WATCH_ID.to_owned()) {
             if matches!(response.response_result, Ok(Value::Null)) {
                 // Cover a change between the initial read and watcher activation.
-                for root in self.roots.entries.values_mut() {
+                for root in self.roots.entries.values_mut().filter(|r| !r.rootless) {
                     root.format = capture_project_options(&self.syntax, &root.path);
                 }
             } else {
@@ -866,7 +993,7 @@ impl MainLoop<'_> {
             .collect();
         if !style_roots.is_empty() {
             for root in self.roots.entries.values_mut() {
-                if style_roots.contains(root.path.as_path()) {
+                if !root.rootless && style_roots.contains(root.path.as_path()) {
                     root.format = capture_project_options(&self.syntax, &root.path);
                 }
             }
@@ -886,7 +1013,7 @@ impl MainLoop<'_> {
                     .as_deref()
                     .is_some_and(|path| package_check_input(root, path))
                 {
-                    check = true;
+                    check |= !root.rootless;
                     reload = true;
                     continue;
                 }
@@ -902,7 +1029,8 @@ impl MainLoop<'_> {
                 if !watch
                     && !saved
                     && !root.routes(name)
-                    && !(path.starts_with(&root.path)
+                    && !(!root.rootless
+                        && path.starts_with(&root.path)
                         && (source || matches!(extension, Some("toml" | "lock"))))
                 {
                     continue;

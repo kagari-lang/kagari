@@ -147,6 +147,12 @@ pub(crate) struct Input {
     target: Option<Target>,
 }
 
+impl Input {
+    pub(crate) fn is_empty(&self) -> bool {
+        self.options == LensOptions::default()
+    }
+}
+
 enum Target {
     Standalone,
     Package { manifest: PathBuf, package: String },

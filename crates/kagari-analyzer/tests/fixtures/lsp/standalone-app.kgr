@@ -1,0 +1,5 @@
+pub host struct Buffer {
+    pub val value: i32,
+}
+
+pub native fn read(index: i32) -> i32;

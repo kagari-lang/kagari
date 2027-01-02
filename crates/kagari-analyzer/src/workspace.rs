@@ -10,7 +10,7 @@ use kagari_sema::{
 };
 use kagari_source::{
     declaration_tree::profile,
-    diagnostic::Diagnostic,
+    diagnostic::{Diagnostic, DiagnosticKind},
     identity::{FileId, FileSpan},
     source_database::{SourceDatabase, SourceDatabaseError, SourceLayer, SourceSnapshot},
 };
@@ -31,6 +31,8 @@ mod local;
 pub mod module_files;
 pub mod physical;
 mod project;
+/// Local standalone SDK publication discovery.
+pub mod standalone;
 
 #[cfg(test)]
 mod tests;
@@ -95,6 +97,7 @@ pub struct EditorWorkspace {
     sources: SourceDatabase,
     analysis: SemanticDb,
     disk_project: Option<DiskProject>,
+    loose: standalone::EditorSelections,
     buffers: BTreeSet<String>,
 }
 
@@ -145,6 +148,7 @@ impl EditorWorkspace {
             sources,
             analysis,
             disk_project: None,
+            loose: Default::default(),
             buffers: BTreeSet::new(),
         })
     }
@@ -158,6 +162,12 @@ impl EditorWorkspace {
     /// Whether a source name belongs to the declaration tree or sibling profile, even
     /// if it does not exist or has not yet appeared in a declaration scan.
     pub fn contains_declaration_path(&self, name: &str) -> bool {
+        if self.disk_project.is_none() {
+            return self
+                .sources
+                .source_name(name)
+                .is_ok_and(|key| self.loose.captured.contains_declaration_path(&key));
+        }
         let Some(directory) = self
             .declaration_directory()
             .and_then(Path::to_str)
@@ -180,6 +190,13 @@ impl EditorWorkspace {
         if self.buffers.contains(&name) {
             return Err(format!("document already open: {name}"));
         }
+        if standalone::generated(&name)
+            && !(self.disk_project.is_some() && self.contains_declaration_path(&name))
+        {
+            return Err(format!(
+                "{name}: generated standalone declarations are read-only"
+            ));
+        }
         self.capture_missing_base(&name)?;
         let id = self
             .sources
@@ -194,6 +211,10 @@ impl EditorWorkspace {
                 &CancellationToken::default(),
             )?;
         }
+        if self.disk_project.is_none() {
+            self.loose
+                .refresh(&mut self.sources, &CancellationToken::default())?;
+        }
         Ok(id)
     }
 
@@ -206,6 +227,18 @@ impl EditorWorkspace {
                 .is_some_and(|id| self.sources.snapshot().file(id).is_some())
         {
             return Ok(());
+        }
+        if self.disk_project.is_none() {
+            if !standalone::verify_route(path, &CancellationToken::default())
+                .map_err(|(_, error)| error)?
+            {
+                return Ok(());
+            }
+            return self
+                .sources
+                .load_file(name)
+                .map(|_| ())
+                .map_err(|error| error.to_string());
         }
         match fs::metadata(path) {
             Ok(metadata) if metadata.is_file() => self
@@ -265,6 +298,10 @@ impl EditorWorkspace {
                 &CancellationToken::default(),
             )?;
         }
+        if self.disk_project.is_none() {
+            self.loose
+                .refresh(&mut self.sources, &CancellationToken::default())?;
+        }
         Ok(())
     }
 
@@ -275,7 +312,18 @@ impl EditorWorkspace {
         if let Some(project) = &self.disk_project {
             return project.analyze_all(&mut self.analysis, &self.sources, cancel);
         }
-        let source = include_builtins(self.sources.snapshot(), cancel)?;
+        let snapshot = self.sources.snapshot();
+        let groups = self
+            .loose
+            .groups(&snapshot, snapshot.files().map(|file| file.id()));
+        if groups.len() > 1 {
+            return Err("independent standalone publications require analyze_files".into());
+        }
+        let (selection, files) = groups.into_iter().next().unwrap_or_default();
+        let source = self
+            .loose
+            .snapshot(&snapshot, selection.as_deref(), &files, cancel)
+            .map_err(project::display_error)?;
         self.analysis
             .snapshot(source, cancel)
             .map_err(|error| error.to_string())
@@ -288,7 +336,8 @@ impl EditorWorkspace {
         files: impl IntoIterator<Item = FileId>,
         cancel: &CancellationToken,
     ) -> Result<Vec<ContextAnalysis>, String> {
-        self.query_files(files, cancel, |selection, files, db, source| {
+        self.query_files(files, cancel, |selection, files, input| {
+            let (db, source) = input.map_err(project::display_error)?;
             Ok(ContextAnalysis {
                 selection,
                 files,
@@ -298,14 +347,33 @@ impl EditorWorkspace {
     }
 
     /// Collects physical diagnostics for the requested files in all their importing contexts.
-    /// A source error in one context must not prevent publication for another.
+    /// A failed standalone publication contributes an error only to its requested files.
+    /// Cancellation and other input failures abort the entire batch.
     pub fn file_diagnostics(
         &mut self,
         files: impl IntoIterator<Item = FileId>,
         cancel: &CancellationToken,
     ) -> Result<BTreeMap<FileId, Vec<Diagnostic>>, String> {
         let mut diagnostics = BTreeMap::<_, Vec<_>>::new();
-        self.query_files(files, cancel, |_, files, db, source| {
+        self.query_files(files, cancel, |_, files, input| {
+            let (db, source) = match input {
+                Ok(input) => input,
+                Err(ProjectionError::StaleHost { message, .. }) => {
+                    let diagnostic =
+                        Diagnostic::error(DiagnosticKind::UnavailableHostDeclarations {
+                            reason: message.into(),
+                        });
+                    for file in files {
+                        project::check_cancel(cancel)?;
+                        diagnostics
+                            .entry(file)
+                            .or_default()
+                            .push(diagnostic.clone());
+                    }
+                    return Ok(());
+                }
+                Err(ProjectionError::Input(error)) => return Err(error),
+            };
             let mut records = match db.snapshot(source.clone(), cancel) {
                 Ok(project) => project.diagnostics_for(files.iter().copied(), cancel),
                 Err(AnalysisError::ModuleIdentity(_)) => db.recover_diagnostics(source, cancel),
@@ -337,19 +405,34 @@ impl EditorWorkspace {
         mut query: impl FnMut(
             Option<PackageSelection>,
             BTreeSet<FileId>,
-            &mut SemanticDb,
-            SourceSnapshot,
+            Result<(&mut SemanticDb, SourceSnapshot), ProjectionError>,
         ) -> Result<T, String>,
     ) -> Result<Vec<T>, String> {
         if let Some(project) = &mut self.disk_project {
-            return project.query_files(&self.sources, files, cancel, query);
+            return project.query_files(
+                &self.sources,
+                files,
+                cancel,
+                |owner, files, db, source| query(owner, files, Ok((db, source))),
+            );
         }
-        let source = include_builtins(self.sources.snapshot(), cancel)?;
-        Ok(vec![query(
-            None,
-            files.into_iter().collect(),
-            &mut self.analysis,
-            source,
-        )?])
+        let physical = self.sources.snapshot();
+        self.loose
+            .groups(&physical, files)
+            .into_iter()
+            .map(|(selection, files)| {
+                let input = self
+                    .loose
+                    .snapshot(&physical, selection.as_deref(), &files, cancel)
+                    .and_then(|source| {
+                        let db = match selection {
+                            None => &mut self.analysis,
+                            Some(key) => self.loose.context(key, self.sources.root())?,
+                        };
+                        Ok((db, source))
+                    });
+                query(None, files, input)
+            })
+            .collect()
     }
 }

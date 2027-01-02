@@ -1,0 +1,25 @@
+use app::register;
+
+static var CALLS: i32 = 0;
+
+pub fn calls() -> i32 {
+    CALLS
+}
+
+fn current() -> i32 {
+    1
+}
+
+pub fn install(base: i32) {
+    val saved = [base];
+    register(
+        7,
+        "score",
+        |value| {
+            CALLS += 1;
+            (value - saved[0]) * 10 + current()
+        },
+        true,
+        current,
+    );
+}

@@ -1,6 +1,7 @@
 //! Live buffer metadata and the source database's sole writer.
 
 use crate::{library, protocol::source_name};
+use kagari_analyzer::workspace::standalone::generated;
 use kagari_source::{
     identity::FileId,
     line_index::Position,
@@ -35,6 +36,9 @@ pub(crate) struct TextState {
     pub(crate) sources: SourceDatabase,
     pub(crate) open: BTreeMap<FileId, OpenDocument>,
     pub(crate) libraries: BTreeMap<FileId, Arc<SourceFile>>,
+    // A manifest can explicitly use the standalone path. Keep client bytes
+    // outside the physical database until that ownership is established.
+    withheld: BTreeMap<FileId, Arc<SourceFile>>,
     open_paths: OnceCell<Arc<[String]>>,
     next_epoch: u64,
 }
@@ -45,6 +49,7 @@ impl TextState {
             sources,
             open: BTreeMap::new(),
             libraries: BTreeMap::new(),
+            withheld: BTreeMap::new(),
             open_paths: OnceCell::new(),
             next_epoch: 0,
         }
@@ -74,19 +79,54 @@ impl TextState {
     pub(crate) fn open_paths(&self) -> Arc<[String]> {
         self.open_paths
             .get_or_init(|| {
-                let snapshot = self.snapshot();
+                // A published declaration tab can outlive a missing disk base.
                 self.open
-                    .keys()
-                    .filter_map(|&id| snapshot.file(id).map(|file| file.name().to_owned()))
+                    .values()
+                    .filter_map(|document| source_name(&document.uri).ok())
                     .collect()
             })
             .clone()
+    }
+
+    pub(crate) fn missing_declarations(&self) -> impl Iterator<Item = &str> {
+        let snapshot = self.snapshot();
+        self.withheld
+            .iter()
+            .filter(move |(id, _)| snapshot.file(**id).is_none())
+            .map(|(_, draft)| draft.name())
+    }
+
+    pub(crate) fn reconcile_declarations(&mut self, readonly: impl Fn(&str) -> bool) {
+        for name in self.open_paths().iter().filter(|name| generated(name)) {
+            let id = self
+                .sources
+                .file_id(name)
+                .expect("open declaration has an ID");
+            if readonly(name) {
+                if !self.withheld.contains_key(&id) {
+                    let draft = self.snapshot().file(id).expect("editable overlay").clone();
+                    self.sources
+                        .close_overlay(name)
+                        .expect("normalized open path");
+                    self.withheld.insert(id, draft);
+                }
+            } else if let Some(draft) = self.withheld.remove(&id) {
+                self.sources
+                    .set(name, draft.text().to_owned(), SourceLayer::Overlay)
+                    .expect("existing physical document");
+            }
+        }
+    }
+
+    pub(crate) fn has_overlay(&self, id: FileId) -> bool {
+        self.open.contains_key(&id) && !self.withheld.contains_key(&id)
     }
 
     pub(crate) fn overlays(&self) -> BTreeMap<String, Arc<SourceFile>> {
         let source = self.snapshot();
         self.open
             .keys()
+            .filter(|id| !self.withheld.contains_key(id))
             .filter_map(|&id| {
                 let file = source.file(id)?;
                 Some((file.name().to_owned(), file.clone()))
@@ -119,10 +159,25 @@ impl TextState {
                 item.language_id
             ));
         }
-        let id = self
-            .sources
-            .set(&name, item.text, SourceLayer::Overlay)
-            .map_err(|error| error.to_string())?;
+        let id = if generated(&name) {
+            let id = match self.sources.file_id(&name) {
+                Some(id) => id,
+                None => self
+                    .sources
+                    .apply_physical_bases(
+                        BTreeMap::from([(name.clone(), None)]),
+                        &Default::default(),
+                    )
+                    .map_err(|error| error.to_string())?[&name],
+            };
+            self.withheld
+                .insert(id, Arc::new(SourceFile::new(&name, item.text)));
+            id
+        } else {
+            self.sources
+                .set(&name, item.text, SourceLayer::Overlay)
+                .map_err(|error| error.to_string())?
+        };
         self.next_epoch = self
             .next_epoch
             .checked_add(1)
@@ -163,19 +218,24 @@ impl TextState {
             return Err("a text edit specifying rangeLength requires a range".into());
         }
         if !params.content_changes.is_empty() {
+            let source = self.sources.snapshot();
             let text = self
-                .sources
-                .snapshot()
-                .file(id)
-                .expect("an open document has an overlay")
+                .withheld
+                .get(&id)
+                .or_else(|| source.file(id))
+                .expect("an open document has an overlay or withheld text")
                 .apply_utf16_edits(params.content_changes.into_iter().map(utf16_edit))
                 .map_err(|error| error.to_string())?;
-            self.sources
-                .set(&name, text, SourceLayer::Overlay)
-                .map_err(|error| error.to_string())?;
+            if let Some(draft) = self.withheld.get_mut(&id) {
+                *draft = Arc::new(SourceFile::new(&name, text));
+            } else {
+                self.sources
+                    .set(&name, text, SourceLayer::Overlay)
+                    .map_err(|error| error.to_string())?;
+            }
         }
         document.version = params.text_document.version;
-        Ok(Some(name))
+        Ok((!self.withheld.contains_key(&id)).then_some(name))
     }
 
     pub(crate) fn close(
@@ -197,6 +257,7 @@ impl TextState {
             .close_overlay(&name)
             .map_err(|error| error.to_string())?;
         self.open_paths.take();
+        self.withheld.remove(&id);
         let document = self.open.remove(&id).expect("open document");
         Ok(Document::Editable((name, id, document.uri)))
     }

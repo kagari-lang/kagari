@@ -1,0 +1,6 @@
+use app::echo;
+use orders::Order;
+
+pub fn relay(order: Order) -> Order {
+    echo(order)
+}

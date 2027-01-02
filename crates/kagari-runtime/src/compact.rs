@@ -20,7 +20,9 @@ pub use crate::{
             dynamic::{Func, ValType, Value},
             entry::{EntryFailure, EntryOutcome, EntryTask, EntryValue},
         },
-        value::{FutureRoot, Parameter, Parameters, StringRoot, TaskScopeRoot, ValueType},
+        value::{
+            CallbackRoot, FutureRoot, Parameter, Parameters, StringRoot, TaskScopeRoot, ValueType,
+        },
     },
     code::{LinkError, aot::AotAdmissionError, symbols::ErrorSource},
     host::{HostError, HostFault, HostFieldBinding, HostSchema, HostType},

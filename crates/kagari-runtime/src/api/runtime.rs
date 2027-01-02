@@ -29,7 +29,10 @@ use crate::{
 use self::conversion::{BorrowRoot, CallParameters, CallResult};
 use super::{
     program::{AsyncFunc, ScopedFunc, TypedFunc},
-    value::{ArrayRoot, FutureRoot, Parameter, StringRoot, TaskScopeRoot, ValueRoot, ValueType},
+    value::{
+        ArrayRoot, CallbackRoot, FutureRoot, Parameter, StringRoot, TaskScopeRoot, ValueRoot,
+        ValueType,
+    },
 };
 
 /// One exclusively driven actor. It can only execute its installed lineage;
@@ -168,6 +171,30 @@ impl Runtime {
                 vm.run_current(slot, args, cancel)
             })?;
             Ok(R::finish(value, vm, cancel)?)
+        })
+    }
+
+    /// Invoke a retained function value on its originating actor.
+    pub fn call_callback<A: CallParameters, R: CallResult>(
+        &mut self,
+        callback: &CallbackRoot<A, R>,
+        inputs: A::Arguments<'_>,
+    ) -> Result<R, ExecutionError> {
+        self.call_callback_with_cancel(callback, inputs, &CancellationToken::default())
+    }
+
+    /// Adopt the current publication and invoke a retained function under `cancel`.
+    pub fn call_callback_with_cancel<A: CallParameters, R: CallResult>(
+        &mut self,
+        callback: &CallbackRoot<A, R>,
+        inputs: A::Arguments<'_>,
+        cancel: &CancellationToken,
+    ) -> Result<R, ExecutionError> {
+        self.with_execution_cancel(cancel, |vm, cancel| {
+            vm.admit(cancel)?;
+            conversion::invoke_callback(vm, callback, inputs, cancel, |vm, root, args| {
+                vm.run_callback(root, args, cancel)
+            })
         })
     }
 

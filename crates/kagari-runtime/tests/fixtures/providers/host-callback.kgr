@@ -1,0 +1,15 @@
+pub host struct Player {
+    pub var hp: i32,
+}
+
+pub native struct Score;
+
+native fn register(first: i32, apply: fn(Player, Score) -> i32, score: Score, fetch: fn() -> Player);
+
+pub fn install(player: Player, score: Score) {
+    val apply = |input: Player, bonus: Score| {
+        player.hp = player.hp + 1;
+        player.hp
+    };
+    register(7, apply, score, || player);
+}

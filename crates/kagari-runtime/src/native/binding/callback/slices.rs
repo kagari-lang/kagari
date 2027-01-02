@@ -9,7 +9,7 @@ use kagari_types::ty::Ty;
 use crate::{
     heap::GcSlot,
     host::{HostBorrow, HostFault, HostType, store::batch::Loan},
-    native::binding::{arguments::ArgumentCursor, storage::StorageUse},
+    native::{binding::arguments::ArgumentCursor, provider::ValueUses},
     scalar::ArrayElement,
     vm::{
         Fault,
@@ -53,7 +53,7 @@ pub(super) trait PlainArg<K> {
     type Staged;
     type View<'a>;
 
-    fn parameter(resolve: &ProviderIndex, storage: &mut Vec<StorageUse>) -> Option<Ty>;
+    fn parameter(resolve: &ProviderIndex, uses: &mut ValueUses) -> Option<Ty>;
 
     fn stage(
         cx: &mut NativeCtx<'_, '_>,
@@ -79,8 +79,8 @@ impl<T: Input<K>, K> PlainArg<(K,)> for T {
     type Staged = T::Staged;
     type View<'a> = T::View<'a>;
 
-    fn parameter(resolve: &ProviderIndex, storage: &mut Vec<StorageUse>) -> Option<Ty> {
-        T::ty(resolve, storage)
+    fn parameter(resolve: &ProviderIndex, uses: &mut ValueUses) -> Option<Ty> {
+        T::ty(resolve, uses)
     }
 
     fn stage(
@@ -109,7 +109,7 @@ macro_rules! array {
             type Staged = usize;
             type View<'a> = &'a $($mut)? [T];
 
-            fn parameter(_: &ProviderIndex, _: &mut Vec<StorageUse>) -> Option<Ty> {
+            fn parameter(_: &ProviderIndex, _: &mut ValueUses) -> Option<Ty> {
                 Some(Ty::array(Box::new(Ty::builtin(T::TYPE))))
             }
 
@@ -141,7 +141,7 @@ macro_rules! host {
             type Staged = usize;
             type View<'a> = &'a $($mut)? T;
 
-            fn parameter(resolve: &ProviderIndex, _: &mut Vec<StorageUse>) -> Option<Ty> {
+            fn parameter(resolve: &ProviderIndex, _: &mut ValueUses) -> Option<Ty> {
                 resolve.host::<T>()
             }
 
