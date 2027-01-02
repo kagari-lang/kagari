@@ -28,6 +28,8 @@ members = [
     "crates/kagari-compiler",
     "crates/kagari-codegen-cranelift",
     "crates/kagari-codegen-llvm",
+    "crates/kagari-codegen-wasm",
+    "crates/kagari-codegen-wasm/tests/oracle",
     "crates/kagari-runtime",
     "crates/kagari-dap",
     "crates/kagari-derive",

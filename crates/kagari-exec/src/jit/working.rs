@@ -104,6 +104,12 @@ impl PollSite {
     /// relays a cancellation status just like any other terminal failure.
     pub const UNFRAMED: usize = 1 << (usize::BITS - 2);
 
+    /// Unexpanded origins use the status PC lane without any host flags.
+    pub fn word(self) -> Option<u32> {
+        let (Self::Instruction(pc) | Self::ForLoopBackEdge(pc)) = self;
+        (pc < JitTrap::PC_LIMIT).then_some(pc as u32)
+    }
+
     pub fn encode(self) -> Option<usize> {
         let (pc, flag) = match self {
             Self::Instruction(pc) => (pc, 0),

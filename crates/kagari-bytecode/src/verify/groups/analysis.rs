@@ -589,7 +589,7 @@ fn discover(
         }
     }
 
-    if managed_return && usize::BITS == 64 {
+    if managed_return && program.storage_layouts().target().inline_enum() {
         frame.empty_returns(module, flow, code, graph, cancel)?;
     }
     if !frame.shapes.is_empty() && (!frame.sites.is_empty() || frame.signature.params != EXTERNAL) {

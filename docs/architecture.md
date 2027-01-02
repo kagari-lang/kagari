@@ -55,6 +55,7 @@ live receiver and an authorized loan on the calling actor.
 | `kagari-compiler`, `kagari-mir` | Admit checked inputs, specialize and lower, verify and transform typed control flow, emit Compact. |
 | `kagari-bytecode` | Editable executable records, wire formats, relocation, independent verification, inspection and native projection. |
 | `kagari-codegen`, `kagari-codegen-cranelift`, `kagari-codegen-llvm` | Build a working graph from the projection, lower physical operations and produce Cranelift JIT/AOT or LLVM AOT target code. |
+| `kagari-codegen-wasm` | Lower [static scalar projections](architecture/native.md#wasm-scalar-lowering) to Core Wasm. The test-only `kagari-wasm-oracle` package compares execution with the VM. |
 | `kagari-runtime` | Link verified products, publish updates, drive the VM and tasks, trace actor state and enforce Native and Host access. |
 | `kagari-dap` | Frame DAP messages and map wire IDs to one Runtime debugger endpoint. Embedders select the actor and authorize source snapshots. |
 | `kagari-image-data`, `kagari-core-image`, `kagari-stdlib` | Supply immutable bundled platform bytes, Core/Alloc image evidence and optional Std providers without coupling consumers to a compiler. |

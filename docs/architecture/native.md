@@ -36,6 +36,33 @@ slot have different lifetimes. A transfer can invalidate all derived addresses.
   or a portable process address. The [builder and pass proposals](../plans/proposals/shared-codegen.md)
     remain under review.
 
+## Wasm scalar lowering
+
+The [scalar producer](../spec/codegen-backend.md#core-webassembly-scalar-producer)
+uses the unexpanded graph and shared guards. Target storage belongs to
+`StorageLayouts`. Retargeting derives application carriers and placement
+from the sealed declarations without repeating wire verification. Symbolic
+`LeafHelper` values select native context fields or Wasm imports. Wasm
+polls use unexpanded word PCs without native inline-origin packing.
+
+[Structuring](../../crates/kagari-codegen-wasm/src/structure.rs) visits
+the dominator tree iteratively. Straight jumps to a sole dominated child
+fall through after the edge copies. Other forward targets get blocks at
+their immediate dominator. A backedge to a dominating header gets a loop.
+A backward edge to a non-dominator triggers component analysis among
+sibling subtrees at each level. Only cyclic groups need state dispatch,
+so a two-entry cycle inside a natural loop retains the outer loop and can
+branch to distinct outer exits. The test baseline dispatches the whole body.
+
+[Edge lowering](../../crates/kagari-codegen-wasm/src/control.rs) reads
+all join inputs onto the operand stack before writing any destination.
+For a swap, sequential writes would turn `(a, b)` into `(b, b)`. The
+taken edge instead installs `(b, a)` and the untaken edge keeps both inputs.
+A switch shares one edge block per distinct target. The isolated
+[VM oracle](../../crates/kagari-codegen-wasm/tests/oracle/tests/differential.rs)
+uses independently decoded stripped products and the same Wasmtime host as
+the graph tests.
+
 ## Admission and publication
 
 * **Host entry.** A bound public handle is not an executable pointer. Validate

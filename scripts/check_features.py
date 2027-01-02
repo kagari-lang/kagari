@@ -421,7 +421,15 @@ def check_crate_boundaries(output: Path = OUTPUT, *, jobs: int = 1) -> None:
     check_shared_layer_boundaries(output, workspace, jobs=jobs)
     check_semantic_feature_boundaries(output, jobs=jobs)
     check_library_source_boundaries(output, jobs=jobs)
-    backends = {"kagari-codegen-cranelift", "kagari-codegen-llvm"}
+    wasm_tests = {"wasmparser", "wasmtime"}
+    wasm = wasm_tests | {"kagari-codegen-wasm", "wasm-encoder"}
+    for package in ("kagari-cli", "kagari", "kagari-capi", "kagari-runtime"):
+        graph = read_workspace_graph(
+            output, f"{package}-default-native", package, edges="normal,build", features=(),
+        )
+        assert not graph & wasm, (package, graph & wasm)
+    print("Default CLI, SDK, C API and Runtime graphs exclude Wasm producers and engines", flush=True)
+    backends = {"kagari-codegen-cranelift", "kagari-codegen-llvm", "kagari-codegen-wasm"}
     compiling = backends | {"kagari-mir", "kagari-compiler", "kagari-codegen"}
     check_sdk_execution_boundaries(output, source, compiling, jobs=jobs)
     capi = workspace["kagari-capi"]
@@ -436,8 +444,9 @@ def check_crate_boundaries(output: Path = OUTPUT, *, jobs: int = 1) -> None:
         "runtime": source | compiling,
         "compiler": source | backends | {"kagari-runtime", "kagari", "kagari-core-image"},
         "codegen": source | execution | backends | {"kagari-compiler"},
-        "codegen-cranelift": source | execution | {"kagari-compiler", "kagari-codegen-llvm"},
-        "codegen-llvm": source | execution | {"kagari-compiler", "kagari-codegen-cranelift"},
+        "codegen-cranelift": source | execution | wasm | {"kagari-compiler", "kagari-codegen-llvm"},
+        "codegen-wasm": source | execution | wasm_tests | {"kagari-compiler", "kagari-codegen-cranelift", "kagari-codegen-llvm"},
+        "codegen-llvm": source | execution | wasm | {"kagari-compiler", "kagari-codegen-cranelift"},
     }
     tools = {"kagari-format", "kagari-lint"}
     for forbidden in constraints.values():

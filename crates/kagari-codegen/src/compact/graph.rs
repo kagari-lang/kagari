@@ -18,6 +18,7 @@ use kagari_exec::{
     jit::{
         JitBlock, JitBody, JitInstruction, JumpKind, PollSite, ProductTransfer, ScalarTerminator,
     },
+    layout::TargetLayout,
 };
 use std::{collections::BTreeMap, mem::size_of, sync::Arc};
 #[cfg(feature = "jit-dump")]
@@ -30,6 +31,7 @@ use std::{
 /// Limits are per candidate. Optional work never borrows another body's quota.
 #[derive(Clone, Copy, Debug)]
 pub struct OptConfig {
+    pub target: TargetLayout,
     /// Retain this many independent ranges, selectors and twice as
     /// many difference limits per control-flow edge.
     pub edge_facts: usize,
@@ -44,6 +46,7 @@ pub struct OptConfig {
 impl Default for OptConfig {
     fn default() -> Self {
         Self {
+            target: TargetLayout::HOST,
             edge_facts: 24,
             growth: 256,
             inline_depth: 4,
@@ -162,6 +165,7 @@ pub struct ObjectInput {
 }
 
 pub(super) struct Budget {
+    target: TargetLayout,
     pub(super) edge_facts: usize,
     steps: usize,
     bytes: usize,
@@ -171,6 +175,7 @@ pub(super) struct Budget {
 impl Budget {
     pub(super) fn new(config: OptConfig) -> Self {
         Self {
+            target: config.target,
             edge_facts: config.edge_facts.min(128),
             steps: config.analysis_steps,
             bytes: config.temporary_bytes,

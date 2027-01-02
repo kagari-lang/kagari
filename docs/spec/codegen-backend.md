@@ -303,6 +303,52 @@ their original call edges. An entered body never
 restarts through another backend. AOT deployment pairs the exact artifact,
 manifest and trusted dynamic library. See [JIT](jit.md) and [AOT](aot.md).
 
+## Core WebAssembly scalar producer
+
+[`project_for_target`](../../crates/kagari-bytecode/src/native/jit.rs) consumes
+an unlinked verification seal. For `TargetLayout::WASM32`, the
+[producer](../../crates/kagari-codegen-wasm/src/lib.rs) accepts root-free
+scalar bodies and their complete acyclic direct calls in a static installation.
+The caller must keep these bindings fixed. A missing export requests VM
+execution before entry. Managed operations, recursive calls, Runtime transfers
+and bodies exceeding the emitter's limits stay on that route. Compilation
+cancellation aborts the image. There is no browser or Runtime installation
+path for these modules yet.
+
+Each module imports unshared wasm32 `memory` (at least one page), an actor
+`dispatch` table (zero or more `funcref` entries), and three noncollecting
+binary leaves from `kagari`. The operands and result of `kagari_hash_scalar`,
+`kagari_f32_rem` and `kagari_f64_rem` use `i64`, `f32` and `f64` respectively.
+The module has no start function or active segments. It uses Core Wasm with
+sign extension, saturating conversions, multi-value and bulk memory.
+
+An exported `entry_<wire>` accepts three `i32` offsets into that memory
+and returns an `i32` status. The caller supplies valid disjoint regions for
+the [context](../../crates/kagari-codegen-wasm/src/abi.rs), argument words
+and output words. Each bank word occupies eight little-endian bytes.
+Signed I32 values extend their sign, while `u8`, `u16` and `u32` use
+zero-extended I64 carriers. Float transfers preserve the exact IEEE bits.
+[Arithmetic and conversions](value-semantics.md#explicit-integer-arithmetic)
+obey the verified product's overflow policy.
+
+| Context byte offset | Meaning |
+| --- | --- |
+| 0, 4 | Current logical depth and limit, both unsigned i32 |
+| 8 | i32 address of the cancellation byte when polling is enabled |
+| 12 | Actual terminal Return word PC on success, i32 |
+| 16 | i64 encoded `JitTrapOrigin` on failure, zero for a local failure |
+
+Private cores return a payload and control word as two i64 results using
+the [shared call protocol](../../crates/kagari-codegen/src/compact/physical/call.rs).
+Public status zero publishes the return PC and the result, including the
+trailing `GroupResult::marker()` for a group. Failure leaves the output
+and return PC untouched. Negative statuses carry the trap and 24-bit word
+PC. Positive status 8 rejects entry at the logical depth limit before
+incrementing. An admitted core restores depth once on every exit.
+Enabled polls read the pointed-to byte before calls and on taken loop
+edges. A script fault exits through generated control flow. Engine faults
+invalidate the instance.
+
 ## Current Cranelift subset
 
 JIT and AOT handle eligible synchronous bodies with Compact control flow,

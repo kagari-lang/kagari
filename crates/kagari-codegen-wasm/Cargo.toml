@@ -1,0 +1,20 @@
+[package]
+name = "kagari-codegen-wasm"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[features]
+default = []
+cancellation = ["kagari-codegen/cancellation", "kagari-exec/cancellation"]
+
+[dependencies]
+kagari-base.workspace = true
+kagari-types.workspace = true
+kagari-exec.workspace = true
+kagari-codegen.workspace = true
+wasm-encoder = { version = "0.264", default-features = false }
+
+[dev-dependencies]
+wasmparser = "0.264"
+wasmtime = { version = "52", default-features = false, features = ["runtime", "cranelift", "std"] }

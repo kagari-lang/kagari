@@ -2,7 +2,7 @@
 //! vacancy. Immediate enums expand a single tag into a scalar interval.
 //! A full-width integer instead keeps every payload bit beside its tag.
 //! No object address or product-local type number participates in encoding.
-use super::{EnumLayout, logical::States, transport::WideEnum};
+use super::{EnumLayout, TargetLayout, logical::States, transport::WideEnum};
 use crate::{abi::representation::valid_scalar_bits, heap::ArrayKind};
 use kagari_base::cancellation::{CancellationToken, Cancelled};
 use kagari_types::{
@@ -138,6 +138,7 @@ impl From<PackedEnum> for ArrayStorage {
 /// unresolved payload stays managed. A work list resolves each unary edge once.
 #[derive(Clone, Debug, Default)]
 pub struct StorageLayouts {
+    target: TargetLayout,
     entries: HashTrieMapSync<Ty, Result<Encoding, StorageLimit>>,
     products: VectorSync<Arc<Product>>,
 }
@@ -189,6 +190,17 @@ impl PartialEq for Part {
 impl Eq for Part {}
 
 impl StorageLayouts {
+    pub fn for_target(target: TargetLayout) -> Self {
+        Self {
+            target,
+            ..Self::default()
+        }
+    }
+
+    pub fn target(&self) -> TargetLayout {
+        self.target
+    }
+
     /// Extend the checked predecessor directly so patch bodies and
     /// installed sites agree on indices before any projection runs.
     pub fn with_enums<'a>(
@@ -196,7 +208,7 @@ impl StorageLayouts {
         layouts: impl Iterator<Item = &'a EnumLayout>,
         cancel: &CancellationToken,
     ) -> Result<Self, Cancelled> {
-        if !cfg!(target_pointer_width = "64") {
+        if !self.target.inline_enum() {
             return Ok(self);
         }
         let mut waiting = HashMap::<&Ty, Vec<&EnumLayout>>::new();
@@ -539,7 +551,7 @@ mod tests {
     use super::{ArrayKind, Domain, PackedEnum, StorageLayouts, StorageLimit, WideEnum};
     use crate::declarations::{TypeDef, TypeDefKind};
     use crate::layout::{
-        EnumLayout, EnumVariantLayout,
+        EnumLayout, EnumVariantLayout, TargetLayout,
         logical::Applications,
         transport::{GroupLayout, Managed},
     };
@@ -636,7 +648,7 @@ mod tests {
             fields: vec![],
             variants: vec![value.clone()],
         };
-        let derive = |def: &TypeDef| {
+        let derive = |def: &TypeDef, target| {
             let mut closed = vec![];
             for kind in [
                 BuiltinType::I64,
@@ -675,11 +687,11 @@ mod tests {
                     });
                 }
             }
-            StorageLayouts::default()
+            StorageLayouts::for_target(target)
                 .with_enums(closed.iter(), &cancel)
                 .unwrap()
         };
-        let layouts = derive(&def);
+        let layouts = derive(&def, TargetLayout::NATIVE64);
         let signed = Ty::builtin(BuiltinType::I64);
         let item = apply(signed.clone());
         let storage = layouts.array(&item);
@@ -687,9 +699,11 @@ mod tests {
         assert_eq!(storage.packed(), None);
         assert_eq!(layouts.layout(&item), None);
         assert_eq!(layouts.array(&apply(item)).physical(), ArrayKind::Ref);
-        if cfg!(target_pointer_width = "32") {
-            assert_eq!(storage.physical(), ArrayKind::Ref);
-            return;
+        let boxed = derive(&def, TargetLayout::WASM32);
+        for kind in [BuiltinType::I64, BuiltinType::Bool, BuiltinType::U32] {
+            let ty = apply(Ty::builtin(kind));
+            assert_eq!(boxed.array(&ty).physical(), ArrayKind::Ref);
+            assert_eq!(boxed.layout(&ty), None);
         }
         // A single inhabited case has no empty alternative in transit.
         let layout = EnumLayout {
@@ -733,7 +747,7 @@ mod tests {
             payload: vec![Ty::builtin(BuiltinType::I64)],
             shape: Default::default(),
         });
-        let layouts = derive(&def);
+        let layouts = derive(&def, TargetLayout::NATIVE64);
         let item = apply(Ty::builtin(BuiltinType::I64));
         let all = layouts.array(&item).wide().unwrap();
         assert!(all.valid([0, 0]));
@@ -749,7 +763,7 @@ mod tests {
 
         // The two tags add two states. Vacancy belongs only to the owner.
         def.variants[1].payload.clear();
-        let layouts = derive(&def);
+        let layouts = derive(&def, TargetLayout::NATIVE64);
         let nested = |scalar| apply(apply(Ty::builtin(scalar)));
         let item = layouts.element(&nested(BuiltinType::U8)).unwrap();
         assert_eq!(item.physical(), ArrayKind::U16);
@@ -781,7 +795,7 @@ mod tests {
             .collect();
         def.variants.push(value);
         let item = apply(Ty::builtin(BuiltinType::U64));
-        let layouts = derive(&def);
+        let layouts = derive(&def, TargetLayout::NATIVE64);
         let wide = layouts.array(&item).wide().unwrap();
         assert_eq!(layouts.wide(&item), Some(wide));
         assert!(wide.valid([254, u64::MAX]));
@@ -793,7 +807,7 @@ mod tests {
             payload: vec![],
             shape: Default::default(),
         });
-        let layouts = derive(&def);
+        let layouts = derive(&def, TargetLayout::NATIVE64);
         assert_eq!(layouts.array(&item).physical(), ArrayKind::Ref);
         assert_eq!(layouts.element(&item), Err(StorageLimit::TagWidth));
         let field = layouts.wide(&item).unwrap();

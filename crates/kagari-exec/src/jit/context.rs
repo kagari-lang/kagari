@@ -1,9 +1,10 @@
 //! The host initializes non-collecting leaves. An offline object
 //! carries field offsets and never retains a process address.
 use super::{JitCallFn, JitCapacity, JitEffectFn, JitVmCtx, text};
-use crate::protocol_exec::hashing::ScalarHash;
+use crate::{abi::native_call::LeafHelper, protocol_exec::hashing::ScalarHash};
 use std::{
     ffi::{c_int, c_void},
+    mem::offset_of,
     ptr,
     sync::atomic::AtomicBool,
 };
@@ -17,6 +18,15 @@ impl Default for JitCapacity {
 }
 
 impl JitVmCtx {
+    /// Native backends resolve symbolic leaves when emitting a context load.
+    pub const fn leaf_offset(helper: LeafHelper) -> usize {
+        match helper {
+            LeafHelper::HashScalar => offset_of!(Self, hash_scalar),
+            LeafHelper::RemF32 => offset_of!(Self, rem_f32),
+            LeafHelper::RemF64 => offset_of!(Self, rem_f64),
+        }
+    }
+
     pub fn new(
         runtime: *mut c_void,
         poll: unsafe extern "C" fn(*mut c_void, usize) -> i32,

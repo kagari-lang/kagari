@@ -25,6 +25,56 @@ pub mod logical;
 pub mod storage;
 pub mod transport;
 
+/// Physical root bank and execution capabilities chosen before projection.
+/// A scalar bank word occupies eight bytes on both targets.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TargetLayout {
+    pointer_bytes: u8,
+    direct_heap: bool,
+    packed_polls: bool,
+}
+
+impl TargetLayout {
+    pub const NATIVE64: Self = Self {
+        pointer_bytes: 8,
+        direct_heap: true,
+        packed_polls: true,
+    };
+    pub const WASM32: Self = Self {
+        pointer_bytes: 4,
+        direct_heap: false,
+        packed_polls: false,
+    };
+    pub const HOST: Self = if cfg!(target_pointer_width = "64") {
+        Self::NATIVE64
+    } else {
+        Self::WASM32
+    };
+
+    pub const fn root_bits(self) -> u32 {
+        self.pointer_bytes as u32 * 8
+    }
+
+    pub const fn inline_enum(self) -> bool {
+        self.root_bits() == 64
+    }
+
+    /// Native callbacks encode an inline caller and body in one word.
+    pub const fn packed_polls(self) -> bool {
+        self.packed_polls
+    }
+
+    pub const fn direct_heap(self) -> bool {
+        self.direct_heap
+    }
+}
+
+impl Default for TargetLayout {
+    fn default() -> Self {
+        Self::HOST
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct EnumLayout {
     pub declaration: DefinitionId,

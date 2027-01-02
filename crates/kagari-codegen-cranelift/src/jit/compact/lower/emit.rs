@@ -13,7 +13,9 @@ use kagari_codegen::{
     diagnostic::BackendCompileError,
 };
 use kagari_exec::{
-    abi::representation::ValueType, jit::JitTrap, numeric_exec::payload::comparison::Comparison,
+    abi::{native_call::LeafHelper, representation::ValueType},
+    jit::{JitTrap, JitVmCtx},
+    numeric_exec::payload::comparison::Comparison,
 };
 use kagari_types::arithmetic::OverflowPolicy;
 use std::cmp::Ordering;
@@ -36,11 +38,11 @@ impl BodyLowering<'_> {
     fn scalar_leaf(
         &mut self,
         ty: Type,
-        offset: usize,
+        helper: LeafHelper,
         lhs: ir::Value,
         rhs: ir::Value,
     ) -> ir::Value {
-        let callee = self.header_word(self.vmctx, offset);
+        let callee = self.header_word(self.vmctx, JitVmCtx::leaf_offset(helper));
         let signature = abi::import_callback(self.module, &mut self.builder, [ty; 2], ty);
         self.invoke(signature, callee, &[lhs, rhs])
     }
@@ -75,8 +77,8 @@ fn float_condition(condition: Comparison) -> FloatCC {
 impl Emit for BodyLowering<'_> {
     type V = ir::Value;
 
-    fn word_leaf(&mut self, offset: usize, a: Self::V, b: Self::V) -> Self::V {
-        self.scalar_leaf(types::I64, offset, a, b)
+    fn word_leaf(&mut self, helper: LeafHelper, a: Self::V, b: Self::V) -> Self::V {
+        self.scalar_leaf(types::I64, helper, a, b)
     }
 
     fn guards(&self) -> &Guards {
@@ -188,7 +190,7 @@ impl Emit for BodyLowering<'_> {
             Float::Arithmetic(Math::Sub, y) => self.builder.ins().fsub(x, y),
             Float::Arithmetic(Math::Mul, y) => self.builder.ins().fmul(x, y),
             Float::Div(y) => self.builder.ins().fdiv(x, y),
-            Float::Leaf { offset, rhs } => self.scalar_leaf(ty, offset, x, rhs),
+            Float::Leaf { helper, rhs } => self.scalar_leaf(ty, helper, x, rhs),
         }
     }
 

@@ -9,8 +9,11 @@ use crate::{
     diagnostic::BackendCompileError,
 };
 use kagari_exec::{
-    abi::representation::{ValueType, builtin_representation},
-    jit::{JitSlot, JitTrap, JitVmCtx, ScalarOperand, ScalarSnapshot},
+    abi::{
+        native_call::LeafHelper,
+        representation::{ValueType, builtin_representation},
+    },
+    jit::{JitSlot, JitTrap, ScalarOperand, ScalarSnapshot},
     layout::transport::ScalarGroup,
     numeric_exec::method::IntegerMethodContract,
     numeric_exec::payload::{
@@ -24,7 +27,6 @@ use kagari_types::{
     integer::IntegerMethod,
     scalar::IntegerType,
 };
-use std::mem::offset_of;
 
 /// This canonical host leaf consumes a tag and a single carrier. Its
 /// result depends only on these words and cannot collect or call back.
@@ -40,7 +42,7 @@ pub fn hash<B: Emit>(
     }
     let tag = b.int(64, kind as i64);
     let bits = b.resize(input, 64, ty == ValueType::I32);
-    let hash = b.word_leaf(offset_of!(JitVmCtx, hash_scalar), tag, bits);
+    let hash = b.word_leaf(LeafHelper::HashScalar, tag, bits);
     b.define(dst, ValueType::I64, hash)
 }
 
@@ -450,9 +452,9 @@ pub fn emit<B: Emit>(
                 Op::FloatMul(_) => Float::Arithmetic(Math::Mul, y),
                 Op::FloatDiv(_) => Float::Div(y),
                 _ => Float::Leaf {
-                    offset: match domain {
-                        FloatType::F32 => offset_of!(JitVmCtx, rem_f32),
-                        FloatType::F64 => offset_of!(JitVmCtx, rem_f64),
+                    helper: match domain {
+                        FloatType::F32 => LeafHelper::RemF32,
+                        FloatType::F64 => LeafHelper::RemF64,
                     },
                     rhs: y,
                 },

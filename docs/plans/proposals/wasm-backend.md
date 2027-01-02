@@ -1,17 +1,18 @@
 # WebAssembly Backend (`WA00`–`WA08`)
 
-**Proposal only (Priority Tier 1).** No Wasm codegen crate, browser Wasm-JIT,
-or WASI/Wasmtime AOT deployment artifact is shipped by this document. The
-[roadmap](../../implementation-roadmap.md#other-queued-designs) owns activation.
+**Tier 1 deployment proposal (WA02–WA08).** WA00–WA01 provide a
+[static scalar producer](../../spec/codegen-backend.md#core-webassembly-scalar-producer)
+and [differential harness](../../architecture/native.md#wasm-scalar-lowering).
+Browser Wasm-JIT and WASI deployment remain queued on the
+[roadmap](../../implementation-roadmap.md#other-queued-designs).
 [Architecture](../../architecture.md), [native execution](../../architecture/native.md),
 [backend contracts](../../spec/codegen-backend.md), [GC ownership](../../architecture/gc.md),
 and [shared codegen](shared-codegen.md) remain authoritative.
 
 ## 1. Goals, Non-Goals, and Architectural Choice
 
-Add a **Linear-Memory Core WebAssembly backend (`crates/kagari-codegen-wasm`)**
-that compiles independently verified Compact programs into portable `.wasm`
-modules executing against the existing `wasm32` build of `kagari-runtime`
+Extend the **Linear-Memory Core WebAssembly backend** to execute its
+portable `.wasm` modules against the existing `wasm32` build of `kagari-runtime`
 (which already uses 4-byte `GcPtr` / `GcSlot`, 8-byte `ObjHeader`, 4-byte ref
 array elements, 8-byte `ScalarBank` words, and boxed enums via
 `GcSlot::inline_enum` returning `None` on non-64-bit targets).
@@ -27,7 +28,7 @@ array elements, 8-byte `ScalarBank` words, and boxed enums via
 2. **Portable Sandbox AOT (WASI / Wasmtime):** Compile verified Compact offline
    into `.wasm` paired with the `wasm32` `kagari-runtime` (first targeting
    `UpdateMode::Static` due to Wasmtime `Store` instance lifetime semantics;
-   see §3.7).
+   see §3.5).
 
 ### Why Linear-Memory Core Wasm (and not WasmGC or native-host function sandboxing)
 
@@ -98,29 +99,13 @@ from native execution:
 
 ### Critical architectural boundary: target awareness begins before codegen
 
-Today, target pointer-width assumptions exist **upstream** of emitters:
-
-- `kagari-exec::layout::storage::StorageLayouts::with_enums`,
-  `kagari-bytecode::verify::layout::{EnumStorage::for_root_bits, ModuleLayout::bind_enum_storage}`,
-  and `kagari-bytecode::verify::groups::analysis::empty_returns` inspect
-  `usize::BITS`. On `wasm32`, enums are `Boxed` rather than 64-bit inline
-  immediates.
-- `kagari-exec::jit::working::PollSite::{in_frame, inlined}` packs inline poll
-  origins into host `usize` and rejects `usize::BITS < 64`.
-- `kagari-codegen::compact::physical::numeric` identifies hash and float-rem
-  helpers via `offset_of!(JitVmCtx, ...)` (host 64-bit offsets), and
-  `physical::enumeration::emit` / `physical::access::{product, buffer}` do not
-  all fall back automatically when `Memory::direct_heap() == false`.
-- `Guards::effect` and `Schedule::derive` may classify direct heap reads as
-  `Local` (`FrameExposure::Never`), whereas falling back to a Runtime helper
-  requires an admitted frame and original word PC.
-
-**Required rule from WA00 onward:** Never project on a 64-bit host and try to
-patch pointer widths only inside the Wasm emitter. Parameterize target layout
-selection cleanly at projection/codegen admission, keep WA01 free of
-cross-function inlining with host-width-independent Poll/helper IDs, and use a
-conservative fixed-frame + `Binding::Rebindable` schedule whenever operations
-route through Runtime helpers.
+Keep the [target-aware projection boundary](../../architecture/native.md#wasm-scalar-lowering)
+when adding managed operations. `physical::enumeration::emit` and
+`physical::access::{product, buffer}` do not all fall back automatically
+when `Memory::direct_heap() == false`. A guard may prove a direct load
+local even when a helper requires a published frame. Use a conservative
+fixed-frame `Binding::Rebindable` schedule for Runtime transfers and
+retain each original word PC.
 
 | Owner | Responsibility | Explicitly forbidden |
 | --- | --- | --- |
@@ -187,68 +172,7 @@ the same upper-layer execution semantics (`return_from_jit`,
   recursion through VM or explicit trampolines, and treat any engine-raised
   `StackOverflow` trap as a fatal instance fault (never reusing state).
 
-### 3.2 CFG Structuring (*Beyond Relooper*) and Phi Lowering
-
-1. **Structured control flow (Norman Ramsey, *Beyond Relooper*, 2022):**
-   - Start WA00 with a **complete function-level state dispatcher** as the
-     semantic correctness baseline, then layer the dominator-tree reducible
-     fast path (`Dominance::{order, predecessors, parent, dominates}`) placing
-     merge `block`s strictly by dominator tree (not RPO alone) and loop
-     headers in nested `loop` blocks.
-   - **Nested irreducible cycle detection:** Checking only outer SCC entry
-     counts misses inner multi-entry cycles inside a single-entry outer loop.
-     Recursively check sub-loops / verify every DFS backedge's target dominates
-     its source, falling back to a localized multi-exit `loop { br_table(state) }`
-     dispatcher (preserving exit edge parameters) for irreducible subgraphs.
-   - **Compiler stack safety:** Bound traversal depth iteratively so large
-     functions cannot overflow the stack when `kagari-codegen-wasm` itself runs
-     inside `wasm32`; structure failures fall back cleanly to `None` (VM).
-2. **Simultaneous SSA edge arguments (parallel-copy lowering):**
-   - Lower `Join::inputs(from)` **strictly on the taken edge** (never mutating
-     locals before an untaken `br_if`; use dedicated edge blocks for `br_table`
-     targets and handle duplicate switch targets sharing one predecessor row).
-   - Handle `BlockParams::ENTRY`, self-tail restarts, `ScalarTerminator::ForLoop::next`
-     (live on both exits), `Select`, and full-width `u64` `Switch` cases
-     (never truncating `u64` keys to `i32`).
-   - **WA00 requires execution-level differential tests** (not just
-     `wasmparser::Validator`): swapped loop variables, 3-variable cycles,
-     critical edges, duplicate switch targets, and nested irreducible cycles.
-
-### 3.3 Scalar Carriers, Overflow Policy, and Floats
-
-Implement [Emit](../../../crates/kagari-codegen/src/compact/physical.rs)
-matching `kagari-exec::abi::representation::builtin_representation`:
-
-- **Exact carriers:** `i8`/`i16`/`i32`/`char` use `I32`; **`u8`/`u16`/`u32`
-  use `I64` in Compact/Runtime banks** (any internal `i32` narrowing must
-  restore exact zero-extended 64-bit values at SSA/bank/ABI boundaries, e.g.,
-  `u32::MAX` as `0x0000_0000_FFFF_FFFF`); `i64`/`u64` use `i64`; `bool`/`unit`
-  preserve 1-bit logical width.
-- **Checked arithmetic:**
-  - `i64` signed add/sub: `((x ^ r) & (y ^ r)) < 0` / `((x ^ y) & (x ^ r)) < 0`;
-    unsigned add/sub: `r <u x` / `x <u y`.
-  - `i64` mul: implement an exact, independently verified 32x32->64 split
-    product with full cross-term/carry checks (and sign-extension check on the
-    high half for signed mul); test `MIN * -1`, `MIN * 1`, `u64::MAX * 2`,
-    `2^32 * 2^32`.
-- **Div, rem, and shifts:**
-  - Guard `rhs == 0` and signed `MIN / -1` **and `MIN % -1`** (even in wrapping
-    mode, because Kagari traps on `MIN % -1` while Wasm `rem_s` returns 0 or
-    traps depending on input) unless `Guards` proves safety.
-  - Check negative shift counts on the full count carrier before narrowing and
-    masking to `W - 1`.
-- **Floats:**
-  - `Float::Saturate` uses `trunc_sat`, keeping explicit clamping for
-    `i8`/`u8`/`i16`/`u16` (already decomposed by `physical::numeric::saturate`).
-  - `Float::Leaf` calls imported `kagari_f32_rem` / `kagari_f64_rem` via the
-    strongly-typed `LeafHelper` enum (each backend maps `LeafHelper` to its own
-    target convention—`JitVmCtx` offsets on native backends, import indices on
-    Wasm—never host `offset_of!(JitVmCtx, ...)`).
-  - Bit transfers (`i32.reinterpret_f32` / `i64.reinterpret_f64`) preserve NaN
-    payload bits; arithmetic NaN tests distinguish bit-transfer fidelity from
-    arithmetic NaN canonicalization per [value-semantics.md](../../spec/value-semantics.md).
-
-### 3.4 GC Roots, Linear Memory Semantics, and 32-Bit `TargetLayout`
+### 3.2 GC Roots, Linear Memory Semantics, and 32-Bit `TargetLayout`
 
 - **Memory growth vs bank relocation (precise distinction):**
   - Kagari's GC is **nonmoving**; Wasm `memory.grow` preserves existing linear
@@ -277,7 +201,7 @@ matching `kagari-exec::abi::representation::builtin_representation`:
     targets; disable 64-bit immediate/33-bit payload fast paths in WA04 rather
     than inventing a second GC encoding.
 
-### 3.5 Hot Reload (`WA05`) and Mixed VM Fallback
+### 3.3 Hot Reload (`WA05`) and Mixed VM Fallback
 
 - **Unified banked ABI for dispatch slots:** Because `call_indirect` enforces
   exact function signatures (trapping on mismatch, null, or OOB), a single
@@ -296,9 +220,9 @@ matching `kagari-exec::abi::representation::builtin_representation`:
   in-place-mutated ordinary dispatch table. Start with `Binding::Rebindable` so
   v1 closures never inline v1 `damage(x)` across reload boundaries.
 
-### 3.6 Cooperative Cancellation in Browser Workers and Async Execution
+### 3.4 Cooperative Cancellation in Browser Workers and Async Execution
 
-- **Cancellation (`WA01`/`WA03`):**
+- **Cancellation (`WA03`):**
   - `JitVmCtx::cancel_flag` is a pointer (`*const AtomicBool`), **not** an
     inline boolean—generated Wasm must load the pointer and then read the
     target flag (or use an explicit wasm32 context field), and must follow
@@ -318,7 +242,7 @@ matching `kagari-exec::abi::representation::builtin_representation`:
   restarts into an ordinary Wasm `loop` with parallel-copy parameter updates so
   `tail-call` remains an optional optimization rather than a hard requirement.
 
-### 3.7 Portable WASI / Wasmtime AOT (`WA06`)
+### 3.5 Portable WASI / Wasmtime AOT (`WA06`)
 
 - **Target-neutral manifest split:** `kagari-exec::native_bundle` is currently
   Windows PE/COFF specific (`program.dll`, `MAX_PE_IMAGE_BYTES`, `stack_bytes`).
@@ -346,8 +270,6 @@ matching `kagari-exec::abi::representation::builtin_representation`:
 
 | Phase | Scope | Acceptance evidence before advancing |
 | --- | --- | --- |
-| **WA00** | Crate skeleton (`kagari-codegen-wasm` + `wasm-encoder`), target-aware projection hook, full function-level dispatcher baseline + *Beyond Relooper* (dominator-tree merge blocks, recursive irreducible SCC check, iterative depth guard) + taken-edge parallel-copy Phi lowering. | `wasmparser::Validator` **plus execution-level differential tests** in Wasmtime covering loop swaps, 3-variable cycles, critical edges, duplicate switch targets, `u64` switches, and nested irreducible cycles; zero frontend/runtime dependencies. |
-| **WA01** | Verified Compact scalar subset (`Emit` with exact `u8`/`u16`/`u32` `I64` boundary carriers, checked `i64` add/sub/split-mul, `MIN / -1` and `MIN % -1` guards, shift/float clamping, host-width-independent helper/Poll IDs, no cross-function inlining), internal `(i64, i64)` + explicit `ctx/args/out -> i32` adapter, `call_depth`, explicit error epilogue. | Differential Wasmtime suite vs VM on stripped `.kbc`: exact values, exact failing word PC, actual Return PC, `MIN * -1` / `u64::MAX * 2` / `2^32 * 2^32`, NaN bit transfers, cancellation, logical depth exhaustion, and clean VM fallback for unsupported bodies. |
 | **WA02** | Dedicated Wasm Runtime admission/invocation & controlled helper exports (`native_effect`, `call_from_jit`, `native_poll`, `remember`), fixed-frame `RootSite::{Inputs, Suspended}` publication, `refresh_jit_banks`, mixed Wasm<->VM calls, synchronous reentry, forced GC stress. | Forced GC on sole surviving caller alias (`update(p); read(p)`), bank reallocation/growth, nested reentry, Host borrow cleanup on traps, and GC-oracle reachability checks; no forged `stack_bytes` or `JitEntryFn` casts. |
 | **WA03** | Browser Wasm-JIT in `kagari-web`: shared `WebAssembly.Memory`, actor-owned `WebAssembly.Table` (separate from Rust indirect table), JS TypedArray view refresh, CSP check, default Worker termination vs opt-in shared-signal cooperative cancellation. | Real Chromium + Worker tests: cold compile/instantiate, warm repeat vs VM, JS view validity across `memory.grow`, `Table.grow` failure handling, Stop/Reset, fatal trap isolation, and stale installation refusal. |
 | **WA04** | Target-parameterized `TargetLayout` (`Wasm32` vs `Native64`) across `kagari-exec`/`kagari-bytecode`/`kagari-codegen` + `direct_heap() = true`: checked target byte field offsets, 32-bit ref array card table (`base + 8 + 4 * extent + (index >> 6)`), `Guards` bounds-check elimination, boxed enum preservation. | Cross-compiled from 64-bit host; differential + GC-stress tests covering 2-ref+1-scalar field offsets, **63/64, 125/126, and 127/128/129** array/card boundaries, aliasing, readonly views, and committed prefixes on trap. |
