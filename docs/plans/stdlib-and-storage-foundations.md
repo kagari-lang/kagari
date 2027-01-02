@@ -83,8 +83,6 @@ without bumping format or ABI versions.
 
 | Step | Scope | Key deliverables & exit criteria |
 | :-: | :--- | :--- |
-
-| **11** | **Remaining `S2` micro-trials** | Measure `Vec`/`VecDeque` `0 → 4` initial growth, `hash_bucket` mixing and H2 extraction independently. Land only wins with clean negative controls. Do not reserve the input length for duplicate-heavy table constructors: it violates the existing [quota control](../../crates/kagari-stdlib/src/tests/execution/library_collections/array_constructors.rs). |
 | **12** | **`S3` tree fanout** | Select `B` empirically for [sorted collections](../spec/collection-access.md#sorted-maps-and-sets). Compare insert/delete, hits/misses and short/full ranges, including peak quota and GC; recheck split/merge witnesses at the chosen fanout. |
 | **13** | **`S4` [domain packages](../spec/packages.md#reloadable-domain-packages)** | Complete isolated [wide-value timing](../../benchmarks/README.md#domain-values) and compare build vs repeated [neighborhood queries](../performance/collections.md#spatial-neighborhood-selection) including the single-cell control. |
 

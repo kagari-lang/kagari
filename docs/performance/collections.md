@@ -238,6 +238,36 @@ checks a failed 2,048-bucket rebuild with 32 KiB live in a 40 KiB heap,
 old cursor survival, then successful retry after clear and GC. At 48 KiB,
 forced GC leaves room for 36/44/40 KiB after erase/clear/singleton respectively.
 
+## Collection startup and Product access
+
+[Independent controls](../../benchmarks/README.md#collection-startup-and-product-access)
+used the same machine, toolchain, CPU 6, locked Release settings and build
+cache policy as the hash matrix. Seven rounds, both cancellation modes and
+both backends. Ratios exclude preparation, link and validation. Keep current
+policies; none of the alternatives met all controls.
+
+- Startup B/B passed 152/152. At 15.97% mean system load, preallocating for
+  192 distinct keys cut Map and Set construction to 0.795–0.978 of baseline
+  and 15,032 → 10,112 B. With one repeated key, Set rose from 336 to 4,000 B
+  and Map from 6,448 to 10,112 B. The existing [12 KiB duplicate test](../../crates/kagari-stdlib/src/tests/execution/library_collections/array_constructors.rs)
+  failed at 1,024 inputs. First growth to four slots improved 2–5 pushes
+  (0.646–0.949) but charged 48 instead of 16 B for one `u64`, with little
+  benefit at 192 items (0.964–1.017). Both arms reached 1.057 on reserved
+  Vec push in cancellation-off JIT.
+- Multiplicative bucket mixing against dense positions (15.75% load) cut
+  stride-128 time to 0.191–0.451, but eight cells exceeded 1.05, including
+  Set insertion at 1.110. Extracting the high seven bits after multiplication
+  against reference/ctrl (23.47% load) improved that stride to 0.675–0.821,
+  but 14 cells exceeded 1.05, including VM Set insertion at 1.091.
+- At `3eed86f3c` with warm dependencies, all 240 source/stripped `jit-dump`
+  probes matched the frozen work counts. For 1,000 reads or writes normal JIT
+  replays zero calls at widths 2/3 versus 1,000 through general entries.
+  Widths 4/16/17 require 1,000 replays, Native calls and allocations each on
+  JIT; VM also allocates 1,000 times. Keep the three-word group. Seven-process
+  stripped warm medians spanned 0.95–1.43 µs for narrow normal JIT vs
+  97.13–244.76 µs for wider values. System load was 61.71%; these are
+  descriptive only, not a speed gate or a comparison of equivalent operations.
+
 ## Spatial neighborhood selection
 
 The [spatial package](../spec/packages.md#reloadable-domain-packages) targets

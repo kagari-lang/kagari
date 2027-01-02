@@ -1311,6 +1311,23 @@ sum identical pairs without assuming order (192 vs 6,144 reserved). `array` is
 the non-table control. CSV uses the [sort](#vec-sort) metrics with keys
 `cancellation,backend,case,n` and identical batch sizes across arms.
 
+### Collection startup and Product access
+
+Use [collection_start](examples/collection_start/main.rs) with the [hash layout](#hash-layout)
+protocol for `from_entries`, `HashSet.from` and first growth. Hold constructor
+input fixed while varying distinct keys. Include zero, one, growth boundaries,
+192 elements and already-reserved storage. Use `hash_layout` separately for
+bucket mixing against dense indices, and for H2 mixing against control bytes.
+
+Build [product_access](examples/product_access/main.rs) with the same features.
+Compare each 1,000-access invocation to zero accesses using `jit-dump`, not
+wall time, to distinguish normal JIT from forced general entries. Validate
+source and stripped layouts, backend and every field. Ordinary Release builds
+also report stripped `batch` rows (calls and total wall ns after the workload
+key). Take eleven batches of 1,024 calls for narrow normal JIT and 32 otherwise;
+use seven serial processes per policy. Read checks and the final readback of
+each changing-seed write batch are outside the timer.
+
 ### Storage baseline
 
 Build [storage_baseline](examples/storage_baseline/main.rs) with
