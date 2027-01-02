@@ -67,26 +67,13 @@ library (`S1`–`S3`) plus reloadable ordinary domain packages (`S4`).
 ## Key decisions and invariants
 
 
-### Collection contracts & data-structure invariants (`C2`/`C3`, `S2`–`S4`)
-
-- **Layout honesty:** `GROUP_WORDS = 3` (`SlotMap::Key(2)`, `Vec2(2)`, `Vec3(3)`, scalar `HashRow<i64, i64>(3)`);
-  `Vec4`/`Quat`/`Mat3`/`Mat4` spill on VM and require VM+JIT benchmarks.
-
-  Defer lazy `HashMap::new()`.
+Keep the measured [Product layout](../performance/collections.md#collection-startup-and-product-access)
+and [domain package costs](../performance/collections.md#domain-value-costs)
+separate from collection regression controls.
 
 ## Remaining steps and acceptance
 
-Develop in order. Keep unselected experiments isolated; independent S3 and
-S4 functionality may land while timing is deferred. Verify each checkpoint
-separately, update specs before code and regenerate changed Core/Std images
-without bumping format or ABI versions.
-
-| Step | Scope | Key deliverables & exit criteria |
-| :-: | :--- | :--- |
-
-| **13** | **`S4` [domain packages](../spec/packages.md#reloadable-domain-packages)** | Complete isolated [wide-value timing](../../benchmarks/README.md#domain-values) and compare build vs repeated [neighborhood queries](../performance/collections.md#spatial-neighborhood-selection) including the single-cell control. |
-
-### Deferred timing acceptance
+### Final timing acceptance
 
 - Keep the 1.05 median paired ratio gate and all samples. Check aggregate
   work parity and key targets and controls on HEAD

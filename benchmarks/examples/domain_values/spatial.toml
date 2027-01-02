@@ -1,0 +1,6 @@
+[package]
+name = "domain-cells"
+version = "0.1.0"
+
+[dependencies]
+spatial = { package = "kagari-spatial", path = "spatial", version = "0.1" }

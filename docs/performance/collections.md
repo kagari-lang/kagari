@@ -294,13 +294,35 @@ rise from 688,240/571,552 to 875,616/765,152 B and replays from 85/65 to
 edits: all 24 timing ratios passed (maximum 1.0074), with a smaller live
 quota requirement but more frequent collections at that limit.
 
+## Domain value costs
+
+[Domain consumers](../../benchmarks/README.md#domain-values) used the tree
+experiment's machine, toolchain, locked Release profile, default parallelism
+and CPU 6, with a warm workspace target. Seven serial processes per
+cancellation mode, alternating order; median of eleven warmed batches per
+process, stripped root and dependency, excluding compilation, loading and
+idle collection. Mean system load was 30.83% for values and 25.39% for cells.
+Separate `jit-dump` work counts matched across cancellation modes.
+
+Warm µs per 1,025 operations (off/on), 64 calls per batch. Allocations,
+charges and collections per call match across backends. No Native calls or
+replays. These are different operations, not a speed comparison of layouts.
+
+| Operation | VM | Eager JIT | Allocations | Bytes | GC |
+|---|---|---|---:|---:|---:|
+| Vec3 add | 211.56/231.65 | 0.65/0.76 | 0 | 0 | 0 |
+| Vec4 add | 127.82/134.76 | 7.62/6.78 | 1,027 | 49,296 | 0 |
+| Quat multiply | 184.75/194.85 | 8.35/7.90 | 1,027 | 49,296 | 0 |
+| Mat3 compose | 2,927/2,985 | 44.02/44.55 | 2,052 | 262,656 | 0 |
+| Mat4 compose | 3,485/3,643 | 5,666/5,679 | 47,161 | 2,690,544 | 1 |
+
 ## Spatial neighborhood selection
 
 The [spatial package](../spec/packages.md#reloadable-domain-packages) targets
 repeated 3×3 cell queries on one static point set. A sparse grid uses one
 head per occupied cell and one next index per point. A dense rectangle would
-also charge empty cells between far-apart points. Use a scan instead for a
-single query or a population concentrated in one cell.
+also charge empty cells between far-apart points. A single occupied cell
+eliminates all pruning. Do not infer elapsed time from candidate counts.
 
 Candidate counts, **not timings**: enumerate 4,096 points with coordinates
 `((i % 64 - 32) * step, (i / 64 - 32) * step)` using integer division. Query
@@ -312,6 +334,27 @@ construction, hash probes and result allocation. The independent enumeration
 used Python 3.13.16 on Windows x64, i9-12900K, one process, fresh inputs, no
 compiler profile or cache. The [consumer](../../crates/kagari/tests/fixtures/domains/spatial.kgr)
 checks the indexed results against coordinate expectations.
+
+Warm ms (off/on) under the [domain protocol](#domain-value-costs). Build
+columns by chaining point IDs under `i32` x keys; filter y after lookup.
+The last three columns include 241 queries, vector output and checksum but
+no build. Only the grid guarantees the specified cell ordering.
+
+| Backend | Step | Build columns | Build grid | Scan | Columns | Grid |
+|---|---:|---|---|---|---|---|
+| VM | 1 | 2.79/2.89 | 5.27/5.46 | 87.80/92.94 | 5.94/6.12 | 2.99/3.14 |
+| VM | 1,000,000 | 2.79/2.85 | 5.16/5.34 | 86.71/88.93 | 2.20/2.23 | 1.93/2.00 |
+| VM | 0 | 2.72/2.77 | 4.50/4.52 | 389.89/405.80 | 392.62/405.74 | 283.48/301.93 |
+| JIT | 1 | 0.212/0.225 | 2.53/2.62 | 1.49/1.57 | 0.171/0.190 | 1.66/1.69 |
+| JIT | 1,000,000 | 0.215/0.224 | 2.55/2.63 | 1.44/1.48 | 0.082/0.089 | 1.60/1.63 |
+| JIT | 0 | 0.218/0.223 | 2.46/2.51 | 7.37/8.75 | 7.40/8.33 | 8.23/9.25 |
+
+The grid wins repeated VM queries here, not JIT throughput. For distinct
+cells, JIT grid construction replays 4,107 calls versus five for columns;
+queries replay 2,195/2,171 (unit/far) versus 26/2. Even scanning beats
+the grid on these JIT inputs. Single-cell results charge 15,942,632 B for
+scan or columns and 16,012,040 B for grid, with seven collections each.
+These controls compare algorithms, not a change to the shipped package.
 
 ## Script collections
 

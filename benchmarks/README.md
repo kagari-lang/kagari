@@ -1275,6 +1275,17 @@ and idle collection. For isolated timing use `--release` without `jit-dump`;
 retain all eleven batches of 64 calls, following the paired process and
 negative-control rules below.
 
+For the [spatial consumer](examples/domain_values/cells.kgr), append
+`-- --spatial`. Use the same builds and process protocol, with one call per
+batch. Measure 4,096-point construction separately from 241 queries on the
+last completed index. Reset and collect before building; collect before each
+query batch. Warm up each operation three times. `build_columns` and
+`build_grid` include index publication but not input creation or verification.
+`scan`, `columns` and `grid` all materialize and consume fresh result vectors.
+Check a query-weighted sum of point IDs against independent Rust enumeration;
+only the grid promises row-major order. Compare VM and eager JIT at spacings
+1, 1,000,000 and zero. The last label field is spacing, not iterations.
+
 ### Tree fanout
 
 Build [tree_fanout](examples/tree_fanout/main.rs) in separate snapshots with

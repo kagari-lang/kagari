@@ -1,0 +1,95 @@
+use core::option::{None, Option, Some};
+
+use spatial::CellGrid;
+
+use std::collections::{HashMap, Vec};
+
+static var CELLS: [(i32, i32)] = [];
+static var GRID: Option<CellGrid> = None;
+static var COLUMNS: Option<Columns> = None;
+
+pub fn prepare(step: i32) {
+    CELLS =
+        core::array::from_fn(4096u64, |i| {
+            val id = i as i32;
+            ((id % 64 - 32) * step, (id / 64 - 32) * step)
+        });
+}
+
+pub fn reset() {
+    GRID = None;
+    COLUMNS = None;
+}
+
+pub fn build_grid() {
+    GRID = Some(CellGrid::from_cells(CELLS));
+}
+
+struct Columns {
+    val heads: HashMap<i32, u64>,
+    val next: [u64],
+}
+
+pub fn build_columns() {
+    val heads: HashMap<i32, u64> = HashMap::new();
+    val next = [CELLS.len(); CELLS.len()];
+    var i = CELLS.len();
+    while i > 0u64 {
+        i -= 1u64;
+        val (x, _) = CELLS[i];
+        if val Some(previous) = heads.insert(x, i) {
+            next[i] = previous;
+        }
+    }
+    COLUMNS = Some(Columns { heads, next });
+}
+
+fn filtered(x: i32, y: i32) -> Vec<u64> {
+    val index = COLUMNS.unwrap();
+    val points: Vec<u64> = Vec::new();
+    for column in (x - 1)..=(x + 1) {
+        if val Some(head) = index.heads.get(column) {
+            var i = head;
+            while i < CELLS.len() {
+                val (_, row) = CELLS[i];
+                if row >= y - 1 && row <= y + 1 {
+                    points.push(i);
+                }
+                i = index.next[i];
+            }
+        }
+    }
+    points
+}
+
+fn scan(x: i32, y: i32) -> Vec<u64> {
+    val points: Vec<u64> = Vec::new();
+    for i in 0u64..CELLS.len() {
+        val (column, row) = CELLS[i];
+        if column >= x - 1 && column <= x + 1 && row >= y - 1 && row <= y + 1 {
+            points.push(i);
+        }
+    }
+    points
+}
+
+pub fn query(strategy: i32) -> u64 {
+    var sum = 0u64;
+    var i = 0u64;
+    while i < CELLS.len() {
+        val (x, y) = CELLS[i];
+        val hits = if strategy == 0 {
+            scan(x, y)
+        } else if strategy == 1 {
+            filtered(x, y)
+        } else {
+            GRID.unwrap().nearby(x, y)
+        };
+        // The x-only control enumerates by column rather than by row.
+        for j in 0u64..hits.len() {
+            sum += (hits[j] + 1u64) * (i + 1u64);
+        }
+        i += 17u64;
+    }
+    sum
+}
