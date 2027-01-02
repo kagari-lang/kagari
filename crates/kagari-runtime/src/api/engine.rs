@@ -7,7 +7,10 @@ use std::sync::Arc;
 
 use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::verify::VerifiedCompactProgram;
-use kagari_exec::{jit::JitImage, native_bundle::UpdateMode};
+use kagari_exec::{
+    jit::JitImage,
+    native_bundle::{ReloadScope, UpdateMode},
+};
 
 use crate::{
     code::{Bindings, LinkError, Published, aot::AotAdmissionError},
@@ -105,6 +108,7 @@ impl Engine {
         product: VerifiedCompactProgram,
         image: JitImage,
         updates: UpdateMode,
+        scope: ReloadScope,
         require_entry: bool,
         cancel: &CancellationToken,
     ) -> Result<Program, AotAdmissionError> {
@@ -112,6 +116,7 @@ impl Engine {
             product,
             image,
             updates,
+            scope,
             require_entry,
             self.linker.installed(),
             cancel,

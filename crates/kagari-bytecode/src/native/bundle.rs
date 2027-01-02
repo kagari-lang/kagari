@@ -4,23 +4,24 @@ pub mod wasm;
 
 use super::{RootMaps, jit::project, scalar::ProjectionError};
 use crate::verify::{ClosureEntry, VerifiedCompactProgram};
-use kagari_base::cancellation::CancellationToken;
+use kagari_base::{cancellation::CancellationToken, identity::PackageId};
 use kagari_exec::{
     abi::version::{KAGARI_RUNTIME_ABI_VERSION, KAGARI_RUNTIME_HELPER_ABI_VERSION},
     ids::FunctionRef,
     jit::{JitTrap, PollSite},
     native_bundle::{
         BodyIdentity, BundleIdentity, FORMAT, MAGIC, MAX_PE_IMAGE_BYTES, MAX_STACK_BYTES,
-        NativeBody, NativeBundleManifest, TARGET, UpdateMode, WindowsDeployment,
+        NativeBody, NativeBundleManifest, ReloadScope, TARGET, UpdateMode, WindowsDeployment,
     },
     roots::LocalRoots,
 };
-use std::sync::Arc;
+use std::{collections::HashSet, sync::Arc};
 use thiserror::Error;
 
 const PREFIX_BYTES: usize = 4 + 2;
 const TRAILER_BYTES: usize = 1 + 4 + 2 * 32;
 const LENGTH_BYTES: usize = size_of::<u64>();
+const PACKAGES: &[u8; 8] = b"packages";
 const BODY_BYTES: usize = 5 * size_of::<u32>();
 
 #[derive(Debug, Error)]
@@ -93,6 +94,23 @@ fn encode_raw(manifest: &NativeBundleManifest) -> Result<Vec<u8>, BundleError> {
         BODY_BYTES,
         0,
     )?;
+    if let Some(ids) = &manifest.deployment.scope.0 {
+        // An impossible row count introduces the optional package list.
+        bytes.try_reserve(16).map_err(|_| BundleError::Size)?;
+        bytes.extend_from_slice(PACKAGES);
+        bytes.extend_from_slice(&(ids.len() as u64).to_le_bytes());
+        for id in ids.iter() {
+            let name = id.as_str().as_bytes();
+            bytes
+                .try_reserve(name.len().checked_add(8).ok_or(BundleError::Size)?)
+                .map_err(|_| BundleError::Size)?;
+            bytes.extend_from_slice(&(name.len() as u64).to_le_bytes());
+            bytes.extend_from_slice(name);
+        }
+        bytes
+            .try_reserve(8 + BODY_BYTES * manifest_id.bodies.len())
+            .map_err(|_| BundleError::Size)?;
+    }
     bytes.extend_from_slice(&(manifest_id.bodies.len() as u64).to_le_bytes());
     for body in &manifest_id.bodies {
         for field in [
@@ -178,10 +196,32 @@ pub struct VerifiedBody {
 pub fn decode_manifest(bytes: &[u8], build_contract: &str) -> Result<DecodedManifest, BundleError> {
     let mut input = Input(bytes);
     let (mut identity, target, image_digest) = input.header()?;
+    let mut scope = ReloadScope::default();
+    if input.0.starts_with(PACKAGES) {
+        input.take::<8>()?;
+        let n =
+            usize::try_from(u64::from_le_bytes(input.take()?)).map_err(|_| BundleError::Size)?;
+        if n > input.0.len() / 8 {
+            return Err(BundleError::Size);
+        }
+        let mut ids = Vec::new();
+        ids.try_reserve_exact(n).map_err(|_| BundleError::Size)?;
+        for _ in 0..n {
+            let len = usize::try_from(u64::from_le_bytes(input.take()?))
+                .map_err(|_| BundleError::Size)?;
+            let (name, rest) = input.0.split_at_checked(len).ok_or(BundleError::Size)?;
+            ids.push(PackageId::from(
+                str::from_utf8(name).map_err(|_| BundleError::Encoding("package name"))?,
+            ));
+            input.0 = rest;
+        }
+        scope.0 = Some(ids.into());
+    }
     identity.bodies = input.bodies()?;
     let manifest = NativeBundleManifest {
         identity,
         deployment: WindowsDeployment {
+            scope,
             target,
             image_digest,
         },
@@ -292,6 +332,15 @@ fn validate_manifest(
     if manifest.deployment.target != TARGET {
         return Err(BundleError::Target);
     }
+    if let Some(ids) = &manifest.deployment.scope.0
+        && (manifest.identity.updates != UpdateMode::Reloadable
+            || !ids.is_sorted_by(|a, b| a < b)
+            || ids
+                .iter()
+                .any(|id| id.is_empty() || !ReloadScope::default().writable(id)))
+    {
+        return Err(BundleError::Encoding("invalid reloadable packages"));
+    }
     let mut total_code = 0;
     for body in &manifest.identity.bodies {
         let function = body.function;
@@ -397,6 +446,29 @@ fn verify_identity(
     Ok(id)
 }
 
+/// Reject package names outside this verified installation.
+pub fn verify_scope(
+    scope: &ReloadScope,
+    program: &VerifiedCompactProgram,
+    cancel: &CancellationToken,
+) -> Result<(), BundleError> {
+    if let Some(ids) = &scope.0 {
+        let mut known = HashSet::new();
+        for module in &program.program().modules {
+            cancel.check().map_err(|_| BundleError::Cancelled)?;
+            known.insert(module.identity.package());
+        }
+        if !ids.is_sorted_by(|a, b| a < b)
+            || ids.iter().any(|id| {
+                id.is_empty() || !ReloadScope::default().writable(id) || !known.contains(id)
+            })
+        {
+            return Err(BundleError::Encoding("invalid reloadable packages"));
+        }
+    }
+    Ok(())
+}
+
 /// Check every listed body against the independent seal of the digest-bound
 /// bytecode. Bodies may be sparse, including closures and non-entry functions.
 /// An omitted body need not project: the Runtime selects callees independently.
@@ -409,6 +481,7 @@ pub fn verify_bodies(
 ) -> Result<Vec<VerifiedBody>, BundleError> {
     let check = || cancel.check().map_err(|_| BundleError::Cancelled);
     check()?;
+    verify_scope(&manifest.0.deployment.scope, program, cancel)?;
     let mut verified = Vec::new();
     verified
         .try_reserve_exact(manifest.0.identity.bodies.len())

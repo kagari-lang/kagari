@@ -666,7 +666,12 @@ impl<'drive> Execution<'drive> {
             if !valid_call {
                 return None;
             }
-            let body = BodyIndex::new(site.body);
+            let body = if let Some(code) = parent.aot.get() {
+                let slot = code.batch.aot_slot(site.body)?;
+                self.image.code.direct_target(slot)?.0
+            } else {
+                BodyIndex::new(site.body)
+            };
             let (_, op) = self.image.code.body(body)?.checked_instruction(word)?;
             *origin = FaultOrigin::PrivateScalar {
                 body,

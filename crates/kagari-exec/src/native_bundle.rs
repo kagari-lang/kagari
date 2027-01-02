@@ -5,6 +5,8 @@ use crate::abi::{
     version::{KAGARI_RUNTIME_ABI_VERSION, KAGARI_RUNTIME_HELPER_ABI_VERSION},
     wasm::Context,
 };
+use kagari_base::identity::PackageId;
+use std::sync::Arc;
 
 pub const MAGIC: [u8; 4] = *b"KGAO";
 pub const FORMAT: u16 = 1;
@@ -40,6 +42,20 @@ pub enum UpdateMode {
     Static,
     /// Ordinary calls select the adopted implementation.
     Reloadable,
+}
+
+/// Host authority for a reloadable deployment. Explicit IDs are strictly ordered.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct ReloadScope(pub Option<Arc<[PackageId]>>);
+
+impl ReloadScope {
+    pub fn writable(&self, package: &PackageId) -> bool {
+        !matches!(package.as_str(), "core" | "alloc" | "std")
+            && self
+                .0
+                .as_ref()
+                .is_none_or(|ids| ids.binary_search(package).is_ok())
+    }
 }
 
 /// Target-independent contracts and a sparse table in wire order.
@@ -96,6 +112,7 @@ impl NativeBody {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WindowsDeployment {
+    pub scope: ReloadScope,
     pub target: String,
     pub image_digest: [u8; 32],
 }
@@ -117,6 +134,7 @@ impl NativeBundleManifest {
         Self {
             identity: BundleIdentity::new(build_contract, updates, bytecode_digest, bodies),
             deployment: WindowsDeployment {
+                scope: ReloadScope::default(),
                 target: TARGET.into(),
                 image_digest: [0; 32],
             },

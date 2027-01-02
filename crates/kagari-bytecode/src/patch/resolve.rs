@@ -31,6 +31,7 @@ struct Functions {
 
 impl Functions {
     fn bind(
+        base: &Directory,
         patch: &mut Patch,
         decoded: Vec<Vec<DecodedInstruction>>,
         owners: &HashMap<ModuleIdentity, ModuleRef>,
@@ -81,7 +82,7 @@ impl Functions {
                 continue;
             }
             Rule::Link.require(
-                authority.writable(function.identity().module()),
+                base.writable(authority, function.identity().module()),
                 "unauthorized function owner",
             )?;
             let local = original.len();
@@ -228,6 +229,7 @@ impl Directory {
         let mut facts = Operands::default();
         let mut owners = scope::owners(self, &patch, authority, &mut facts, cancel)?;
         let mut functions = Functions::bind(
+            self,
             &mut patch,
             decoded,
             &owners,

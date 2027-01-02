@@ -605,6 +605,17 @@ fn only_admitted_evidence_enables_changes_and_competing_drafts_cannot_both_commi
     };
     let left = prepare(43);
     let right = prepare(44);
+    let sealed = directory
+        .clone()
+        .with_scope(ReloadScope(Some(Arc::from([]))));
+    assert_matches!(
+        sealed.verify_bytes(&left, &Script(true), false, &cancel),
+        Err(Error::Verify(VerifyError::InvalidProduct {
+            rule: Rule::Link,
+            reason: "unauthorized function owner",
+            ..
+        }))
+    );
     assert_matches!(
         directory.verify_bytes(&left, &Script(false), false, &cancel),
         Err(Error::Verify(VerifyError::InvalidProduct {

@@ -14,7 +14,7 @@ use kagari_exec::{
     jit::{JitEntry, JitEntryFn, JitImage},
     native_bundle::{
         BYTECODE_FILE, IMAGE_FILE, MANIFEST_FILE, MAX_PE_IMAGE_BYTES, RELOADABLE_ROW_BYTES,
-        RELOADABLE_TABLE, UpdateMode, static_symbol,
+        RELOADABLE_TABLE, ReloadScope, UpdateMode, static_symbol,
     },
 };
 use kagari_runtime::compact::{AotAdmissionError, Engine, Program};
@@ -30,6 +30,7 @@ pub struct AotBundle {
     dependent: Vec<usize>,
     owner: Arc<LibraryOwner>,
     updates: UpdateMode,
+    scope: ReloadScope,
 }
 
 impl AotBundle {
@@ -64,6 +65,7 @@ impl AotBundle {
             artifact,
             bodies,
             updates,
+            scope,
         } = verify_deployment(&directory, cancel)?;
         let count = artifact.program().program().functions.len();
         let mut entries = Vec::new();
@@ -147,6 +149,7 @@ impl AotBundle {
             dependent,
             owner: Arc::new(LibraryOwner { _library: library }),
             updates,
+            scope,
         })
     }
 
@@ -168,9 +171,8 @@ impl AotBundle {
                 entries[index] = None;
             }
         }
-        // SAFETY: the verified entries keep their DLL alive. Reloadable
-        // ordinary calls go through Runtime, so omitted bodies cannot be
-        // reached via a private edge from a surviving entry.
+        // SAFETY: the verified entries keep their DLL alive. The producer
+        // propagates installed dependencies through private calls.
         let image = unsafe { JitImage::new(entries, self.owner) };
         // SAFETY: load associated this image with this exact verifier seal.
         unsafe {
@@ -178,6 +180,7 @@ impl AotBundle {
                 program,
                 image,
                 self.updates,
+                self.scope,
                 policy == AotPolicy::RequireEntry,
                 cancel,
             )
@@ -221,6 +224,7 @@ struct Deployment {
     artifact: CompactArtifact,
     bodies: Vec<bundle::VerifiedBody>,
     updates: UpdateMode,
+    scope: ReloadScope,
 }
 
 fn verify_deployment(directory: &Path, cancel: &CancellationToken) -> Result<Deployment, AotError> {
@@ -242,6 +246,7 @@ fn verify_deployment(directory: &Path, cancel: &CancellationToken) -> Result<Dep
     check_cancel(cancel)?;
     if image_digest(
         manifest.identity.updates,
+        &manifest.deployment.scope,
         File::open(directory.join(IMAGE_FILE))?,
         cancel,
     )? != manifest.deployment.image_digest
@@ -256,12 +261,14 @@ fn verify_deployment(directory: &Path, cancel: &CancellationToken) -> Result<Dep
         return Err(AotError("AOT bundle requires a bytecode package".into()));
     }
     let updates = manifest.identity.updates;
+    let scope = manifest.deployment.scope.clone();
     let bodies = bundle::verify_bodies(decoded, artifact.program(), cancel)
         .map_err(|error| AotError(error.to_string()))?;
     Ok(Deployment {
         artifact,
         bodies,
         updates,
+        scope,
     })
 }
 

@@ -179,8 +179,19 @@ impl CodePreparation<'_> {
             cancel,
             |product| {
                 let patchable = self.patchable();
-                let slots =
-                    || SlotPlan::new(product, patchable, providers.library_modules(), cancel);
+                let scope = match self {
+                    Self::Aot(Some(mount)) => Some(&mount.scope),
+                    _ => None,
+                };
+                let slots = || {
+                    SlotPlan::new(
+                        product,
+                        patchable,
+                        scope,
+                        providers.library_modules(),
+                        cancel,
+                    )
+                };
                 let project = || {
                     #[cfg(feature = "jit-call-controls")]
                     let _projection = timing::span("projection");
@@ -223,8 +234,11 @@ impl CodePreparation<'_> {
         cancel: &CancellationToken,
     ) -> Result<(CompiledCode, Option<Changes>), LinkError> {
         let (config, mode) = match self {
-            Self::Aot(mount) => {
-                if let Some(code) = &mount {
+            Self::Aot(mut mount) => {
+                if let Some(code) = &mut mount {
+                    Arc::get_mut(&mut code.batch)
+                        .expect("unpublished AOT batch")
+                        .bind_aot(link.slots);
                     for (i, unit) in link.units.iter().enumerate() {
                         poll(cancel)?;
                         if code.batch.image.entry(i).is_some() {

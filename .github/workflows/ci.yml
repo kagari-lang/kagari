@@ -389,7 +389,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo test --locked -p kagari --features aot-build,cancellation --lib -- --ignored static_llvm_package_nested
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo test --locked -p kagari --features aot-build --lib -- --ignored static_llvm_package
+          cargo test --locked -p kagari --features aot-build --lib aot:: -- --include-ignored
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo test --locked -p kagari-bench --example llvm_ir -- --include-ignored
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

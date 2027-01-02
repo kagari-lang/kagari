@@ -14,7 +14,7 @@ use kagari_exec::{
         CallArgs, DirectCall, Home::Scalar, JitBlock, JitEntry, JitEntryFn, JitImage,
         JitInstruction, JitSlot, JitTargets, JitVmCtx, NativeSsa, ScalarSnapshot, ScalarTerminator,
     },
-    native_bundle::UpdateMode,
+    native_bundle::{ReloadScope, UpdateMode},
 };
 
 use crate::compact::patch::Error;
@@ -153,7 +153,7 @@ fn aot_required_mount_checks_the_exact_entry_and_rejects_raw_updates() {
     // SAFETY: this image contains no machine code; Runtime must reject its table.
     let wrong_size = unsafe { JitImage::new(Vec::new(), Arc::new(StaticCode)) };
     assert!(
-        matches!(unsafe { engine.link_aot(verified, wrong_size, UpdateMode::Reloadable, false, &cancel) },
+        matches!(unsafe { engine.link_aot(verified, wrong_size, UpdateMode::Reloadable, Default::default(), false, &cancel) },
         Err(AotAdmissionError::BodyTableSize { expected: count, actual: 0 }) if count == expected)
     );
 
@@ -163,7 +163,16 @@ fn aot_required_mount_checks_the_exact_entry_and_rejects_raw_updates() {
     let no_main = image(&verified, owner, false);
     // SAFETY: `image` checks the populated entries against this exact seal.
     assert!(matches!(
-        unsafe { engine.link_aot(verified, no_main, UpdateMode::Reloadable, true, &cancel) },
+        unsafe {
+            engine.link_aot(
+                verified,
+                no_main,
+                UpdateMode::Reloadable,
+                Default::default(),
+                true,
+                &cancel,
+            )
+        },
         Err(AotAdmissionError::WrongEntry)
     ));
     assert!(rejected.upgrade().is_none());
@@ -171,10 +180,18 @@ fn aot_required_mount_checks_the_exact_entry_and_rejects_raw_updates() {
     let verified = product(&cancel);
     let native = image(&verified, Arc::new(StaticCode), true);
     // SAFETY: `image` checks the populated entries against this exact seal.
-    let program =
-        unsafe { engine.link_aot(verified, native, UpdateMode::Reloadable, true, &cancel) }
-            .unwrap()
-            .into_shared();
+    let program = unsafe {
+        engine.link_aot(
+            verified,
+            native,
+            UpdateMode::Reloadable,
+            Default::default(),
+            true,
+            &cancel,
+        )
+    }
+    .unwrap()
+    .into_shared();
     assert_eq!(Arc::strong_count(&unrelated_jit), 2);
     let named = program.bind::<(), i32>("other").unwrap();
     let mut actor = program.runtime(RuntimeLimits::default());
@@ -235,10 +252,18 @@ fn aot_fallback_scheduler_interprets_each_entered_frame() {
         .prepare(&bodies, JitTargets::Eager(bodies.len()), &cancel)
         .unwrap();
     // SAFETY: the shim verified the exact projected leaf, and main has no machine entry.
-    let program =
-        unsafe { Engine::default().link_aot(verified, native, UpdateMode::Static, false, &cancel) }
-            .unwrap()
-            .into_shared();
+    let program = unsafe {
+        Engine::default().link_aot(
+            verified,
+            native,
+            UpdateMode::Static,
+            Default::default(),
+            false,
+            &cancel,
+        )
+    }
+    .unwrap()
+    .into_shared();
     assert!(program.patch_predecessor().is_none());
     assert!(matches!(
         program
@@ -290,14 +315,15 @@ fn aot_fallback_scheduler_interprets_each_entered_frame() {
 #[test]
 fn aot_fallback_patch_keeps_the_retained_closure_calling_the_current_slot() {
     let cancel = CancellationToken::default();
-    let product = product(&cancel);
+    let verified = product(&cancel);
     let owner = Arc::new(StaticCode);
     let retired = Arc::downgrade(&owner);
-    let native = image(&product, owner, false);
+    let native = image(&verified, owner, false);
     let base = Published::link_aot(
-        product,
+        verified,
         native,
         UpdateMode::Reloadable,
+        Default::default(),
         false,
         Bindings::default(),
         &cancel,
@@ -328,11 +354,32 @@ fn aot_fallback_patch_keeps_the_retained_closure_calling_the_current_slot() {
         source_manifest: draft.source_manifest,
         ..Patch::default()
     };
+    let fixed = product(&cancel);
+    let empty = image(&fixed, Arc::new(StaticCode), true);
+    let sealed = Published::link_aot(
+        fixed,
+        empty,
+        UpdateMode::Reloadable,
+        ReloadScope(Some(Arc::from([]))),
+        false,
+        Bindings::default(),
+        &cancel,
+    )
+    .unwrap();
     let successor = {
         let base = publication.committed();
         let bytes = patch
             .encode(base.directory().unwrap().predecessor(), &cancel)
             .unwrap();
+        let allowed = HashSet::from([module.identity.clone()]);
+        let denied = Binary {
+            base: &sealed,
+            owners: &allowed,
+        }
+        .prepare(&bytes, &cancel);
+        assert!(
+            matches!(denied,Err(Error::Patch(ref error)) if error.to_string().contains("unauthorized function owner"))
+        );
         Binary {
             base: &base,
             owners: &HashSet::from([module.identity]),

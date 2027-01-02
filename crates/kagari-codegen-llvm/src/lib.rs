@@ -12,7 +12,11 @@ use kagari_codegen::{
     },
     diagnostic::{BackendCompileError, BackendDiagnostic, BackendDiagnosticKind},
 };
-use kagari_exec::{jit::JitBody, native_bundle::TARGET};
+use kagari_exec::{
+    jit::JitBody,
+    native_bundle::{RELOADABLE_TABLE, TARGET, UpdateMode, static_symbol},
+};
+use std::fmt::Write;
 
 /// Coverage policy for projected operations outside LLVM lowering.
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]
@@ -24,6 +28,7 @@ pub enum Unsupported {
 /// A complete LLVM module and its exact emission set in original slot order.
 #[derive(Debug)]
 pub struct Module {
+    pub updates: UpdateMode,
     pub ir: String,
     pub selected: Vec<bool>,
     pub requires_core: Vec<bool>,
@@ -34,6 +39,28 @@ pub struct Module {
 /// can leave a projected body out. Invalid input and cancellation are fatal.
 pub fn emit_ir(
     bodies: &[Option<JitBody>],
+    unsupported: Unsupported,
+    cancel: &CancellationToken,
+) -> Result<Module, BackendCompileError> {
+    emit(bodies, None, unsupported, cancel)
+}
+
+/// Only sealed ordinary bodies can expose private cores to general callers.
+pub fn emit_reloadable(
+    bodies: &[Option<JitBody>],
+    sealed: &[bool],
+    unsupported: Unsupported,
+    cancel: &CancellationToken,
+) -> Result<Module, BackendCompileError> {
+    if bodies.len() != sealed.len() {
+        return Err(invalid("incomplete binding scope"));
+    }
+    emit(bodies, Some(sealed), unsupported, cancel)
+}
+
+fn emit(
+    bodies: &[Option<JitBody>],
+    sealed: Option<&[bool]>,
     unsupported: Unsupported,
     cancel: &CancellationToken,
 ) -> Result<Module, BackendCompileError> {
@@ -95,7 +122,9 @@ target triple = "{TARGET}"
                     floats |= uses_fp;
                     selected[index] = true;
                     requires_core[index] = dependent;
-                    cores[index] = core;
+                    if sealed.is_none_or(|fixed| fixed[index]) {
+                        cores[index] = core;
+                    }
                 }
                 Err(error) if unsupported == Unsupported::Interpret && error.is_unsupported() => {
                     ir.truncate(start);
@@ -110,7 +139,32 @@ target triple = "{TARGET}"
         ir.push_str("\n@_fltused = constant i32 0\n");
     }
     check_cancel(cancel)?;
+    let updates = if sealed.is_some() {
+        let count = selected.iter().filter(|&&flag| flag).count();
+        let ty = "{i32, i32, ptr}";
+        write!(ir,"\n@{RELOADABLE_TABLE} = constant {{i64, [{count} x {ty}]}} {{i64 {count}, [{count} x {ty}] [").unwrap();
+        let mut comma = "";
+        for (wire, &present) in selected.iter().enumerate() {
+            check_cancel(cancel)?;
+            if present {
+                let flag = requires_core[wire];
+                let symbol = static_symbol(wire as u32, flag);
+                write!(
+                    ir,
+                    "{comma}\n  {ty} {{i32 {wire}, i32 {}, ptr @{symbol}}}",
+                    u32::from(flag)
+                )
+                .unwrap();
+                comma = ",";
+            }
+        }
+        ir.push_str("\n]}, align 8\n");
+        UpdateMode::Reloadable
+    } else {
+        UpdateMode::Static
+    };
     Ok(Module {
+        updates,
         ir,
         selected,
         requires_core,

@@ -1,6 +1,7 @@
 //! Machine evidence for the offline scalar producer. Inputs must come
 //! from the same trusted LLVM invocation. These checks establish product
 //! correspondence, not the safety of arbitrary native code.
+mod table;
 mod text;
 pub mod tools;
 mod unwind;
@@ -8,7 +9,7 @@ mod unwind;
 use crate::{core_symbol, invalid};
 use kagari_base::cancellation::CancellationToken;
 use kagari_codegen::{compact::check_cancel, diagnostic::BackendCompileError, object::ObjectBody};
-use kagari_exec::native_bundle::static_symbol;
+use kagari_exec::native_bundle::{RELOADABLE_TABLE, UpdateMode, static_symbol};
 use object::{
     Architecture, Object, ObjectKind, pe,
     read::pe::{ExportTarget, PeFile64},
@@ -36,17 +37,19 @@ impl MachineOutput<'_> {
     /// Missing or extra output and unresolved stack use fail the whole build.
     pub fn reconcile(
         &self,
+        updates: UpdateMode,
         selected: &[bool],
         requires_core: &[bool],
         cancel: &CancellationToken,
     ) -> Result<Vec<Option<ObjectBody>>, BackendCompileError> {
-        let evidence = self.inspect(selected, requires_core, cancel);
+        let evidence = self.inspect(updates, selected, requires_core, cancel);
         check_cancel(cancel)?;
         evidence.map_err(|e| invalid(&e.to_string()))
     }
 
     fn inspect(
         &self,
+        updates: UpdateMode,
         selected: &[bool],
         requires_core: &[bool],
         cancel: &CancellationToken,
@@ -90,6 +93,13 @@ impl MachineOutput<'_> {
             functions: text::functions(self.object, cancel)?,
             private: BTreeMap::new(),
         };
+        if updates == UpdateMode::Reloadable {
+            let start = exports.remove(RELOADABLE_TABLE).ok_or("missing table")?;
+            if !exports.is_empty() {
+                return Err("unexpected DLL exports".into());
+            }
+            exports = table::entries(self.object, &image, start, selected, requires_core, cancel)?;
+        }
         let mut results = Vec::with_capacity(selected.len());
         for (index, &emit) in selected.iter().enumerate() {
             cancel.check().map_err(|_| "cancelled")?;

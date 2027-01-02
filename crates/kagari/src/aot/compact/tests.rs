@@ -124,8 +124,13 @@ fn callee_metadata_is_rejected_with_both_digests_intact_before_opening_the_dll()
         *hash(&bytecode).as_bytes(),
         bodies,
     );
-    manifest.deployment.image_digest =
-        image_digest(manifest.identity.updates, NOT_DLL, &cancel).unwrap();
+    manifest.deployment.image_digest = image_digest(
+        manifest.identity.updates,
+        &manifest.deployment.scope,
+        NOT_DLL,
+        &cancel,
+    )
+    .unwrap();
     fs::write(directory.0.join(BYTECODE_FILE), &bytecode).unwrap();
     fs::write(directory.0.join(IMAGE_FILE), NOT_DLL).unwrap();
     write_manifest(&directory.0, &manifest);
@@ -623,5 +628,57 @@ fn static_llvm_package_cross_module_instance() {
             .unwrap()
             .scalar::<i32>(),
         Some(42)
+    );
+}
+
+#[cfg(feature = "aot-build")]
+#[test]
+#[ignore = "requires LLVM 23.x and lld-link"]
+fn reloadable_llvm_package_binds_scope_before_loading() {
+    let dir = TestDirectory::new();
+    let path = dir.0.join("bundle");
+    let cancel = CancellationToken::default();
+    let backend = AotBackend::LlvmReloadable {
+        packages: Some(vec!["aot_fixture".into()]),
+    };
+    AotBuild::prepare(compile(&cancel), backend, &cancel)
+        .unwrap()
+        .unwrap()
+        .publish(&path, &cancel)
+        .unwrap();
+    let verified = verify_deployment(&path, &cancel).unwrap();
+    assert_eq!(verified.updates, UpdateMode::Reloadable);
+    assert_eq!(verified.bodies.len(), 9);
+    assert_eq!(verified.scope.0.unwrap()[0].as_str(), "aot_fixture");
+    #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+    {
+        // SAFETY: the producer just linked the immutable test image.
+        let bundle = unsafe { super::AotBundle::load(&path, &cancel) }.unwrap();
+        let p = bundle
+            .link(&Engine::default(), AotPolicy::AllowFallback, &cancel)
+            .unwrap();
+        let mut actor = p.runtime(Default::default());
+        assert_eq!(
+            actor
+                .run_entry_with_cancel(&cancel)
+                .unwrap()
+                .scalar::<i32>(),
+            Some(42)
+        );
+        assert_eq!(actor.aot_entries(), 6);
+    }
+    let raw = fs::read(path.join(MANIFEST_FILE)).unwrap();
+    let mut changed = bundle::decode_manifest(&raw, BUILD_CONTRACT)
+        .unwrap()
+        .metadata()
+        .clone();
+    changed.deployment.scope = Default::default();
+    write_manifest(&path, &changed);
+    assert!(
+        verify_deployment(&path, &cancel)
+            .err()
+            .unwrap()
+            .to_string()
+            .contains("digest differs")
     );
 }

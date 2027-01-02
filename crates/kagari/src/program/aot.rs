@@ -1,7 +1,7 @@
 //! Prepare and atomically publish a trusted Windows x64 deployment bundle.
 use crate::aot::{AotError, BUILD_CONTRACT, check_cancel, image_digest, read_bounded};
 use blake3::hash;
-use kagari_base::cancellation::CancellationToken;
+use kagari_base::{cancellation::CancellationToken, identity::PackageId};
 use kagari_bytecode::{
     artifact::{ArtifactKind, CompactArtifact},
     native::{bundle, jit::project_image},
@@ -13,14 +13,14 @@ use kagari_codegen::{
 };
 use kagari_codegen_cranelift::CraneliftBackend;
 use kagari_codegen_llvm::{
-    Module, Unsupported, emit_ir,
+    Module, Unsupported, emit_ir, emit_reloadable,
     win64::{MachineOutput, tools},
 };
 use kagari_exec::{
     ids::FunctionRef,
     native_bundle::{
         BYTECODE_FILE, IMAGE_FILE, MANIFEST_FILE, NativeBody, NativeBundleManifest,
-        RELOADABLE_TABLE, UpdateMode, static_symbol,
+        RELOADABLE_TABLE, ReloadScope, UpdateMode, static_symbol,
     },
 };
 use kagari_runtime::native::bundled::CompactProviders;
@@ -35,18 +35,20 @@ use std::{
 };
 
 /// Producer and binding model for a Windows x64 bundle.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AotBackend {
     /// Reloadable, built on Windows x64 MSVC. The job limit includes the caller.
     Cranelift { jobs: NonZeroUsize },
     /// Static, built with the pinned external LLVM tools.
     Llvm,
+    /// Allow updates to all script packages or just these package IDs.
+    LlvmReloadable { packages: Option<Vec<String>> },
 }
 
 #[derive(Debug)]
 enum Product {
     Cranelift(NativeObjectProduct),
-    Llvm(Module),
+    Llvm(Module, ReloadScope),
 }
 
 #[derive(Debug)]
@@ -127,7 +129,24 @@ impl AotBuild {
                 let module =
                     emit_ir(&projected, Unsupported::Interpret, cancel).map_err(backend_error)?;
                 drop(projected);
-                Product::Llvm(module)
+                Product::Llvm(module, ReloadScope::default())
+            }
+            AotBackend::LlvmReloadable { packages } => {
+                let scope = ReloadScope(packages.map(|names| {
+                    let mut ids: Vec<_> = names.into_iter().map(PackageId::from).collect();
+                    ids.sort_unstable();
+                    ids.into()
+                }));
+                bundle::verify_scope(&scope, program, cancel)
+                    .map_err(|e| AotError(e.to_string()))?;
+                let mut sealed = Vec::with_capacity(projected.len());
+                for f in &program.program().functions {
+                    check_cancel(cancel)?;
+                    sealed.push(!scope.writable(f.identity.module().package()));
+                }
+                let module = emit_reloadable(&projected, &sealed, Unsupported::Interpret, cancel)
+                    .map_err(backend_error)?;
+                Product::Llvm(module, scope)
             }
         };
 
@@ -147,7 +166,7 @@ impl AotBuild {
             check_cancel(cancel)?;
             let selected = match &product {
                 Product::Cranelift(object) => object.bodies[index].is_some(),
-                Product::Llvm(module) => module.selected[index],
+                Product::Llvm(module, _) => module.selected[index],
             };
             if !selected {
                 continue;
@@ -184,7 +203,7 @@ impl AotBuild {
     /// Link with `lld-link` (or `KAGARI_AOT_LINKER`) in a private staging directory.
     /// The destination must be absent; neither failure nor cancellation publishes a bundle.
     pub fn publish(self, destination: &Path, cancel: &CancellationToken) -> Result<(), AotError> {
-        let llvm = matches!(self.product, Product::Llvm(_));
+        let llvm = matches!(self.product, Product::Llvm(..));
         self.publish_with(destination, cancel, |work, probe, image| {
             let linker = tools::linker();
             if llvm {
@@ -223,8 +242,7 @@ impl AotBuild {
             let mut definitions = BufWriter::new(File::create(work.join("program.def"))?);
             writeln!(definitions, "EXPORTS")?;
             match &self.product {
-                Product::Cranelift(_) => writeln!(definitions, "  {RELOADABLE_TABLE} DATA")?,
-                Product::Llvm(module) => {
+                Product::Llvm(module, _) if module.updates == UpdateMode::Static => {
                     for export in &self.exports {
                         check_cancel(cancel)?;
                         writeln!(
@@ -237,6 +255,7 @@ impl AotBuild {
                         )?;
                     }
                 }
+                _ => writeln!(definitions, "  {RELOADABLE_TABLE} DATA")?,
             }
             definitions.flush()?;
             drop(definitions);
@@ -260,6 +279,7 @@ impl AotBuild {
                 *hash(&self.bytecode).as_bytes(),
                 bodies,
             );
+            manifest.deployment.scope = linked.scope;
             manifest.deployment.image_digest = linked.digest;
             fs::write(staging.join(BYTECODE_FILE), &self.bytecode)?;
             let manifest = bundle::encode_manifest(&manifest, BUILD_CONTRACT)
@@ -278,6 +298,7 @@ impl AotBuild {
 }
 
 struct Linked {
+    scope: ReloadScope,
     updates: UpdateMode,
     evidence: Vec<Option<ObjectBody>>,
     digest: [u8; 32],
@@ -296,14 +317,24 @@ impl Product {
             link(work, probe, image)?;
             check_cancel(cancel)
         };
-        let (updates, evidence, digest) = match self {
+        let (updates, scope, evidence, digest) = match self {
             Product::Cranelift(object) => {
                 fs::write(work.join("program.obj"), object.bytes)?;
                 link_image(false)?;
-                let digest = image_digest(UpdateMode::Reloadable, File::open(image)?, cancel)?;
-                (UpdateMode::Reloadable, object.bodies, digest)
+                let digest = image_digest(
+                    UpdateMode::Reloadable,
+                    &ReloadScope::default(),
+                    File::open(image)?,
+                    cancel,
+                )?;
+                (
+                    UpdateMode::Reloadable,
+                    ReloadScope::default(),
+                    object.bodies,
+                    digest,
+                )
             }
-            Product::Llvm(module) => {
+            Product::Llvm(module, scope) => {
                 let emission = tools::compile(work, &module.ir, cancel).map_err(backend_error)?;
                 link_image(emission.probe_object.is_some())?;
                 let bytes = read_bounded(image, isize::MAX as u64, cancel)?;
@@ -313,13 +344,19 @@ impl Product {
                     dll: &bytes,
                     probe_object: emission.probe_object.as_deref(),
                 }
-                .reconcile(&module.selected, &module.requires_core, cancel)
+                .reconcile(
+                    module.updates,
+                    &module.selected,
+                    &module.requires_core,
+                    cancel,
+                )
                 .map_err(backend_error)?;
-                let digest = image_digest(UpdateMode::Static, bytes.as_slice(), cancel)?;
-                (UpdateMode::Static, bodies, digest)
+                let digest = image_digest(module.updates, &scope, bytes.as_slice(), cancel)?;
+                (module.updates, scope, bodies, digest)
             }
         };
         Ok(Linked {
+            scope,
             updates,
             evidence,
             digest,

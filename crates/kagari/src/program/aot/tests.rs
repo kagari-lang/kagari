@@ -25,7 +25,7 @@ impl AotBuild {
             }
         }
         let module = emit_ir(&bodies, Unsupported::Reject, cancel).unwrap();
-        Self::from_product(artifact, Product::Llvm(module), cancel)
+        Self::from_product(artifact, Product::Llvm(module, Default::default()), cancel)
             .unwrap()
             .unwrap()
     }
@@ -120,7 +120,7 @@ fn static_llvm_package_inherits_core_through_private_calls() {
     let build = AotBuild::prepare(artifact, AotBackend::Llvm, &cancel)
         .unwrap()
         .unwrap();
-    let Product::Llvm(module) = &build.product else {
+    let Product::Llvm(module, _) = &build.product else {
         unreachable!()
     };
     assert!(module.ir.contains("@llvm.sqrt.f64"), "{}", module.ir);
@@ -188,5 +188,53 @@ mod installed {
             );
             assert_eq!(actor.aot_entries(), expected + 1);
         }
+    }
+}
+
+#[test]
+#[ignore = "requires LLVM 23.x and lld-link"]
+fn reloadable_general_calls_obey_the_deployment_boundary() {
+    let cancel = CancellationToken::default();
+    let bytes = crate::Engine::builder()
+        .build()
+        .unwrap()
+        .export_bytes(include_str!("../../../tests/fixtures/aot/reload.kgr"))
+        .unwrap();
+    let prepare = |packages| {
+        AotBuild::prepare(
+            CompactArtifact::from_bytes(&bytes, &cancel).unwrap(),
+            AotBackend::LlvmReloadable { packages },
+            &cancel,
+        )
+    };
+    assert!(prepare(Some(vec!["unknown".into()])).is_err());
+    let dir = TestDirectory::new();
+    let artifact = CompactArtifact::from_bytes(&bytes, &cancel).unwrap();
+    let draft = artifact.program().program();
+    let package = draft.modules[draft.root.index()].identity.package();
+    let damage = draft
+        .functions
+        .iter()
+        .position(|f| f.identity.declaration.name() == Some("damage"))
+        .unwrap();
+    let call = format!(" = notail call fastcc {{i64, i64}} @kagari_core_{damage}(");
+    for (i, packages) in [None, Some(vec![package.to_string()]), Some(vec![])]
+        .into_iter()
+        .enumerate()
+    {
+        let build = prepare(packages).unwrap().unwrap();
+        let Product::Llvm(module, _) = &build.product else {
+            unreachable!()
+        };
+        assert!(module.ir.contains("@kagari_entries = constant"));
+        assert!(module.selected.iter().all(|&x| x));
+        let edges = module
+            .ir
+            .lines()
+            .filter(|line| line.starts_with("  %call") && line.contains(&call))
+            .count();
+        assert_eq!(edges, if i == 2 { 2 } else { 0 }, "{}", module.ir);
+        let path = dir.0.join(i.to_string());
+        build.publish(&path, &cancel).unwrap();
     }
 }

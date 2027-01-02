@@ -9,7 +9,7 @@ use kagari_bytecode::{
     verify::{VerifiedCompactProgram, VerifyError},
     wire::CompactCodecError,
 };
-use kagari_exec::ids::FunctionRef;
+use kagari_exec::{ids::FunctionRef, native_bundle::ReloadScope};
 
 use super::{
     ActiveSlot, BodyIndex, BodyRef, Catalog, ClosureTarget, Labels, LinkError, SlotPlan, Unit,
@@ -20,6 +20,7 @@ impl SlotPlan {
     pub(super) fn new(
         product: &VerifiedCompactProgram,
         patchable: bool,
+        scope: Option<&ReloadScope>,
         libraries: Option<&HashSet<ModuleIdentity>>,
         cancel: &CancellationToken,
     ) -> Result<Self, LinkError> {
@@ -35,7 +36,10 @@ impl SlotPlan {
             None
         };
         let mut catalog = match directory {
-            Some(directory) => Catalog::Installed(Box::new(directory)),
+            Some(directory) => Catalog::Installed(Box::new(match scope {
+                Some(scope) => directory.with_scope(scope.clone()),
+                None => directory,
+            })),
             None => Catalog::fixed(product, cancel)?,
         };
         let program = product.program();

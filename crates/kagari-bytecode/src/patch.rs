@@ -29,7 +29,7 @@ use crate::{
 use kagari_base::{cancellation::CancellationToken, identity::ModuleIdentity};
 use kagari_exec::{
     exec_types::ConcreteFunctionIdentity, ids::FunctionRef, jit::JitBody,
-    layout::storage::StorageLayouts,
+    layout::storage::StorageLayouts, native_bundle::ReloadScope,
 };
 use kagari_types::{
     arithmetic::OverflowPolicy,
@@ -167,6 +167,7 @@ pub enum Error {
 /// owners and shared index roots, never the byte stream or any body.
 #[derive(Debug, Clone)]
 pub struct Directory {
+    scope: Option<ReloadScope>,
     predecessor: [u8; 32],
     overflow: OverflowPolicy,
     contracts: Contracts,
@@ -341,11 +342,25 @@ impl Directory {
             (digest()?, records()?)
         };
         Ok(Some(Self {
+            scope: None,
             predecessor,
             overflow: program.overflow,
             contracts,
             storage: verified.storage_layouts().clone(),
         }))
+    }
+
+    /// Narrow the authority of both binary and checked patch verification.
+    pub fn with_scope(mut self, scope: ReloadScope) -> Self {
+        self.scope = Some(scope);
+        self
+    }
+
+    fn writable(&self, authority: &impl Authority, owner: &ModuleIdentity) -> bool {
+        self.scope
+            .as_ref()
+            .is_none_or(|scope| scope.writable(owner.package()))
+            && authority.writable(owner)
     }
 
     pub fn predecessor(&self) -> [u8; 32] {

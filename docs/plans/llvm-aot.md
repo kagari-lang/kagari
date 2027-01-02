@@ -212,16 +212,6 @@ Keep admission independent of source and compiler availability.
   the VM **only for modified functions**, while all unchanged functions keep
   executing their original AOT machine code (`code/patch.rs::link_change`
   replaces only affected `active_funcs`).
-- **Host-selected reloadable scope (sealed dependencies):** Keep the default
-  language contract (Core/Alloc/Std permanently fixed; script packages
-  reloadable), while allowing offline Reloadable AOT builds to narrow the
-  reloadable package allowlist (for example, workspace business packages or
-  root-only, sealing third-party utility dependencies). The manifest records
-  the sealed/reloadable package boundary; the offline producer may freely
-  emit direct calls and O2 inlining into sealed dependencies (while still
-  preserving dynamic call selection for callbacks or trait methods supplied by
-  reloadable packages), and Runtime `prepare_patch` rejects any successor
-  attempting to modify a sealed package.
 
 For example, a v1 closure captures a multiplier of 2 and calls ordinary
 `damage(x)`. Let v1 return `x + 1` and v2 return `x + 3`. A closure
@@ -266,16 +256,7 @@ No OSR, general deoptimization or restarting an entered body.
    through the same [activation contract](../spec/module-activation.md#publication-boundary).
    Check the expected base, retained demands, lazy statics, required native
    entries and provider compatibility before commit. Never compile on load.
-   Before implementing LA06, close four explicit runtime/codegen prerequisites:
-   - **Conservative general entry first:** `Binding::Rebindable` disables shared
-     graph inlining, but emitted `notail call fastcc @kagari_core_*` edges can
-     still be inlined by LLVM O2. A Reloadable general entry must route mutable
-     ordinary calls through Runtime at their original word PC first, adding
-     guarded current entries and private fast dispatch only in a follow-up step.
-   - **Reloadable table & wire-to-stable mapping:** Emit read-only aligned
-     `kagari_entries`, extend `win64.rs::MachineOutput::inspect` to verify
-     table-referenced entries, and always map wire `NativeBody.function` through
-     `SlotPlan::{wire_to_stable, stable_to_body}`.
+   General entries and package sealing follow the [deployment contract](../spec/aot.md).
    - **Runtime successor mounting:** Separate "allows updates", "allows
      bytecode-only successor", and "satisfies required native entry" in
      `code/aot.rs::Published::update_code` and `code/compiled.rs::CodePreparation::patchable`
@@ -449,7 +430,7 @@ close independently of this work.
 
 | Phase | Scope | Evidence before advancing |
 | --- | --- | --- |
-| LA06 | Implement Reloadable AOT (`kagari_entries`) and full-image successors. | Conservative Reloadable general entry first, then guarded current entry; exercise v1/v2 closure, both entry policies, bytecode patches, retained native calls across repeated adoption, stale publication, cancellation, and verified Windows DLL unmapping. |
+| LA06 | Implement full native successors and guarded current calls. | Exercise v1/v2 closure, both entry policies, bytecode patches, retained native calls across repeated adoption, stale publication, cancellation, and verified Windows DLL unmapping. |
 | LA07 | Measure escape analysis, scalar replacement, loop transforms and SIMD. | Count eliminated physical allocations and remaining checks. Compare escaping controls, overlap, first fault and committed prefix. Measure any remaining loss before experimenting with a bound MIR fact. |
 | LA08 | Extend deployment to Linux (after Windows LA06 stabilizes) and assess additional targets/packaging. | Prove ELF/DWARF ABI, stack bounds, symbols, loader isolation, native execution and retirement on each supported platform. No implied cross-compilation support. |
 | LA09 | Evaluate profile-guided optimization and [ThinLTO](https://clang.llvm.org/docs/ThinLTO.html) for large programs. | Compare held-out workloads, build memory and time, text growth and update latency against one-module O2. Keep profiles tied to their exact inputs. |

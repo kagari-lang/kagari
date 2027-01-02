@@ -1202,6 +1202,20 @@ impl CompileRequest {
 }
 
 impl CompileResult {
+    /// In AOT batches private origins are producer wires. Preserve their
+    /// ordinary slot even after an address is reused by another revision.
+    pub(crate) fn bind_aot(&mut self, slots: &[Option<FunctionRef>]) {
+        self.origins = slots
+            .iter()
+            .map(|id| id.map_or(u32::MAX, |id| id.index() as u32))
+            .collect();
+    }
+
+    pub(crate) fn aot_slot(&self, wire: u32) -> Option<FunctionRef> {
+        let slot = *self.origins.get(wire as usize)?;
+        (slot != u32::MAX).then(|| FunctionRef::new(slot as usize))
+    }
+
     pub(crate) fn mounted(image: JitImage) -> Arc<Self> {
         Arc::new(Self::new(image, Box::default(), 0))
     }

@@ -51,9 +51,18 @@ suspends nor replays in another backend.
   eligible length, buffer, paired integer, floating abs and sqrt operations.
   Unsupported projections remain interpreted under partial coverage. A 64-bit host can emit Windows
   objects offline.
-  Only selected functions become DLL exports. The producer checks machine
+  Static images export only selected functions. The producer checks machine
   code, constants, unwind data, stack reports and any private probing helper
   against the linked DLL. Incomplete or inconsistent output fails the build.
+
+- `AotBackend::LlvmReloadable { packages }` uses the same tools and
+  coverage. With `None`, only Core, Alloc and Std are sealed. With
+  `Some(ids)`, only the listed script packages are writable. An empty list
+  seals every package. Duplicate, unknown and reserved IDs are rejected.
+  In general entries only sealed callees are available for private calls and
+  inlining. Mutable calls, including calls from retained closures and sealed
+  libraries, use Runtime at the original call PC. The installed directory
+  intersects patch authority with the deployment scope for every revision.
 
 The SDK invokes `lld-link` (or `KAGARI_AOT_LINKER`) with `/DLL`, `/NOENTRY`,
 `/NODEFAULTLIB`, `/TIMESTAMP:0` and a definition file. The PE timestamp is
@@ -170,7 +179,12 @@ format/build and runtime/helper ABI identifiers, the fixed target, BLAKE3
 digests, the update mode, a `cancellation: bool` and a strictly ordered sparse
 body table. Hash the exact bytecode unchanged. Hash the ASCII mode name
 (`static` or `reloadable`), one zero byte and the exact DLL bytes in order.
-Changing the mode alone invalidates the image digest. The cancellation
+For an explicit Reloadable allowlist, insert ASCII `allowlist`, a zero byte,
+the little-endian u64 package count and each sorted UTF-8 ID prefixed by
+its little-endian u64 byte length before hashing the DLL bytes. Format 1
+places the same count and names after ASCII `packages` immediately before
+the body count. This marker cannot be a valid body count. Changing the
+mode or scope alone invalidates the image digest. The cancellation
 field records the producer's
 effective `EXECUTION_CANCELLATION` value. The loader must match it against its own
 effective value and reject a mismatch before opening the DLL, even if its hashes
@@ -179,12 +193,14 @@ and [pre-load policy check](../../crates/kagari/src/aot/compact.rs).
 Each record names a program-wide function slot, owning module, entry word PC,
 reported machine stack bound and emitted text size.
 
-Reloadable Cranelift images export a single read-only data symbol
+Reloadable images export a single read-only data symbol
 `kagari_entries`. It starts with an aligned little-endian u64 count
 followed by that many 16-byte records in manifest order. Each holds the
 u32 function slot, a u32 Core requirement (0 or 1) and the entry's
 64-bit pointer relocated by the OS. A hole takes no record. Object
-symbols stay local to the link. The manifest contains no pointers.
+symbols stay local to the link. LLVM checks every COFF address relocation,
+PE base relocation and linked target against the selected symbol and
+its frame evidence. The manifest contains no pointers.
 The trusted producer guarantees the data extent, alignment, lifetime
 and native entry ABI. Before mounting, the loader rejects a missing
 table, mismatched count or slot, invalid requirement or null entry.

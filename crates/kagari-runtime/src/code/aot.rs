@@ -4,7 +4,10 @@ use std::sync::Arc;
 
 use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::verify::VerifiedCompactProgram;
-use kagari_exec::{jit::JitImage, native_bundle::UpdateMode};
+use kagari_exec::{
+    jit::JitImage,
+    native_bundle::{ReloadScope, UpdateMode},
+};
 use thiserror::Error;
 
 use crate::compact::jit::tier::CompileResult;
@@ -32,6 +35,7 @@ pub enum AotAdmissionError {
 pub(crate) struct AotMount {
     pub(super) batch: Arc<CompileResult>,
     pub(super) updates: UpdateMode,
+    pub(super) scope: ReloadScope,
     pub(super) require_entry: bool,
 }
 
@@ -55,6 +59,7 @@ impl Published {
         product: VerifiedCompactProgram,
         image: JitImage,
         updates: UpdateMode,
+        scope: ReloadScope,
         require_entry: bool,
         bindings: Bindings,
         cancel: &CancellationToken,
@@ -72,6 +77,7 @@ impl Published {
             CodePreparation::Aot(Some(AotMount {
                 batch: CompileResult::mounted(image),
                 updates,
+                scope,
                 require_entry,
             })),
             cancel,

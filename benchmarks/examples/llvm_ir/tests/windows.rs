@@ -83,7 +83,12 @@ pub(super) fn compile(
         probe_object: emission.probe_object.as_deref(),
     };
     let evidence = output
-        .reconcile(&module.selected, &module.requires_core, cancel)
+        .reconcile(
+            module.updates,
+            &module.selected,
+            &module.requires_core,
+            cancel,
+        )
         .unwrap();
     let bounds = evidence
         .into_iter()
@@ -147,6 +152,39 @@ define internal fastcc i32 @kagari_core_1(ptr %callback) nounwind noinline uwtab
   ret i32 %z
 }
 "#;
+    let table = format!(
+        "{ir}\n@kagari_entries = constant {{i64, i32, i32, ptr}} {{i64 1, i32 1, i32 0, ptr @kagari_compact_1}}, align 8\n"
+    );
+    for fixed in [false, true] {
+        let mut args = vec!["/export:kagari_entries,DATA"];
+        if fixed {
+            args.push("/fixed");
+        }
+        let linked = build(dir, &table, &args, &cancel);
+        let bytes = fs::read(dir.join("scalar.dll")).unwrap();
+        let out = MachineOutput {
+            object: &linked.object,
+            dll: &bytes,
+            stack_sizes: &linked.stack_sizes,
+            probe_object: linked.probe_object.as_deref(),
+        };
+        let result = out.reconcile(UpdateMode::Reloadable, &selected, &[false; 3], &cancel);
+        if fixed {
+            assert!(
+                result.unwrap_err().diagnostics[0]
+                    .message
+                    .contains("base relocations")
+            );
+        } else {
+            let rows = result.unwrap();
+            assert!(rows[0].is_none() && rows[2].is_none());
+            assert_eq!(rows[1].unwrap().stack_bytes, 40 + 8192 + 40 + 24);
+            assert!(
+                out.reconcile(UpdateMode::Reloadable, &selected, &[true; 3], &cancel)
+                    .is_err()
+            );
+        }
+    }
     let args = ["/export:kagari_compact_1"];
     let emission = build(dir, ir, &args, &cancel);
     let sizes = emission.stack_sizes;
@@ -158,7 +196,9 @@ define internal fastcc i32 @kagari_core_1(ptr %callback) nounwind noinline uwtab
         stack_sizes: &sizes,
         probe_object: Some(&probe),
     };
-    let evidence = output.reconcile(&selected, &[false; 3], &cancel).unwrap();
+    let evidence = output
+        .reconcile(UpdateMode::Static, &selected, &[false; 3], &cancel)
+        .unwrap();
     assert!(evidence[0].is_none() && evidence[2].is_none());
     // Wrapper: 40 bytes including home space. Core: 8192 + 40.
     // Two saved return addresses and one more for the callback.
@@ -173,7 +213,7 @@ define internal fastcc i32 @kagari_core_1(ptr %callback) nounwind noinline uwtab
             stack_sizes: report,
             ..output
         }
-        .reconcile(&selected, &[false; 3], &cancel)
+        .reconcile(UpdateMode::Static, &selected, &[false; 3], &cancel)
         .unwrap_err();
         assert!(error.diagnostics[0].message.contains(expected), "{error:?}");
     }
@@ -187,7 +227,7 @@ define internal fastcc i32 @kagari_core_1(ptr %callback) nounwind noinline uwtab
             dll: &other,
             ..output
         }
-        .reconcile(&selected, &[false; 3], &cancel)
+        .reconcile(UpdateMode::Static, &selected, &[false; 3], &cancel)
         .unwrap_err();
         assert!(error.diagnostics[0].message.contains(expected), "{error:?}");
     }
@@ -252,7 +292,14 @@ pub(super) fn mount(
     unsafe {
         let image = JitImage::new(entries, Arc::new(Owner { _library: library }));
         engine
-            .link_aot(verified, image, UpdateMode::Static, false, cancel)
+            .link_aot(
+                verified,
+                image,
+                UpdateMode::Static,
+                Default::default(),
+                false,
+                cancel,
+            )
             .unwrap()
     }
 }

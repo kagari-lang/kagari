@@ -127,7 +127,7 @@ fn inspect<'a, H: CoffHeader>(
     Ok(entries)
 }
 
-fn bytes_at<'a>(
+pub(super) fn bytes_at<'a>(
     image: &PeFile64<'a>,
     start: u32,
     len: usize,
