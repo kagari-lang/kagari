@@ -829,4 +829,6 @@ free list indexed independently of Rust's indirect table. The key is
 the defining image and local body. An added ordinary body at local 2 in
 a patch therefore cannot take an older closure's slot 2. Staging exposes
 an entire set of rows in one synchronous operation. Runtime selects only
-adopted definitions. Dead rows are cleared before reuse at turn boundaries.
+adopted definitions. A fresh fork links the active directory of its initial
+revision, excluding slots retained only by other actors. Dead rows are
+cleared before reuse at turn boundaries.

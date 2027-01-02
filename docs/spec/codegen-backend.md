@@ -365,19 +365,23 @@ and an eight-byte scalar reply at 32. A synchronous import
 and call requests name the original instruction word. The barrier
 request names an already modified parent. A call checks cancellation once
 in Runtime. An enabled loop poll reads the borrowed signal byte.
-Depth counts admitted frames including interpreted children and Host
-reentry. Depth exhaustion reports stack overflow. Each activation owns its
-fault, output and guard floor. No engine trap permits instance reuse.
+Logical depth counts admitted frames including interpreted children and
+Host reentry. An explicit embedder depth limit applies across both tiers.
+Deep ordinary calls continue in the iterative VM before entering another
+compiled wrapper. The browser and Static hosts rely on Runtime's stack
+byte budget for Script depth. Each activation owns its fault, output and
+guard floor. No engine trap permits instance reuse.
 
 Verified fields and fixed arrays use the target heap layout. An index
 must pass its unsigned full-width bounds check or have a proven in-range
 guard before narrowing to a linear address. Earlier stores survive a trap.
 
-A certified scalar self-tail edge polls for cancellation and requests
-restart at its original word. Runtime checks the adopted target and frame,
-then copies the outgoing snapshot to the parameter prefix. Success branches
-to an ordinary Core loop with the same logical depth. A refused restart
-uses ordinary call dispatch. No Wasm tail-call extension is required.
+A certified scalar self-tail edge requests restart at its original word.
+Runtime checks the adopted target and frame. An eligible restart polls
+once before copying the outgoing snapshot to the parameter prefix. Status
+7 branches to an ordinary Core loop with the same logical depth. A refused
+restart uses ordinary call dispatch and its single poll. No Wasm tail-call
+extension is required.
 
 ### Browser Wasm-JIT
 

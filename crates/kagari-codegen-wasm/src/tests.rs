@@ -8,10 +8,11 @@ use kagari_base::cancellation::CancellationToken;
 use kagari_exec::{
     abi::{native_call::EXECUTION_CANCELLATION, representation::ValueType as Ty},
     jit::{
-        BlockParams, GroupResult, Home, JitBlock, JitBody, JitSlot, JitTrap, JumpKind, NativeSsa,
-        ScalarCondition, ScalarOperand, ScalarTerminator as Term, Selection,
+        BlockParams, FieldLayout, FieldShape, GroupResult, Home, JitBlock, JitBody, JitSlot,
+        JitTrap, JumpKind, NativeSsa, ScalarCondition, ScalarOperand, ScalarTerminator as Term,
+        Selection, Transfer,
     },
-    layout::transport::ScalarGroup,
+    layout::{TargetLayout, transport::ScalarGroup},
     operations::LoopPredicate,
 };
 use std::process::Command;
@@ -412,11 +413,6 @@ fn module_limits_preserve_complete_pairs_and_sparse_exports() {
 
 #[test]
 fn field_offsets_follow_target_alignment_and_checked_ordinals() {
-    use kagari_exec::{
-        jit::{FieldLayout, FieldShape, Transfer},
-        layout::TargetLayout,
-    };
-
     for (target, expected, odd) in [
         (TargetLayout::WASM32, [8, 12, 16], 24),
         (TargetLayout::NATIVE64, [8, 16, 24], 32),

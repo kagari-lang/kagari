@@ -4,7 +4,7 @@ use kagari_base::{cancellation::CancellationToken, identity::ModuleIdentity};
 use kagari_bytecode::{native::jit::project_image, verify::VerifiedCompactProgram};
 use kagari_codegen_wasm::{Image, emit_banked};
 use kagari_runtime::compact::{Runtime, SharedProgram};
-use std::{any::Any, cell::RefCell, rc::Rc, sync::Weak};
+use std::{any::Any, cell::RefCell, collections::BTreeMap, rc::Rc, sync::Weak};
 use wasm_bindgen::{JsValue, exports, memory, prelude::wasm_bindgen};
 use wasmparser::{Parser, Payload, Validator};
 
@@ -106,7 +106,10 @@ impl Actor {
         actor.lineage.generations.borrow_mut().push(Generation {
             image,
             module,
-            leases: runtime.wasm_units(),
+            leases: runtime
+                .wasm_units()
+                .map(|(_, wire, lease)| (wire, lease))
+                .collect(),
         });
         actor.sync();
         Some(actor)
@@ -116,7 +119,7 @@ impl Actor {
         let id = create(memory(), exports()).ok()?;
         // SAFETY: modules come exclusively from the sealed product and
         // verified successor bodies. Slot rows belong to this actor.
-        let image = unsafe { runtime.install_wasm(id, 64, select, invoke) };
+        let image = unsafe { runtime.install_wasm(id, u32::MAX, select, invoke) };
         Some((
             Self {
                 id,
@@ -136,8 +139,19 @@ impl Actor {
         } else {
             program.runtime(Default::default())
         };
-        let (mut actor, _) = Self::attach(self.lineage.clone(), &mut vm, fixed)?;
-        actor.sync();
+        let (mut actor, image) = Self::attach(self.lineage.clone(), &mut vm, fixed)?;
+        // A fresh actor has no retained closures or suspended turns. Link
+        // only its own active directory, including inherited definitions.
+        let mut active = BTreeMap::<u64, Leases>::new();
+        for (owner, wire, lease) in vm.wasm_units() {
+            active.entry(owner).or_default().push((wire, lease));
+        }
+        for generation in self.lineage.generations.borrow().iter() {
+            if let Some(rows) = active.remove(&generation.image) {
+                actor.link(generation, rows);
+            }
+        }
+        actor.seen = Some(image);
         Some((vm, actor))
     }
 
@@ -180,8 +194,17 @@ impl Actor {
         self.linked.iter().map(|(_, rows)| rows.len()).sum()
     }
 
+    fn link(&mut self, generation: &Generation, rows: Leases) {
+        let wires: Vec<_> = rows.iter().map(|r| r.0).collect();
+        let image = generation.image;
+        if !rows.is_empty() && link(self.id, image, &generation.module, &wires).is_ok() {
+            self.linked.push((image, rows));
+        }
+    }
+
     pub(crate) fn sync(&mut self) {
-        let mut generations = self.lineage.generations.borrow_mut();
+        let lineage = self.lineage.clone();
+        let mut generations = lineage.generations.borrow_mut();
         if !self.fixed || self.seen.is_none() {
             for generation in generations.iter() {
                 let image = generation.image;
@@ -195,10 +218,7 @@ impl Actor {
                     .filter(|(_, weak)| weak.strong_count() > 0)
                     .cloned()
                     .collect();
-                let wires: Vec<_> = rows.iter().map(|r| r.0).collect();
-                if !rows.is_empty() && link(self.id, image, &generation.module, &wires).is_ok() {
-                    self.linked.push((image, rows));
-                }
+                self.link(generation, rows);
             }
         }
         // A current publication owns all its supplied units.

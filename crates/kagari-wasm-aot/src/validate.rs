@@ -3,7 +3,11 @@
 use kagari_exec::{abi::native_call::EXECUTION_CANCELLATION, native_bundle::BodyIdentity};
 use std::collections::BTreeSet;
 use wasmparser::{Parser, Payload, Validator, WasmFeatures};
-use wasmtime::{Engine, ExternType, Module, RefType, Result, ValType, bail, ensure};
+use wasmtime::{
+    Engine, ExternType, Module, RefType, Result,
+    ValType::{self, F32, F64, I32, I64},
+    bail, ensure,
+};
 
 pub(crate) const HELPERS: [&str; 4] = [
     "kagari_hash_scalar",
@@ -13,6 +17,7 @@ pub(crate) const HELPERS: [&str; 4] = [
 ];
 
 fn checked(engine: &Engine, bytes: &[u8], guest: bool) -> Result<Module> {
+    let mut build = None;
     let mut policy = None;
     for item in Parser::new(0).parse_all(bytes) {
         match item? {
@@ -25,6 +30,12 @@ fn checked(engine: &Engine, bytes: &[u8], guest: bool) -> Result<Module> {
             {
                 bail!("child owns segments or storage")
             }
+            Payload::CustomSection(s) if guest && s.name() == "kagari.build" => {
+                ensure!(
+                    build.replace(s.data()).is_none(),
+                    "duplicate guest build contract"
+                );
+            }
             Payload::CustomSection(s) if guest && s.name() == "kagari.abi" => {
                 ensure!(policy.replace(s.data()).is_none(), "duplicate guest ABI");
             }
@@ -32,6 +43,10 @@ fn checked(engine: &Engine, bytes: &[u8], guest: bool) -> Result<Module> {
         }
     }
     if guest {
+        ensure!(
+            build == Some(crate::BUILD_CONTRACT.as_bytes()),
+            "guest build contract mismatch"
+        );
         ensure!(
             policy == Some([1, EXECUTION_CANCELLATION as u8].as_slice()),
             "guest ABI or cancellation mismatch"
@@ -60,7 +75,6 @@ fn signature(ty: ExternType, args: &[ValType], result: &[ValType]) -> Result<()>
 }
 
 fn helper(name: &str, ty: ExternType) -> Result<()> {
-    use wasmtime::ValType::{F32, F64, I32, I64};
     match name {
         "kagari_hash_scalar" => signature(ty, &[I64, I64], &[I64]),
         "kagari_f32_rem" => signature(ty, &[F32, F32], &[F32]),
@@ -90,7 +104,6 @@ fn memory(ty: ExternType, runtime: bool) -> Result<()> {
 }
 
 pub(crate) fn child(engine: &Engine, bytes: &[u8], bodies: &[BodyIdentity]) -> Result<Module> {
-    use wasmtime::ValType::I32;
     let module = checked(engine, bytes, false)?;
     let mut names = BTreeSet::from(HELPERS);
     names.extend(["memory", "dispatch"]);
@@ -136,7 +149,6 @@ pub(crate) fn child(engine: &Engine, bytes: &[u8], bodies: &[BodyIdentity]) -> R
 }
 
 pub(crate) fn guest(engine: &Engine, bytes: &[u8]) -> Result<Module> {
-    use wasmtime::ValType::{I32, I64};
     let module = checked(engine, bytes, true)?;
     let mut imports = BTreeSet::from(["select", "enter"]);
     for item in module.imports() {

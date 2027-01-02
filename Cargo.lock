@@ -1326,6 +1326,7 @@ dependencies = [
 name = "kagari-wasm-runtime"
 version = "0.1.0"
 dependencies = [
+ "blake3",
  "kagari-base",
  "kagari-bytecode",
  "kagari-exec",

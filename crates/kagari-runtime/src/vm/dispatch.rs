@@ -161,10 +161,11 @@ impl<'image> Execution<'image> {
         entry: Option<&PreparedFunc>,
     ) -> Result<Option<Reply>, Fault> {
         #[cfg(all(feature = "wasm-backend", target_arch = "wasm32"))]
-        if native_enabled && self.wasm_enabled() {
-            if let Some(reply) = self.invoke_wasm(fault_origin)? {
-                return Ok(Some(reply));
-            }
+        if native_enabled
+            && self.wasm_enabled()
+            && let Some(reply) = self.invoke_wasm(fault_origin)?
+        {
+            return Ok(Some(reply));
         }
         if native_enabled && let Some(returned) = self.invoke_machine_entry(fault_origin, entry)? {
             return Ok(Some(returned));

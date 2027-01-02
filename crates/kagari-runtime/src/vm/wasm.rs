@@ -10,21 +10,30 @@ use crate::{
         Update,
         patch::{Error, PatchBase},
     },
+    heap::GcSlot,
 };
 use kagari_base::{cancellation::CancellationToken, identity::ModuleIdentity};
-use kagari_exec::abi::{
-    native_call::{JIT_STATUS_ENGINE_FAULT, JIT_STATUS_OK},
-    wasm::{CALL, Context, DEPTH_EXHAUSTED, EFFECT, REMEMBER, RESTART, SIGNAL},
+use kagari_exec::{
+    abi::{
+        native_call::{JIT_STATUS_ENGINE_FAULT, JIT_STATUS_OK},
+        wasm::{CALL, Context, DEPTH_EXHAUSTED, EFFECT, REMEMBER, RESTART, SIGNAL},
+    },
+    ids::FunctionRef,
+    jit::{JIT_STATUS_TAIL, JitBody},
+    protocol_exec::hashing::{self, Part},
 };
-use kagari_exec::protocol_exec::hashing::{self, Part};
-use kagari_exec::{ids::FunctionRef, jit::JitBody};
 use std::{
     any::Any,
     collections::HashSet,
+    mem, ptr,
     sync::{Arc, Weak},
 };
-use std::{mem, ptr};
 
+// Keep deep script recursion on the iterative dispatch loop. This is
+// a tier selection threshold, independent of the embedder's logical limit.
+const COMPILED_DEPTH: usize = 16;
+
+type UnitLeases = Vec<(u32, Weak<dyn Any>)>;
 type Select = fn(u32, u64, u32) -> u32;
 type Invoke = unsafe fn(u32, u32, u32, u32, u32) -> i32;
 
@@ -46,19 +55,12 @@ pub(super) struct State {
 
 // Type erasure lets the embedder observe retirement without keeping a
 // definition alive or accessing a Runtime object.
-fn units(revision: &Revision) -> Vec<(u32, Weak<dyn Any>)> {
-    revision
-        .code
-        .live_bodies()
-        .filter_map(|body| {
-            let id = body.id();
-            if id.image != revision.image_id() {
-                return None;
-            }
-            let lease: Weak<dyn Any> = Arc::downgrade(&body.unit) as Weak<dyn Any>;
-            Some((id.local, lease))
-        })
-        .collect()
+fn units(revision: &Revision) -> impl Iterator<Item = (u64, u32, Weak<dyn Any>)> + '_ {
+    revision.code.live_bodies().map(|body| {
+        let id = body.id();
+        let lease: Weak<dyn Any> = Arc::downgrade(&body.unit) as Weak<dyn Any>;
+        (id.image, id.local, lease)
+    })
 }
 
 impl PatchBase {
@@ -86,9 +88,13 @@ impl PatchBase {
 }
 
 impl Update {
-    pub fn wasm_units(&self) -> (u64, Vec<(u32, Weak<dyn Any>)>) {
+    pub fn wasm_units(&self) -> (u64, UnitLeases) {
         let revision = &self.0.next.revision;
-        (revision.image_id(), units(revision))
+        let image = revision.image_id();
+        let leases = units(revision)
+            .filter_map(|(owner, wire, lease)| (owner == image).then_some((wire, lease)))
+            .collect();
+        (image, leases)
     }
 }
 
@@ -108,7 +114,7 @@ impl Vm {
         self.actor_data.1.signal = Some(sample);
     }
 
-    pub(crate) fn wasm_units(&self) -> Vec<(u32, Weak<dyn Any>)> {
+    pub(crate) fn wasm_units(&self) -> impl Iterator<Item = (u64, u32, Weak<dyn Any>)> + '_ {
         units(&self.view.revision)
     }
 
@@ -150,41 +156,37 @@ impl Activation<'_, '_> {
         self.context.scalars = scalars as u32;
     }
 
-    fn restart(&mut self, pc: usize) -> bool {
-        let exec = &mut *self.execution;
-        let Some(&frame) = exec.scratch.frames.last() else {
-            return false;
-        };
-        if frame.image != 0 {
-            return false;
-        }
-        let Some(body) = exec.image.code.body(frame.body) else {
-            return false;
-        };
-        let Some((_, op)) = body.checked_instruction(pc) else {
-            return false;
-        };
-        if !op.is_self_tail() {
-            return false;
-        }
-        let slot = FunctionRef::new(op.script_target() as usize);
-        let Some(target) = ScriptCall::direct(exec.image, slot) else {
-            return false;
-        };
-        exec.restart_self_tail(frame, body, target.index, op.b(), false)
-            .is_some()
-    }
-
-    fn transfer(&mut self, pc: usize, kind: u32, origin: &mut FaultOrigin) -> Result<(), Fault> {
+    fn transfer(&mut self, pc: usize, kind: u32, origin: &mut FaultOrigin) -> Result<i32, Fault> {
         let execution = &mut *self.execution;
         let frame = *execution.scratch.frames.last().ok_or(Fault::InvalidEntry)?;
-        execution
+        let (at, op) = execution
             .body(frame)
             .checked_instruction(pc)
             .ok_or(Fault::InvalidEntry)?;
         match kind {
             EFFECT => execution.run_jit_effect(pc, origin, &mut ptr::null())?,
-            CALL => {
+            CALL | RESTART => {
+                // A retained caller may now target a replacement. Only
+                // poll here if this edge can actually reuse the frame.
+                if kind == RESTART
+                    && frame.image == 0
+                    && op.is_self_tail()
+                    && frame.plain_caller_return()
+                    && execution.scratch.guard_mark() == execution.scratch.guard_floor
+                {
+                    let slot = FunctionRef::new(op.script_target() as usize);
+                    let outgoing = op.b();
+                    let target =
+                        ScriptCall::direct(execution.image, slot).ok_or(Fault::InvalidEntry)?;
+                    if target.index == frame.body {
+                        execution.publish_pc(at);
+                        execution.check_cancel()?;
+                        execution
+                            .restart_self_tail(frame, target.body, target.index, outgoing, false)
+                            .ok_or(Fault::InvalidEntry)?;
+                        return Ok(JIT_STATUS_TAIL);
+                    }
+                }
                 let floor = execution.scratch.guard_floor;
                 // SAFETY: the producer has staged both complete windows at
                 // this verified PC. The call helper publishes Suspended and
@@ -203,7 +205,7 @@ impl Activation<'_, '_> {
         let current = *execution.scratch.frames.last().ok_or(Fault::InvalidEntry)?;
         execution.publish_pc(current.pc);
         self.refresh();
-        Ok(())
+        Ok(JIT_STATUS_OK)
     }
 }
 
@@ -226,11 +228,6 @@ unsafe extern "C" fn kagari_transfer(ctx: u32, arg: u32, kind: u32) -> i32 {
             .sample(active.execution.cancel);
         return JIT_STATUS_OK;
     }
-    if kind == RESTART {
-        // A retained caller can target a replacement. Only a current,
-        // unguarded self call may consume the staged parallel copy.
-        return i32::from(active.restart(arg as usize));
-    }
     if kind == REMEMBER {
         // SAFETY: this noncollecting callback follows the committed card write.
         unsafe { active.execution.heap.remember_generated(arg as *mut u8) };
@@ -238,7 +235,7 @@ unsafe extern "C" fn kagari_transfer(ctx: u32, arg: u32, kind: u32) -> i32 {
     }
     let mut origin = FaultOrigin::Instruction;
     match active.transfer(arg as usize, kind, &mut origin) {
-        Ok(()) => JIT_STATUS_OK,
+        Ok(status) => status,
         Err(fault) => {
             active.fault = Some((fault, origin));
             JIT_STATUS_ENGINE_FAULT
@@ -285,10 +282,10 @@ impl Execution<'_> {
         let lease = self.resolved(frame).capture();
         let body = lease.body.function();
         let id = lease.body.id();
-        let slot = if body.is_async
+        let slot = if depth > COMPILED_DEPTH
+            || body.is_async
             || body.entry_pc != frame.pc
             || body.boundary.is_some()
-            || body.values.is_some()
         {
             0
         } else {
@@ -325,6 +322,16 @@ impl Execution<'_> {
         active.execution.scratch.guard_floor = previous;
         let counters = &mut active.execution.actor_data.1;
         if status == INTERPRET && active.fault.is_none() {
+            // The trampoline has consumed nothing. A component frame
+            // exported all inputs into Compact cells before shrinking
+            // its banks. Restore the VM suffix before import_inputs.
+            if body.values.is_some() {
+                let [refs, scalars] = frame.bank_ends(body)?;
+                let scratch = &mut active.execution.scratch;
+                scratch.refs.resize(refs, GcSlot::NULL);
+                scratch.scalars.expose(scalars);
+                *scratch.frames.last_mut().ok_or(Fault::InvalidEntry)? = frame;
+            }
             counters.interpreted = counters.interpreted.saturating_add(1);
             return Ok(None);
         }

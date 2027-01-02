@@ -21,6 +21,15 @@ use std::cell::RefCell;
 #[cfg(feature = "gc-stress")]
 use std::num::NonZeroU64;
 
+// The packer and guest share a build script. A digest authenticates the
+// supplied bytes but cannot tell whether an older guest understands them.
+#[unsafe(link_section = "kagari.build")]
+#[used]
+static BUILD: [u8; 64] = *env!("KAGARI_WASM_BUILD_CONTRACT")
+    .as_bytes()
+    .first_chunk()
+    .unwrap();
+
 // Admission reads the policy marker before any guest initialization.
 #[unsafe(link_section = "kagari.abi")]
 #[used]

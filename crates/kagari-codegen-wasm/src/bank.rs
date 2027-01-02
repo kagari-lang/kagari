@@ -8,14 +8,14 @@ use crate::{
 };
 use kagari_codegen::{
     compact::{
-        graph::{Poll, origin, values::snapshot},
+        graph::{origin, values::snapshot},
         physical::{Emit, access},
     },
     diagnostic::BackendCompileError as Error,
 };
 use kagari_exec::{
     abi::wasm::{CALL, EFFECT, RESTART},
-    jit::{CallArgs, Home, JitInstruction as Op, JitSlot},
+    jit::{CallArgs, Home, JIT_STATUS_TAIL, JitInstruction as Op, JitSlot},
     layout::TargetLayout,
 };
 use wasm_encoder::{BlockType, Instruction as I};
@@ -99,6 +99,28 @@ impl Lower<'_> {
             I::Call(abi::LEAVES),
         ]);
         let status = self.save(32);
+        if kind == RESTART {
+            self.ops([
+                I::LocalGet(status.id),
+                I::I32Const(JIT_STATUS_TAIL),
+                I::I32Eq,
+            ]);
+            self.open(I::If(BlockType::Empty))?;
+            // Runtime committed the entire outgoing snapshot to the
+            // parameter prefix. Reload it before redoing the entry join.
+            for i in 0..self.body.param_count {
+                let (_, v) = self.scalar(i as u32)?;
+                self.base(abi::SCALARS);
+                self.op(I::I64Load(word(i as u64 * 8)));
+                if v.bits < 64 {
+                    self.op(I::I32WrapI64);
+                }
+                self.op(I::LocalSet(v.id));
+            }
+            self.op(I::Br(self.depth - 2));
+            self.end();
+        }
+        let call = matches!(kind, CALL | RESTART);
         self.op(I::LocalGet(status.id));
         self.open(I::If(BlockType::Empty))?;
         self.ops([
@@ -117,7 +139,7 @@ impl Lower<'_> {
         match result {
             JitSlot::Scalar(id) => {
                 let (_, v) = self.scalar(id)?;
-                if kind == CALL {
+                if call {
                     self.ops([I::LocalGet(0), I::I64Load(word(abi::REPLY))]);
                 } else {
                     let offset = self.scalar_offset(id)?;
@@ -128,7 +150,7 @@ impl Lower<'_> {
                     self.op(I::I32WrapI64);
                 }
                 self.op(I::LocalSet(v.id));
-                if kind == CALL {
+                if call {
                     self.mirror(id)?;
                 }
             }
@@ -147,31 +169,7 @@ impl Lower<'_> {
         }
         let (kind, result) = match *op {
             Op::Direct(ref site) => (CALL, site.result),
-            Op::Call(site) if site.self_tail => {
-                self.stage(site.args)?;
-                self.poll(Poll::before(op))?;
-                self.ops([
-                    I::LocalGet(0),
-                    I::I32Const(site.pc as i32),
-                    I::I32Const(RESTART as i32),
-                    I::Call(abi::LEAVES),
-                ]);
-                self.open(I::If(BlockType::Empty))?;
-                // Runtime committed the entire outgoing snapshot to the
-                // parameter prefix. Reload it before redoing the entry join.
-                for i in 0..self.body.param_count {
-                    let (_, v) = self.scalar(i as u32)?;
-                    self.base(abi::SCALARS);
-                    self.op(I::I64Load(word(i as u64 * 8)));
-                    if v.bits < 64 {
-                        self.op(I::I32WrapI64);
-                    }
-                    self.op(I::LocalSet(v.id));
-                }
-                self.op(I::Br(self.depth - 2));
-                self.end();
-                return self.transfer(site.pc as usize, CALL, site.result);
-            }
+            Op::Call(site) if site.self_tail => (RESTART, site.result),
             Op::Call(site) => (CALL, site.result),
             Op::Dispatch(ref group) => (CALL, group.call.result),
             Op::Effect { output, .. } => (EFFECT, output),

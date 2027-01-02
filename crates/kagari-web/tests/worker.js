@@ -58,6 +58,11 @@ async function test() {
     expect(actor.wasm_stats()[0] - before[0] >= 4n, true, "retained closure and successor " + actor.wasm_stats())
     expect(actor.wasm_stats()[1], before[1], "all four v1 and v2 frames compiled")
     run(fixed, 22)
+    // A fork of v2 must not inherit slots held solely by a lagging v1 actor.
+    const pinnedV2 = actor.fork_actor(true)
+    run(pinnedV2, 39)
+    const pinnedSlots = pinnedV2.wasm_stats()[2]
+    expect(pinnedSlots < before[2], true, "fork omits superseded slots")
     expect(status(live.drive(), "complete").result.value, "26", "queued v1 entry selects v2 callees")
     run(live, 26)
     status(actor.patch(v2, true), "error")
@@ -70,6 +75,9 @@ async function test() {
     run(actor, 30)
     expect(actor.wasm_stats()[1] > vm, true, "VM trampoline")
     run(live, 30)
+    run(pinnedV2, 39)
+    expect(pinnedV2.wasm_stats()[2], pinnedSlots, "fixed v2 directory")
+    pinnedV2.free()
     live.free()
     status(actor.reset(), "idle")
     expect(actor.wasm_stats()[2], 0n, "reset")

@@ -22,7 +22,7 @@ fn main() {
     let mut paths = vec![
         PathBuf::from("../../Cargo.lock"),
         PathBuf::from("../kagari-core-image/core.map"),
-        PathBuf::from("build.rs"),
+        PathBuf::from("../kagari-wasm-aot/build.rs"),
     ];
     for name in [
         "base",

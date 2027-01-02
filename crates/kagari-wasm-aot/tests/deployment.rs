@@ -115,6 +115,14 @@ fn static_actor_and_independent_admission() {
     assert_eq!(actor.counts().unwrap(), (2, 2));
     assert_eq!(actor.run_entry().unwrap(), 42);
     assert_eq!(actor.counts().unwrap(), (4, 3));
+    // Deep ordinary recursion must spill into the iterative VM before
+    // exhausting the engine stack. Subsequent calls can still enter Wasm.
+    assert_eq!(actor.run(256).unwrap(), 256);
+    let (compiled, interpreted) = actor.counts().unwrap();
+    assert!(compiled > 4 && interpreted > 3);
+    assert_eq!(compiled + interpreted, 7 + 258);
+    assert_eq!(actor.run(20).unwrap(), 42);
+    assert_eq!(actor.counts().unwrap(), (compiled + 1, interpreted + 1));
     actor.close();
     assert!(actor.run(1).unwrap_err().to_string().contains("retired"));
 
@@ -140,7 +148,27 @@ fn static_actor_and_independent_admission() {
     }
     let metadata = wasm::decode(&bundle.manifest, BUILD_CONTRACT).unwrap();
     assert_eq!(metadata.identity.updates, UpdateMode::Static);
+    // A valid pin and recomputed digest cannot substitute for a matching
+    // Runtime build. Change only the guest's build identifier.
+    let contract = Parser::new(0)
+        .parse_all(&bundle.runtime)
+        .find_map(|p| match p.unwrap() {
+            Payload::CustomSection(s) if s.name() == "kagari.build" => {
+                assert_eq!(s.data(), BUILD_CONTRACT.as_bytes());
+                Some(usize::try_from(s.data_offset()).unwrap())
+            }
+            _ => None,
+        })
+        .expect("guest build contract");
     let mut bad = metadata.clone();
+    bundle.runtime[contract] ^= 1;
+    bad.deployment.runtime_digest = *hash(&bundle.runtime).as_bytes();
+    let good = bundle.manifest.clone();
+    bundle.manifest = wasm::encode(&bad, BUILD_CONTRACT).unwrap();
+    reject(&bundle, "guest build contract");
+    bundle.runtime[contract] ^= 1;
+    bundle.manifest = good;
+    bad = metadata.clone();
     bad.identity.updates = UpdateMode::Reloadable;
     assert!(wasm::encode(&bad, BUILD_CONTRACT).is_err());
     let original = bundle.manifest.clone();

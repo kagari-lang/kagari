@@ -144,7 +144,10 @@ memory suffices. The child imports unshared memory32 (one page minimum)
 and a zero-minimum funcref table, both without declared maxima, plus the
 four [fixed-frame helpers](codegen-backend.md#core-wasm-fixed-frames).
 Only listed entry wrappers may be exported. Child segments, additional
-storage and start functions are forbidden. The Runtime owns initialization
+storage and start functions are forbidden. The Runtime must carry exactly
+one `kagari.build` section matching the manifest build contract and one
+`kagari.abi` section matching the ABI and cancellation policy. The producer
+and loader check both before instantiation. The Runtime owns initialization
 and imports only driver selection and invocation. No WASI capabilities
 are granted.
 

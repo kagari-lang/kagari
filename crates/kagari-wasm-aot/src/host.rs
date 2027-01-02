@@ -79,7 +79,7 @@ impl Actor {
         memory.write(&mut store, dest as usize, &bundle.bytecode)?;
         let status = rt
             .get_typed_func::<u32, i32>(&mut store, "kagari_load")?
-            .call(&mut store, 32)?;
+            .call(&mut store, u32::MAX)?;
         ensure!(status == 0, "guest rejected program ({status})");
         let run = rt.get_typed_func(&mut store, "kagari_run")?;
         let entry = rt.get_typed_func(&mut store, "kagari_main")?;

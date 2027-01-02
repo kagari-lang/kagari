@@ -194,7 +194,8 @@ fn mixed_frames() {
     bodies[wire("middle")] = None;
     let image = emit_banked(&bodies, &cancel).unwrap();
     for name in [
-        "run", "update", "read", "build", "nested", "inspect", "cards", "prefix", "swap",
+        "run", "update", "read", "build", "nested", "inspect", "cards", "prefix", "swap", "boxed",
+        "unbox",
     ] {
         assert!(
             image.entries[wire(name)].is_some(),
@@ -283,8 +284,33 @@ fn mixed_frames() {
     store.data_mut().cancel = Some(wire("nested") as u32);
     assert_eq!(run.call(&mut store, 3).unwrap() >> 32, 1);
     assert_eq!(run.call(&mut store, 3).unwrap(), expected);
+    assert_eq!(run.call(&mut store, 50).unwrap(), 57);
+    for name in ["boxed", "unbox"] {
+        assert!(store.data().trace.contains(&(wire(name) as u32)));
+    }
+    // The VM passes a component argument to a compiled callee. Next
+    // decline that callee too, restoring both VM windows in turn.
+    let fallback: Entry = rt.get_typed_func(&mut store, "kagari_interpret").unwrap();
+    for name in ["boxed", "unbox"] {
+        store.data_mut().entries[wire(name)] = Some(fallback.clone());
+        let before = counts.call(&mut store, ()).unwrap();
+        assert_eq!(run.call(&mut store, 50).unwrap(), 57);
+        let delta = counts.call(&mut store, ()).unwrap() - before;
+        assert_eq!(delta as u32, if name == "boxed" { 1 } else { 2 });
+        gc.call(&mut store, ()).unwrap();
+    }
     for size in [63, 64, 125, 126, 127, 128, 129] {
+        let start = store.data().trace.len();
         assert_eq!(run.call(&mut store, size).unwrap(), 140);
+        let calls = &store.data().trace[start..];
+        assert!(calls.contains(&(wire("cards") as u32)));
+        assert_eq!(
+            calls
+                .iter()
+                .filter(|&&id| id == wire("inspect") as u32)
+                .count(),
+            2
+        );
         gc.call(&mut store, ()).unwrap();
     }
     assert_eq!(run.call(&mut store, 201).unwrap() >> 32, 4);
@@ -300,6 +326,7 @@ fn mixed_frames() {
     assert_eq!(run.call(&mut store, 100_000).unwrap() >> 32, 1);
     assert_eq!(run.call(&mut store, 100_000).unwrap(), 11);
     store.data_mut().entries.clear();
+    assert_eq!(run.call(&mut store, 50).unwrap(), 57);
     for size in [63, 64, 125, 126, 127, 128, 129] {
         assert_eq!(run.call(&mut store, size).unwrap(), 140);
     }

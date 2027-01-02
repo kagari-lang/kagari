@@ -2,6 +2,7 @@
 use crate::BrowserSession;
 use kagari::engine::source::{ArtifactOptions, export, standard};
 use kagari_base::cancellation::CancellationToken;
+use kagari_bytecode::{artifact::CompactArtifact, patch::Function, program::contract::BodyRole};
 use kagari_source::source::SourceFile;
 use kagari_stdlib::io;
 use serde_json::{Value, json};
@@ -79,10 +80,6 @@ mod patch;
 
 #[test]
 fn generate_browser_reload() {
-    use kagari_bytecode::{
-        artifact::CompactArtifact, patch::Function, program::contract::BodyRole,
-    };
-
     let cancel = CancellationToken::default();
     let (_, engine) = standard(io::bindings(|_, _| unreachable!()), None, &cancel).unwrap();
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/fixtures");

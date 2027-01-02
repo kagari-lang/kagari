@@ -44,14 +44,25 @@ struct View {
 
 static val SAVED: [Point] = [Point { x: 0 }; 129];
 
-fn inspect(view: View, index: u64) -> i32 {
-    view.items[index].x
+trait ReadView {
+    fn at(self, index: u64) -> i32;
+}
+
+impl ReadView for View {
+    fn at(self, index: u64) -> i32 {
+        self.items[index].x
+    }
+}
+
+fn inspect(view: ReadView, index: u64) -> i32 {
+    view.at(index)
 }
 
 fn cards(size: u64) -> i32 {
     val p = Point { x: 7 };
     val items = [p; size];
     val view = View { items: items, pending: p, count: 99i64 };
+    val readonly: ReadView = view;
     view.pending = build(6);
     view.count += 1;
     val first = build(4);
@@ -59,7 +70,30 @@ fn cards(size: u64) -> i32 {
     items[0] = first;
     items[size - 1] = last;
     val check = build(2);
-    inspect(view, 0) + inspect(view, size - 1) + view.pending.x + (view.count as i32) + check.x
+    inspect(readonly, 0) +
+        inspect(readonly, size - 1) +
+        view.pending.x +
+        (view.count as i32) +
+        check.x
+}
+
+enum Marker {
+    Empty,
+    Value(i32),
+}
+
+fn boxed(n: i32) -> i32 {
+    val items = [Marker::Empty; 65];
+    items[64] = Marker::Value(n);
+    val check = build(2);
+    unbox(items[64]) + check.x
+}
+
+fn unbox(item: Marker) -> i32 {
+    match item {
+        Marker::Value(x) => x,
+        Marker::Empty => 0,
+    }
 }
 
 fn prefix(index: u64) -> i32 {
@@ -84,6 +118,9 @@ pub fn run(loan: Loan, n: i32) -> i32 {
     }
     if n > 150 {
         return SAVED[64].x;
+    }
+    if n == 50 {
+        return boxed(n);
     }
     if n > 50 {
         return cards(n as u64);

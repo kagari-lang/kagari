@@ -47,6 +47,8 @@ pub struct Runtime {
 impl Runtime {
     /// Attach a trusted fixed-frame executor to this actor. The selector
     /// receives actor ID, defining image and wire body. Zero declines.
+    /// `limit` bounds logical depth across both tiers and Host reentry.
+    /// Use `u32::MAX` to rely on the actor's execution storage budget.
     ///
     /// # Safety
     /// The selected code must implement the exact verified body in this
@@ -63,9 +65,9 @@ impl Runtime {
         self.vm.install_wasm(actor, limit, select, invoke)
     }
 
-    /// Weak code leases in the defining image of this actor.
+    /// Defining image, wire body and weak lease for each active binding.
     #[cfg(all(feature = "wasm-backend", target_arch = "wasm32"))]
-    pub fn wasm_units(&self) -> Vec<(u32, Weak<dyn Any>)> {
+    pub fn wasm_units(&self) -> impl Iterator<Item = (u64, u32, Weak<dyn Any>)> + '_ {
         self.vm.wasm_units()
     }
 

@@ -1062,6 +1062,8 @@ impl<'a> Execution<'a> {
         arguments: &[Argument<'_>],
     ) -> Result<(), Fault> {
         self.heap.check_quarantine()?;
+        #[cfg(all(feature = "wasm-backend", target_arch = "wasm32"))]
+        self.check_wasm_depth()?;
         let image = self.image;
 
         let (index, body) = match &retained {

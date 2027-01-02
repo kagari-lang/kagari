@@ -69,7 +69,10 @@ The [fixed-frame bridge](../../crates/kagari-runtime/src/vm/wasm.rs)
 borrows an actor during one synchronous entry. The unexpanded projection
 keeps original bank homes. Root copies and outgoing arguments are written
 directly into the Reference Bank. Scalar locals mirror their original
-homes for effects. The existing call and effect handlers publish suspended
+homes for effects. When VM locals use component storage, entry exports
+the arguments into Compact cells before shrinking the banks. A declined
+entry restores the VM extents and imports those cells before dispatch.
+The existing call and effect handlers publish suspended
 or input masks before any collection. A poll retires the mask once and
 clears dead slots. Successful transfers reacquire both banks before the
 next use, even when reentry moved the vectors. A returned reference stays

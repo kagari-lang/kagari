@@ -4,6 +4,10 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 publish = false
+build = "../kagari-wasm-aot/build.rs"
+
+[build-dependencies]
+blake3 = "1"
 
 [lib]
 crate-type = ["cdylib"]
