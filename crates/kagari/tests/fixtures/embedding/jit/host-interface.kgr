@@ -1,0 +1,65 @@
+use host_probe::Player;
+
+trait Base {
+    fn constant(self) -> i32;
+}
+
+trait Child: Base {
+    fn touch(self) -> i32;
+
+    fn read(self) -> i32;
+}
+
+static var EFFECTS: i32 = 0;
+static var BOXES: [Child] = [];
+static var PLAYERS: [Player] = [];
+static var CELLS: [fn() -> Player] = [];
+
+impl Base for Player {
+    fn constant(self) -> i32 {
+        19
+    }
+}
+
+impl Child for Player {
+    fn touch(self) -> i32 {
+        EFFECTS += 1;
+        23
+    }
+
+    fn read(self) -> i32 {
+        self.hp
+    }
+}
+
+pub fn save(player: Player) -> i32 {
+    val view: Child = player;
+    BOXES = [view];
+    PLAYERS = [player];
+    var held = player;
+    CELLS = [|| held];
+    held = player;
+    view.read()
+}
+
+pub fn ancestor() -> i32 {
+    BOXES[0].constant()
+}
+
+pub fn dynamic() -> i32 {
+    BOXES[0].touch()
+}
+
+pub fn from_array() -> i32 {
+    val view: Child = PLAYERS[0];
+    view.constant()
+}
+
+pub fn from_cell() -> i32 {
+    val view: Child = CELLS[0]();
+    view.touch()
+}
+
+pub fn effects() -> i32 {
+    EFFECTS
+}

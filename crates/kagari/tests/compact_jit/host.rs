@@ -1,7 +1,7 @@
 //! Managed Host proxies, live access and direct export across native and mixed calls.
 use super::{
-    DATA, MICRO_N, compile, counted_entries, function_ref, instructions, opcode_pc,
-    release_lowering, source_expression,
+    DATA, MICRO_N, compile, counted_entries, function_ref, instructions, opcode_pc, patch,
+    release_lowering, source_expression, tiered,
 };
 use kagari::{
     JitMode,
@@ -16,6 +16,7 @@ use kagari_base::{
 };
 use kagari_bytecode::{
     native::jit,
+    verify::VerifiedCompactProgram,
     word::{Opcode, Operands},
 };
 use kagari_exec::{
@@ -29,7 +30,7 @@ use kagari_exec::{
     },
     heap::ArrayKind,
     ids::FunctionRef,
-    jit::{ConstructorKind, JitInstruction, JitSlot},
+    jit::{CallTarget, ConstructorKind, JitInstruction, JitSlot},
 };
 use kagari_runtime::{
     compact::{
@@ -203,8 +204,7 @@ fn check_stored_export(
     assert_stale(&mut actor, &live);
 }
 
-#[test]
-fn scoped_host_reference_returns_internally_but_cannot_escape_to_rust() {
+fn host_program(source: &str) -> (VerifiedCompactProgram, ExecutableModule) {
     let cancel = CancellationToken::default();
     let declaration = Player::declaration();
     let owner = declaration.module().clone();
@@ -266,8 +266,7 @@ fn scoped_host_reference_returns_internally_but_cannot_escape_to_rust() {
         )
         .unwrap();
     let client =
-        SourceFile::new_in_module("memory:///reference-host-client.kgr", HOST_CLIENT, client)
-            .unwrap();
+        SourceFile::new_in_module("memory:///reference-host-client.kgr", source, client).unwrap();
     let entry = client.id();
     let checked = session
         .compile_snapshot(
@@ -277,6 +276,140 @@ fn scoped_host_reference_returns_internally_but_cannot_escape_to_rust() {
         )
         .unwrap();
     let product = prepare(&checked, &release_lowering(&cancel)).unwrap();
+    (product, contract)
+}
+
+#[test]
+fn host_dispatch_checks_live_receivers_before_entering_script() {
+    const SOURCE: &str = include_str!("../fixtures/embedding/jit/host-interface.kgr");
+    let cancel = CancellationToken::default();
+    let (next, _) = host_program(&SOURCE.replace("19", "37"));
+    let method = function_ref(&next, "constant").index();
+    for mode in [JitMode::Eager, JitMode::Tiered] {
+        let (product, contract) = host_program(SOURCE);
+        let cases = ["ancestor", "dynamic", "from_array", "from_cell"]
+            .map(|name| (name, opcode_pc(&product, name, Opcode::CallInterface)));
+        opcode_pc(&product, "save", Opcode::MakeCellRef);
+        for name in ["from_array", "from_cell"] {
+            opcode_pc(&product, name, Opcode::MakeInterface);
+            let id = function_ref(&product, name);
+            assert!(
+                product
+                    .known_receivers()
+                    .iter()
+                    .any(|site| site.function == id)
+            );
+            let body = jit::project(&product, id, &cancel).unwrap();
+            assert!(
+                body.blocks
+                    .iter()
+                    .flat_map(|block| &block.instructions)
+                    .any(|op| {
+                        matches!(op, JitInstruction::Call(site) if matches!(site.target,
+                    CallTarget::Interface { implementation: None, .. }))
+                    }),
+                "{name}"
+            );
+        }
+        let (engine, schema) = HostPackage::install_with_providers(
+            CompactProviders::core(&cancel).unwrap(),
+            slice::from_ref(&contract),
+            &cancel,
+            |package| {
+                let schema = package.bind_type::<i32>(&Player::declaration())?;
+                package.bind_field(
+                    &contract.host_fields[0],
+                    HostFieldBinding::new(|hp: &i32| Ok(*hp)),
+                )?;
+                Ok(schema)
+            },
+        )
+        .unwrap();
+        let program = with_jit(engine, mode)
+            .unwrap()
+            .link(product, &cancel)
+            .unwrap()
+            .into_shared();
+        let mut actor = program.runtime(Default::default());
+        let save = program.bind::<(HostRoot<Player>,), i32>("save").unwrap();
+        let scoped = program
+            .bind_scoped::<i32, (), i32>("save", &schema)
+            .unwrap();
+        let effects = program.bind::<(), i32>("effects").unwrap();
+        let calls = cases.map(|(name, pc)| (program.bind::<(), i32>(name).unwrap(), name, pc));
+        let warm = |actor: &mut Runtime, constant| {
+            for ((call, name, _), expected) in calls.iter().zip([constant, 23, constant, 23]) {
+                tiered::until(|| {
+                    actor.start_backend_observation();
+                    assert_eq!(actor.call(*call, ()).unwrap(), expected, "{name}");
+                    let counts = actor.take_backend_observation().unwrap();
+                    counts.jit > 0 && counts.interpreted == 0
+                });
+            }
+        };
+        let stale = |actor: &mut Runtime| {
+            let prior = actor.call(effects, ()).unwrap();
+            for &(call, name, pc) in &calls {
+                // A freshly captured closure can still be cold after publication.
+                tiered::until(|| {
+                    actor.start_backend_observation();
+                    let error = actor.call(call, ()).unwrap_err();
+                    let counts = actor.take_backend_observation().unwrap();
+                    assert_eq!(error.kind(), RuntimeErrorKind::HostCallFailure);
+                    assert_eq!(error.to_string(), "stale Host capability");
+                    let at = error.location().unwrap();
+                    assert_eq!(at.function().declaration.name(), Some(name));
+                    assert_eq!(at.word_pc(), pc, "{name}");
+                    assert_eq!(actor.call(effects, ()).unwrap(), prior);
+                    counts.jit > 0 && counts.interpreted == 0
+                });
+            }
+        };
+        let owner = actor.register_host::<Player, _>(&schema, 42_i32).unwrap();
+        let root = actor.root_host(&owner).unwrap();
+        assert_eq!(actor.call(save, (&root,)).unwrap(), 42);
+        drop(root);
+        actor.collect_idle().unwrap();
+        warm(&mut actor, 19);
+        let (patch, owners) = patch::replacement(next.program(), method, &cancel);
+        let bytes = patch
+            .encode(program.patch_predecessor().unwrap(), &cancel)
+            .unwrap();
+        let update = program
+            .patch_base()
+            .prepare_bytes(&bytes, &owners, &cancel)
+            .unwrap();
+        program.publish(update).unwrap();
+        warm(&mut actor, 37);
+        actor.remove_host(&owner).unwrap();
+        let replacement = actor.register_host::<Player, _>(&schema, 53_i32).unwrap();
+        actor.collect_idle().unwrap();
+        stale(&mut actor);
+        actor.remove_host(&replacement).unwrap();
+        tiered::until(|| {
+            actor.start_backend_observation();
+            assert_eq!(
+                actor
+                    .scope_host_with_cancel(&scoped, &mut 17_i32, (), &cancel)
+                    .unwrap(),
+                17
+            );
+            let counts = actor.take_backend_observation().unwrap();
+            counts.jit > 0 && counts.interpreted == 0
+        });
+        let replacement = actor.register_host::<Player, _>(&schema, 61_i32).unwrap();
+        actor.collect_idle().unwrap();
+        stale(&mut actor);
+        actor.remove_host(&replacement).unwrap();
+    }
+}
+
+#[test]
+fn scoped_host_reference_returns_internally_but_cannot_escape_to_rust() {
+    let cancel = CancellationToken::default();
+    let (product, contract) = host_program(HOST_CLIENT);
+    let declaration = Player::declaration();
+    let field = &contract.host_fields[0];
     opcode_pc(&product, "middle", Opcode::FormatBuiltin);
     opcode_pc(&product, "observe", Opcode::HostGetFieldScalar);
     let capture_site = |name, named| {
@@ -343,7 +476,7 @@ fn scoped_host_reference_returns_internally_but_cannot_escape_to_rust() {
         |package| {
             let schema = package.bind_type::<i32>(&declaration)?;
             package.bind_field(
-                &field,
+                field,
                 HostFieldBinding::new(move |hp: &i32| {
                     if *hp == CANCEL_HP {
                         request.cancel();
