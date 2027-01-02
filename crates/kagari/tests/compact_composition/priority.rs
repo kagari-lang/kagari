@@ -3,7 +3,7 @@ use kagari::engine::source::SourceSession;
 use kagari_base::cancellation::CancellationToken;
 use kagari_exec::abi::native_call::EXECUTION_CANCELLATION;
 use kagari_runtime::{
-    compact::{ExecutionError, Program, RuntimeLimits},
+    compact::{DriveStatus, ExecutionError, Program, RuntimeLimits},
     error::RuntimeErrorKind::{self, Cancelled, HostCallFailure, ScriptPanic},
 };
 use kagari_stdlib::{io, portable};
@@ -61,6 +61,55 @@ fn exercise(program: &Program, jit: bool, active: &Mutex<CancellationToken>) {
     assert_eq!(counts.interpreted > 0, !jit, "{counts:?}");
 }
 
+fn check_uncommitted_push(program: &Program) {
+    let seed = program.bind::<(), ()>("full_heap").unwrap();
+    let grow = program.bind::<(), ()>("grow_heap").unwrap();
+    let clean = program.bind::<(), i32>("clean_heap").unwrap();
+    // Old and new reference buffers alone need 12 KiB together.
+    let mut limited = program.runtime(RuntimeLimits {
+        max_heap_bytes: 10 * 1024,
+        ..Default::default()
+    });
+    limited.call(seed, ()).unwrap();
+    limited.collect_idle().unwrap();
+    let error = limited.call(grow, ()).unwrap_err();
+    assert_eq!(error.kind(), RuntimeErrorKind::ResourceLimitExceeded);
+    assert_eq!(
+        error.location().unwrap().function().declaration.name(),
+        Some("grown_buffer")
+    );
+    limited.collect_idle().unwrap();
+    assert_eq!(limited.call(clean, ()).unwrap(), 0);
+    if EXECUTION_CANCELLATION {
+        let mut actor = program.runtime(Default::default());
+        actor.call(seed, ()).unwrap();
+        let task = actor
+            .submit(
+                program.bind_async::<(), ()>("interrupt_growth").unwrap(),
+                (),
+            )
+            .unwrap();
+        let mut cancelled = false;
+        let status = actor
+            .drive_observed(&mut |point| {
+                let site = point.site(0).unwrap();
+                if site.pc == 0 && site.function.declaration.name() == Some("grown_buffer") {
+                    cancelled = true;
+                    task.cancel();
+                }
+            })
+            .unwrap();
+        assert!(cancelled);
+        assert_eq!(status, DriveStatus::Idle);
+        assert_eq!(
+            task.outcome().unwrap().result().unwrap_err().kind(),
+            Cancelled
+        );
+        actor.collect_idle().unwrap();
+        assert_eq!(actor.call(clean, ()).unwrap(), 0);
+    }
+}
+
 fn check_release(program: &Program) {
     let release = program.bind::<(bool,), ()>("release").unwrap();
     let pressure = program.bind::<(u64, u64), ()>("pressure").unwrap();
@@ -105,6 +154,7 @@ fn heap_comparisons_preserve_members_and_release_exclusive_access() {
         for input in [image.into_parts().0, load(&bytes, &cancel)] {
             let program = engine.link(input, &cancel).unwrap();
             exercise(&program, jit, &active);
+            check_uncommitted_push(&program);
             check_release(&program);
         }
     }

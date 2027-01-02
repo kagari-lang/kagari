@@ -6,7 +6,7 @@ use super::{append_sequence_item, reservation_capacity, sequence_capacity};
 
 use crate::collections::FUSED_INDEX;
 
-use alloc::buffer::{Buffer, Guard};
+use alloc::buffer::Buffer;
 
 use alloc::string::{String, StringBuilder};
 
@@ -44,7 +44,6 @@ pub struct VecDeque<T> {
     var head: u64,
     var length: u64,
     var revision: u64,
-    val guard: Guard,
 }
 
 /// Structural edits invalidate a live cursor. Once `next` returns `None`,
@@ -64,12 +63,11 @@ impl<T> VecDeque<T> {
     /// Constructs an empty deque with room for at least `capacity` elements.
     pub fn with_capacity(capacity: u64) -> Self {
         val buffer: Buffer<T> = Buffer::new(capacity);
-        VecDeque<T> { buffer, head: 0u64, length: 0u64, revision: 0u64, guard: Guard::new() }
+        VecDeque<T> { buffer, head: 0u64, length: 0u64, revision: 0u64 }
     }
 
     /// Number of elements that fit without growing the buffer.
     pub fn capacity(self) -> u64 {
-        self.guard.check_read();
         self.buffer.capacity()
     }
 
@@ -85,7 +83,6 @@ impl<T> VecDeque<T> {
     }
 
     fn reserve_more(self, additional: u64, exact: bool) {
-        self.guard.check_write();
         val capacity = self.buffer.capacity();
         val needed = reservation_capacity(capacity, self.length, additional, exact);
         if needed > capacity {
@@ -96,7 +93,6 @@ impl<T> VecDeque<T> {
 
     /// Returns the current number of elements, regardless of reserved space.
     pub fn len(self) -> u64 {
-        self.guard.check_read();
         self.length
     }
 
@@ -124,7 +120,6 @@ impl<T> VecDeque<T> {
     /// }
     /// ```
     pub fn get(self, index: u64) -> Option<T> {
-        self.guard.check_read();
         if index >= self.length {
             return None;
         }
@@ -197,7 +192,6 @@ impl<T> VecDeque<T> {
 
     /// Appends in encounter order. Completed pushes survive a later failure of the source.
     pub fn extend<M: Iterable<Item = T>>(self, source: M) {
-        self.guard.check_write();
         for item in source {
             self.push_back(item);
         }
@@ -214,7 +208,6 @@ impl<T> VecDeque<T> {
     }
 
     fn rotate(self, count: u64, right: bool) {
-        self.guard.check_write();
         val length = self.length;
         if count > length {
             alloc::buffer::fail_bounds();
@@ -299,7 +292,6 @@ impl<T> VecDeque<T> {
 
     /// Removes all elements without releasing capacity. Invalidates cursors.
     pub fn clear(self) {
-        self.guard.check_write();
         val revision = self.revision + 1u64;
         if revision == 0u64 {
             core::iter::fail_overflow();
@@ -317,7 +309,6 @@ impl<T> VecDeque<T> {
     }
 
     fn check_revision(self, revision: u64) {
-        self.guard.check_read();
         if self.revision != revision {
             alloc::buffer::fail_revision();
         }
@@ -341,7 +332,6 @@ impl<T> VecDeque<T> {
     }
 
     fn push_end(self, value: T, front: bool) {
-        self.guard.check_write();
         val length = self.length + 1u64;
         val revision = self.revision + 1u64;
         if revision == 0u64 {
@@ -372,7 +362,6 @@ impl<T> VecDeque<T> {
     }
 
     fn pop_end(self, front: bool) -> Option<T> {
-        self.guard.check_write();
         if self.length == 0u64 {
             return None;
         }
@@ -446,7 +435,6 @@ impl<T> Index<u64> for VecDeque<T> {
 
     /// Reads from the front and traps on an out-of-range offset.
     fn index(self, key: u64) -> T {
-        self.guard.check_read();
         if key >= self.length {
             alloc::buffer::fail_bounds();
         }
@@ -456,7 +444,6 @@ impl<T> Index<u64> for VecDeque<T> {
 
 impl<T> IndexSet<u64, T> for VecDeque<T> {
     fn index_set(self, key: u64, value: T) {
-        self.guard.check_write();
         if key >= self.length {
             alloc::buffer::fail_bounds();
         }
@@ -470,7 +457,6 @@ impl<T> Iterable for VecDeque<T> {
 
     /// Starts a new live cursor without taking a snapshot.
     fn iter(self) -> DequeIter<T> {
-        self.guard.check_read();
         DequeIter<T> { values: self, index: 0u64, revision: self.revision }
     }
 }

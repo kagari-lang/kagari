@@ -353,8 +353,8 @@ the commit changes neither value nor cursor revision.
 
 A deque is a shared double-ended sequence, not a `List` or `MutableList`.
 `Index<u64, Output = T>` and `IndexSet<u64, T>` use a zero-based offset from
-the front, even across a wrap. Replacement checks the current write guard and
-logical bounds before computing the physical slot from the current head and
+the front, even across a wrap. Replacement checks logical bounds before
+computing the physical slot from the current head and
 capacity. It preserves length, order and cursor revision. Reads and writes at
 offsets at or beyond `len()` trap with `HostCallFailure`.
 `get` uses the same offset; missing entries, including the
@@ -442,6 +442,7 @@ A failed comparison leaves every element present at its start in the heap,
 possibly reordered. In particular a new item already appended by `push` stays
 in the heap, and `pop` does not remove its result until sifting succeeds.
 Cancellation preserves completed edits, including a committed removal.
+A failed append or initial swap does not make an ordered heap require repair.
 After interruption, `len`, `is_empty`, `iter` and `clear` need no comparisons.
 The next `peek`, `push` or `pop` first restores potentially broken heap order
 in linear time. If repair fails, the same recovery rule applies again.

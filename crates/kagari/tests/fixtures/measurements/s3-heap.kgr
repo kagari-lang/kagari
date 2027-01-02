@@ -142,6 +142,30 @@ pub fn pressure(size: u64, expected: u64) {
     assert_eq(bytes[size - 1u64], 42u8);
 }
 
+pub fn full_heap() {
+    HEAP = BinaryHeap::new();
+    for _ in 0..512 {
+        HEAP.push(HIGH);
+    }
+    SAVED = HEAP.iter();
+    COMPARISONS = 0;
+}
+
+pub fn grow_heap() {
+    HEAP.push(HIGH);
+}
+
+pub async fn interrupt_growth() {
+    grow_heap();
+}
+
+pub fn clean_heap() -> i32 {
+    assert_eq(HEAP.len(), 512u64);
+    assert(HEAP.peek().unwrap() === HIGH);
+    assert(SAVED.next().unwrap() === HIGH);
+    COMPARISONS
+}
+
 pub fn stale() {
     SAVED.next();
 }

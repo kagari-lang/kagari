@@ -77,8 +77,12 @@ impl<T> BinaryHeap<T> where T: Ord {
         self.repair();
         val items = self.items;
         var child = items.len();
-        self.dirty = true;
         items.push(value);
+        if child == 0u64 {
+            self.guard.leave();
+            return;
+        }
+        self.dirty = true;
         while child > 0u64 {
             val parent = (child - 1u64) / 2u64;
             if val Less = items[parent].cmp(items[child]) {
@@ -103,10 +107,15 @@ impl<T> BinaryHeap<T> where T: Ord {
             return None;
         }
         val last = length - 1u64;
-        self.dirty = true;
+        if last == 0u64 {
+            val result = self.items.pop();
+            self.guard.leave();
+            return result;
+        }
         // Park the maximum outside the sift range, but keep it rooted and
         // visible to recovery until every comparison has succeeded.
         self.items.swap(0u64, last);
+        self.dirty = true;
         self.sift_down(0u64, last);
         val result = self.items.pop();
         self.dirty = false;

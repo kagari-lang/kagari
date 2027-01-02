@@ -990,8 +990,8 @@ cursor on exhaustion. Only a fused cursor bypasses collection read checks.
   or back edge between mutation and publication. Rejection alone does not
   invalidate a cursor. See [failure and quota semantics](../spec/collection-access.md#foundation-algorithms).
 - [VecDeque](../../library/std/std/collections/sequence/deque.kgr) owns the
-  head and circular addressing. `index_set` checks the write guard and logical
-  bounds before translating the offset from the current head. Replacement
+  head and circular addressing. `index_set` checks logical bounds before
+  translating the offset from the current head. Replacement
   preserves length, order and revision. Growth copies the live runs in
   logical order; removal releases the vacated edge.
 - [HashMap](../../library/std/std/collections/hash/map.kgr) and
@@ -1014,12 +1014,12 @@ cursor on exhaustion. Only a fused cursor bypasses collection read checks.
   positional reads need only the dense rows. A cancellation during repair
   cannot expose a stale bucket to a lookup. Swap removal updates one position.
 - [BinaryHeap](../../library/std/std/collections/heap.kgr) owns a private Vec
-  and an exclusive comparison guard. Mark order dirty before editing and
-  clear the flag only after sifting completes. Floyd heapification repairs
+  and an exclusive comparison guard. Mark order dirty only after an append
+  or swap that requires sifting; clear it after success. Floyd heapification repairs
   dirty storage and builds fresh heaps. Sifting swaps whole slots, never
   leaving a hole. Pop parks the maximum at the end until the prefix is ready.
 - [BitSet](../../library/std/std/collections/bit_set.kgr) packs 64 indices per
-  private `Vec<u64>` word. Derive cardinality and search positions from the
+  private `Buffer<u64>` word. Derive cardinality and search positions from the
   words using bit counts rather than maintaining a second membership index.
 
 Cursors retain the object and logical position, not a backing pointer. They
