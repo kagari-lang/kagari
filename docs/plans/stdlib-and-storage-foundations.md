@@ -105,12 +105,8 @@ without bumping format or ABI versions.
 
 ### Deferred timing acceptance
 
-- Step 5: retain the pre-collection revision. In an isolated window run
-  [fixed batches](../../benchmarks/README.md#storage-baseline) B/B first,
-  then all 120 pairs against [initial controls](../performance/collections.md#storage-foundation-controls)
-  rebuilt with the same harness. Resolve the single-call timing exceptions
-  before accepting the refreshed baseline.
-- Steps 6–13: preserve independent revisions for matched Release comparisons.
+- Steps 6–13: preserve independent revisions for matched Release comparisons
+  starting from the [pre-collection baseline](../performance/collections.md#pre-collection-comparison).
   Only timing and measurement-dependent selection may wait. Keep the 1.05
   median paired ratio gate, all samples and negative controls. Do not merge
   experimental winners or retire this plan before the relevant evidence.

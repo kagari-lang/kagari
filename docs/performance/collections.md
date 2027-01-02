@@ -86,20 +86,32 @@ hot work; it cannot determine the contribution of placement versus jitter.
 
 ### Pre-collection comparison
 
-The initial controls versus `b57fac866` used the same single-call protocol,
-Release toolchain, machine and affinity above, with warm dependencies and
-other projects running. Across seven pairs, 118/120 met 1.05. Cancellation-off
-JIT mapping without Host reached 1.0569 and VM Product 17 with unused Host
-1.0764. Both work vectors matched apart from the retired walk counter. The
-fifth candidate process also slowed on adjacent unrelated JIT cases. Neither
-system load nor identical instructions across the Host rewrite were established;
-these timings are inconclusive, not an accepted comparison for collection edits.
+Use `c94e3cafa` as the pre-collection baseline. Rebuild `5d2e111b7` with
+only the same [fixed batches](../../benchmarks/README.md#storage-baseline)
+and thread CPU observation, retaining its original visit counter. Same machine,
+toolchain, locked Release profile, features, default jobs and affinity as above;
+fresh target per revision, warm dependencies between feature builds. Seven
+alternating pairs per cell, equal-length paths, cancellation off/on, all three
+Host states. Each matrix includes 18,480 batches; no sample exclusions.
 
-Revoked mapping replays fell from 2,536 to 6, repeated references from 1,001
-to 2. Without issuance the latter now uses two Native calls instead of one
-and two JIT replays instead of one. Neither workload increased managed
-allocations, charged bytes or collections. Timing acceptance uses matched
-[fixed batches](../../benchmarks/README.md#storage-baseline).
+| Warm comparison | Median batch | Mean system / CPU 7 load | Cells ≤ 1.05 | Highest paired median |
+| --- | ---: | ---: | ---: | ---: |
+| Identical `c94e3cafa` binaries | 6.829 ms | 15.28% / 1.72% | 120/120 | 1.0418 |
+| `c94e3cafa` / initial | 6.998 ms | 14.90% / 1.48% | 120/120 | 1.0469 |
+
+The two inconclusive single-call controls with cancellation off (JIT mapping
+without Host and VM Product 17 with unused Host) measured 0.9987 and 0.9732.
+After revocation, JIT mapping measured 0.1593/0.1589 and repeated references
+0.0061/0.0077 (off/on). Their replays fell from 2,536 to 6 and 1,001 to 2.
+Without issuance, repeated references on JIT now use two Native calls and
+replays instead of one each. With cancellation, JIT Product 2/3 measured
+0.0495–0.0509 across Host states. No negative control added work; allocations,
+charged bytes and collections matched in all 120 cells.
+
+Separate export medians (off/on) were 145.66/150.92 ms initially and
+151.77/157.20 ms on the baseline. Across Host and cancellation configurations,
+stripped VM load/link took 2.58–2.70 vs 2.56–2.66 ms, eager Cranelift
+84.38–102.70 vs 84.54–102.72 ms. None enter the warm ratios.
 
 ## Spatial neighborhood selection
 
