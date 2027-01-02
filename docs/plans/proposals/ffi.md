@@ -1,6 +1,6 @@
-# C ABI and Cross-Language SDK Architecture (`FFI00`–`FFI08b`)
+# C ABI and Cross-Language SDK Architecture (`FFI00`–`FFI09`)
 
-**FFI00–FFI08b implemented (89 C11 exports in `crates/kagari-capi`).** The
+**FFI00–FFI09 implemented (89 C11 exports in `crates/kagari-capi`).** The
 [embedding API](../../spec/embedding-api.md),
 [generated C11 header](../../../crates/kagari-capi/include/kagari.h),
 [Host interop](../../spec/host-interop.md) and [packages](../../spec/packages.md)
@@ -12,8 +12,9 @@ Cross-language SDKs follow **two complementary routes**, both strictly above
 the public Rust SDK (`crates/kagari`, including `kagari::advanced`):
 
 1. **Unified C11 ABI (`crates/kagari-capi`):** powers **C / C++20**,
-   **C# (.NET 8+ / Unity / Godot)**, **Go**, **Java (JDK 22+ FFM)**, and
-   **Kotlin Multiplatform (JVM, Android, iOS/Desktop Native)**, plus zero-cost
+   **C# (.NET 8+ / Unity / Godot)**, **Go**, **Java (JDK 22+ FFM)**,
+   **Kotlin Multiplatform (JVM, Android, iOS/Desktop Native)**, and
+   **Dart / Flutter (`dart:ffi`)**, plus zero-cost
    C11 consumers such as Swift and Zig.
 2. **Direct Rust SDK bindings:** powers **Python (`PyO3` / `maturin`)** and
    **TypeScript / Node.js / Bun (`napi-rs`)**, reusing the same public dynamic
@@ -87,6 +88,7 @@ flowchart TD
     JAVA["Java (JDK 22+, FFI08a)<br/>Header-generated FFM (Panama) + kagari-java"]
     KMP["Kotlin Multiplatform (FFI08b)<br/>commonMain + coroutines (kagari-kotlin)"]
     KMP_AND["androidMain<br/>thin JNI shim -> kagari.h (AAR)"]
+    DART["Dart / Flutter (FFI09)<br/>dart:ffi + NativeCallable"]
 
     PY["Python (3.11+ abi3 / 3.10+)<br/>PyO3 + maturin wheels"]
     TS["TypeScript / Node.js / Bun<br/>napi-rs + prebuilt .node"]
@@ -103,6 +105,7 @@ flowchart TD
     KMP -- "nativeMain (cinterop)" --> CAPI
     KMP -- "androidMain" --> KMP_AND
     KMP_AND --> CAPI
+    DART --> CAPI
     CAPI --> SDK
     PY --> SDK
     TS --> SDK
@@ -119,6 +122,7 @@ flowchart TD
 | **T2** | `bindings/go/` (Go) | Official (via `kagari-capi`) | `cgo` package (`kagari-go`), `uintptr_t` / C-boxed `cgo.Handle`, `context.Context` cancellation, non-lossy `wakeCh` + goroutine `Completer` | Casting `cgo.Handle` directly to `unsafe.Pointer` or sharing one `*Runtime` concurrently |
 | **T2** | `bindings/java/` (Java, `FFI08a`) | Official (via `kagari-capi`) | JDK 22+ FFM (generated from `kagari.h`), thread-safe `Arena` lifecycle, upcall stubs tied to provider lifetime, `CompletableFuture` bridge | Handwritten JNI C glue for JDK 22+, `Arena.ofConfined()` on migratory executors, or `.join()` on the actor executor |
 | **T2** | `bindings/kotlin/` (Kotlin Multiplatform, `FFI08b`) | Official (via `FFI08a` + `kagari-capi`) | Shared `commonMain` `AutoCloseable` DSL + `kotlinx.coroutines` actor bridge over `jvmMain` (FFM), `nativeMain` (`cinterop` + `StableRef`), and `androidMain` (thin JNI AAR) | Calling `Runtime` concurrently outside its single-lane dispatcher, enabling JIT on iOS, or assuming FFM exists on Android ART |
+| **T2** | `bindings/dart/` (Dart / Flutter, `FFI09`) | Official (via `kagari-capi`) | Header-generated `dart:ffi`, isolate-owned handles, revocable numeric loans, `Future<T>` driver | Foreign-thread `isolateLocal` calls, escaping borrowed native views, actor mutation from finalizers |
 | **T3** | Swift / Zig / Odin | Community (via `kagari.h`) | Direct C11 header consumption (`@cImport` / Swift C interop); minimal smoke examples only | Heavy handwritten wrapper maintenance in core repo |
 
 ### Ergonomic DX guidelines
@@ -1098,6 +1102,52 @@ suspend fun runExample(packageBytes: ByteArray, patchBytes: ByteArray, owners: L
   `wasmJsMain` target over the browser Wasm runtime without changing the
   `commonMain` API.
 
+### 7.8 Dart & Flutter (`bindings/dart/`, `FFI09`)
+
+[The Dart package](../../../bindings/dart/) uses `dart:ffi` directly. Its
+header generator and freshness test cover all 89 exports, 61 constants, 11
+record layouts and 9 callback signatures. `KagariLibrary.open(path)` selects
+an explicit library; otherwise `KAGARI_CAPI_LIB` overrides platform lookup.
+
+```dart
+import 'dart:typed_data';
+import 'package:kagari/kagari.dart';
+
+Future<int> fetch(Uint8List package, Future<int> Function(int) request) async {
+  final integer = KagariSignature([KagariType.i32], KagariType.i32);
+  final engine = KagariEngine.build((b) {
+    b.module('game', (m) {
+      m.pendingFn('request', integer, (args, cancel) => request(args.single as int));
+    });
+  });
+  return engine.useAsync((e) => e.loadBytes(package).useAsync((program) {
+    final fn = program.bindAsync('fetch', signature: integer);
+    return fn.useAsync((f) => program.createRuntime().useAsync((actor) =>
+        actor.callAsync<int>(f, args: [41], timeout: const Duration(seconds: 2))));
+  }));
+}
+```
+
+- Keep an installation and its actors on one Dart isolate. Synchronous
+  providers, pending startup, individual Host members and array visitors use
+  `NativeCallable.isolateLocal`. Engine disposal alone cannot close callbacks
+  still owned by a program or actor. Userdata IDs are not Dart heap pointers.
+- `NativeCallable.listener` posts wake and final-release notifications from
+  native threads to the isolate. The driver polls tasks independently, drives
+  runnable work and re-arms before sleeping. `callAsync` cancellation and its
+  `timeout` request task cancellation and drive retirement; wrapping a Future
+  in Dart's `Future.timeout` alone does not cancel native work. Pending providers
+  copy arguments and retain the endpoint across `await`.
+- Use `dispose`, `use` or `useAsync` for deterministic release. Retain borrowed
+  callback arguments through `KagariContext.retain`. A `withSlice` BX01 loan
+  expires on return or throw: later access raises `StateError`. Only the copy
+  from `toTypedList()` can escape. Use `BigInt` or `KagariU64` for unsigned
+  values above the signed Dart `int` range; `KagariU64.fromBits` reinterprets
+  a signed bit pattern without clipping.
+- Flutter mobile deployments use `--no-default-features --features stdlib,cancellation`.
+  Package `libkagari_capi.so` for Android. On iOS statically link
+  `libkagari_capi.a` and retain/export the C symbols for `DynamicLibrary.process()`.
+
 ## 8. Build Profiles, Packaging, and Symbol Hygiene
 
 | Build Artifact | Cargo Features (`kagari-capi`) | Intended Host |
@@ -1106,6 +1156,7 @@ suspend fun runExample(packageBytes: ByteArray, patchBytes: ByteArray, owners: L
 | `libkagari` (default prod) | `--no-default-features --features jit,stdlib` | Production C++/C#/Go/Java/Kotlin JVM servers loading `.kapp` / `.kbc` |
 | `libkagari-interp` (no JIT) | `--no-default-features --features stdlib,cancellation` | iOS (`libkagari_capi.a` in XCFramework for Kotlin/Native & Unity mobile), consoles, restricted W^X environments |
 | `kagari-android.aar` (`jniLibs/{arm64-v8a,x86_64}`) | `--no-default-features --features stdlib,cancellation` | Android API 24+ / ART via thin JNI shim forwarding to `kagari.h` |
+| Flutter Android `.so` / iOS `.a` | `--no-default-features --features stdlib,cancellation` | Interpreter-only, direct `dart:ffi` on 64-bit mobile targets |
 | `libkagari-full` | `--features source,jit,stdlib` | Dev servers, tools, Python/Node wheels, JVM/desktop hosts compiling `.kgr` directly |
 | `+ cancellation` | Optional `--features cancellation` | Hosts requiring cooperative loop/call interruption |
 
@@ -1123,7 +1174,7 @@ suspend fun runExample(packageBytes: ByteArray, patchBytes: ByteArray, owners: L
   optional LLVM AOT/JIT producer stays isolated behind opt-in features.
 - Verify `cbindgen`-generated `include/kagari.h` freshness in CI.
 
-## 9. Staged Implementation Plan (`FFI00`–`FFI08b`)
+## 9. Staged Implementation Plan (`FFI00`–`FFI09`)
 
 | Phase | Scope | Primary Deliverables | Exit Verification |
 | --- | --- | --- | --- |
@@ -1139,6 +1190,7 @@ suspend fun runExample(packageBytes: ByteArray, patchBytes: ByteArray, owners: L
 | **FFI07** *(Implemented)* | Go Binding (**T2**) | `bindings/go/` (`cgo`, C-boxed `cgo.Handle`, synchronized cancel watcher, non-lossy `wakeCh`) | `go test -race` suite: multi-actor goroutine fan-out, handle teardown, `context.WithTimeout` cancellation, goroutine async RPC + Proto bytes |
 | **FFI08a** *(Implemented)* | Java Binding (**T2**) | Header-generated `bindings/java/` (`kagari-java`) (JDK 22+ FFM, thread-safe `Arena`, provider-scoped upcall stubs, off-heap buffers, `CompletableFuture`) | JUnit 5 suite: executor thread safety (no `.join()` deadlock), upcall lifetime past `Engine.close()`, async RPC, hot reload across calls |
 | **FFI08b** *(Implemented; Apple targets and Android device pending CI)* | Kotlin Multiplatform Binding (**T2**) | `bindings/kotlin/` (`kagari-kotlin`): shared `commonMain` `AutoCloseable` DSL + `kotlinx.coroutines` serialized-dispatcher actor bridge; `jvmMain` over `FFI08a`; `nativeMain` via Kotlin/Native `cinterop` + `StableRef` (`libkagari_capi.a` / iOS XCFramework, interpreter-only); `androidMain` via thin JNI AAR (`jniLibs/{arm64-v8a,x86_64}`) | JVM 22+ coroutine + structured-cancellation (`withTimeout` -> `kagari_task_cancel`) + reload tests; Kotlin/Native `cinterop` host suite (including `StableRef` teardown and `cinterop` header freshness); Android instrumented/Robolectric or ABI smoke verification for the JNI bridge |
+| **FFI09** *(Implemented; non-Windows and Flutter device checks pending CI)* | Dart & Flutter Binding (**T2**) | `bindings/dart/` (`package:kagari`), generated `dart:ffi`, isolate-local providers, revocable BX01 slices and one-shot `Future` driver | Full/minimal `dart test`, header sync and Dart native AOT smoke; mobile packaging and device checks in CI |
 
 ### Cross-Cutting Negative & Soundness Verification Checklist
 
