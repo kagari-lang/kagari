@@ -1,0 +1,28 @@
+[package]
+name = "kagari-wasm-aot"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+publish = false
+
+[features]
+cancellation = ["kagari-exec/cancellation"]
+guest-test = []
+
+[dependencies]
+kagari-base.workspace = true
+kagari-bytecode.workspace = true
+kagari-exec.workspace = true
+blake3 = "1"
+wasmparser = "0.264"
+wasmtime = { version = "52", default-features = false, features = ["runtime", "cranelift", "std"] }
+
+[build-dependencies]
+blake3 = "1"
+
+[dev-dependencies]
+wasm-encoder = "0.264"
+
+[[test]]
+name = "deployment"
+required-features = ["guest-test"]

@@ -120,7 +120,8 @@ fn callee_metadata_is_rejected_with_both_digests_intact_before_opening_the_dll()
         *hash(&bytecode).as_bytes(),
         bodies,
     );
-    manifest.image_digest = image_digest(manifest.updates, NOT_DLL, &cancel).unwrap();
+    manifest.deployment.image_digest =
+        image_digest(manifest.identity.updates, NOT_DLL, &cancel).unwrap();
     fs::write(directory.0.join(BYTECODE_FILE), &bytecode).unwrap();
     fs::write(directory.0.join(IMAGE_FILE), NOT_DLL).unwrap();
     write_manifest(&directory.0, &manifest);
@@ -168,14 +169,14 @@ fn callee_metadata_is_rejected_with_both_digests_intact_before_opening_the_dll()
         assert!(error.0.starts_with("open Compact DLL:"), "{error}");
     }
 
-    manifest.updates = UpdateMode::Reloadable;
+    manifest.identity.updates = UpdateMode::Reloadable;
     write_manifest(&directory.0, &manifest);
     let error = verify_deployment(&directory.0, &cancel).unwrap_err();
     assert_eq!(error.0, "bundle image is empty or its digest differs");
-    manifest.updates = UpdateMode::Static;
+    manifest.identity.updates = UpdateMode::Static;
 
-    assert_eq!(manifest.cancellation, EXECUTION_CANCELLATION);
-    manifest.cancellation = !EXECUTION_CANCELLATION;
+    assert_eq!(manifest.identity.cancellation, EXECUTION_CANCELLATION);
+    manifest.identity.cancellation = !EXECUTION_CANCELLATION;
     write_manifest(&directory.0, &manifest);
     let error = verify_deployment(&directory.0, &cancel).unwrap_err();
     assert_eq!(error.0, "bundle execution cancellation policy mismatch");
@@ -185,9 +186,10 @@ fn callee_metadata_is_rejected_with_both_digests_intact_before_opening_the_dll()
         let public_error = unsafe { super::AotBundle::load(&directory.0, &cancel) }.unwrap_err();
         assert_eq!(public_error.0, error.0);
     }
-    manifest.cancellation = EXECUTION_CANCELLATION;
+    manifest.identity.cancellation = EXECUTION_CANCELLATION;
 
     let callee = manifest
+        .identity
         .bodies
         .iter_mut()
         .find(|body| {
@@ -215,13 +217,8 @@ fn callee_metadata_is_rejected_with_both_digests_intact_before_opening_the_dll()
         assert_eq!(public_error.0, error.0);
     }
 
-    write_manifest(
-        &directory.0,
-        &NativeBundleManifest {
-            bytecode_digest: [0; 32],
-            ..manifest
-        },
-    );
+    manifest.identity.bytecode_digest = [0; 32];
+    write_manifest(&directory.0, &manifest);
     assert!(
         verify_deployment(&directory.0, &cancel)
             .unwrap_err()
@@ -331,7 +328,7 @@ fn static_llvm_package_preserves_the_interpreted_caller() {
     .unwrap();
     let manifest = decoded.metadata();
     let mut extra = manifest.clone();
-    extra.bodies.push(NativeBody {
+    extra.identity.bodies.push(NativeBody {
         function: main as u32,
         module: artifact
             .program()
@@ -340,7 +337,7 @@ fn static_llvm_package_preserves_the_interpreted_caller() {
             .index() as u32,
         ..*body
     });
-    extra.bodies.sort_by_key(|b| b.function);
+    extra.identity.bodies.sort_by_key(|b| b.function);
     write_manifest(&output, &extra);
     // The omitted caller has a valid canonical projection. Only the symbol
     // lookup can distinguish this claim from a real machine entry.

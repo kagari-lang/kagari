@@ -9,7 +9,7 @@ publish = false
 crate-type = ["cdylib"]
 
 [features]
-test-host = ["dep:kagari-exec", "dep:kagari-types"]
+test-host = ["dep:kagari-types"]
 gc-stress = ["kagari-runtime/gc-stress"]
 cancellation = ["kagari-runtime/cancellation"]
 
@@ -17,5 +17,5 @@ cancellation = ["kagari-runtime/cancellation"]
 kagari-base.workspace = true
 kagari-bytecode.workspace = true
 kagari-runtime = { workspace = true, features = ["wasm-backend"] }
-kagari-exec = { workspace = true, optional = true }
+kagari-exec.workspace = true
 kagari-types = { workspace = true, optional = true }

@@ -1,0 +1,11 @@
+fn twice(n: i32) -> i32 {
+    n * 2
+}
+
+pub fn run(n: i32) -> i32 {
+    twice(n) + 2
+}
+
+fn main() -> i32 {
+    run(20)
+}

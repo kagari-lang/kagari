@@ -8,17 +8,23 @@ mod evidence;
 mod loan;
 use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::artifact::CompactArtifact;
+use kagari_exec::abi::native_call::EXECUTION_CANCELLATION;
 #[cfg(not(feature = "test-host"))]
 use kagari_runtime::compact::TypedFunc;
 #[cfg(feature = "gc-stress")]
 use kagari_runtime::compact::gc_stress::Schedule;
 use kagari_runtime::{
-    compact::{CompactProviders, Runtime},
+    compact::{CompactProviders, ExecutionError, Runtime},
     error::RuntimeErrorKind,
 };
 use std::cell::RefCell;
 #[cfg(feature = "gc-stress")]
 use std::num::NonZeroU64;
+
+// Admission reads the policy marker before any guest initialization.
+#[unsafe(link_section = "kagari.abi")]
+#[used]
+static POLICY: [u8; 2] = [1, EXECUTION_CANCELLATION as u8];
 
 #[link(wasm_import_module = "driver")]
 unsafe extern "C" {
@@ -44,7 +50,7 @@ struct Actor {
     #[cfg(feature = "test-host")]
     run: loan::Run,
     #[cfg(not(feature = "test-host"))]
-    run: TypedFunc<(i32,), i32>,
+    run: Option<TypedFunc<(i32,), i32>>,
 }
 
 thread_local! {
@@ -84,9 +90,7 @@ pub extern "C" fn kagari_load(limit: u32) -> i32 {
         let Ok(program) = core.into_engine().link(artifact.into_parts().0, &cancel) else {
             return 4;
         };
-        let Ok(run) = program.bind::<(i32,), i32>("run") else {
-            return 5;
-        };
+        let run = program.bind::<(i32,), i32>("run").ok();
         Actor {
             vm: program.runtime(Default::default()),
             run,
@@ -118,22 +122,46 @@ pub extern "C" fn kagari_run(arg: i32) -> u64 {
         let args = (&actor.root, arg);
         #[cfg(not(feature = "test-host"))]
         let args = (arg,);
-        match actor.vm.call_with_cancel(actor.run, args, &cancel) {
+        #[cfg(not(feature = "test-host"))]
+        let Some(run) = actor.run else {
+            return 6 << 32;
+        };
+        #[cfg(feature = "test-host")]
+        let run = actor.run;
+        match actor.vm.call_with_cancel(run, args, &cancel) {
             Ok(n) => u64::from(n as u32),
-            Err(e) => {
-                let tag: u64 = match e.kind() {
-                    RuntimeErrorKind::Cancelled => 1,
-                    RuntimeErrorKind::ScriptTrap => 2,
-                    RuntimeErrorKind::StackOverflow => 3,
-                    RuntimeErrorKind::IndexOutOfBounds => 4,
-                    _ => 5,
-                };
-                (tag << 32)
-                    | e.location()
-                        .map_or(u32::MAX as u64, |at| at.word_pc() as u64)
-            }
+            Err(e) => fault(e),
         }
     })
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn kagari_main() -> u64 {
+    let cancel = CancellationToken::default();
+    ACTIVE.set(cancel.clone());
+    ACTOR.with_borrow_mut(|actor| {
+        let actor = actor.as_mut().expect("installed actor");
+        match actor.vm.run_entry_with_cancel(&cancel) {
+            Ok(value) if value.scalar::<()>().is_some() => 0,
+            Ok(value) => value
+                .scalar::<i32>()
+                .map_or(7 << 32, |n| u64::from(n as u32)),
+            Err(e) => fault(e),
+        }
+    })
+}
+
+fn fault(e: ExecutionError) -> u64 {
+    let tag: u64 = match e.kind() {
+        RuntimeErrorKind::Cancelled => 1,
+        RuntimeErrorKind::ScriptTrap => 2,
+        RuntimeErrorKind::StackOverflow => 3,
+        RuntimeErrorKind::IndexOutOfBounds => 4,
+        _ => 5,
+    };
+    (tag << 32)
+        | e.location()
+            .map_or(u32::MAX as u64, |at| at.word_pc() as u64)
 }
 
 #[unsafe(no_mangle)]

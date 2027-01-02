@@ -254,7 +254,7 @@ impl AotBuild {
                 *hash(&self.bytecode).as_bytes(),
                 bodies,
             );
-            manifest.image_digest = linked.digest;
+            manifest.deployment.image_digest = linked.digest;
             fs::write(staging.join(BYTECODE_FILE), &self.bytecode)?;
             let manifest = bundle::encode_manifest(&manifest, BUILD_CONTRACT)
                 .map_err(|error| AotError(error.to_string()))?;

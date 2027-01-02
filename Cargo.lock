@@ -1277,6 +1277,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "kagari-wasm-aot"
+version = "0.1.0"
+dependencies = [
+ "blake3",
+ "kagari-base",
+ "kagari-bytecode",
+ "kagari-exec",
+ "wasm-encoder",
+ "wasmparser",
+ "wasmtime",
+]
+
+[[package]]
 name = "kagari-wasm-oracle"
 version = "0.1.0"
 dependencies = [
@@ -1292,6 +1305,21 @@ dependencies = [
  "kagari-types",
  "wasmparser",
  "wasmtime",
+]
+
+[[package]]
+name = "kagari-wasm-pack"
+version = "0.1.0"
+dependencies = [
+ "blake3",
+ "kagari",
+ "kagari-base",
+ "kagari-bytecode",
+ "kagari-codegen-wasm",
+ "kagari-exec",
+ "kagari-source",
+ "kagari-wasm-aot",
+ "tempfile",
 ]
 
 [[package]]

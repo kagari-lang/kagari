@@ -1,5 +1,7 @@
 //! Wire codec and pre-load admission for multi-body Compact bundles.
 
+pub mod wasm;
+
 use super::{RootMaps, jit::project, scalar::ProjectionError};
 use crate::verify::{ClosureEntry, VerifiedCompactProgram};
 use kagari_base::cancellation::CancellationToken;
@@ -8,8 +10,8 @@ use kagari_exec::{
     ids::FunctionRef,
     jit::{JitTrap, PollSite},
     native_bundle::{
-        FORMAT, MAGIC, MAX_PE_IMAGE_BYTES, MAX_STACK_BYTES, NativeBody, NativeBundleManifest,
-        TARGET, UpdateMode,
+        BodyIdentity, BundleIdentity, FORMAT, MAGIC, MAX_PE_IMAGE_BYTES, MAX_STACK_BYTES,
+        NativeBody, NativeBundleManifest, TARGET, UpdateMode, WindowsDeployment,
     },
     roots::LocalRoots,
 };
@@ -33,6 +35,8 @@ pub enum BundleError {
     Abi,
     #[error("unsupported native target (expected baseline Windows x64)")]
     Target,
+    #[error("unsupported WebAssembly deployment contract or policy")]
+    Wasm,
     #[error("native manifest must contain at least one body")]
     BodyCount,
     #[error("native body {function} is not strictly ordered after body {previous}")]
@@ -81,18 +85,48 @@ pub fn encode_manifest(
 }
 
 fn encode_raw(manifest: &NativeBundleManifest) -> Result<Vec<u8>, BundleError> {
+    let manifest_id = &manifest.identity;
+    let mut bytes = encode_header(
+        manifest_id,
+        &manifest.deployment.target,
+        &manifest.deployment.image_digest,
+        BODY_BYTES,
+        0,
+    )?;
+    bytes.extend_from_slice(&(manifest_id.bodies.len() as u64).to_le_bytes());
+    for body in &manifest_id.bodies {
+        for field in [
+            body.function,
+            body.module,
+            body.entry_pc,
+            body.stack_bytes,
+            body.code_bytes,
+        ] {
+            bytes.extend_from_slice(&field.to_le_bytes());
+        }
+    }
+    Ok(bytes)
+}
+
+fn encode_header<B>(
+    manifest: &BundleIdentity<B>,
+    target: &str,
+    image_digest: &[u8; 32],
+    row_bytes: usize,
+    extra: usize,
+) -> Result<Vec<u8>, BundleError> {
     let header = PREFIX_BYTES
         + TRAILER_BYTES
         + 5 * LENGTH_BYTES
         + manifest.build_contract.len()
         + manifest.runtime_abi.len()
         + manifest.helper_abi.len()
-        + manifest.target.len();
+        + target.len();
     let size = manifest
         .bodies
         .len()
-        .checked_mul(BODY_BYTES)
-        .and_then(|bodies| header.checked_add(bodies))
+        .checked_mul(row_bytes)
+        .and_then(|bodies| header.checked_add(bodies)?.checked_add(extra))
         .ok_or(BundleError::Size)?;
     let mut bytes = Vec::new();
     bytes
@@ -104,7 +138,7 @@ fn encode_raw(manifest: &NativeBundleManifest) -> Result<Vec<u8>, BundleError> {
         &manifest.build_contract,
         &manifest.runtime_abi,
         &manifest.helper_abi,
-        &manifest.target,
+        target,
     ] {
         bytes.extend_from_slice(&(text.len() as u64).to_le_bytes());
         bytes.extend_from_slice(text.as_bytes());
@@ -116,20 +150,7 @@ fn encode_raw(manifest: &NativeBundleManifest) -> Result<Vec<u8>, BundleError> {
     };
     bytes.extend_from_slice(&mode.to_le_bytes());
     bytes.extend_from_slice(&manifest.bytecode_digest);
-    bytes.extend_from_slice(&manifest.image_digest);
-    bytes.extend_from_slice(&(manifest.bodies.len() as u64).to_le_bytes());
-    for body in &manifest.bodies {
-        for field in [
-            body.function,
-            body.module,
-            body.entry_pc,
-            body.stack_bytes,
-            body.code_bytes,
-        ] {
-            bytes.extend_from_slice(&field.to_le_bytes());
-        }
-    }
-    debug_assert_eq!(bytes.len(), size);
+    bytes.extend_from_slice(image_digest);
     Ok(bytes)
 }
 
@@ -156,26 +177,14 @@ pub struct VerifiedBody {
 /// The caller must also check both file digests and admit the body table.
 pub fn decode_manifest(bytes: &[u8], build_contract: &str) -> Result<DecodedManifest, BundleError> {
     let mut input = Input(bytes);
+    let (mut identity, target, image_digest) = input.header()?;
+    identity.bodies = input.bodies()?;
     let manifest = NativeBundleManifest {
-        magic: input.take()?,
-        format: u16::from_le_bytes(input.take()?),
-        build_contract: input.text()?,
-        runtime_abi: input.text()?,
-        helper_abi: input.text()?,
-        target: input.text()?,
-        cancellation: match input.take()? {
-            [0] => false,
-            [1] => true,
-            _ => return Err(BundleError::Encoding("invalid cancellation flag")),
+        identity,
+        deployment: WindowsDeployment {
+            target,
+            image_digest,
         },
-        updates: match input.word()? {
-            0 => UpdateMode::Static,
-            1 => UpdateMode::Reloadable,
-            _ => return Err(BundleError::Encoding("invalid update mode")),
-        },
-        bytecode_digest: input.take()?,
-        image_digest: input.take()?,
-        bodies: input.bodies()?,
     };
     validate_manifest(&manifest, build_contract)?;
     Ok(DecodedManifest(manifest))
@@ -214,16 +223,52 @@ impl Input<'_> {
             .map_err(|_| BundleError::Encoding("invalid native manifest UTF-8"))
     }
 
-    fn bodies(mut self) -> Result<Vec<NativeBody>, BundleError> {
+    fn header<B>(&mut self) -> Result<(BundleIdentity<B>, String, [u8; 32]), BundleError> {
+        let magic = self.take()?;
+        let format = u16::from_le_bytes(self.take()?);
+        let build_contract = self.text()?;
+        let runtime_abi = self.text()?;
+        let helper_abi = self.text()?;
+        let target = self.text()?;
+        let cancellation = match self.take()? {
+            [0] => false,
+            [1] => true,
+            _ => return Err(BundleError::Encoding("invalid cancellation flag")),
+        };
+        let updates = match self.word()? {
+            0 => UpdateMode::Static,
+            1 => UpdateMode::Reloadable,
+            _ => return Err(BundleError::Encoding("invalid update mode")),
+        };
+        let identity = BundleIdentity {
+            magic,
+            format,
+            build_contract,
+            runtime_abi,
+            helper_abi,
+            cancellation,
+            updates,
+            bytecode_digest: self.take()?,
+            bodies: Vec::new(),
+        };
+        Ok((identity, target, self.take()?))
+    }
+
+    fn count(&mut self, width: usize) -> Result<usize, BundleError> {
         let count = u64::from_le_bytes(self.take()?);
-        if count.checked_mul(BODY_BYTES as u64) != Some(self.0.len() as u64) {
+        if count.checked_mul(width as u64) != Some(self.0.len() as u64) {
             return Err(BundleError::Encoding(
                 "native manifest length does not match its body table",
             ));
         }
+        usize::try_from(count).map_err(|_| BundleError::Size)
+    }
+
+    fn bodies(mut self) -> Result<Vec<NativeBody>, BundleError> {
+        let count = self.count(BODY_BYTES)?;
         let mut bodies = Vec::new();
         bodies
-            .try_reserve_exact(count as usize)
+            .try_reserve_exact(count)
             .map_err(|_| BundleError::Size)?;
         for _ in 0..count {
             bodies.push(NativeBody {
@@ -243,49 +288,14 @@ fn validate_manifest(
     manifest: &NativeBundleManifest,
     build_contract: &str,
 ) -> Result<(), BundleError> {
-    if manifest.magic != MAGIC
-        || manifest.format != FORMAT
-        || manifest.build_contract.len() != 64
-        || manifest.build_contract != build_contract
-    {
-        return Err(BundleError::Build);
-    }
-    if manifest.runtime_abi != KAGARI_RUNTIME_ABI_VERSION
-        || manifest.helper_abi != KAGARI_RUNTIME_HELPER_ABI_VERSION
-    {
-        return Err(BundleError::Abi);
-    }
-    if manifest.target != TARGET {
+    validate_identity(&manifest.identity, build_contract, |b| b.identity())?;
+    if manifest.deployment.target != TARGET {
         return Err(BundleError::Target);
     }
-    validate_body_table(manifest)
-}
-
-fn validate_body_table(manifest: &NativeBundleManifest) -> Result<(), BundleError> {
-    if manifest.bodies.is_empty() {
-        return Err(BundleError::BodyCount);
-    }
-    let mut previous = None;
     let mut total_code = 0;
-    let pc_limit = if manifest.cancellation {
-        PollSite::PC_LIMIT
-    } else {
-        JitTrap::PC_LIMIT
-    };
-    for body in &manifest.bodies {
+    for body in &manifest.identity.bodies {
         let function = body.function;
-        if let Some(previous) = previous
-            && function <= previous
-        {
-            return Err(BundleError::BodyOrder { function, previous });
-        }
-        previous = Some(function);
         for (field, value, valid) in [
-            (
-                "entry word PC",
-                body.entry_pc,
-                (body.entry_pc as usize) < pc_limit,
-            ),
             (
                 "stack bytes",
                 body.stack_bytes,
@@ -313,6 +323,80 @@ fn validate_body_table(manifest: &NativeBundleManifest) -> Result<(), BundleErro
     Ok(())
 }
 
+fn validate_identity<B>(
+    manifest: &BundleIdentity<B>,
+    build_contract: &str,
+    row: impl Fn(&B) -> BodyIdentity,
+) -> Result<(), BundleError> {
+    if manifest.magic != MAGIC
+        || manifest.format != FORMAT
+        || manifest.build_contract.len() != 64
+        || manifest.build_contract != build_contract
+    {
+        return Err(BundleError::Build);
+    }
+    if manifest.runtime_abi != KAGARI_RUNTIME_ABI_VERSION
+        || manifest.helper_abi != KAGARI_RUNTIME_HELPER_ABI_VERSION
+    {
+        return Err(BundleError::Abi);
+    }
+    if manifest.bodies.is_empty() {
+        return Err(BundleError::BodyCount);
+    }
+    let mut previous = None;
+    let pc_limit = if manifest.cancellation {
+        PollSite::PC_LIMIT
+    } else {
+        JitTrap::PC_LIMIT
+    };
+    for body in &manifest.bodies {
+        let body = row(body);
+        let function = body.function;
+        if let Some(previous) = previous
+            && function <= previous
+        {
+            return Err(BundleError::BodyOrder { function, previous });
+        }
+        previous = Some(function);
+        if body.entry_pc as usize >= pc_limit {
+            return Err(BundleError::BodyBounds {
+                function,
+                field: "entry word PC",
+                value: body.entry_pc,
+            });
+        }
+    }
+    Ok(())
+}
+
+fn verify_identity(
+    body: BodyIdentity,
+    program: &VerifiedCompactProgram,
+) -> Result<FunctionRef, BundleError> {
+    let function = body.function;
+    let id = FunctionRef::new(function as usize);
+    let expected = program
+        .owner_module(id)
+        .ok_or(BundleError::UnknownFunction { function })?
+        .index();
+    if expected != body.module as usize {
+        return Err(BundleError::Owner {
+            function,
+            expected,
+            actual: body.module,
+        });
+    }
+    let expected = program.closure_entry(id).map_or(0, ClosureEntry::entry_pc);
+    if expected != body.entry_pc as usize {
+        return Err(BundleError::EntryPc {
+            function,
+            expected,
+            actual: body.entry_pc,
+        });
+    }
+    Ok(id)
+}
+
 /// Check every listed body against the independent seal of the digest-bound
 /// bytecode. Bodies may be sparse, including closures and non-entry functions.
 /// An omitted body need not project: the Runtime selects callees independently.
@@ -327,32 +411,13 @@ pub fn verify_bodies(
     check()?;
     let mut verified = Vec::new();
     verified
-        .try_reserve_exact(manifest.0.bodies.len())
+        .try_reserve_exact(manifest.0.identity.bodies.len())
         .map_err(|_| BundleError::Size)?;
     let mut maps = RootMaps::default();
-    for body in manifest.0.bodies {
+    for body in manifest.0.identity.bodies {
         check()?;
         let function = body.function;
-        let id = FunctionRef::new(function as usize);
-        let expected = program
-            .owner_module(id)
-            .ok_or(BundleError::UnknownFunction { function })?
-            .index();
-        if expected != body.module as usize {
-            return Err(BundleError::Owner {
-                function,
-                expected,
-                actual: body.module,
-            });
-        }
-        let expected = program.closure_entry(id).map_or(0, ClosureEntry::entry_pc);
-        if expected != body.entry_pc as usize {
-            return Err(BundleError::EntryPc {
-                function,
-                expected,
-                actual: body.entry_pc,
-            });
-        }
+        let id = verify_identity(body.identity(), program)?;
         match project(program, id, cancel) {
             Ok(projected) => verified.push(VerifiedBody {
                 metadata: body,
@@ -427,10 +492,38 @@ mod tests {
     }
 
     #[test]
+    fn windows_format_one_keeps_the_original_wire_order() {
+        let mut manifest = manifest();
+        manifest.identity.cancellation = false;
+        let mut expected = b"KGAO\x01\x00".to_vec();
+        for text in [
+            BUILD,
+            "kagari-runtime-abi-v139",
+            "kagari-runtime-helper-abi-v6",
+            "x86_64-pc-windows-msvc",
+        ] {
+            expected.extend((text.len() as u64).to_le_bytes());
+            expected.extend(text.as_bytes());
+        }
+        expected.extend([0; 5]);
+        expected.extend([1; 32]);
+        expected.extend([0; 32]);
+        expected.extend(2_u64.to_le_bytes());
+        for value in [0_u32, 0, 0, 128, 42, 1, 0, 1, 128, 42] {
+            expected.extend(value.to_le_bytes());
+        }
+        assert_eq!(encode_manifest(&manifest, BUILD).unwrap(), expected);
+        assert_eq!(
+            decode_manifest(&expected, BUILD).unwrap().metadata(),
+            &manifest
+        );
+    }
+
+    #[test]
     fn manifest_checks_framing_and_contracts() {
         let mut manifest = manifest();
-        assert_eq!(manifest.image_digest, [0; 32]);
-        manifest.image_digest = [2; 32];
+        assert_eq!(manifest.deployment.image_digest, [0; 32]);
+        manifest.deployment.image_digest = [2; 32];
         let mut bytes = encode_manifest(&manifest, BUILD).unwrap();
         assert_eq!(
             decode_manifest(&bytes, BUILD).unwrap().metadata(),
@@ -449,7 +542,10 @@ mod tests {
                 Err(BundleError::Encoding(_))
             ));
         }
-        assert_eq!(symbol(manifest.bodies[1].function), "kagari_compact_1");
+        assert_eq!(
+            symbol(manifest.identity.bodies[1].function),
+            "kagari_compact_1"
+        );
         assert!(matches!(
             decode_manifest(&bytes, "different build"),
             Err(BundleError::Build)
@@ -472,12 +568,12 @@ mod tests {
             matches!(&error, BundleError::Encoding(cause) if *cause == "native manifest length does not match its body table")
         );
 
-        manifest.helper_abi.push('!');
+        manifest.identity.helper_abi.push('!');
         assert!(matches!(decode_raw(&manifest), Err(BundleError::Abi)));
-        manifest.helper_abi.pop();
-        manifest.target.push('!');
+        manifest.identity.helper_abi.pop();
+        manifest.deployment.target.push('!');
         assert!(matches!(decode_raw(&manifest), Err(BundleError::Target)));
-        manifest.build_contract.push('!');
+        manifest.identity.build_contract.push('!');
         assert!(
             matches!(decode_raw(&manifest), Err(BundleError::Encoding(cause))
             if cause == "native manifest contract string too long")
@@ -487,7 +583,7 @@ mod tests {
     #[test]
     fn manifest_checks_order_and_resource_bounds() {
         let mut manifest = manifest();
-        manifest.bodies.swap(0, 1);
+        manifest.identity.bodies.swap(0, 1);
         assert!(matches!(
             encode_manifest(&manifest, BUILD),
             Err(BundleError::BodyOrder {
@@ -495,9 +591,9 @@ mod tests {
                 previous: 1
             })
         ));
-        manifest.bodies.swap(0, 1);
-        let callee = manifest.bodies[1];
-        manifest.bodies[1].function = 0;
+        manifest.identity.bodies.swap(0, 1);
+        let callee = manifest.identity.bodies[1];
+        manifest.identity.bodies[1].function = 0;
 
         assert!(matches!(
             decode_raw(&manifest),
@@ -506,7 +602,7 @@ mod tests {
                 previous: 0
             })
         ));
-        manifest.bodies[1] = NativeBody {
+        manifest.identity.bodies[1] = NativeBody {
             stack_bytes: MAX_STACK_BYTES + 1,
             ..callee
         };
@@ -518,7 +614,7 @@ mod tests {
                 ..
             })
         ));
-        manifest.bodies[1] = NativeBody {
+        manifest.identity.bodies[1] = NativeBody {
             code_bytes: 0,
             ..callee
         };
@@ -530,7 +626,7 @@ mod tests {
                 value: 0
             })
         ));
-        manifest.bodies[1] = NativeBody {
+        manifest.identity.bodies[1] = NativeBody {
             code_bytes: MAX_PE_IMAGE_BYTES as u32,
             ..callee
         };
@@ -538,7 +634,7 @@ mod tests {
             decode_raw(&manifest),
             Err(BundleError::TotalCodeBytes { function: 1 })
         ));
-        manifest.bodies[1].code_bytes -= manifest.bodies[0].code_bytes;
+        manifest.identity.bodies[1].code_bytes -= manifest.identity.bodies[0].code_bytes;
         assert!(encode_manifest(&manifest, BUILD).is_ok());
     }
 
@@ -547,16 +643,22 @@ mod tests {
         let mut manifest = manifest();
         let first = NativeBody {
             module: 10_000,
-            ..manifest.bodies[0]
+            ..manifest.identity.bodies[0]
         };
-        manifest.bodies = (100_000..165_537)
+        manifest.identity.bodies = (100_000..165_537)
             .map(|function| NativeBody { function, ..first })
             .collect();
         let bytes = encode_manifest(&manifest, BUILD).unwrap();
         let decoded = decode_manifest(&bytes, BUILD).unwrap();
-        assert_eq!(decoded.metadata().bodies.len(), 65_537);
-        assert_eq!(decoded.metadata().bodies[0], manifest.bodies[0]);
-        assert_eq!(decoded.metadata().bodies.last(), manifest.bodies.last());
+        assert_eq!(decoded.metadata().identity.bodies.len(), 65_537);
+        assert_eq!(
+            decoded.metadata().identity.bodies[0],
+            manifest.identity.bodies[0]
+        );
+        assert_eq!(
+            decoded.metadata().identity.bodies.last(),
+            manifest.identity.bodies.last()
+        );
     }
 
     #[test]
@@ -578,7 +680,7 @@ mod tests {
             verify_bodies(decode_manifest(&bytes, BUILD).unwrap(), program, &cancel)
         };
         admit(&manifest).unwrap();
-        manifest.bodies[1].module = 10_000;
+        manifest.identity.bodies[1].module = 10_000;
         assert!(matches!(
             admit(&manifest),
             Err(BundleError::Owner {
@@ -587,16 +689,16 @@ mod tests {
                 actual: 10_000
             })
         ));
-        manifest.bodies[1].module = 0;
+        manifest.identity.bodies[1].module = 0;
         for actual in [0, 2] {
             // Both are instruction starts: a capture declaration and the return.
-            manifest.bodies[1].entry_pc = actual;
+            manifest.identity.bodies[1].entry_pc = actual;
             assert!(
                 matches!(admit(&manifest), Err(BundleError::EntryPc { function: 1, expected: 1, actual: pc }) if pc == actual)
             );
         }
-        manifest.bodies[1].entry_pc = 1;
-        manifest.bodies[1].function = 100_000;
+        manifest.identity.bodies[1].entry_pc = 1;
+        manifest.identity.bodies[1].function = 100_000;
         assert!(matches!(
             admit(&manifest),
             Err(BundleError::UnknownFunction { function: 100_000 })
@@ -613,7 +715,7 @@ mod tests {
             verify_bodies(decode_raw(&manifest).unwrap(), program, &cancel),
             Err(BundleError::Unsupported { function: 1 })
         ));
-        manifest.bodies.pop();
+        manifest.identity.bodies.pop();
         verify_bodies(decode_raw(&manifest).unwrap(), program, &cancel).unwrap();
         cancel.cancel();
         assert!(matches!(

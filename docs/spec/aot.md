@@ -1,7 +1,8 @@
 # AOT deployment
 
-AOT compiles independently verified Compact bodies on a build machine and
-ships a trusted DLL alongside the exact `.kbc` artifact. It shares the
+AOT compiles independently verified Compact bodies on a build machine.
+Deployment pairs the exact `.kbc` artifact with a trusted Windows DLL or
+a [portable Wasm bundle](#portable-wasm-bundles). It shares the
 [projection, frame admission and Runtime helper ABI](codegen-backend.md)
 with JIT. No compiler is needed in the serving process.
 
@@ -114,6 +115,45 @@ publication of the actual Return word PC and Runtime validation before reading a
 rooted reference result. It also shares the [execution policy](execution.md):
 allocation-driven collection and default-off cooperative `cancellation`.
 The bytecode is mode neutral; the generated DLL is not.
+
+## Portable Wasm bundles
+
+The offline `kagari-wasm-pack PROGRAM.kbc RUNTIME.wasm OUT` producer
+accepts a compiler-free `kagari-wasm-runtime` built for
+`wasm32-unknown-unknown` and a Core package. The host supports the
+zero-argument entry returning unit or i32 and an optional public
+`run(i32) -> i32` function. `--omit WIRE` leaves a selected body to the VM.
+Optional `--wasm-opt TOOL` runs before final module validation and hashing.
+Deliver the printed BLAKE3 manifest pin independently through a trusted
+channel. Run `kagari-wasm-aot OUT TRUSTED_MANIFEST_HASH` for the entry
+or append an i32 argument to invoke `run`. A pin computed from an untrusted download cannot identify a
+trusted producer. Code semantics and the helper ABI remain producer obligations.
+
+The target in the format-1 `native.kgm` header selects the deployment
+record. Both targets bind the build contract, Runtime and helper ABIs,
+cancellation, update policy, bytecode digest and ordered sparse body
+identities. The Windows byte layout is unchanged. The memory32 record
+binds the exact `program.wasm` and `runtime.wasm` digests, Core feature
+profile, memory and table minima, context size and fixed slot contract.
+Wasm body rows contain only function, module and entry word PC.
+
+[Admission](../../crates/kagari-wasm-aot/src/validate.rs) verifies a fresh
+`program.kbc` seal and all listed coordinates. Core 1 with multi-value,
+sign extension, saturating float conversion, reference types and bulk
+memory suffices. The child imports unshared memory32 (one page minimum)
+and a zero-minimum funcref table, both without declared maxima, plus the
+four [fixed-frame helpers](codegen-backend.md#core-wasm-fixed-frames).
+Only listed entry wrappers may be exported. Child segments, additional
+storage and start functions are forbidden. The Runtime owns initialization
+and imports only driver selection and invocation. No WASI capabilities
+are granted.
+
+The [Wasmtime host](../../crates/kagari-wasm-aot/src/host.rs) supports
+`UpdateMode::Static` only. It uses one Store per actor. Closing the actor
+or encountering an engine trap releases that Store and all instances.
+Portable `.wasm` requires Wasmtime compilation on the host and excludes
+the Kagari compiler. Engine and CPU specific precompiled `.cwasm` is
+outside the format.
 
 ## Bundle and trust contract
 

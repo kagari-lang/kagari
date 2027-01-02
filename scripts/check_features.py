@@ -439,6 +439,14 @@ def check_crate_boundaries(output: Path = OUTPUT, *, jobs: int = 1) -> None:
     print("Default CLI, SDK, C API and Runtime graphs exclude Wasm producers and engines", flush=True)
     backends = {"kagari-codegen-cranelift", "kagari-codegen-llvm", "kagari-codegen-wasm"}
     compiling = backends | {"kagari-mir", "kagari-compiler", "kagari-codegen"}
+    loader = read_feature_graph(
+        output, "wasm-static-loader", "kagari-wasm-aot", ("--all-features",),
+        edges="normal,build,dev",
+    )
+    forbidden = source | compiling | {"kagari", "kagari-runtime", "kagari-wasm-pack"}
+    assert not forbidden & loader.keys(), ("Wasm loader", forbidden & loader.keys())
+    assert {"wasmtime", "wasmparser", "kagari-bytecode"} <= loader.keys()
+    print("Static Wasmtime loader and tests exclude Kagari compilers and producers", flush=True)
     check_sdk_execution_boundaries(output, source, compiling, jobs=jobs)
     capi = workspace["kagari-capi"]
     assert capi["features"]["default"] == []
