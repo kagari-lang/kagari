@@ -920,6 +920,9 @@ using the linked physical layout. Product occupancy changes only in the
 specified interval, even for zero-byte elements. Reference fills record one
 range barrier. No poll splits the edit from the caller's metadata stores.
 `Vec::from_repeat` initializes its entire fresh backing store this way.
+`BitSet` tracks a logical word count separately from buffer capacity. It
+fills every newly exposed interval with zero before setting the target bit,
+including when reusing scalar slots after `clear`.
 
 For example, inserting into a Vec with spare capacity validates the value and
 both ranges before `shift_right`. The move and fill are one bounded operation.

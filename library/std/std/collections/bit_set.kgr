@@ -1,6 +1,8 @@
 //! Packed membership for dense, nonnegative indices.
 
-use super::{FUSED_INDEX, Vec};
+use super::{FUSED_INDEX, sequence::sequence_capacity};
+
+use alloc::buffer::Buffer;
 
 use core::iter::{Iterable, Iterator};
 
@@ -23,7 +25,8 @@ use core::option::{Option, Some, None};
 /// }
 /// ```
 pub struct BitSet {
-    val words: Vec<u64>,
+    var words: Buffer<u64>,
+    var length: u64,
     var revision: u64,
 }
 
@@ -38,12 +41,12 @@ pub struct BitSetIter {
 impl BitSet {
     /// Creates an empty set.
     pub fn new() -> Self {
-        val words: Vec<u64> = Vec::new();
-        BitSet { words, revision: 0u64 }
+        val words: Buffer<u64> = Buffer::new(0u64);
+        BitSet { words, length: 0u64, revision: 0u64 }
     }
 
     /// Adds `index` and returns whether it was new. Growth must fit the
-    /// backing vector's word capacity and the heap quota.
+    /// backing buffer's word capacity and the heap quota.
     pub fn insert(self, index: u64) -> bool {
         self.set_bit(index, true)
     }
@@ -56,14 +59,14 @@ impl BitSet {
     /// Tests membership without growing the set.
     pub fn contains(self, index: u64) -> bool {
         val slot = index / 64u64;
-        slot < self.words.len() && (self.words[slot] & (1u64 << (index % 64u64))) != 0u64
+        slot < self.length && (self.words.read(slot) & (1u64 << (index % 64u64))) != 0u64
     }
 
     /// Counts members by scanning the packed words.
     pub fn len(self) -> u64 {
         var count = 0u64;
-        for word in self.words {
-            count += word.count_ones() as u64;
+        for slot in 0u64..self.length {
+            count += self.words.read(slot).count_ones() as u64;
         }
         count
     }
@@ -80,10 +83,10 @@ impl BitSet {
 
     /// Returns the greatest member, or `None` for an empty set.
     pub fn last(self) -> Option<u64> {
-        var slot = self.words.len();
+        var slot = self.length;
         while slot > 0u64 {
             slot -= 1u64;
-            val word = self.words[slot];
+            val word = self.words.read(slot);
             if word != 0u64 {
                 return Some(slot * 64u64 + 63u64 - word.leading_zeros() as u64);
             }
@@ -94,7 +97,7 @@ impl BitSet {
     /// Removes all members and invalidates live cursors, even if already empty.
     pub fn clear(self) {
         val revision = self.next_revision();
-        self.words.clear();
+        self.length = 0u64;
         self.revision = revision;
     }
 
@@ -108,9 +111,9 @@ impl BitSet {
     fn set_bit(self, index: u64, present: bool) -> bool {
         val slot = index / 64u64;
         val mask = 1u64 << (index % 64u64);
-        val length = self.words.len();
+        val length = self.length;
         val word = if slot < length {
-            self.words[slot]
+            self.words.read(slot)
         } else {
             0u64
         };
@@ -122,16 +125,21 @@ impl BitSet {
         }
         val revision = self.next_revision();
         if slot >= length {
-            // Interrupted growth can leave only zero words behind.
-            self.words.reserve(slot + 1u64 - length);
-            var next = length;
-            while next <= slot {
-                self.words.push(0u64);
-                next += 1u64;
+            val needed = slot + 1u64;
+            var words = self.words;
+            val capacity = words.capacity();
+            if needed > capacity {
+                words = Buffer::new(sequence_capacity(capacity, needed));
+                self.words.copy(0u64, words, 0u64, length);
             }
+            // Scalar slots retain their bits across clear, even after release.
+            words.fill(length, needed - length, 0u64);
+            words.write(slot, mask);
+            self.words = words;
+            self.length = needed;
+        } else {
+            self.words.write(slot, word ^ mask);
         }
-        // No cancellation point between the word store and revision publication.
-        self.words[slot] = word ^ mask;
         self.revision = revision;
         true
     }
@@ -139,9 +147,9 @@ impl BitSet {
     fn next_from(self, index: u64) -> Option<u64> {
         var slot = index / 64u64;
         var mask = !0u64 << (index % 64u64);
-        val length = self.words.len();
+        val length = self.length;
         while slot < length {
-            val word = self.words[slot] & mask;
+            val word = self.words.read(slot) & mask;
             if word != 0u64 {
                 return Some(slot * 64u64 + word.trailing_zeros() as u64);
             }

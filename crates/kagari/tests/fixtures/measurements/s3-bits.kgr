@@ -52,6 +52,16 @@ pub fn check() -> bool {
     check_empty(bits);
     assert(bits.insert(65) && alias.len() == 1u64 && !alias.contains(128));
     assert(shared.next().is_none() && cursor.next().is_none());
+    assert(bits.insert(4096));
+    alias.clear();
+    assert(bits.insert(8192) && !bits.contains(4096));
+    // Reuse the same capacity and expose the old high word again.
+    assert(bits.insert(4096));
+    bits.clear();
+    assert(alias.insert(8193) && !bits.insert(8193));
+    assert(!bits.contains(4096) && !bits.contains(8192));
+    assert_eq(bits.len(), 1u64);
+    assert_eq(bits.first(), Some(8193u64));
     true
 }
 
