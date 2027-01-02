@@ -218,6 +218,16 @@ Keep admission independent of source and compiler availability.
   the VM **only for modified functions**, while all unchanged functions keep
   executing their original AOT machine code (`code/patch.rs::link_change`
   replaces only affected `active_funcs`).
+- **Host-selected reloadable scope (sealed dependencies):** Keep the default
+  language contract (Core/Alloc/Std permanently fixed; script packages
+  reloadable), while allowing offline Reloadable AOT builds to narrow the
+  reloadable package allowlist (for example, workspace business packages or
+  root-only, sealing third-party utility dependencies). The manifest records
+  the sealed/reloadable package boundary; the offline producer may freely
+  emit direct calls and O2 inlining into sealed dependencies (while still
+  preserving dynamic call selection for callbacks or trait methods supplied by
+  reloadable packages), and Runtime `prepare_patch` rejects any successor
+  attempting to modify a sealed package.
 
 For example, a v1 closure captures a multiplier of 2 and calls ordinary
 `damage(x)`. Let v1 return `x + 1` and v2 return `x + 3`. A closure
