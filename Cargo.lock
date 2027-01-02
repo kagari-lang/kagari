@@ -590,7 +590,7 @@ dependencies = [
 
 [[package]]
 name = "kagari"
-version = "0.1.0"
+version = "0.1.0-alpha.1"
 dependencies = [
  "blake3",
  "fastrand",
@@ -627,7 +627,7 @@ dependencies = [
 
 [[package]]
 name = "kagari-analyzer"
-version = "0.1.0"
+version = "0.1.0-alpha.1"
 dependencies = [
  "blake3",
  "crossbeam-channel",
@@ -655,7 +655,7 @@ dependencies = [
 
 [[package]]
 name = "kagari-base"
-version = "0.1.0"
+version = "0.1.0-alpha.1"
 dependencies = [
  "libc",
  "postcard",
@@ -669,7 +669,7 @@ dependencies = [
 
 [[package]]
 name = "kagari-bench"
-version = "0.1.0"
+version = "0.1.0-alpha.1"
 dependencies = [
  "cranelift-codegen",
  "cranelift-frontend",
@@ -696,7 +696,7 @@ dependencies = [
 
 [[package]]
 name = "kagari-bytecode"
-version = "0.1.0"
+version = "0.1.0-alpha.1"
 dependencies = [
  "blake3",
  "indexmap",
@@ -715,7 +715,7 @@ dependencies = [
 
 [[package]]
 name = "kagari-cli"
-version = "0.1.0"
+version = "0.1.0-alpha.1"
 dependencies = [
  "anstyle-query",
  "blake3",
@@ -750,7 +750,7 @@ dependencies = [
 
 [[package]]
 name = "kagari-codegen"
-version = "0.1.0"
+version = "0.1.0-alpha.1"
 dependencies = [
  "kagari-base",
  "kagari-exec",
@@ -759,7 +759,7 @@ dependencies = [
 
 [[package]]
 name = "kagari-codegen-cranelift"
-version = "0.1.0"
+version = "0.1.0-alpha.1"
 dependencies = [
  "cranelift-codegen",
  "cranelift-frontend",
@@ -776,7 +776,7 @@ dependencies = [
 
 [[package]]
 name = "kagari-codegen-llvm"
-version = "0.1.0"
+version = "0.1.0-alpha.1"
 dependencies = [
  "kagari-base",
  "kagari-codegen",
@@ -787,7 +787,7 @@ dependencies = [
 
 [[package]]
 name = "kagari-compiler"
-version = "0.1.0"
+version = "0.1.0-alpha.1"
 dependencies = [
  "blake3",
  "indexmap",
@@ -816,7 +816,7 @@ dependencies = [
 
 [[package]]
 name = "kagari-core-image"
-version = "0.1.0"
+version = "0.1.0-alpha.1"
 dependencies = [
  "kagari-base",
  "kagari-bytecode",
@@ -826,7 +826,7 @@ dependencies = [
 
 [[package]]
 name = "kagari-core-source"
-version = "0.1.0"
+version = "0.1.0-alpha.1"
 dependencies = [
  "blake3",
  "kagari-base",
@@ -835,7 +835,7 @@ dependencies = [
 
 [[package]]
 name = "kagari-dap"
-version = "0.1.0"
+version = "0.1.0-alpha.1"
 dependencies = [
  "kagari-runtime",
  "serde",
@@ -844,7 +844,7 @@ dependencies = [
 
 [[package]]
 name = "kagari-derive"
-version = "0.1.0"
+version = "0.1.0-alpha.1"
 dependencies = [
  "proc-macro-crate",
  "proc-macro2",
@@ -854,7 +854,7 @@ dependencies = [
 
 [[package]]
 name = "kagari-exec"
-version = "0.1.0"
+version = "0.1.0-alpha.1"
 dependencies = [
  "blake3",
  "kagari-base",
@@ -866,7 +866,7 @@ dependencies = [
 
 [[package]]
 name = "kagari-format"
-version = "0.1.0"
+version = "0.1.0-alpha.1"
 dependencies = [
  "kagari-base",
  "kagari-source",
@@ -878,7 +878,7 @@ dependencies = [
 
 [[package]]
 name = "kagari-hir"
-version = "0.1.0"
+version = "0.1.0-alpha.1"
 dependencies = [
  "blake3",
  "kagari-base",
@@ -895,11 +895,11 @@ dependencies = [
 
 [[package]]
 name = "kagari-image-data"
-version = "0.1.0"
+version = "0.1.0-alpha.1"
 
 [[package]]
 name = "kagari-lint"
-version = "0.1.0"
+version = "0.1.0-alpha.1"
 dependencies = [
  "kagari-base",
  "kagari-core-source",
@@ -914,7 +914,7 @@ dependencies = [
 
 [[package]]
 name = "kagari-mir"
-version = "0.1.0"
+version = "0.1.0-alpha.1"
 dependencies = [
  "indexmap",
  "kagari-base",
@@ -927,7 +927,7 @@ dependencies = [
 
 [[package]]
 name = "kagari-package"
-version = "0.1.0"
+version = "0.1.0-alpha.1"
 dependencies = [
  "blake3",
  "glob",
@@ -945,7 +945,7 @@ dependencies = [
 
 [[package]]
 name = "kagari-reflect"
-version = "0.1.0"
+version = "0.1.0-alpha.1"
 dependencies = [
  "kagari-base",
  "kagari-core-source",
@@ -959,7 +959,7 @@ dependencies = [
 
 [[package]]
 name = "kagari-runtime"
-version = "0.1.0"
+version = "0.1.0-alpha.1"
 dependencies = [
  "kagari-base",
  "kagari-bytecode",
@@ -984,7 +984,7 @@ dependencies = [
 
 [[package]]
 name = "kagari-sema"
-version = "0.1.0"
+version = "0.1.0-alpha.1"
 dependencies = [
  "blake3",
  "elsa",
@@ -1008,7 +1008,7 @@ dependencies = [
 
 [[package]]
 name = "kagari-source"
-version = "0.1.0"
+version = "0.1.0-alpha.1"
 dependencies = [
  "blake3",
  "kagari-base",
@@ -1023,11 +1023,11 @@ dependencies = [
 
 [[package]]
 name = "kagari-std-profile"
-version = "0.1.0"
+version = "0.1.0-alpha.1"
 
 [[package]]
 name = "kagari-std-source"
-version = "0.1.0"
+version = "0.1.0-alpha.1"
 dependencies = [
  "kagari-base",
  "kagari-source",
@@ -1036,7 +1036,7 @@ dependencies = [
 
 [[package]]
 name = "kagari-stdlib"
-version = "0.1.0"
+version = "0.1.0-alpha.1"
 dependencies = [
  "kagari-analyzer",
  "kagari-base",
@@ -1061,7 +1061,7 @@ dependencies = [
 
 [[package]]
 name = "kagari-syntax"
-version = "0.1.0"
+version = "0.1.0-alpha.1"
 dependencies = [
  "kagari-base",
  "kagari-source",
@@ -1073,7 +1073,7 @@ dependencies = [
 
 [[package]]
 name = "kagari-syntax-fuzz"
-version = "0.1.0"
+version = "0.1.0-alpha.1"
 dependencies = [
  "arbitrary",
  "kagari",
@@ -1095,7 +1095,7 @@ dependencies = [
 
 [[package]]
 name = "kagari-types"
-version = "0.1.0"
+version = "0.1.0-alpha.1"
 dependencies = [
  "kagari-base",
  "proptest",
@@ -1106,7 +1106,7 @@ dependencies = [
 
 [[package]]
 name = "kagari-web"
-version = "0.1.0"
+version = "0.1.0-alpha.1"
 dependencies = [
  "kagari",
  "kagari-base",
