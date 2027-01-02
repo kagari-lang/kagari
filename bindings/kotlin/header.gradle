@@ -1,0 +1,133 @@
+import java.security.MessageDigest
+
+// Pin the same declaration set as FFI08a. Generate only the mechanical mapping
+// between typed C calls and the 64-bit addresses used by the two Kotlin adapters.
+def header = new File(headerDir, 'kagari.h')
+def generated = new File(outputDir, 'generated/abi')
+def sync = tasks.register('headerSync') {
+    inputs.files(header, file('header.gradle'))
+    outputs.files(['jni.c', 'android/C.kt', 'native/C.kt'].collect { new File(generated, it) })
+    doLast {
+        def text = header.getText('UTF-8').replaceAll(/(?s)\/\*.*?\*\//, '').replaceAll(/\/\/[^\n]*/, '').trim().replaceAll(/\s+/, ' ')
+        def digest = MessageDigest.getInstance('SHA-256').digest(text.getBytes('UTF-8')).encodeHex().toString()
+        if (digest != 'f691db625547cf1ede78226bad8c9b99a30ced0871be81bdb464a8b507664aef') {
+            throw new GradleException("kagari.h changed ($digest); review layouts, callbacks and carriers")
+        }
+        def nativeCode = new StringBuilder('''@file:OptIn(kotlinx.cinterop.ExperimentalForeignApi::class)
+package kagari
+
+import kagari.capi.KagariRoot as CRoot
+import kagari.capi.KagariSlice as CSlice
+import kagari.capi.KagariVal as CVal
+import kotlinx.cinterop.pointed
+import kotlinx.cinterop.readValue
+import kotlinx.cinterop.toCPointer
+import kotlinx.cinterop.useContents
+import kotlinx.cinterop.staticCFunction
+import kotlinx.cinterop.COpaquePointer
+import kotlinx.cinterop.CPointer
+import kotlinx.cinterop.COpaquePointerVar
+import kotlinx.cinterop.CValue
+
+
+internal object C {
+''')
+        def android = new StringBuilder('''package kagari
+
+internal object C {
+    init { System.loadLibrary("kagari_jni") }
+    external fun alloc(size: Long): Long
+    external fun free(ptr: Long)
+    external fun get(ptr: Long, width: Int): Long
+    external fun put(ptr: Long, width: Int, bits: Long)
+    external fun copyIn(ptr: Long, bytes: ByteArray)
+    external fun copyOut(ptr: Long, bytes: ByteArray)
+    external fun member(kind: Int, slot: Int): Long
+    @JvmStatic fun callback(op: Int, slot: Int, a: Long, b: Long, c: Long, d: Long, e: Long) =
+        dispatch(op, slot, a, b, c, d, e)
+''')
+        def jni = new StringBuilder('#include "bridge.h"\n')
+        def primitive = [void:'Unit', bool:'Boolean', size_t:'Long', uint32_t:'Int', KagariStatus:'Int', KagariValTag:'Int']
+        def java = [Unit:'void', Boolean:'jboolean', Long:'jlong', Int:'jint']
+        def callbacks = [KagariDropFn:'drop',KagariWakeFn:'wake',KagariHostFn:'invoke',KagariAsyncHostFn:'pending',KagariArrayVisitor:'visit']
+        int count = 0
+        text.eachMatch(/((?:struct )?\w+ \*?)kagari_(\w+)\(([^)]*)\);/) { match, result, name, args ->
+            def ret = result.trim()
+            def slice = ret == 'struct KagariSlice'
+            def type = slice ? 'Unit' : primitive[ret] ?: 'Long'
+            def inputs = [:], c = [], kt = []
+            if (slice) inputs.dest = 'Long'
+            if (args != 'void') args.split(',').eachWithIndex { arg, i ->
+                def t = arg.trim().replaceFirst(/\w+$/, '').trim()
+                def cb = callbacks[t]
+                if (cb) {
+                    c << "kg_$cb"; kt << "staticCFunction(::${cb}Callback)"
+                } else {
+                    def p = "p$i".toString()
+                    inputs[p] = primitive[t] ?: 'Long'
+                    if (t.contains('*')) {
+                        c << "($t)(uintptr_t)$p"
+                        kt << (t.endsWith('void *') ? "opaque($p)" : "${p}.toCPointer()")
+                    } else if (t.startsWith('struct ')) {
+                        c << "*(const $t *)(uintptr_t)$p"
+                        kt << "${p}.toCPointer<${t.replace('struct Kagari','C')}>()!!.pointed.readValue()"
+                    } else {
+                        c << p
+                        kt << (t == 'bool' ? p : t == 'size_t' ? "${p}.toULong()" : "${p}.toUInt()")
+                    }
+                }
+            }
+            def signature = inputs.collect { p,k -> "$p: $k" }.join(', ')
+            def kcall = "kagari.capi.kagari_${name}(${kt.join(', ')})"
+            if (slice) kcall = "${kcall}.useContents { put(dest, 8, ptr.address); put(dest + 8, 8, len.toLong()) }"
+            else if (ret.endsWith('*')) kcall += '.address'
+            else if (type == 'Int') kcall += '.toInt()'
+            else if (ret == 'size_t') kcall += '.toLong()'
+            nativeCode << "    fun ${name}($signature): $type = $kcall\n"
+            android << "    external fun ${name}($signature): $type\n"
+            def params = inputs.collect { p,k -> ", ${java[k]} $p" }.join('')
+            def prefix = slice ? '*(KagariSlice *)(uintptr_t)dest = ' : type == 'Unit' ? '' : ret.endsWith('*') ? 'return (jlong)(uintptr_t)' : 'return '
+            jni << "JNIEXPORT ${java[type]} JNICALL Java_kagari_C_${name.replace('_','_1')}(JNIEnv *env, jobject self$params) {\n    ${prefix}kagari_${name}(${c.join(', ')});\n}\n"
+            count++
+        }
+        if (count != 89) throw new GradleException("Expected 89 functions; got $count")
+        // Field and method callbacks receive no descriptor userdata. Dispatch by
+        // member index on the actual receiver, never by process-global type ID.
+        def members = 256
+
+        members.times { jni << "MEMBER($it)\n" }
+        jni << "JNIEXPORT jlong JNICALL Java_kagari_C_member(JNIEnv *env, jobject self, jint kind, jint slot) {\n"
+        jni << '    static const uintptr_t table[][3] = {\n'
+        members.times { jni << "        {(uintptr_t)get_$it, (uintptr_t)prepare_$it, (uintptr_t)method_$it},\n" }
+        jni << "    };\n    return kind == 3 ? (jlong)(uintptr_t)kg_commit : kind == 4 ? (jlong)(uintptr_t)kg_drop : (jlong)table[slot][kind];\n}\n"
+        nativeCode << '''    fun member(kind: Int, slot: Int): Long = when (kind) {
+        0 -> getters[slot]
+        1 -> preparers[slot]
+        2 -> methods[slot]
+        3 -> staticCFunction(::commitCallback).address
+        else -> staticCFunction(::dropCallback).address
+    }
+'''
+        def lambdas = [getters:'p: COpaquePointer?, out: CPointer<CVal>? -> dispatch(5, INDEX, p.address, out.address).toUInt()',
+            preparers:'p: COpaquePointer?, v: CValue<CVal>, out: CPointer<COpaquePointerVar>? -> prepareCallback(INDEX, p, v, out)',
+            methods:'p: COpaquePointer?, args: CPointer<CVal>?, n: ULong, out: CPointer<CVal>? -> dispatch(7, INDEX, p.address, args.address, n.toLong(), out.address).toUInt()']
+        lambdas.each { field, body ->
+            nativeCode << "    private val $field = longArrayOf(\n"
+            members.times { nativeCode << "        staticCFunction { ${body.replace('INDEX',it.toString())} }.address,\n" }
+            nativeCode << '    )\n'
+        }
+        ['android/C.kt':android.append('}\n'), 'native/C.kt':nativeCode.append('}\n'), 'jni.c':jni].each { path, code ->
+            def out = new File(generated,path)
+            out.parentFile.mkdirs()
+            out.setText(code.toString(), 'UTF-8')
+        }
+    }
+}
+
+kotlin.sourceSets.nativeMain.kotlin.srcDir(new File(generated,'native'))
+kotlin.sourceSets.androidMain.kotlin.srcDir(new File(generated,'android'))
+if (jniHost) kotlin.sourceSets.jvmMain.kotlin.srcDir(new File(generated,'android'))
+tasks.matching { it.name.startsWith('compile') || it.name.startsWith('cinteropKagari') }.configureEach {
+    dependsOn sync
+    if (name.startsWith('cinteropKagari')) inputs.file(header)
+}

@@ -1,0 +1,90 @@
+def root = file('../..')
+def nativeFile = System.mapLibraryName('kagari_capi')
+def platform = System.getProperty('os.name').tokenize()[0].toLowerCase() + '-' + System.getProperty('os.arch')
+def library = file(providers.gradleProperty('jvmLibrary').getOrElse("../../target/bindings/full/$nativeFile"))
+if (!jniHost) tasks.named('jvmJar') {
+    inputs.file(library)
+    from(library) { into "kagari/$platform"; rename { nativeFile } }
+
+}
+
+def jni = new File(outputDir, 'generated/abi/jni.c')
+def bridge = file('src/androidMain/c')
+def windows = System.getProperty('os.name').startsWith('Windows')
+def host = windows ? 'windows' : System.getProperty('os.name').startsWith('Mac') ? 'darwin' : 'linux'
+def ndk = providers.environmentVariable('ANDROID_NDK_HOME').orElse(providers.environmentVariable('ANDROID_HOME').map { "$it/ndk/28.2.13676358" })
+def androidLibs = new File(outputDir,'jniLibs')
+def androidRust = tasks.register('androidRust', Exec) {
+    workingDir root
+    doFirst { environment 'ANDROID_NDK_HOME', ndk.get() }
+    commandLine 'cargo','ndk','-P','24','-t','arm64-v8a','-t','x86_64','rustc','--locked','-p','kagari-capi',
+        '--release','--lib','--no-default-features','--features','stdlib,cancellation','--crate-type','staticlib'
+}
+
+def shims = ['arm64-v8a':'aarch64-linux-android','x86_64':'x86_64-linux-android'].collect { abi, triple ->
+    def archive = file("../../target/$triple/release/libkagari_capi.a")
+    def lib = new File(androidLibs,"$abi/libkagari_jni.so")
+    tasks.register("jni-$abi", Exec) {
+        dependsOn androidRust, 'headerSync'
+        inputs.files(jni, bridge, headerDir, archive, file('packaging.gradle'))
+        outputs.file lib
+        doFirst {
+            lib.parentFile.mkdirs()
+            def clang = "${ndk.get()}/toolchains/llvm/prebuilt/${host}-x86_64/bin/clang" + (windows ? '.exe' : '')
+            commandLine clang,"--target=${triple}24",'-std=c11','-Werror','-O2','-fPIC','-shared','-Wl,-z,defs',
+                '-Wl,--exclude-libs,ALL','-Wl,-z,max-page-size=16384','-Wl,--gc-sections','-s',"-I$headerDir","-I$bridge",jni,archive,'-ldl','-lm','-llog','-o',lib
+        }
+    }
+}
+androidComponents.onVariants(androidComponents.selector().all()) { variant ->
+    variant.sources.jniLibs.addStaticSourceDirectory(androidLibs.absolutePath)
+}
+tasks.matching { it.name == 'mergeAndroidMainJniLibFolders' }.configureEach { dependsOn shims }
+
+if (jniHost) {
+    def dir = new File(outputDir,'jniHost')
+    def shim = new File(dir,System.mapLibraryName('kagari_jni'))
+    def profile = providers.gradleProperty('profile').getOrElse('full')
+    def capi = file("../../target/bindings/$profile/$nativeFile")
+    def buildShim = tasks.register('hostJni', Exec) {
+        dependsOn 'headerSync'
+        inputs.files(bridge, headerDir, jni, capi, file('packaging.gradle'))
+        outputs.file shim
+        def include = new File(System.getProperty('java.home'),'include')
+        doFirst { dir.mkdirs() }
+        commandLine windows ? 'gcc' : 'cc','-std=c11','-Werror','-O2','-shared','-fPIC',"-I$include",
+            "-I$include/${windows ? 'win32' : host}","-I$headerDir","-I$bridge",jni,capi,'-o',shim
+    }
+    tasks.named('jvmTest') {
+        dependsOn buildShim
+        systemProperty 'java.library.path', dir.absolutePath
+        environment windows ? 'PATH' : host == 'linux' ? 'LD_LIBRARY_PATH' : 'DYLD_LIBRARY_PATH',
+            capi.parent + File.pathSeparator + System.getenv('PATH')
+    }
+}
+
+// Embed the same binary inputs for every test host (Native has no JVM resources).
+def data = new File(outputDir,'generated/fixtures')
+def fixtures = tasks.register('testFixtures') {
+    def samples = fileTree('../../target/ffi01') { include '*.kbc','*.kapp','*.patch','*.predecessor','owner' }
+    def sources = fileTree('../../crates/kagari-capi/tests/fixtures') { include '*.kgr' }
+    inputs.files(samples, sources)
+    outputs.dir(data)
+    doLast {
+        data.mkdirs()
+        def lines = (samples.files + sources.files).sort().collect { f -> "    \"${f.name}\" -> \"${f.bytes.encodeBase64()}\"" }
+        def prefix = root.toPath().relativize(outputDir.toPath()).toString().replace('\\','/')
+        new File(data, 'Fixtures.kt').text = """package kagari
+import kotlin.io.encoding.Base64
+internal const val buildRoot = \"${root.absolutePath.replace('\\','/')}\"
+internal val scratch get() = testRoot + \"/$prefix/tmp/testData\"
+internal val fixtureDir get() = testRoot + \"/crates/kagari-capi/tests/fixtures\"
+internal fun fixture(name: String): ByteArray = Base64.decode(when (name) {
+${lines.join('\n')}
+    else -> error(name)
+})
+"""
+    }
+}
+kotlin.sourceSets.commonTest.kotlin.srcDir(fixtures)
+tasks.matching { it.name.endsWith('Test') }.configureEach { doFirst { new File(outputDir,'tmp/testData').mkdirs() } }

@@ -1,0 +1,90 @@
+import org.jetbrains.kotlin.gradle.plugin.mpp.apple.XCFrameworkConfig
+
+plugins {
+    id 'org.jetbrains.kotlin.multiplatform' version '2.3.21'
+    id 'com.android.kotlin.multiplatform.library' version '9.1.0'
+}
+
+group = 'dev.kagari'
+ext.jniHost = providers.gradleProperty('jniHost').isPresent()
+layout.buildDirectory = file(jniHost ? '../../target/ffi08b/smoke' : '../../target/ffi08b/build')
+repositories { mavenCentral(); google() }
+ext.headerDir = file('../../crates/kagari-capi/include')
+ext.outputDir = layout.buildDirectory.get().asFile
+
+def triples = [mingwX64:'x86_64-pc-windows-gnu', linuxX64:'x86_64-unknown-linux-gnu',
+               macosArm64:'aarch64-apple-darwin', iosArm64:'aarch64-apple-ios', iosSimulatorArm64:'aarch64-apple-ios-sim']
+
+def rustArchive = { String triple, boolean mobile ->
+    def profile = mobile ? 'release' : 'debug'
+    def archive = file("../../target/$triple/$profile/libkagari_capi.a")
+    def task = tasks.register("rust-$triple", Exec) {
+        workingDir '../..'
+        // Cargo owns freshness, including the feature selection for this archive.
+        commandLine 'cargo','rustc','--locked','-p','kagari-capi','--lib','--target',triple,
+            '--no-default-features','--features', mobile ? 'stdlib,cancellation' : 'source,stdlib,cancellation',
+            '--crate-type','staticlib'
+        if (mobile) args '--release'
+    }
+    [task,archive]
+}
+
+kotlin {
+    jvm { compilerOptions.jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_22) }
+    android {
+        namespace = 'dev.kagari.kotlin'
+        compileSdk = 36
+        minSdk = 24
+        optimization.consumerKeepRules.file('consumer-rules.pro')
+        optimization.consumerKeepRules.publish = true
+    }
+    def xc = new XCFrameworkConfig(project, 'Kagari')
+    [mingwX64(), linuxX64(), macosArm64(), iosArm64(), iosSimulatorArm64()].each { target ->
+        def ios = target.name.startsWith('ios')
+        def (rust, archive) = rustArchive(triples[target.name], ios)
+        def interop = target.compilations.main.cinterops.create('kagari') {
+            definitionFile.set(file('src/nativeInterop/cinterop/kagari.def'))
+            includeDirs(headerDir)
+            // Carry the archive through the klib, not just the local test link.
+            extraOpts '-libraryPath', archive.parent, '-staticLibrary', archive.name
+
+        }
+        tasks.named(interop.interopProcessingTaskName) {
+            dependsOn rust
+            inputs.file(archive)
+        }
+        if (ios) target.binaries.framework { baseName = 'Kagari'; xc.add(it) }
+    }
+    compilerOptions { freeCompilerArgs.add("-Xexpect-actual-classes") }
+    applyDefaultHierarchyTemplate()
+    sourceSets {
+        commonMain.dependencies {
+            api 'org.jetbrains.kotlinx:kotlinx-coroutines-core:1.10.2'
+            implementation 'org.jetbrains.kotlinx:atomicfu:0.29.0'
+        }
+        commonTest.dependencies { implementation kotlin('test') }
+        if (jniHost) jvmMain.kotlin.setSrcDirs(['src/androidMain/kotlin', 'src/foreign/kotlin'])
+        else jvmMain.dependencies { implementation project(':kagari-java') }
+        nativeMain.kotlin.srcDir 'src/foreign/kotlin'
+        androidMain.kotlin.srcDir 'src/foreign/kotlin'
+    }
+}
+
+apply from: 'header.gradle'
+apply from: 'packaging.gradle'
+
+tasks.withType(Test).configureEach {
+    jvmArgs '--enable-native-access=ALL-UNNAMED', '-Xcheck:jni'
+    def profile = providers.gradleProperty('profile').getOrElse('full')
+    def lib = file("../../target/bindings/$profile/${System.mapLibraryName('kagari_capi')}")
+    inputs.file(lib)
+    systemProperty 'kagari.library', lib.absolutePath
+    systemProperty 'kagari.profile', profile
+    if (profile == 'minimal') {
+        filter.excludeTestsMatching 'kagari.AsyncTest.*'
+        filter.excludeTestsMatching 'kagari.ProvidersTest.hostLoansCommitAndRevoke*'
+        filter.excludeTestsMatching 'kagari.ProvidersTest.retainedCallbackAndStickyFault*'
+        filter.excludeTestsMatching 'kagari.ProvidersTest.numericLoans*'
+    }
+    testLogging { events 'passed','failed'; exceptionFormat = 'full' }
+}

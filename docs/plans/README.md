@@ -19,6 +19,9 @@ shipped behavior; [architecture](../architecture.md) and the
 | [Native providers](native-providers.md) | Provider preparation boundaries and bundled-image workflows. |
 | [Continuous verification](continuous-verification.md) | Differential fuzzing, soak and automated regression harness (CV01–CV06). |
 
+The [foreign SDK design](proposals/ffi.md) describes the implemented bindings;
+[platform verification](../implementation-roadmap.md#verification-and-open-ci-acceptance) remains open.
+
 ## Deferred and unstarted proposals (`proposals/`)
 
 These require separate selection before implementation. Start with the
@@ -29,7 +32,7 @@ checks. The review recommends discussion order, not a migration schedule.
 - **Tooling & frontend:** [Frontend, Sema and LSP](proposals/frontend-sema-lsp.md),
   [10M-LOC build scale](proposals/ten-million-loc-build-scale.md),
   [Debugger extensions](proposals/debugger.md), [REPL](proposals/repl.md),
-  [Check and lint](proposals/check-and-lint.md), [FFI / C ABI](proposals/ffi.md),
+  [Check and lint](proposals/check-and-lint.md),
   [Runtime observability](proposals/runtime-observability.md), [Reflection](proposals/reflection.md).
 - **Language & runtime:** [Host interop and async](proposals/host-interop-and-async.md),
   [Compact bytecode, verification, identity and startup](proposals/compact-bytecode-slimming.md),
