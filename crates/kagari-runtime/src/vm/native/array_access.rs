@@ -7,11 +7,14 @@ use crate::{
     heap::{GcError, GcHeap, GcSlot, arrays::ArrayValue},
     native::{
         array::{ArrayOperation, PreparedArray},
-        binding::{NativeArray, NativeFault, NativeOutput, NativeRef, NativeValue},
+        binding::{
+            ManagedOutput, NativeArray, NativeFault, NativeOutput, NativeRef, NativeValue,
+            ReferenceType,
+        },
     },
     scalar::Scalar,
     vm::{
-        Argument, Fault, Value,
+        Argument, Fault, TypedRoot, Value,
         arrays::{array_fault, tail_index},
     },
 };
@@ -39,6 +42,29 @@ impl<'call> NativeCtx<'call, '_> {
         // SAFETY: the exact argument remains rooted and the shared context
         // borrow excludes all mutation, reentry and collection.
         Ok(unsafe { self.execution.heap.array_slice(slot) }?)
+    }
+
+    /// Copy bytes into a fresh managed `[u8]` under the actor's heap quota.
+    /// End any context input loan before allocating. Unlike `encode_value`,
+    /// this does not convert a structural Rust value.
+    pub fn alloc_bytes(
+        &mut self,
+        bytes: &[u8],
+    ) -> Result<ManagedOutput<NativeArray<u8>>, NativeFault> {
+        let count = u32::try_from(bytes.len()).map_err(|_| Fault::ArrayTooLong)?;
+        let exec = &mut *self.execution;
+        let slot = exec.allocate_array_storage(ArrayStorage::plain(ArrayKind::U8), count, false)?;
+        // SAFETY: no safepoint precedes registration. The private scalar tail
+        // cannot alias the input and stays rooted until the write completes.
+        let root = unsafe {
+            let root = exec.heap.root(slot)?;
+            exec.heap.write_bytes(slot, 0, bytes)?;
+            root
+        };
+        Ok(ManagedOutput::new(TypedRoot {
+            ty: NativeArray::<u8>::ty(),
+            root,
+        }))
     }
 
     pub(crate) fn write_text(

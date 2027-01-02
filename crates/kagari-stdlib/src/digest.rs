@@ -2,9 +2,7 @@
 
 use crc32fast::hash as crc32;
 use kagari_runtime::{
-    compact::{
-        Converted, ManagedOutput, NativeArray, NativeCtx, NativeFault, NativeFn, NativeRef, typed,
-    },
+    compact::{ManagedOutput, NativeArray, NativeCtx, NativeFault, NativeFn, NativeRef, typed},
     native::bundled::NativeModule,
 };
 use sha2::{
@@ -14,7 +12,7 @@ use sha2::{
 
 type Bytes = NativeArray<u8>;
 type Input<'call> = NativeRef<'call, Bytes>;
-type Output = ManagedOutput<Converted<Vec<u8>>>;
+type Output = ManagedOutput<Bytes>;
 
 pub(crate) fn register(module: &mut NativeModule) {
     module.function("crc32", typed::<Crc32>());
@@ -49,7 +47,7 @@ impl NativeFn for Hash {
         (input,): (Input<'call>,),
     ) -> Result<Output, NativeFault> {
         let digest = Sha256::digest(cx.bytes(&input)?);
-        cx.encode_value(digest.to_vec())
+        cx.alloc_bytes(&digest)
     }
 }
 
@@ -60,7 +58,7 @@ impl NativeFn for Initial {
     type Output = Output;
 
     fn call(cx: &mut NativeCtx<'_, '_>, (): ()) -> Result<Output, NativeFault> {
-        cx.encode_value(Sha256::new().serialize().to_vec())
+        cx.alloc_bytes(&Sha256::new().serialize())
     }
 }
 
@@ -82,7 +80,7 @@ impl NativeFn for Append {
     ) -> Result<Output, NativeFault> {
         let mut hasher = restore(cx.bytes(&state)?)?;
         hasher.update(cx.bytes(&input)?);
-        cx.encode_value(hasher.serialize().to_vec())
+        cx.alloc_bytes(&hasher.serialize())
     }
 }
 
@@ -97,6 +95,6 @@ impl NativeFn for Snapshot {
         (state,): (Input<'call>,),
     ) -> Result<Output, NativeFault> {
         let hasher = restore(cx.bytes(&state)?)?;
-        cx.encode_value(hasher.finalize().to_vec())
+        cx.alloc_bytes(&hasher.finalize())
     }
 }

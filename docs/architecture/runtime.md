@@ -720,7 +720,9 @@ through allocation and return. `return_reference` forwards an existing admitted
 reference; it does not authorize reconstruction from a private layout.
 `NativeCtx::bytes` lends the packed slice of an exact `[u8]` under a shared
 context borrow. The [digest adapter](../../crates/kagari-stdlib/src/digest.rs)
-consumes it synchronously and returns only bounded, owned data. The Script
+ends this loan before `NativeCtx::alloc_bytes` copies its fixed-size output
+into a fresh rooted `[u8]`. This is a managed allocation subject to the heap
+quota, not a structural Rust `Vec<u8>` conversion. The Script
 stream retains the library's fixed-size state in a private managed array;
 updates publish a new state only after its allocation succeeds. No actor
 handle table, retained input or raw Rust layout crosses the call.

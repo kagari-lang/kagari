@@ -815,7 +815,10 @@ arguments and a scalar, `Option<scalar>` or `Result<scalar, NativeFault>`
 return. For exact typed arguments and results, pass `typed::<N>()` for a
 `NativeFn`. Its `NativeCtx` protects managed arguments and results. A
 `NativeRef` is call-local, not an owning handle or a Rust reference into the
-heap. See the [typed example](../../crates/kagari/examples/typed_native.rs).
+heap. `NativeCtx::alloc_bytes` copies a byte slice into a fresh rooted `[u8]`
+under the array length and heap limits. End any `NativeCtx::bytes` loan first.
+Structural conversions such as `encode_value(Vec<u8>)` remain subject to the
+actor's conversion limits. See the [typed example](../../crates/kagari/examples/typed_native.rs).
 
 A closed signature can mention `Option<String>` or `Vec<i32>` without giving
 Rust a layout for the Script value or converting a collection to a Rust `Vec`.

@@ -5,6 +5,8 @@ use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::word::Opcode;
 #[cfg(feature = "std-bytes")]
 use kagari_exec::abi::native_call::EXECUTION_CANCELLATION;
+#[cfg(feature = "std-digest")]
+use kagari_runtime::compact::ConversionLimits;
 #[cfg(feature = "std-bytes")]
 use kagari_runtime::compact::DriveStatus;
 use kagari_runtime::compact::Program;
@@ -89,7 +91,26 @@ fn check_failed_copies(program: &Program) {
 }
 
 #[cfg(feature = "std-digest")]
-fn check_failed_update(program: &Program) {
+fn check_digest_limits(program: &Program) {
+    let check = program.bind::<(), ()>("check").unwrap();
+    let cancel = CancellationToken::default();
+    for (max_depth, len) in [(0, 1), (1, 64)] {
+        let limits = ConversionLimits {
+            max_depth,
+            max_nodes: 64,
+            ..Default::default()
+        };
+        let mut actor = program
+            .runtime(Default::default())
+            .with_conversion_limits(limits);
+        let error = actor
+            .encode_value(vec![0u8; len], limits, &cancel)
+            .err()
+            .expect("owned arrays must still respect conversion limits");
+        assert_eq!(error.kind(), RuntimeErrorKind::ResourceLimitExceeded);
+        actor.call(check, ()).unwrap();
+    }
+
     let seed = program.bind::<(), ()>("seed").unwrap();
     let attempt = program.bind::<(), ()>("attempt").unwrap();
     let recover = program.bind::<(), ()>("recover").unwrap();
@@ -113,7 +134,7 @@ fn digest_vectors_and_independent_snapshots() {
         StdModule::Digest,
         "memory:///digest.kgr",
         include_str!("../fixtures/sdk/digest.kgr"),
-        check_failed_update,
+        check_digest_limits,
     );
 }
 

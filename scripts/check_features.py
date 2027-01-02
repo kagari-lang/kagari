@@ -776,7 +776,8 @@ fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
                      "kagari-sema", "kagari-hir", "kagari-syntax", "kagari-package"}
         assert not packages & forbidden, (feature, packages & forbidden)
         assert "kagari-stdlib" in packages and ("serde_json" in packages) == ("json" in expected), feature
-        assert ("sha2" in packages) == ("digest" in expected), feature
+        for dependency in ("sha2", "crc32fast"):
+            assert (dependency in packages) == ("digest" in expected), (feature, dependency)
         artifact = output / f"{feature}.kbc"
         artifact.unlink(missing_ok=True)
         source = ROOT / "crates/kagari/tests/fixtures" / fixture
