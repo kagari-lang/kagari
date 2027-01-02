@@ -131,6 +131,11 @@ fn check_aliases() {
     assert(empty !== reader.read_bytes(0u64).unwrap());
     assert_eq(cursor.position(), 4u64);
     assert_eq(cursor.remaining(), 0u64);
+    val prefix = output.finish();
+    writer.write_u16(0x1234u16);
+    output.write_var_u64(128u64);
+    assert_eq(prefix, b"ABCD");
+    assert_eq(writer.finish(), b"ABCD\x12\x34\x80\x01");
 }
 
 fn unsigned(order: Endian, wire: [u8]) {
@@ -317,6 +322,39 @@ pub fn unchanged() {
     assert_eq(SOURCE.position(), 1u64);
     assert_eq(SOURCE.remaining(), 4095u64);
     assert_eq(SINK.finish(), [17u8]);
+}
+
+static val NUMBERS: Writer = Writer::new(Endian::Little);
+
+pub fn prepare_numbers(spare: bool) {
+    NUMBERS.write_bytes([42u8; 1024]);
+    if spare {
+        NUMBERS.write_u8(17u8);
+    }
+}
+
+pub fn number(variable: bool) {
+    if variable {
+        NUMBERS.write_var_u64(!0u64);
+    } else {
+        NUMBERS.write_u64(!0u64);
+    }
+}
+
+pub async fn interrupt_number(variable: bool) {
+    number(variable);
+}
+
+pub fn prefix(spare: bool) {
+    val snapshot = NUMBERS.finish();
+    if spare {
+        assert_eq(snapshot.len(), 1025u64);
+        assert_eq(snapshot[1024], 17u8);
+    } else {
+        assert_eq(snapshot.len(), 1024u64);
+    }
+    assert_eq(snapshot[0], 42u8);
+    assert_eq(snapshot[1023], 42u8);
 }
 
 pub fn check() {

@@ -7,9 +7,9 @@ use kagari_bytecode::word::Opcode;
 use kagari_exec::abi::native_call::EXECUTION_CANCELLATION;
 #[cfg(feature = "std-digest")]
 use kagari_runtime::compact::ConversionLimits;
-#[cfg(feature = "std-bytes")]
-use kagari_runtime::compact::DriveStatus;
 use kagari_runtime::compact::Program;
+#[cfg(feature = "std-bytes")]
+use kagari_runtime::compact::{DriveStatus, gc_stress::Schedule};
 #[cfg(any(feature = "std-bytes", feature = "std-digest"))]
 use kagari_runtime::{compact::RuntimeLimits, error::RuntimeErrorKind};
 use kagari_stdlib::{portable, selection::StdModule};
@@ -40,7 +40,66 @@ fn exercise(group: StdModule, name: &str, source: &str, extra: fn(&Program)) {
 }
 
 #[cfg(feature = "std-bytes")]
+fn check_number_writes(program: &Program) {
+    let prepare = program.bind::<(bool,), ()>("prepare_numbers").unwrap();
+    let number = program.bind::<(bool,), ()>("number").unwrap();
+    let prefix = program.bind::<(bool,), ()>("prefix").unwrap();
+    let interrupt = program
+        .bind_async::<(bool,), ()>("interrupt_number")
+        .unwrap();
+    let mut limited = program.runtime(RuntimeLimits {
+        max_heap_bytes: 2700,
+        ..Default::default()
+    });
+    limited.call(prepare, (false,)).unwrap();
+    let mut actor = program.runtime(Default::default());
+    actor.call(prepare, (true,)).unwrap();
+    for variable in [false, true] {
+        let error = limited.call(number, (variable,)).unwrap_err();
+        assert_eq!(error.kind(), RuntimeErrorKind::ResourceLimitExceeded);
+        limited.collect_idle().unwrap();
+        limited.call(prefix, (false,)).unwrap();
+        if EXECUTION_CANCELLATION {
+            let task = actor.submit(interrupt, (variable,)).unwrap();
+            let mut edges = 0;
+            let name = if variable {
+                "append_var"
+            } else {
+                "append_fixed"
+            };
+            let status = actor
+                .drive_observed(&mut |point| {
+                    if matches!(point.opcode(), Opcode::JumpBack | Opcode::JumpBackLong)
+                        && point.site(0).unwrap().function.declaration.name() == Some(name)
+                    {
+                        edges += 1;
+                        if edges == 4 {
+                            task.cancel();
+                        }
+                    }
+                })
+                .unwrap();
+            assert_eq!(status, DriveStatus::Idle);
+            assert_eq!(edges, 4);
+            assert_eq!(
+                task.outcome().unwrap().result().unwrap_err().kind(),
+                RuntimeErrorKind::Cancelled
+            );
+            actor.collect_idle().unwrap();
+            actor.call(prefix, (true,)).unwrap();
+        }
+    }
+    actor.set_gc_stress(Schedule::Seeded(1));
+    for variable in [false, true] {
+        actor.call(number, (variable,)).unwrap();
+    }
+    let stats = actor.gc_stress_statistics().unwrap();
+    assert_eq!((stats.opportunities, stats.hits), (0, 0));
+}
+
+#[cfg(feature = "std-bytes")]
 fn check_failed_copies(program: &Program) {
+    check_number_writes(program);
     let prepare = program.bind::<(), ()>("prepare").unwrap();
     let unchanged = program.bind::<(), ()>("unchanged").unwrap();
     let transfer = program.bind::<(bool,), ()>("transfer").unwrap();

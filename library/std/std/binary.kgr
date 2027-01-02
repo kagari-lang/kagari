@@ -188,13 +188,11 @@ impl Writer {
     }
 
     fn write_fixed(self, bits: u64, width: u64) {
-        val bytes = [0u8; width];
-        var i = 0u64;
-        while i < width {
-            bytes[i] = (bits >> self.order.shift(i, width)) as u8;
-            i += 1u64;
-        }
-        self.buffer.extend(bytes);
+        val little = match self.order {
+            Endian::Little => true,
+            Endian::Big => false,
+        };
+        self.buffer.append_fixed(bits, width, little);
     }
 
     /// Append one unsigned byte.
@@ -254,21 +252,7 @@ impl Writer {
 
     /// Append canonical unsigned LEB128, independent of byte order.
     pub fn write_var_u64(self, value: u64) {
-        if value < 0x80u64 {
-            self.buffer.push(value as u8);
-            return;
-        }
-        val width = (64u64 - value.leading_zeros() as u64 + 6u64) / 7u64;
-        val bytes = [0u8; width];
-        var rest = value;
-        var i = 0u64;
-        while rest >= 0x80u64 {
-            bytes[i] = (rest as u8) | 0x80u8;
-            rest = rest >> 7;
-            i += 1u64;
-        }
-        bytes[i] = rest as u8;
-        self.buffer.extend(bytes);
+        self.buffer.append_var(value);
     }
 
     /// Return a fresh snapshot without resetting or closing the writer.

@@ -75,6 +75,44 @@ impl Buffer {
         self.length = needed;
     }
 
+    pub(super) fn append_fixed(self, bits: u64, width: u64, little: bool) {
+        val start = self.length;
+        val needed = start + width;
+        val storage = self.storage(needed);
+        var i = 0u64;
+        while i < width {
+            val byte = if little {
+                i
+            } else {
+                width - 1u64 - i
+            };
+            storage[start + i] = (bits >> (byte * 8u64)) as u8;
+            i += 1u64;
+        }
+        self.bytes = storage;
+        self.length = needed;
+    }
+
+    pub(super) fn append_var(self, value: u64) {
+        if value < 0x80u64 {
+            self.push(value as u8);
+            return;
+        }
+        val width = (64u64 - value.leading_zeros() as u64 + 6u64) / 7u64;
+        val needed = self.length + width;
+        val storage = self.storage(needed);
+        var at = self.length;
+        var rest = value;
+        while rest >= 0x80u64 {
+            storage[at] = (rest as u8) | 0x80u8;
+            rest = rest >> 7;
+            at += 1u64;
+        }
+        storage[at] = rest as u8;
+        self.bytes = storage;
+        self.length = needed;
+    }
+
     /// Discard all bytes, retaining capacity for reuse.
     pub fn clear(self) {
         self.length = 0u64;
