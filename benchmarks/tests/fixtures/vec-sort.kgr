@@ -1,0 +1,24 @@
+static var SLOTS: [Vec<i32>] = [];
+
+pub fn prepare(input: [i32], count: u64) {
+    SLOTS = [Vec::new(); count];
+    for slot in 0u64..count {
+        SLOTS[slot] = Vec::from(input);
+    }
+}
+
+pub fn sort(slot: u64) {
+    SLOTS[slot].sort();
+}
+
+pub fn sort_by(slot: u64) {
+    SLOTS[slot].sort_by(|left, right| left.cmp(right));
+}
+
+pub fn sort_by_key(slot: u64) {
+    SLOTS[slot].sort_by_key(|item| item);
+}
+
+pub fn snapshot(slot: u64) -> [i32] {
+    SLOTS[slot].to_array()
+}

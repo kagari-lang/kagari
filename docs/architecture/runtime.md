@@ -960,9 +960,12 @@ cursor on exhaustion. Only a fused cursor bypasses collection read checks.
 
 - [Vec](../../library/std/std/collections/sequence/vec.kgr) owns length and
   revision. `set` and `index_set` share `replace_at`, which checks the write
-  guard and current bounds without changing the revision. Its stable merge
-  sort stages a run in a second buffer before
-  copying a complete permutation back. A later comparison failure
+  guard and current bounds without changing the revision. Natural and keyed
+  sorts call `Ord::cmp` in separate merge loops, leaving the comparator loop
+  to concrete and dynamic `sort_by`. This avoids an extra closure and keeps
+  its targets out of [comparator dispatch](../performance/collections.md#vec-sort-selection).
+  Each stable merge stages a run in a second buffer before copying a complete
+  permutation back. A later comparison failure
   can leave earlier merges in place, never a lost or duplicated element.
   `retain` and `dedup` use two indices and no scratch storage. Slots before
   `kept` are survivors in encounter order, `[kept, current)` contains rejects,

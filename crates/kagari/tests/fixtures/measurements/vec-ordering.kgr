@@ -1,0 +1,137 @@
+use core::array::from_fn;
+
+use core::cmp::Ordering;
+
+use std::collections::VecIter;
+
+use std::io::print;
+
+struct Item {
+    val key: u64,
+    val tag: u64,
+    var compared: bool,
+}
+
+enum Probe {
+    Normal,
+    ReadAlias,
+    Trap,
+    Cancel,
+}
+
+static var VALUES: Vec<Item> = Vec::new();
+static var ORIGINAL: [Item] = [];
+static var CURSOR: VecIter<Item> = VALUES.iter();
+static var PROBE: Probe = Probe::Normal;
+static var KEYED: bool = false;
+static var SELECTED: u64 = 0;
+static var FIRST: u64 = 0;
+static var SECOND: u64 = 0;
+
+impl PartialEq for Item {
+    fn eq(self, other: Self) -> bool {
+        self.key == other.key
+    }
+}
+
+impl Eq for Item {}
+
+impl PartialOrd for Item {
+    fn partial_cmp(self, other: Self) -> Option<Ordering> {
+        other.key.partial_cmp(self.key)
+    }
+}
+
+impl Ord for Item {
+    fn cmp(self, other: Self) -> Ordering {
+        if KEYED {
+            assert_eq(SELECTED, 2u64);
+            assert_eq(FIRST, self.tag);
+            assert_eq(SECOND, other.tag);
+            if ORIGINAL.len() == 2u64 {
+                assert_eq(FIRST, 1u64);
+                assert_eq(SECOND, 0u64);
+            }
+            SELECTED = 0u64;
+        }
+        self.compared = true;
+        other.compared = true;
+        if val Probe::ReadAlias = PROBE {
+            return VALUES[0].key.cmp(self.key);
+        }
+        // Interrupt on the last input object, whichever side it appears on.
+        val last = ORIGINAL.len() - 1u64;
+        if self.tag == last || other.tag == last {
+            if val Probe::Trap = PROBE {
+                return (self.key / (other.key - other.key)).cmp(other.key);
+            }
+            if val Probe::Cancel = PROBE {
+                PROBE = Probe::Normal;
+                print("cancel cmp");
+            }
+        }
+        other.key.cmp(self.key)
+    }
+}
+
+pub fn start(n: u64, keyed: bool) {
+    KEYED = keyed;
+    SELECTED = 0u64;
+    ORIGINAL = from_fn(n, |i| Item { key: i % 4u64, tag: i, compared: false });
+    VALUES = Vec::from(ORIGINAL);
+    CURSOR = VALUES.iter();
+}
+
+fn attempt(probe: Probe) {
+    PROBE = probe;
+    if KEYED {
+        VALUES.sort_by_key(|item| {
+            if SELECTED == 0u64 {
+                FIRST = item.tag;
+            } else {
+                SECOND = item.tag;
+            }
+            SELECTED += 1u64;
+            item
+        });
+        assert_eq(SELECTED, 0u64);
+    } else {
+        VALUES.sort();
+    }
+}
+
+pub fn order() {
+    attempt(Probe::Normal);
+}
+
+pub fn read_alias() {
+    attempt(Probe::ReadAlias);
+}
+
+pub fn trap() {
+    attempt(Probe::Trap);
+}
+
+pub fn cancel() {
+    attempt(Probe::Cancel);
+}
+
+pub fn tags() -> [u64] {
+    val result = [0u64; VALUES.len()];
+    var compared = false;
+    for i in 0u64..VALUES.len() {
+        val item = VALUES[i];
+        assert(item === ORIGINAL[item.tag]);
+        compared = compared || ORIGINAL[i].compared;
+        result[i] = item.tag;
+    }
+    assert(compared == (ORIGINAL.len() > 1u64));
+    result
+}
+
+pub fn cursor() -> bool {
+    if val Some(item) = CURSOR.next() {
+        return item === ORIGINAL[0];
+    }
+    ORIGINAL.is_empty()
+}

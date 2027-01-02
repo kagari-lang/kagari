@@ -36,6 +36,10 @@ mod language;
 mod compaction;
 
 #[cfg(feature = "stdlib")]
+#[path = "compact_composition/ordering.rs"]
+mod ordering;
+
+#[cfg(feature = "stdlib")]
 #[path = "compact_composition/domains.rs"]
 mod domains;
 

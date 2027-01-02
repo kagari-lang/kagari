@@ -1275,6 +1275,24 @@ and idle collection. For isolated timing use `--release` without `jit-dump`;
 retain all eleven batches of 64 calls, following the paired process and
 negative-control rules below.
 
+### Vec sort
+
+Build [vec_sort](examples/vec_sort/main.rs) with the four feature combinations
+and seven-round paired protocol in [storage baseline](#storage-baseline).
+Use identical [inputs](tests/fixtures/vec-sort.kgr) and harness on each arm.
+Measure `sort`, explicit `sort_by` and identity `sort_by_key` on sorted,
+reversed and duplicate `i32` inputs. VM and eager JIT check source and
+stripped results against Rust's full sorted sequence. Only stripped calls
+are sampled after three warmups. Each call sorts a distinct vector;
+construction, idle GC and verification stay outside the window. Lengths
+2/8/16/17/256 use 512/128/64/64/4 calls per VM batch and 2048/512/256/256/16
+per JIT batch. After `kind,cancellation,backend,operation,length,shape`,
+`batch` reports count, wall ns and optional thread CPU ns, `time` reports the
+rounded median ns per call across eleven batches, and `entries` reports
+interpreted and JIT entries on the first warmup. Separate `jit-dump` runs
+report one `work` call (replays, other helpers, general Native calls,
+allocations, charged bytes, collections, copied bytes, Native leaf calls).
+
 ### Storage baseline
 
 Build [storage_baseline](examples/storage_baseline/main.rs) with

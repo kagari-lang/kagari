@@ -501,7 +501,11 @@ impl<T> Vec<T> {
     /// }
     /// ```
     pub fn sort(self) where T: Ord {
-        self.order_by(|left, right| left.cmp(right));
+        self.guard.exclusive();
+        if self.length > 1u64 {
+            self.order_natural();
+        }
+        self.guard.leave();
     }
 
     /// Sorts in place with `compare`, preserving the order of equal elements.
@@ -523,7 +527,11 @@ impl<T> Vec<T> {
     /// }
     /// ```
     pub fn sort_by_key<K: Ord>(self, key: fn(T) -> K) {
-        self.order_by(|left, right| key(left).cmp(key(right)));
+        self.guard.exclusive();
+        if self.length > 1u64 {
+            self.order_keyed(key);
+        }
+        self.guard.leave();
     }
 
     /// Keeps the elements accepted by `keep` in their original order.
@@ -666,6 +674,110 @@ impl<T> Vec<T> {
         self.guard.check_read();
         if self.revision != revision {
             alloc::buffer::fail_revision();
+        }
+    }
+
+    // Keep the natural and keyed loops separate: a comparator adapter adds a
+    // framed call per comparison and changes dispatch for explicit comparators.
+    fn order_natural(self) where T: Ord {
+        val length = self.length;
+        val scratch: Buffer<T> = Buffer::new(length);
+        val original = self.revision;
+        var width = 1u64;
+        while width < length {
+            var start = 0u64;
+            while width < length - start {
+                val middle = start + width;
+                val end = if width < length - middle {
+                    middle + width
+                } else {
+                    length
+                };
+                var left = start;
+                var right = middle;
+                var first = start;
+                var target = start;
+                while left < middle && right < end {
+                    val a = self.buffer.read(right);
+                    val b = self.buffer.read(left);
+                    if val Less = a.cmp(b) {
+                        scratch.write(target, a);
+                        right += 1u64;
+                    } else {
+                        if right == middle {
+                            first += 1u64;
+                        } else {
+                            scratch.write(target, b);
+                        }
+                        left += 1u64;
+                    }
+                    target += 1u64;
+                }
+                if right != middle {
+                    if left < middle {
+                        self.buffer.copy(left, scratch, target, middle - left);
+                    }
+                    val revision = original + 1u64;
+                    if revision == 0u64 {
+                        core::iter::fail_overflow();
+                    }
+                    scratch.copy(first, self.buffer, first, right - first);
+                    self.revision = revision;
+                }
+                start = end;
+            }
+            width *= 2u64;
+        }
+    }
+
+    fn order_keyed<K: Ord>(self, key: fn(T) -> K) {
+        val length = self.length;
+        val scratch: Buffer<T> = Buffer::new(length);
+        val original = self.revision;
+        var width = 1u64;
+        while width < length {
+            var start = 0u64;
+            while width < length - start {
+                val middle = start + width;
+                val end = if width < length - middle {
+                    middle + width
+                } else {
+                    length
+                };
+                var left = start;
+                var right = middle;
+                var first = start;
+                var target = start;
+                while left < middle && right < end {
+                    val a = self.buffer.read(right);
+                    val b = self.buffer.read(left);
+                    if val Less = key(a).cmp(key(b)) {
+                        scratch.write(target, a);
+                        right += 1u64;
+                    } else {
+                        if right == middle {
+                            first += 1u64;
+                        } else {
+                            scratch.write(target, b);
+                        }
+                        left += 1u64;
+                    }
+                    target += 1u64;
+                }
+                if right != middle {
+                    if left < middle {
+                        self.buffer.copy(left, scratch, target, middle - left);
+                    }
+                    val revision = original + 1u64;
+                    if revision == 0u64 {
+                        core::iter::fail_overflow();
+                    }
+                    scratch.copy(first, self.buffer, first, right - first);
+                    self.revision = revision;
+                }
+                start = end;
+            }
+            width *= 2u64;
         }
     }
 

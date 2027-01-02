@@ -171,6 +171,40 @@ at 64 KiB but not 48 KiB, where immediate release previously succeeded.
 An 8 KiB draw fits at 48 KiB. After truncation to two survivors and full GC,
 a 38 KiB draw fits. See the [failure contract](../spec/collection-access.md#foundation-algorithms).
 
+## Vec sort selection
+
+Reject insertion sort with atomic `Buffer.shift_right` for up to 16 items.
+Against `3e915e7a0` on the same machine, toolchain, locked Release profile
+and CPU 6 as compaction, seven rotating rounds compared independent arms
+(fresh targets, default jobs, warm dependencies for cancellation on, mean
+system load 24.05%). Only warm stripped sorts entered timings; preparation,
+linking, input construction, idle GC and full result checks stayed outside.
+Reversing 16 items cost 5.47×/5.07× on Cranelift and 1.71×/1.66× on VM
+(cancellation off/on). Separate `jit-dump` calls showed 15 additional JIT
+replays and Native calls, VM Native calls rising from 3 to 17 and copied
+bytes from 384 to 480. Saving 128 allocated bytes did not offset these costs.
+
+Specializing just `sort` improved all 60 natural-order cases, but seven
+cancellation-off JIT `sort_by_key` controls exceeded 1.05 (maximum 1.0872).
+Removing the natural comparator closure changed the shared merge loop from
+three direct dispatch targets to two and from 2,192 to 2,000 bytes. Work
+counters alone do not establish an unchanged negative control.
+
+[Specializing both natural and keyed merges](../../benchmarks/README.md#vec-sort)
+against the same frozen control passed 180/180 at 1.05 (same Release setup,
+seven alternating pairs, mean process system load 14.49%; identical-binary
+control 180/180, maximum 1.0272). Ratios across 60 cells per operation:
+
+| Operation | Min | Median | Max | Allocation delta per sort |
+| --- | ---: | ---: | ---: | ---: |
+| `sort` | 0.4892 | 0.6725 | 0.9567 | −16 B |
+| `sort_by_key` | 0.5839 | 0.7689 | 0.9350 | −16 B |
+| `sort_by` | 0.7768 | 0.9854 | 1.0150 | 0 B |
+
+Each specialized call removed one allocation. All other diagnostic counts
+matched, including every `sort_by` control. The frozen Collections image
+changed from 30,676 to 30,675 bytes.
+
 ## Spatial neighborhood selection
 
 The [spatial package](../spec/packages.md#reloadable-domain-packages) targets

@@ -521,7 +521,10 @@ is the only dynamic sorting slot; `sort_by_key<K>` is a concrete Vec method or
 a statically selected extension, not a dynamic `MutableList` method.
 
 Sorting is stable. Key selectors run during comparisons without an implicit
-cached-key prepass. In-place algorithms preserve container identity and do not
+cached-key prepass. For each comparison, concrete `Vec.sort_by_key` reads
+both items (right, then left), evaluates the right key, then the left key,
+then calls `cmp` on the right key with the left key. A failure skips the
+remaining evaluations. In-place algorithms preserve container identity and do not
 promise rollback on callback failure, receiver failure or cancellation.
 Vec sorting preserves the original element multiset; its order may change
 on failure. Comparator consistency is the caller's obligation; comparison
