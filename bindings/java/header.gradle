@@ -1,0 +1,106 @@
+import java.security.MessageDigest
+
+// Deliberately limited to cbindgen's C11 subset. Pin declarations (including
+// qualifiers, typedefs and constants), not just symbol names or carrier widths.
+def header = file('../../crates/kagari-capi/include/kagari.h')
+def output = layout.buildDirectory.dir('generated/ffm')
+def generate = tasks.register('headerSync') {
+    inputs.files(header, file('header.gradle'))
+    outputs.dir(output)
+    doLast {
+        String text = header.getText('UTF-8').replaceAll(/(?s)\/\*.*?\*\//, '').replaceAll(/\/\/[^\n]*/, '')
+        String normal = text.trim().replaceAll(/\s+/, ' ')
+        def digest = MessageDigest.getInstance('SHA-256').digest(normal.getBytes('UTF-8')).encodeHex().toString()
+        if (digest != 'f691db625547cf1ede78226bad8c9b99a30ced0871be81bdb464a8b507664aef') {
+            throw new GradleException("kagari.h changed (${digest}); review ABI and refresh the declaration pin")
+        }
+        def layouts = [uint32_t:'JAVA_INT', int64_t:'JAVA_LONG', uint64_t:'JAVA_LONG',
+                       size_t:'JAVA_LONG', bool:'JAVA_BOOLEAN', float:'JAVA_FLOAT', double:'JAVA_DOUBLE', void:'void']
+        def types = [JAVA_INT:'int', JAVA_LONG:'long', JAVA_BOOLEAN:'boolean', void:'void']
+        def layoutOf = { String s ->
+            if (s.contains('*')) return 'ADDRESS'
+            String name = s.trim().replaceFirst(/^(struct|union) /, '')
+            if (!layouts.containsKey(name)) throw new GradleException("Unknown C type: ${s}")
+            layouts[name]
+        }
+        def descriptor = { ret, args ->
+            ret == 'void' ? "FunctionDescriptor.ofVoid(${args.join(', ')})" :
+                "FunctionDescriptor.of(${([ret] + args).join(', ')})"
+        }
+        def java = new StringBuilder('''package dev.kagari;
+
+import java.lang.foreign.FunctionDescriptor;
+import java.lang.foreign.GroupLayout;
+import java.lang.foreign.MemorySegment;
+import java.lang.foreign.SegmentAllocator;
+import java.lang.invoke.MethodHandle;
+import static java.lang.foreign.ValueLayout.ADDRESS;
+import static java.lang.foreign.ValueLayout.JAVA_BOOLEAN;
+import static java.lang.foreign.ValueLayout.JAVA_DOUBLE;
+import static java.lang.foreign.ValueLayout.JAVA_FLOAT;
+import static java.lang.foreign.ValueLayout.JAVA_INT;
+import static java.lang.foreign.ValueLayout.JAVA_LONG;
+
+// Generated from kagari.h by headerSync. Never compiled against Rust sources.
+final class C {
+''')
+        def constants = [:]
+        text.eachMatch(/(?m)^#define KAGARI_(\w+) ([^\r\n]+)/) { all, name, expr ->
+            constants[name] = expr.replace('KAGARI_', '')
+        }
+        constants.STD_ALL = constants.remove('STD_ALL')
+        constants.each { k, v -> java << "    static final int ${k} = ${v};\n" }
+        text.eachMatch(/typedef uint32_t (\w+);/) { all, name -> layouts[name] = 'JAVA_INT' }
+        def callbacks = [:]
+        normal.eachMatch(/typedef (\w+) \(\*(\w+)\)\(([^)]*)\);/) { all, ret, name, args ->
+            layouts[name] = 'ADDRESS'
+            callbacks[name] = [ret, args]
+        }
+        int records = 0
+        normal.eachMatch(/typedef (struct|union) (\w+) \{ ([^}]+)\} \2;/) { all, kind, name, body ->
+            def fields = body.trim().split(';').collect { field ->
+                def m = field.trim() =~ /(.+?)(\w+)$/
+                "${layoutOf(m[0][1])}.withName(\"${m[0][2]}\")"
+            }
+            layouts[name] = name
+            java << "    static final GroupLayout ${name} = Abi.${kind}(\n        ${fields.join(',\n        ')});\n"
+            records++
+        }
+        callbacks.each { name, signature ->
+            def args = signature[1].split(',').collect { layoutOf(it) }
+            java << "    static final FunctionDescriptor ${name} = ${descriptor(layoutOf(signature[0]), args)};\n"
+        }
+        int exports = 0
+        normal.eachMatch(/((?:struct )?\w+ \*?)kagari_(\w+)\(([^)]*)\);/) { all, result, name, params ->
+            def ret = layoutOf(result)
+            def args = params == 'void' ? [] : params.split(',').collect { layoutOf(it.replaceFirst(/\w+$/, '')) }
+            def decl = [], call = []
+            if (ret.startsWith('Kagari')) { decl << 'SegmentAllocator allocator'; call << 'allocator' }
+            args.eachWithIndex { l, i -> decl << "${types[l] ?: 'MemorySegment'} p${i}"; call << "p${i}" }
+            def type = types[ret] ?: 'MemorySegment'
+            def prefix = ret == 'void' ? '' : "return (${type}) "
+            java << """
+    private static final MethodHandle MH_${name} = Abi.link("kagari_${name}", ${descriptor(ret, args)});
+    static ${type} ${name}(${decl.join(', ')}) {
+        try { ${prefix}MH_${name}.invokeExact(${call.join(', ')}); }
+        catch (Throwable t) { throw Abi.failure(t); }
+    }
+"""
+            exports++
+        }
+        if (exports != 89 || constants.size() != 61 || callbacks.size() != 9 || records != 11) {
+            throw new GradleException("Incomplete ABI: ${exports} exports, ${constants.size()} constants, ${callbacks.size()} callbacks, ${records} records")
+        }
+        java << '    static { Abi.version(abi_version(), CAPI_ABI_VERSION); }\n}\n'
+        def dest = output.get().file('dev/kagari/C.java').asFile
+        dest.parentFile.mkdirs()
+        dest.setText(java.toString(), 'UTF-8')
+    }
+}
+sourceSets.main.java.srcDir(generate)
+
+tasks.register('jextract', Exec) {
+    description = 'Generate independent OpenJDK jextract reference bindings (-PjextractPath=...)'
+    commandLine providers.gradleProperty('jextractPath').getOrElse('jextract'),
+        '--output', layout.buildDirectory.dir('jextract').get().asFile, '--target-package', 'dev.kagari.reference', header
+}

@@ -1,11 +1,11 @@
 # C ABI and Cross-Language SDK Architecture (`FFI00`–`FFI08b`)
 
-**FFI00–FFI07 implemented (89 C11 exports in `crates/kagari-capi`).** The
+**FFI00–FFI08a implemented (89 C11 exports in `crates/kagari-capi`).** The
 [embedding API](../../spec/embedding-api.md),
 [generated C11 header](../../../crates/kagari-capi/include/kagari.h),
 [Host interop](../../spec/host-interop.md) and [packages](../../spec/packages.md)
-are authoritative over the design sketches below. `FFI08a` and `FFI08b` remain
-proposals; no foreign binding package or platform distribution is implied. The
+are authoritative over the design sketches below. `FFI08b` remains
+a proposal; no foreign binding package or platform distribution is implied. The
 [roadmap](../../implementation-roadmap.md#other-queued-designs) owns activation.
 
 Cross-language SDKs follow **two complementary routes**, both strictly above
@@ -929,8 +929,9 @@ const reply: Uint8Array = await actor.callAsync(buyItem, [protoBytes], { signal 
 
 ### 7.6 Java (`bindings/java/`, JDK 22+ FFM / Panama, `FFI08a`)
 
-- **Binding generation:** Run **`jextract`** against `include/kagari.h` to
-  generate pure-Java `MemorySegment` / `MethodHandle` downcalls (zero JNI).
+- **Binding generation:** `bindings/java/header.gradle` generates pure-Java
+  `MemorySegment` / `MethodHandle` downcalls from `include/kagari.h` (zero JNI).
+  `jextract` is an optional independent cross-check.
   `kagari-java` also serves as the `jvmMain` transport layer for
   Kotlin Multiplatform (`FFI08b`).
 - **Arena, upcall, and executor rules:**
@@ -1122,7 +1123,7 @@ suspend fun runExample(packageBytes: ByteArray, patchBytes: ByteArray, owners: L
 | **FFI05** *(Implemented)* | Python Binding (**T1**) | `bindings/python/` (`PyO3` + `maturin` wheels), width-annotated decorators, GIL release, buffer-lifetime-safe NumPy views, `asyncio` bridge | `pytest` suite: width checks, GIL-free concurrency, escaped NumPy view safety, `asyncio` timeout cancellation, reload & wheel install smoke test |
 | **FFI06** *(Implemented)* | TypeScript / Node.js / Bun Binding (**T1**) | `bindings/node/` (`napi-rs`), `.d.ts`, explicit descriptors, `bigint`, off-thread sync & `Promise`/`AbortSignal`, safe `TypedArray` transfer, `Symbol.dispose` | Node + Bun test suite: async `Promise` callbacks, `AbortSignal.timeout`, TSFN shutdown safety, reload & prebuilt package smoke test |
 | **FFI07** *(Implemented)* | Go Binding (**T2**) | `bindings/go/` (`cgo`, C-boxed `cgo.Handle`, synchronized cancel watcher, non-lossy `wakeCh`) | `go test -race` suite: multi-actor goroutine fan-out, handle teardown, `context.WithTimeout` cancellation, goroutine async RPC + Proto bytes |
-| **FFI08a** | Java Binding (**T2**) | `jextract` + `bindings/java/kagari-java` (JDK 22+ FFM, thread-safe `Arena`, provider-scoped upcall stubs, off-heap buffers, `CompletableFuture`) | JUnit 5 suite: executor thread safety (no `.join()` deadlock), upcall lifetime past `Engine.close()`, async RPC, hot reload across calls |
+| **FFI08a** *(Implemented)* | Java Binding (**T2**) | Header-generated `bindings/java/` (`kagari-java`) (JDK 22+ FFM, thread-safe `Arena`, provider-scoped upcall stubs, off-heap buffers, `CompletableFuture`) | JUnit 5 suite: executor thread safety (no `.join()` deadlock), upcall lifetime past `Engine.close()`, async RPC, hot reload across calls |
 | **FFI08b** | Kotlin Multiplatform Binding (**T2**) | `bindings/kotlin/` (`kagari-kotlin`): shared `commonMain` `AutoCloseable` DSL + `kotlinx.coroutines` serialized-dispatcher actor bridge; `jvmMain` over `FFI08a`; `nativeMain` via Kotlin/Native `cinterop` + `StableRef` (`libkagari_capi.a` / iOS XCFramework, interpreter-only); `androidMain` via thin JNI AAR (`jniLibs/{arm64-v8a,x86_64}`) | JVM 22+ coroutine + structured-cancellation (`withTimeout` -> `kagari_task_cancel`) + reload tests; Kotlin/Native `cinterop` host suite (including `StableRef` teardown and `cinterop` header freshness); Android instrumented/Robolectric or ABI smoke verification for the JNI bridge |
 
 ### Cross-Cutting Negative & Soundness Verification Checklist
