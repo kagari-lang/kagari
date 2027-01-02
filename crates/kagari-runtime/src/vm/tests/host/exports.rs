@@ -1,5 +1,6 @@
 use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::word::Opcode;
+use kagari_exec::abi::native_call::EXECUTION_CANCELLATION;
 use kagari_types::{scalar::BuiltinType, ty::Ty};
 
 use crate::{
@@ -93,11 +94,34 @@ fn scoped_script_return_is_not_a_transfer_and_expired_extraction_is_stale() {
     // SAFETY: the exact singleton array stays externally rooted.
     let slot = unsafe { vm.heap.array_ref(array_slot, 0) }.unwrap();
     // SAFETY: the root protects the expired proxy through extraction.
-    let extracted = unsafe { vm.root_export(slot, schema.ty()) };
+    let extracted = unsafe { vm.root_export(slot, schema.ty(), None) };
     assert!(matches!(
         extracted,
         Err(Fault::Host(HostFault::StaleHandle))
     ));
+    let cancelled = CancellationToken::default();
+    cancelled.cancel();
+    // Public admission checks explicit cancellation before reading the element.
+    assert!(
+        matches!(vm.reflect_get_index(&array, 0, schema.ty(), &cancelled),
+        Err(ReflectionAccessError::Fault(error)) if matches!(error.fault, Fault::Cancelled))
+    );
+    // SAFETY: the original array still roots the selected slot. After selection
+    // a stale proxy takes precedence over the optional execution exit poll.
+    let stale = unsafe { vm.reflect_value(schema.ty(), Returned::Ref(slot), &cancelled) };
+    assert!(matches!(stale, Err(ReflectionAccessError::Fault(error))
+        if matches!(error.fault, Fault::Host(HostFault::StaleHandle))));
+    // SAFETY: the outer root owns this exact array throughout registration.
+    let live = unsafe { vm.reflect_value(array.ty(), Returned::Ref(array_slot), &cancelled) };
+    if EXECUTION_CANCELLATION {
+        assert!(
+            matches!(live, Err(ReflectionAccessError::Fault(error)) if matches!(error.fault, Fault::Cancelled))
+        );
+    } else {
+        assert!(
+            matches!(live, Ok(Value::Ref(root)) if vm.heap.root_slot(root.root()).unwrap() == array_slot)
+        );
+    }
     vm.remove_host(replacement).unwrap();
 }
 

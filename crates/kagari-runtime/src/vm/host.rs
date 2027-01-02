@@ -190,10 +190,18 @@ impl Vm {
 
     /// # Safety
     /// The enclosing actor root must keep this exact field live until registration.
-    pub(crate) unsafe fn root_export(&mut self, slot: GcSlot, ty: &Ty) -> Result<TypedRoot, Fault> {
+    pub(crate) unsafe fn root_export(
+        &mut self,
+        slot: GcSlot,
+        ty: &Ty,
+        exit_poll: Option<&CancellationToken>,
+    ) -> Result<TypedRoot, Fault> {
         let access = self.host.as_mut().map(HostStore::access);
         validate_host_export(&self.heap, access.as_ref(), slot, ty)?;
-        // SAFETY: transfer validation cannot collect or invoke user code.
+        if let Some(cancel) = exit_poll {
+            check_execution_cancel(cancel)?;
+        }
+        // SAFETY: neither transfer validation nor the poll can collect or invoke user code.
         let root = unsafe { self.heap.root(slot) }?;
         Ok(TypedRoot {
             ty: ty.clone(),

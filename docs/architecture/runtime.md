@@ -655,9 +655,10 @@ can pass a scoped proxy within its scope.
 
 An opaque `ArrayRoot`, `FutureRoot`, `NativeRoot` or `ValueRoot` can keep a
 graph containing expired proxies alive without granting payload access.
-Validate a direct Host result while the actor owns task completion.
-`Outcome::result()` clones the published lease without borrowing the actor;
-later revocation leaves the lease intact but prevents subsequent Host use.
+`Vm::root_export` registers an already rooted edge without borrowing execution
+scratch. Reflection checks authority before its exit poll. Detached declared
+Host results are checked at publication; `Outcome::result()` clones the lease.
+SDK and dynamic Host results stay actor-owned and are checked on each read.
 Detached async transfers still reject Host proxies, and `Snapshot` excludes
 both VM edges and Host capabilities.
 

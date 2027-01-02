@@ -224,17 +224,10 @@ impl Vm {
             Returned::Scalar(0) if is_unit(ty) => Ok(Value::Unit),
             Returned::Scalar(bits) if valid_scalar(ty, bits) => Ok(Value::Scalar(bits)),
             Returned::Ref(slot) if SlotBank::for_value(ty) == SlotBank::Ref => {
-                self.with_execution([0, 0], cancel, |execution| {
-                    execution.validate_host_export(slot, ty)?;
-                    execution.check_cancel()?;
-                    // SAFETY: export validation and cancellation cannot collect
-                    // or run Script while the receiver roots this exact edge.
-                    let root = unsafe { execution.heap.root(slot) }.map_err(Fault::from)?;
-                    Ok(Value::Ref(TypedRoot {
-                        ty: ty.clone(),
-                        root,
-                    }))
-                })
+                // SAFETY: the caller roots the exact edge through registration.
+                Ok(Value::Ref(unsafe {
+                    self.root_export(slot, ty, Some(cancel))
+                }?))
             }
             _ => Err(Fault::InvalidAggregateLayout.into()),
         }

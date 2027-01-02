@@ -190,7 +190,7 @@ impl EntryValue {
                 let field = *field;
                 // SAFETY: the enclosing root still owns this exact Result field
                 // and there is no collection before the separate lease is made.
-                Returned::Ref(unsafe { vm.root_export(field, ty) }?)
+                Returned::Ref(unsafe { vm.root_export(field, ty, None) }?)
             }
             _ => return Err(Fault::InvalidAggregateLayout),
         };
