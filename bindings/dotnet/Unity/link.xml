@@ -1,0 +1,3 @@
+<linker>
+  <assembly fullname="Kagari.Unity" preserve="all" />
+</linker>

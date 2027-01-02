@@ -1,0 +1,8 @@
+{
+  "name": "org.kagari.sdk",
+  "version": "0.1.0",
+  "displayName": "Kagari",
+  "description": "Kagari C ABI runtime and generated host adapters. Requires unsafe code and a matching native plugin.",
+  "unity": "2022.3",
+  "keywords": ["kagari", "scripting", "interop"]
+}

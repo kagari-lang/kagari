@@ -424,6 +424,10 @@ def check_crate_boundaries(output: Path = OUTPUT, *, jobs: int = 1) -> None:
         "cargo", "metadata", "--locked", "--offline", "--format-version", "1", "--no-deps",
     ], cwd=ROOT, text=True))
     workspace = {item["name"]: item for item in metadata["packages"]}
+    # Foreign bindings and their generators have separate toolchains and lockfiles.
+    bindings = ROOT / "bindings"
+    for item in workspace.values():
+        assert not Path(item["manifest_path"]).is_relative_to(bindings), item["name"]
     check_dap_boundary(output, workspace)
 
     check_shared_layer_boundaries(output, workspace, jobs=jobs)
@@ -436,6 +440,7 @@ def check_crate_boundaries(output: Path = OUTPUT, *, jobs: int = 1) -> None:
             output, f"{package}-default-native", package, edges="normal,build", features=(),
         )
         assert not graph & wasm, (package, graph & wasm)
+        assert "csbindgen" not in graph, package
     print("Default CLI, SDK, C API and Runtime graphs exclude Wasm producers and engines", flush=True)
     backends = {"kagari-codegen-cranelift", "kagari-codegen-llvm", "kagari-codegen-wasm"}
     compiling = backends | {"kagari-mir", "kagari-compiler", "kagari-codegen"}

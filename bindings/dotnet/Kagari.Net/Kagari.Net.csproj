@@ -1,0 +1,10 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <IsPackable>true</IsPackable>
+    <IsAotCompatible>true</IsAotCompatible>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../Kagari.Native/Kagari.Native.csproj" />
+    <InternalsVisibleTo Include="Kagari.Tests" />
+  </ItemGroup>
+</Project>

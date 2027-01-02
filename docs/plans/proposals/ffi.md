@@ -1,10 +1,10 @@
 # C ABI and Cross-Language SDK Architecture (`FFI00`–`FFI08b`)
 
-**FFI00–FFI03 implemented (89 C11 exports in `crates/kagari-capi`).** The
+**FFI00–FFI04 implemented (89 C11 exports in `crates/kagari-capi`).** The
 [embedding API](../../spec/embedding-api.md),
 [generated C11 header](../../../crates/kagari-capi/include/kagari.h),
 [Host interop](../../spec/host-interop.md) and [packages](../../spec/packages.md)
-are authoritative over the design sketches below. `FFI04`–`FFI08b` remain
+are authoritative over the design sketches below. `FFI05`–`FFI08b` remain
 proposals; no foreign binding package or platform distribution is implied. The
 [roadmap](../../implementation-roadmap.md#other-queued-designs) owns activation.
 
@@ -1115,7 +1115,7 @@ suspend fun runExample(packageBytes: ByteArray, patchBytes: ByteArray, owners: L
 | **FFI02b** *(Shipped)* | `CHostObject`, `CallbackRoot` & Callback-Scoped Array Loans | Installation-bound `KagariHostTypeId`, durable `register`/`root`/`remove`, `ScopedFunc` calls, two-phase field prepare/commit, `CallbackRoot` retention/reentry, callback-scoped `BX01` numeric array loans (`kagari_array_with_slice`) | Shipped C11 + Rust durable/scoped host, callback, and array-loan suites |
 | **FFI02c** *(Shipped)* | Async Driver & Race-Safe `KagariCompleter` | `KagariDriveStatus` (`Idle`/`Runnable`/`Waiting`), one-shot waker re-arming, `submit` + `Task` (`poll`/`take_result`/`cancel`/`free`), ref-counted `KagariCompleter` (`retain`/`release`/`resolve_*`/`reject`/`cancel`); 89 total C11 exports | Shipped multi-threaded C11 async & completion-race suite |
 | **FFI03** *(Implemented)* | C++20 Binding (**T1**) | Header-only `bindings/cpp/include/kagari.hpp` + CMake package (C++20 `Result<T>`, lambda deduction + escape hatch, scoped array visitor, coroutine `TaskAwaiter`) | C++20 test suite under ASan/UBSan: RAII cleanup, deduced + explicit callbacks, custom `HostType`, reload, coroutine awaiter |
-| **FFI04** | C# / .NET / Unity Binding (**T1**) | `csbindgen` + `bindings/dotnet/Kagari.Net` + Roslyn Source Generator (`Kagari.Generators`) + deferred root-drop queue + NuGet/UPM layout | .NET 8 test suite with generated static trampolines, `GCHandle` leak check, `Task<T>` async RPC, scoped `Span<float>`, NativeAOT + Unity IL2CPP verification |
+| **FFI04** *(Implemented; Unity IL2CPP and stripping pending CI)* | C# / .NET / Unity Binding (**T1**) | `csbindgen` + `bindings/dotnet/Kagari.Net` + Roslyn Source Generator (`Kagari.Generators`) + deferred root-drop queue + NuGet/UPM layout | .NET 8 test suite with generated static trampolines, `GCHandle` leak check, `Task<T>` async RPC, scoped `Span<float>`, NativeAOT + Unity IL2CPP verification |
 | **FFI05** | Python Binding (**T1**) | `bindings/python/` (`PyO3` + `maturin` wheels), width-annotated decorators, GIL release, buffer-lifetime-safe NumPy views, `asyncio` bridge | `pytest` suite: width checks, GIL-free concurrency, escaped NumPy view safety, `asyncio` timeout cancellation, reload & wheel install smoke test |
 | **FFI06** | TypeScript / Node.js / Bun Binding (**T1**) | `bindings/node/` (`napi-rs`), `.d.ts`, explicit descriptors, `bigint`, off-thread sync & `Promise`/`AbortSignal`, safe `TypedArray` transfer, `Symbol.dispose` | Node + Bun test suite: async `Promise` callbacks, `AbortSignal.timeout`, TSFN shutdown safety, reload & prebuilt package smoke test |
 | **FFI07** | Go Binding (**T2**) | `bindings/go/kagari` (`cgo`, C-boxed `cgo.Handle`, synchronized cancel watcher, non-lossy `wakeCh`) | `go test -race` suite: multi-actor goroutine fan-out, handle teardown, `context.WithTimeout` cancellation, goroutine async RPC + Proto bytes |

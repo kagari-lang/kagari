@@ -1,0 +1,15 @@
+<Project>
+  <PropertyGroup>
+    <RepoRoot>$([System.IO.Path]::GetFullPath('$(MSBuildThisFileDirectory)../../'))</RepoRoot>
+    <ArtifactsPath>$(RepoRoot)/target/bindings/dotnet</ArtifactsPath>
+    <ArtifactsProjectName Condition="'$(UnityCore)' != '' and '$(MSBuildProjectName)' == 'Kagari.Smoke'">Kagari.UnitySmoke</ArtifactsProjectName>
+    <TargetFramework>net8.0</TargetFramework>
+    <LangVersion>12</LangVersion>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <IsPackable>false</IsPackable>
+    <Authors>Kagari</Authors>
+    <Version>0.1.0</Version>
+  </PropertyGroup>
+</Project>
