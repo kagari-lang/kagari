@@ -587,7 +587,7 @@ struct BuildArgs {
     verify_export: bool,
 
     /// Build a Windows x64 native bundle (Cargo feature: aot).
-    /// Cranelift supports reload. LLVM 22.1.8 produces a static installation.
+    /// Cranelift supports reload. LLVM 23.x produces a static installation.
     /// KAGARI_AOT_LINKER selects the linker.
     #[arg(long, value_enum, num_args = 0..=1, require_equals = true, default_missing_value = "cranelift", requires_all = ["target", "output"])]
     aot: Option<AotProducer>,

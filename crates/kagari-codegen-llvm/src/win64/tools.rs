@@ -12,7 +12,7 @@ use std::{
     process::Command,
 };
 
-const VERSION: &str = "22.1.8";
+const MAJOR: &str = "23";
 
 /// The producer retains these exact bytes for comparison after linking.
 #[derive(Debug)]
@@ -54,6 +54,25 @@ pub fn check_version(path: &Path, cancel: &CancellationToken) -> Result<(), Back
     require_version(path, &String::from_utf8_lossy(&text))
 }
 
+fn matches_major(word: &str) -> bool {
+    let mut parts = word.split('.');
+    let Some(major) = parts.next() else {
+        return false;
+    };
+    let Some(minor) = parts.next() else {
+        return false;
+    };
+    let Some(patch) = parts.next() else {
+        return false;
+    };
+    parts.next().is_none()
+        && major == MAJOR
+        && !minor.is_empty()
+        && !patch.is_empty()
+        && minor.bytes().all(|b| b.is_ascii_digit())
+        && patch.bytes().all(|b| b.is_ascii_digit())
+}
+
 fn require_version(path: &Path, text: &str) -> Result<(), BackendCompileError> {
     // The official Windows tools print a banner before the release. LLD does not.
     let mut lines = text.lines();
@@ -62,9 +81,9 @@ fn require_version(path: &Path, text: &str) -> Result<(), BackendCompileError> {
         first => first,
     }
     .unwrap_or_default();
-    if !line.split_whitespace().any(|word| word == VERSION) {
+    if !line.split_whitespace().any(matches_major) {
         return Err(failure(format!(
-            "{} requires {VERSION}, got {line}",
+            "{} requires LLVM/LLD {MAJOR}.x, got {line}",
             path.display()
         )));
     }
@@ -84,7 +103,7 @@ pub fn compile(
         .map(PathBuf::from)
         .ok_or_else(|| {
             failure(format!(
-                "set KAGARI_LLVM_BIN to the LLVM {VERSION} bin directory"
+                "set KAGARI_LLVM_BIN to the LLVM {MAJOR}.x bin directory"
             ))
         })?;
     let bin = bin.canonicalize().map_err(failure)?;
@@ -116,7 +135,7 @@ pub fn compile(
             "-function-sections",
             "-data-sections",
             "-pass-remarks-output=stack.yaml",
-            "-pass-remarks-filter=prologepilog",
+            "-pass-remarks-filter=prolog-epilog",
             "checked.ll",
             "-o",
             "program.obj",
@@ -168,17 +187,22 @@ mod tests {
     use super::*;
 
     #[test]
-    fn release_must_match_a_whole_token_on_the_version_line() {
+    fn release_must_match_pinned_major_semver_token_on_the_version_line() {
         let tool = Path::new("llc");
         let banner = "LLVM (http://llvm.org/):\r\n  LLVM version ";
-        require_version(tool, &format!("{banner}{VERSION}\r\n  Optimized build.")).unwrap();
-        require_version(Path::new("lld-link"), &format!("LLD {VERSION} (build)")).unwrap();
-        let wrong = format!("{banner}{VERSION}git\r\nother release {VERSION}");
-        let err = require_version(tool, &wrong).unwrap_err();
-        assert!(
-            err.diagnostics[0]
-                .message
-                .contains(&format!("LLVM version {VERSION}git"))
-        );
+        require_version(tool, &format!("{banner}{MAJOR}.0.0\r\n  Optimized build.")).unwrap();
+        require_version(tool, &format!("{banner}{MAJOR}.1.7\r\n  Optimized build.")).unwrap();
+        require_version(Path::new("lld-link"), &format!("LLD {MAJOR}.1.7 (build)")).unwrap();
+        for bad in [
+            format!("{banner}22.1.8\r\n  Optimized build."),
+            format!("{banner}{MAJOR}.1.7git\r\nother release {MAJOR}.1.7"),
+            format!("{banner}{MAJOR}0.1.0\r\n  Optimized build."),
+            format!("{banner}{MAJOR}.1\r\n  Optimized build."),
+        ] {
+            assert!(
+                require_version(tool, &bad).is_err(),
+                "expected rejection for {bad:?}"
+            );
+        }
     }
 }

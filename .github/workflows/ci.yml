@@ -347,22 +347,26 @@ jobs:
           version: "0.12.9"
           python-version: "3.12"
 
-      - name: Install LLVM and LLD 22.1.8 for offline production
+      - name: Install LLVM and LLD 23.1.7 for offline production
         shell: pwsh
         run: |
-          $root = 'clang+llvm-22.1.8-x86_64-pc-windows-msvc'
+          $root = 'clang+llvm-23.1.7-x86_64-pc-windows-msvc'
           $archive = Join-Path $env:RUNNER_TEMP 'llvm-win64.tar.xz'
-          $url = 'https://github.com/llvm/llvm-project/releases/download/llvmorg-22.1.8/clang%2Bllvm-22.1.8-x86_64-pc-windows-msvc.tar.xz'
+          $url = 'https://github.com/llvm/llvm-project/releases/download/llvmorg-23.1.7/clang%2Bllvm-23.1.7-x86_64-pc-windows-msvc.tar.xz'
           curl.exe --fail --location --retry 3 --output $archive $url
           if ($LASTEXITCODE -ne 0) { throw 'LLVM download failed' }
-          $hash = 'd96c2cc1736f4eb7fa43cb9bbdf56d93551a9ae0a9aadb9c99c3c3b2b712a234'
+          $hash = '3e54d03209f260e806a303304766ce1c8451b931f846fbfb94938416c632eac0'
           if ((Get-FileHash $archive -Algorithm SHA256).Hash -ne $hash) { throw 'LLVM archive mismatch' }
-          $tools = 'opt','llc','llvm-mc','llvm-remarkutil','lld-link' | ForEach-Object { "$root/bin/$_.exe" }
+          $tools = 'opt','llc','llvm-mc','llvm-remarkutil','llvm-readobj','llvm-objdump','lld-link' | ForEach-Object { "$root/bin/$_.exe" }
           tar.exe -xf $archive -C $env:RUNNER_TEMP @tools
           if ($LASTEXITCODE -ne 0) { throw 'LLVM extraction failed' }
           $bin = Join-Path $env:RUNNER_TEMP "$root/bin"
           "KAGARI_LLVM_BIN=$bin" >> $env:GITHUB_ENV
           "KAGARI_AOT_LINKER=$bin/lld-link.exe" >> $env:GITHUB_ENV
+
+      - name: Verify LLVM 23.x Windows frame controls
+        shell: pwsh
+        run: uv run --locked python scripts/check_llvm_frames.py --llvm-bin "$env:KAGARI_LLVM_BIN" --lld-link "$env:KAGARI_AOT_LINKER"
 
       - name: Cache Rust artifacts
         uses: Swatinem/rust-cache@v2

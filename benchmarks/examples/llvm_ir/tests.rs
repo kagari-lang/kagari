@@ -147,7 +147,7 @@ fn sparse_selection_preserves_wire_ids_and_cancellation_is_fatal() {
 }
 
 #[test]
-#[ignore = "requires KAGARI_LLVM_BIN with LLVM 22.1.8 and a local linker"]
+#[ignore = "requires KAGARI_LLVM_BIN with LLVM 23.x and a local linker"]
 fn stripped_scalar_execution() {
     let cancel = CancellationToken::default();
     let session = SourceSession::core(None, &cancel).unwrap();
@@ -252,7 +252,7 @@ fn stripped_scalar_execution() {
 }
 
 #[test]
-#[ignore = "requires KAGARI_LLVM_BIN with LLVM 22.1.8 and a local linker"]
+#[ignore = "requires KAGARI_LLVM_BIN with LLVM 23.x and a local linker"]
 fn private_scalar_calls() {
     let cancel = CancellationToken::default();
     let session = SourceSession::core(None, &cancel).unwrap();
@@ -405,7 +405,7 @@ fn private_scalar_calls() {
 }
 
 #[test]
-#[ignore = "requires KAGARI_LLVM_BIN with LLVM 22.1.8 and a local linker"]
+#[ignore = "requires KAGARI_LLVM_BIN with LLVM 23.x and a local linker"]
 fn admitted_scalar_restarts() {
     let cancel = CancellationToken::default();
     let session = SourceSession::core(None, &cancel).unwrap();

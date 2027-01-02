@@ -57,7 +57,7 @@ fn with_leaf(
 }
 
 #[test]
-#[ignore = "requires KAGARI_LLVM_BIN with LLVM 22.1.8 and a local linker"]
+#[ignore = "requires KAGARI_LLVM_BIN with LLVM 23.x and a local linker"]
 fn linked_capture_precedes_the_explicit_scalar() {
     with_capture(
         include_str!("../../../../tests/fixtures/jit-capture.kgr"),
@@ -82,7 +82,7 @@ fn linked_capture_precedes_the_explicit_scalar() {
 }
 
 #[test]
-#[ignore = "requires KAGARI_LLVM_BIN with LLVM 22.1.8 and a local linker"]
+#[ignore = "requires KAGARI_LLVM_BIN with LLVM 23.x and a local linker"]
 fn linked_capture_reads_the_old_pair_before_updating_both_words() {
     with_capture(
         include_str!("../../../../tests/fixtures/jit-cell.kgr"),
@@ -122,7 +122,7 @@ struct Sample {
 }
 
 #[test]
-#[ignore = "requires KAGARI_LLVM_BIN with LLVM 22.1.8 and a local linker"]
+#[ignore = "requires KAGARI_LLVM_BIN with LLVM 23.x and a local linker"]
 fn linked_fields_commit_whole_pairs_in_source_order() {
     let cancel = CancellationToken::default();
     let verified = stripped(
@@ -194,7 +194,7 @@ fn linked_fields_commit_whole_pairs_in_source_order() {
 }
 
 #[test]
-#[ignore = "requires KAGARI_LLVM_BIN with LLVM 22.1.8 and a local linker"]
+#[ignore = "requires KAGARI_LLVM_BIN with LLVM 23.x and a local linker"]
 fn empty_return_never_replays_the_outgoing_window_of_another_branch() {
     let cancel = CancellationToken::default();
     for named in [true, false] {

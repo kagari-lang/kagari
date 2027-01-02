@@ -270,7 +270,7 @@ fn interpreted_caller_retires_dead_locals_before_child_collection() {
 
 #[cfg(feature = "aot-build")]
 #[test]
-#[ignore = "requires KAGARI_LLVM_BIN and lld-link 22.1.8"]
+#[ignore = "requires KAGARI_LLVM_BIN and lld-link 23.x"]
 fn static_llvm_package_preserves_the_interpreted_caller() {
     let directory = TestDirectory::new();
     let output = directory.0.join("bundle");

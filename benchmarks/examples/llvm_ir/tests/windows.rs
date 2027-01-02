@@ -9,7 +9,7 @@ use libloading::Library;
 use std::{env, fs, path::Path, process::Command};
 
 fn tool(dir: &Path, name: &str, args: &[&str]) -> Vec<u8> {
-    let bin = env::var_os("KAGARI_LLVM_BIN").expect("path to LLVM 22.1.8 bin");
+    let bin = env::var_os("KAGARI_LLVM_BIN").expect("path to LLVM 23.x bin");
     let default = Path::new(&bin).join(name);
     let path = if name == "lld-link" {
         env::var_os("KAGARI_LLD_LINK")
@@ -111,7 +111,7 @@ pub(super) fn compile(
 }
 
 #[test]
-#[ignore = "requires KAGARI_LLVM_BIN with LLVM 22.1.8 and lld-link"]
+#[ignore = "requires KAGARI_LLVM_BIN with LLVM 23.x and lld-link"]
 fn relocated_large_frame() {
     let cancel = CancellationToken::default();
     let selected = [false, true, false];
