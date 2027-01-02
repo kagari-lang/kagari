@@ -11,7 +11,10 @@ and [shared codegen](shared-codegen.md) remain authoritative.
 
 Add a **Linear-Memory Core WebAssembly backend (`crates/kagari-codegen-wasm`)**
 that compiles independently verified Compact programs into portable `.wasm`
-modules executing against the existing `wasm32` build of `kagari-runtime`.
+modules executing against the existing `wasm32` build of `kagari-runtime`
+(which already uses 4-byte `GcPtr` / `GcSlot`, 8-byte `ObjHeader`, 4-byte ref
+array elements, 8-byte `ScalarBank` words, and boxed enums via
+`GcSlot::inline_enum` returning `None` on non-64-bit targets).
 
 ### Two deployment targets, one producer
 
@@ -22,10 +25,9 @@ modules executing against the existing `wasm32` build of `kagari-runtime`.
    linear `WebAssembly.Memory`** provides native-speed execution in the browser
    while preserving exact VM semantics and fallback.
 2. **Portable Sandbox AOT (WASI / Wasmtime):** Compile verified Compact offline
-   into `.wasm` paired with the `wasm32` `kagari-runtime` (either linked into
-   one sandboxed actor module or loaded as reloadable child modules in
-   Wasmtime), enabling deterministic cross-platform sandboxing without a host C
-   toolchain.
+   into `.wasm` paired with the `wasm32` `kagari-runtime` (first targeting
+   `UpdateMode::Static` due to Wasmtime `Store` instance lifetime semantics;
+   see §3.7).
 
 ### Why Linear-Memory Core Wasm (and not WasmGC or native-host function sandboxing)
 
@@ -34,26 +36,55 @@ modules executing against the existing `wasm32` build of `kagari-runtime`.
 | **WasmGC (`struct`/`array`/`ref`)** | Conflicts with four core Kagari guarantees: (1) per-actor byte quotas (`max_heap_bytes`) and deterministic `Native` payload `Drop` / `NativeFinalizerPanicked` isolation ([gc.md](../../architecture/gc.md)); (2) zero-copy `FixedNumericArray` / Host borrow views over linear bytes; (3) seamless per-function fallback to the Rust VM sharing one actor heap; (4) live hot-reload code-lease retirement tied to precise tracing. |
 | **Native 64-bit Rust host + Wasmtime function JIT** | A Wasm instance cannot dereference 64-bit host `GcHeap` pointers directly. Marshaling every field/array access across the Wasm-host FFI boundary would be slower than the interpreter. Sandboxed server execution should place the **entire actor `Runtime`** inside the Wasm instance and exchange coarse data at the host boundary. |
 
+### Zero platform pollution guardrails
+
+Three non-negotiable engineering boundaries keep Wasm support strictly isolated
+from native execution:
+
+1. **Physical isolation and opt-in feature gating (`kagari-runtime`):** Wasm
+   admission, invocation, and helper bridging live in a **dedicated module
+   behind a default-off opt-in Cargo feature** (e.g. `wasm-backend`) inside
+   `kagari-runtime`. Never retrofit or pollute native `vm/jit.rs`, `JitImage`,
+   or `JitEntryFn`. Default non-Wasm builds (`kg`, native servers, foreign SDKs)
+   pull **zero** `wasm-encoder`, `wasmtime`, or `wasm-bindgen` dependencies and
+   pay **zero** extra branches on native hot paths.
+2. **Data-driven abstraction — no `if is_wasm` sprawl:** Never scatter
+   `if is_wasm { ... } else { ... }` checks across `kagari-exec`,
+   `kagari-bytecode`, or `kagari-codegen`. Parameterize pointer/slot widths,
+   field/card offsets, and `inline_enum` capability via one read-only
+   **`TargetLayout`** table (`TargetLayout::NATIVE64` vs `TargetLayout::WASM32`).
+   Replace host-dependent `offset_of!(JitVmCtx, ...)` leaf IDs in
+   `physical/numeric.rs` with a strongly-typed **`LeafHelper`** enum mapped by
+   each backend independently (to `JitVmCtx` offsets on native backends, or Wasm
+   import indices in `kagari-codegen-wasm`).
+3. **Zero compromise on 64-bit native optimizations:** 64-bit native targets
+   (Cranelift and LLVM) retain their existing compact object layouts and
+   64-bit `inline_enum` fast paths unchanged; `wasm32` reuses `kagari-runtime`'s
+   existing 32-bit boxed enum layout. Neither target weakens the other.
+
 ### Non-goals
 
 - Do not bypass the [Compact verification boundary](../../architecture.md#compact-verification-boundary)
   or consume compiler MIR directly.
 - Do not depend on external C/LLVM/Binaryen binaries at runtime (offline
-  `wasm-opt` may be an optional build-time post-pass only).
+  `wasm-opt` may be an optional build-time post-pass only, run strictly before
+  final validation and digest binding).
 - Do not use Asyncify, JSPI, or experimental Wasm Stack Switching as the primary
   async execution model.
-- Do not weaken overflow, bounds, UTF-8, cancellation, or hot-reload semantics.
+- Do not treat Wasm bytecode validation as a sandbox isolating generated code
+  from the shared-memory Kagari Runtime; generated modules remain **trusted
+  producer output** ([bundle trust contract](../../spec/aot.md#bundle-and-trust-contract)).
 
-## 2. Pipeline and Crate Ownership
+## 2. Pipeline, Target-Aware Projection, and Crate Ownership
 
 ```text
 .kgr -> kagari-compiler -> Verified Compact (.kbc / .kapp)
                                    |
 .kbc ------------------------------+
                                    v
-                      kagari-bytecode verification
+           kagari-bytecode verification (target-independent wire/type proof)
                         /                     \
-          interpreter linking        verified projection (&[Option<JitBody>])
+          interpreter linking       target-parameterized projection (Wasm32)
                                                 |
                                  kagari-codegen (Graph, Guards, Schedule)
                                                 |
@@ -62,208 +93,265 @@ modules executing against the existing `wasm32` build of `kagari-runtime`.
                           +---------------------+---------------------+
                           |                                           |
              kagari-web (Browser Wasm-JIT)              Offline WASI / Wasmtime AOT
-         shared WebAssembly.Memory + dispatch Table     manifest + .kbc + .wasm bundle
+      shared Memory + actor-owned dispatch Table       Wasm manifest + .kbc + .wasm bundle
 ```
+
+### Critical architectural boundary: target awareness begins before codegen
+
+Today, target pointer-width assumptions exist **upstream** of emitters:
+
+- `kagari-exec::layout::storage::StorageLayouts::with_enums`,
+  `kagari-bytecode::verify::layout::{EnumStorage::for_root_bits, ModuleLayout::bind_enum_storage}`,
+  and `kagari-bytecode::verify::groups::analysis::empty_returns` inspect
+  `usize::BITS`. On `wasm32`, enums are `Boxed` rather than 64-bit inline
+  immediates.
+- `kagari-exec::jit::working::PollSite::{in_frame, inlined}` packs inline poll
+  origins into host `usize` and rejects `usize::BITS < 64`.
+- `kagari-codegen::compact::physical::numeric` identifies hash and float-rem
+  helpers via `offset_of!(JitVmCtx, ...)` (host 64-bit offsets), and
+  `physical::enumeration::emit` / `physical::access::{product, buffer}` do not
+  all fall back automatically when `Memory::direct_heap() == false`.
+- `Guards::effect` and `Schedule::derive` may classify direct heap reads as
+  `Local` (`FrameExposure::Never`), whereas falling back to a Runtime helper
+  requires an admitted frame and original word PC.
+
+**Required rule from WA00 onward:** Never project on a 64-bit host and try to
+patch pointer widths only inside the Wasm emitter. Parameterize target layout
+selection cleanly at projection/codegen admission, keep WA01 free of
+cross-function inlining with host-width-independent Poll/helper IDs, and use a
+conservative fixed-frame + `Binding::Rebindable` schedule whenever operations
+route through Runtime helpers.
 
 | Owner | Responsibility | Explicitly forbidden |
 | --- | --- | --- |
-| `kagari-exec` | Parameterize target heap layout (`TargetLayout`: `Native64` vs `Wasm32`), keep `NativeBundleManifest` target-neutral, preserve ABI/status encodings. | Host-`usize`-dependent constants for cross-compiled targets; Wasm binary encoding. |
-| `kagari-codegen` | Own `Graph::optimized`, `Dominance`, `Guards`, `Schedule::derive`, and incremental `Emit` / `Memory` traits ([shared-codegen.md](shared-codegen.md)). | Reintroducing a universal `BackendBuilder` rewrite (`CG01–05`). |
-| `kagari-codegen-wasm` | Lower `Graph` + `Schedule` to Core Wasm bytes via pure Rust `wasm-encoder`: CFG structuring, parallel-copy Phi lowering, `Emit`/`Memory`, import/export/table layout, deterministic metadata. | Dependencies on frontend crates, `kagari-runtime`, or mandatory external CLI tools. |
-| `kagari-runtime` | Link wasm32 helpers, expose shared linear memory and `funcref` dispatch slots, enforce admission/depth/cancellation, own VM fallback trampoline and code-lease retirement. | Parsing source or running a Wasm compiler inside core VM dispatch loops. |
-| `kagari-web` / `kagari` / `kg` | Orchestrate browser `WebAssembly.Module` instantiation (Worker-confined) or offline AOT bundling and verification. | Trusting unverified `.wasm` bytes without manifest/digest binding. |
-
-Because `kagari-codegen-wasm` uses pure Rust `wasm-encoder`, the compiler crate
-itself compiles to `wasm32-unknown-unknown` and can run inside `kagari-web`
-without native build tools.
+| `kagari-exec` | Define one read-only `TargetLayout` (`NATIVE64` vs `WASM32`), host-width-independent Poll IDs and a strongly-typed `LeafHelper` enum, and split portable manifest identity from target-specific deployment metadata. | Scattering `if is_wasm` branches, or using build-host `usize::BITS` / `offset_of!(JitVmCtx, ...)` to describe cross-compiled `wasm32` layouts. |
+| `kagari-bytecode` | Keep Compact verification target-independent; parameterize storage/enum/projection binding via `TargetLayout` rather than host `usize::BITS`. | Requiring Wasm metadata inside `.kbc` wire format or weakening 64-bit `inline_enum` layouts. |
+| `kagari-codegen` | Share `Graph`, `Dominance`, `Guards`, `Schedule`, and incremental `Emit`/`Memory` traits parameterized by `TargetLayout` and `LeafHelper` ([shared-codegen.md](shared-codegen.md)). | Reintroducing a universal `BackendBuilder` rewrite (`CG01–05`) or branching on `is_wasm` in shared passes. |
+| `kagari-codegen-wasm` | Pure-Rust Core Wasm emitter (`wasm-encoder`): CFG structuring, parallel-copy Phi lowering, `Emit`/`Memory`, deterministic module assembly. | Dependencies on frontend crates, `kagari-runtime`, or mandatory external CLI tools; never enabled in default non-Wasm builds. |
+| `kagari-runtime` | Isolate Wasm admission/invocation & helper bridge in a **dedicated module gated by a default-off opt-in feature** (`wasm-backend`), reusing upper-layer GC roots/leases/fallback. | Modifying or polluting native `vm/jit.rs`, `JitImage`, or `JitEntryFn`; adding branches to native hot paths; forging `stack_bytes`. |
+| `kagari-web` / `kagari` / `kg` | Orchestrate browser `WebAssembly.Module` instantiation (Worker-confined, actor-owned `WebAssembly.Table`) or offline Wasm AOT bundling. | Reusing Rust's internal indirect function table or executing unverified bundles. |
 
 ## 3. Core Technical Design
 
-### 3.1 Target Feature Baseline and Module ABI
+### 3.1 Target Feature Baseline, Module ABI, and Runtime Admission
 
-Target the universally shipped Core Wasm baseline (all modern browsers and
-Wasmtime):
+Target the universally shipped Core Wasm baseline:
 
 - **Required:** Wasm 1.0 MVP + `sign-ext`, `nontrapping-float-to-int-conversions`
   (`trunc_sat`), `multi-value`, `bulk-memory`.
-- **Optional (feature-gated):** `tail-call` (`return_call` / `return_call_indirect`)
-  for certified scalar self-tail calls; `simd128` deferred to measured kernels.
-- **Explicitly excluded from baseline:** `memory64` (browser perf penalty and
-  runtime `wasm32` mismatch), `gc`, `exceptions`, `stack-switching`.
+- **Optional (explicitly gated):** `reference-types` (only if generated Wasm
+  code itself executes `table.set`/`ref.null func`; otherwise host/JS manages
+  table writes), `tail-call` (optional; see WA07), `simd128` (deferred).
+- **Explicitly excluded from baseline:** `memory64`, `gc`, `exceptions`,
+  `stack-switching`.
 
-Every generated Wasm module imports from the `"kagari"` namespace:
+Every generated child Wasm module imports from `"kagari"`:
 
-- `(import "kagari" "memory" (memory 1))` — shared actor linear memory (in
-  `kagari-web`, the Rust `wasm-bindgen` linear memory).
-- `(import "kagari" "dispatch" (table 0 funcref))` — stable-slot dispatch table
-  owned by the actor/installation.
-- Fixed Runtime helper imports (`kagari_effect`, `kagari_call_slot`,
-  `kagari_call_closure`, `kagari_call_interface`, `kagari_remember_parent`,
-  `kagari_f32_rem`, `kagari_f64_rem`, etc.).
+- `(import "kagari" "memory" (memory 1))` — shared actor linear memory (matching
+  sharedness, address type, and limits of the Runtime instance).
+- `(import "kagari" "dispatch" (table 0 funcref))` — **actor-owned** dispatch
+  table (in `kagari-web`, created via `new WebAssembly.Table({ element: "anyfunc", initial })`,
+  **never** reusing Rust/LLVM's own indirect function table).
+- Controlled Runtime helper exports bridging to `vm/jit` (`native_effect`,
+  `call_from_jit`, `native_poll`, `remember`, `f32_rem`, `f64_rem`, etc.) with
+  explicit wasm32 C/Wasm ABI signatures.
+- **Child module hygiene:** forbid arbitrary active data/element segments,
+  side-effectful `start` functions, and assumptions about Rust's
+  `__stack_pointer`. Use Wasm locals and Runtime-allocated scratch exclusively.
 
-#### Explicit status/reply return — never Wasm `unreachable` for Kagari traps
+#### Dedicated Wasm admission & two-layer return ABI
 
-Reuse the two-word reply encoding from
-[call.rs](../../../crates/kagari-codegen/src/compact/physical/call.rs) via Wasm
-`multi-value` return `(result i64 i64)` (or status `i64` + context reply slot):
+Existing native admission (`vm/jit.rs::remaining_stack` returning `None` on
+`wasm`, `exit.rs` naked FP capture, `JitCode` storing `JitEntryFn`) cannot be
+reused verbatim. Introduce a dedicated Wasm admission/invocation path reusing
+the same upper-layer execution semantics (`return_from_jit`,
+`finish_native_return`, `RootSite::{Inputs, Suspended}`):
 
-- **Concrete failure scenario:** Suppose a loop performs two array writes and
-  overflows on iteration 3 under checked arithmetic. Emitting Wasm `unreachable`
-  or letting `i32.div_s` hardware-trap would unwind directly through all active
-  Wasm frames, losing the exact Compact word PC, bypassing admitted-suffix
-  cleanup, leaking active Host borrow reservations, and corrupting synchronous
-  reentry outer frames.
-- **Required behavior:** Every Kagari trap (checked overflow, division/remainder
-  by zero, signed `MIN / -1`, negative shift, bounds violation, cancellation)
-  branches to an explicit error epilogue returning `failure(status)` after
-  recording the exact Compact word PC in the context. Only internal compiler
-  bugs or fatal memory corruption may hit `unreachable`.
-
-#### Stack headroom protection
-
-Wasm hides the host JIT's physical stack frame size; static byte bounds like
-Windows x64 COFF unwind reports are unavailable. Instead, maintain an explicit
-`call_depth: u32` counter in the linear-memory actor context: increment and check
-against a bounded limit on entry, decrement on every normal/error exit, and map
-any host-caught Wasm `StackOverflow` trap to a fatal/controlled fault without
-reusing corrupt state.
+- **Internal Wasm-to-Wasm private calls:** use Wasm `multi-value` `(result i64 i64)`
+  carrying the `call.rs` two-word protocol (`success(pc, home)` / `failure(status)`
+  + payload or `JitTrapOrigin`).
+- **Runtime public entry adapter:** expose an explicit `ctx / args / out -> i32`
+  adapter (never relying on Rust tuple ABI layout), preserving
+  `GroupResult::marker()`, 24-bit PC `JitTrap::status`, positive helper
+  failures, `JIT_STATUS_TAIL = 7`, actual terminal Return word PC, and
+  per-reentry fault/reply/guard-floor isolation.
+- **Never use Wasm `unreachable` for Kagari traps:** Every Kagari trap
+  (checked overflow, div/rem by zero, signed `MIN / -1` and `MIN % -1`,
+  negative shift, bounds failure, cancellation) branches to an explicit error
+  epilogue so admitted-suffix cleanup, Host borrow release, and outer
+  synchronous reentry frames remain intact.
+- **Logical depth vs physical stack:** `call_depth` in actor context provides a
+  **logical** limit only (counted uniformly across Wasm<->VM transitions and
+  synchronous Host reentry, distinguishing pre-admission rejection from
+  admitted frames so errors never double-decrement). Route deep/unbounded
+  recursion through VM or explicit trampolines, and treat any engine-raised
+  `StackOverflow` trap as a fatal instance fault (never reusing state).
 
 ### 3.2 CFG Structuring (*Beyond Relooper*) and Phi Lowering
 
-`JitBlock` graphs allow arbitrary edges, whereas Core Wasm permits only
-structured `block`, `loop`, `if`, and `br_table`.
+1. **Structured control flow (Norman Ramsey, *Beyond Relooper*, 2022):**
+   - Start WA00 with a **complete function-level state dispatcher** as the
+     semantic correctness baseline, then layer the dominator-tree reducible
+     fast path (`Dominance::{order, predecessors, parent, dominates}`) placing
+     merge `block`s strictly by dominator tree (not RPO alone) and loop
+     headers in nested `loop` blocks.
+   - **Nested irreducible cycle detection:** Checking only outer SCC entry
+     counts misses inner multi-entry cycles inside a single-entry outer loop.
+     Recursively check sub-loops / verify every DFS backedge's target dominates
+     its source, falling back to a localized multi-exit `loop { br_table(state) }`
+     dispatcher (preserving exit edge parameters) for irreducible subgraphs.
+   - **Compiler stack safety:** Bound traversal depth iteratively so large
+     functions cannot overflow the stack when `kagari-codegen-wasm` itself runs
+     inside `wasm32`; structure failures fall back cleanly to `None` (VM).
+2. **Simultaneous SSA edge arguments (parallel-copy lowering):**
+   - Lower `Join::inputs(from)` **strictly on the taken edge** (never mutating
+     locals before an untaken `br_if`; use dedicated edge blocks for `br_table`
+     targets and handle duplicate switch targets sharing one predecessor row).
+   - Handle `BlockParams::ENTRY`, self-tail restarts, `ScalarTerminator::ForLoop::next`
+     (live on both exits), `Select`, and full-width `u64` `Switch` cases
+     (never truncating `u64` keys to `i32`).
+   - **WA00 requires execution-level differential tests** (not just
+     `wasmparser::Validator`): swapped loop variables, 3-variable cycles,
+     critical edges, duplicate switch targets, and nested irreducible cycles.
 
-1. **Dominator-tree structuring (Norman Ramsey, *Beyond Relooper*, 2022):**
-   - Reuse the `Dominance` tree and RPO order already computed in
-     [graph.rs](../../../crates/kagari-codegen/src/compact/graph.rs).
-   - Identify loop headers (blocks with incoming backedges) and merge nodes
-     (blocks with >= 2 forward predecessors), placing `block` wrappers around
-     merge nodes and `loop` wrappers around headers in reverse post-order.
-   - For reducible CFGs (virtually all source-compiled Kagari bodies), this
-     produces zero-overhead nested `block`/`loop`/`br_table` with no synthetic
-     state variable.
-2. **Irreducible loop fallback (preserving Compact independence):**
-   - Because Compact is an independent executable format, an external bytecode
-     rewriter can produce an irreducible cycle. Detect irreducible strongly
-     connected components (multiple entry headers) and wrap **only that local
-     SCC** in a localized `loop { br_table(scc_state) }` dispatcher, keeping
-     the rest of the function zero-overhead.
-3. **Simultaneous SSA edge arguments (parallel-copy lowering):**
-   - Compact/MIR edge arguments assign simultaneously. Before emitting a
-     branch (`br` / `br_if` / `br_table`), decompose the edge's copy set into a
-     acyclic topological sequence plus cycle-breaking temporary locals (e.g.,
-     `(a, b) = (b, a)` lowers to `tmp = a; a = b; b = tmp`).
+### 3.3 Scalar Carriers, Overflow Policy, and Floats
 
-### 3.3 Scalar Operations, Overflow Policy, and Floats
+Implement [Emit](../../../crates/kagari-codegen/src/compact/physical.rs)
+matching `kagari-exec::abi::representation::builtin_representation`:
 
-Implement [Emit](../../../crates/kagari-codegen/src/compact/physical.rs) with
-exact Compact semantics ([value-semantics.md](../../spec/value-semantics.md#explicit-integer-arithmetic)):
+- **Exact carriers:** `i8`/`i16`/`i32`/`char` use `I32`; **`u8`/`u16`/`u32`
+  use `I64` in Compact/Runtime banks** (any internal `i32` narrowing must
+  restore exact zero-extended 64-bit values at SSA/bank/ABI boundaries, e.g.,
+  `u32::MAX` as `0x0000_0000_FFFF_FFFF`); `i64`/`u64` use `i64`; `bool`/`unit`
+  preserve 1-bit logical width.
+- **Checked arithmetic:**
+  - `i64` signed add/sub: `((x ^ r) & (y ^ r)) < 0` / `((x ^ y) & (x ^ r)) < 0`;
+    unsigned add/sub: `r <u x` / `x <u y`.
+  - `i64` mul: implement an exact, independently verified 32x32->64 split
+    product with full cross-term/carry checks (and sign-extension check on the
+    high half for signed mul); test `MIN * -1`, `MIN * 1`, `u64::MAX * 2`,
+    `2^32 * 2^32`.
+- **Div, rem, and shifts:**
+  - Guard `rhs == 0` and signed `MIN / -1` **and `MIN % -1`** (even in wrapping
+    mode, because Kagari traps on `MIN % -1` while Wasm `rem_s` returns 0 or
+    traps depending on input) unless `Guards` proves safety.
+  - Check negative shift counts on the full count carrier before narrowing and
+    masking to `W - 1`.
+- **Floats:**
+  - `Float::Saturate` uses `trunc_sat`, keeping explicit clamping for
+    `i8`/`u8`/`i16`/`u16` (already decomposed by `physical::numeric::saturate`).
+  - `Float::Leaf` calls imported `kagari_f32_rem` / `kagari_f64_rem` via the
+    strongly-typed `LeafHelper` enum (each backend maps `LeafHelper` to its own
+    target convention—`JitVmCtx` offsets on native backends, import indices on
+    Wasm—never host `offset_of!(JitVmCtx, ...)`).
+  - Bit transfers (`i32.reinterpret_f32` / `i64.reinterpret_f64`) preserve NaN
+    payload bits; arithmetic NaN tests distinguish bit-transfer fidelity from
+    arithmetic NaN canonicalization per [value-semantics.md](../../spec/value-semantics.md).
 
-- **Integer widths:** Map `i8`/`i16`/`i32`/`u8`/`u16`/`u32`/`char`/`bool` to
-  Wasm `i32` (explicitly masking/sign-extending narrow widths at boundaries) and
-  `i64`/`u64` to Wasm `i64`.
-- **Checked arithmetic (`Emit::checked`):** Wasm has no carry/overflow flags:
-  - `i32` add/sub/mul: widen to `i64`, compute, compare against `[i32::MIN, i32::MAX]`
-    (or `[0, u32::MAX]` for unsigned).
-  - `i64` add/sub: standard branchless sign-bit / unsigned-wrap overflow tests.
-  - `i64` mul: fast check via `i64.clz` / high-word product decomposition (or
-    split 32x32->64 partial products) branching to trap on overflow.
-- **Division and remainder:** Guard `rhs == 0` and (for signed) `lhs == MIN && rhs == -1`
-  **before** `div_s`/`rem_s`/`div_u`/`rem_u` unless `Guards` proves them
-  impossible.
-- **Shifts:** Guard negative signed shift counts before masking to `W - 1`,
-  because Wasm shifts silently wrap counts modulo bit width.
-- **Floating-point:**
-  - `Float::Saturate` maps directly to `i32.trunc_sat_f32_s`,
-    `i64.trunc_sat_f64_u`, etc. (guaranteed non-trapping, NaN -> 0).
-  - `Float::Leaf` (floating remainder) calls imported `kagari_f32_rem` /
-    `kagari_f64_rem` (non-collecting).
-  - Bit transfers (`read_bits` / `define_bits`) use `i32.reinterpret_f32` /
-    `i64.reinterpret_f64` preserving exact IEEE NaN bit patterns.
+### 3.4 GC Roots, Linear Memory Semantics, and 32-Bit `TargetLayout`
 
-### 3.4 GC Roots, Managed Memory, and `TargetLayout` Separation
+- **Memory growth vs bank relocation (precise distinction):**
+  - Kagari's GC is **nonmoving**; Wasm `memory.grow` preserves existing linear
+    address offsets inside Wasm code.
+  - What *does* invalidate addresses: (1) Rust `Scratch.refs` / `ScalarBank`
+    `Vec` reallocation on growth (requiring `refresh_jit_banks` reload after any
+    transfer/reentry); (2) non-shared `memory.grow` detaching old **JS**
+    `ArrayBuffer`/`TypedArray` views in `kagari-web` (must re-view after calls).
+- **Full frame publication (`WA02`):** Mirror live references in the Reference
+  Bank via `RootSite::{Inputs, Suspended}` and `CallFrame::publish`/`retire`,
+  protecting continuing caller uses across collecting calls and reentry (e.g.,
+  `update(p); read(p)` where `p` is the caller's sole alias).
+- **32-bit `TargetLayout` (`WA04`, `direct_heap() == true`):**
+  Parameterize pointer/root width (`4` vs `8`), header offsets, field offsets,
+  array element strides, card-table addressing, and context offsets:
+  - **Field offsets:** `FieldLayout::word * 8` is **invalid** on `wasm32`.
+    Example: an object with 2 refs + 1 `i64` places Ref 0 at `8`, Ref 1 at `12`,
+    and Scalar 0 at `16` (not `8`, `16`, `24`). Compute checked target byte
+    offsets using `FieldCounts::scalar_offset` rules.
+  - **Reference array card table:** On `wasm32`, card byte address is
+    `base + 8 + 4 * physical_extent + (index >> 6)` (not `<< 3`). Check bounds
+    on full index carrier before narrowing to `i32` address; test **63/64,
+    125/126, and 127/128/129** element boundaries (matching
+    `crates/kagari-runtime/src/heap/arrays/tests.rs` 32-bit size-class cuts).
+  - **Boxed enums on `wasm32`:** Keep `GcSlot::inline_enum` disabled on 32-bit
+    targets; disable 64-bit immediate/33-bit payload fast paths in WA04 rather
+    than inventing a second GC encoding.
 
-Wasm locals cannot be scanned by a conservative or stack-map GC. Follow the
-proven fixed-frame bank protocol from
-[llvm-aot.md](../../plans/llvm-aot.md#roots-and-managed-objects):
+### 3.5 Hot Reload (`WA05`) and Mixed VM Fallback
 
-- **Root publication:** Live managed references are mirrored into the linear
-  memory Runtime Reference Bank before any collecting effect, call, or reentry.
-  After any transfer, reload bank base pointers and live references from the
-  actor context (linear memory growth via `memory.grow` or bank reallocation
-  invalidates cached base addresses).
-- **Two-phase heap access rollout:**
-  1. **Phase A (`Memory::direct_heap() == false`):** Reuse the existing fallback
-     hook in [memory.rs](../../../crates/kagari-codegen/src/compact/physical/memory.rs)
-     so all managed field/array reads, writes, allocations, and write barriers
-     route through Runtime effect imports. Zero changes to `kagari-exec::heap`
-     are required to reach full functional correctness on scalar + mixed paths.
-  2. **Phase B (`TargetLayout` abstraction + `direct_heap() == true`):**
-     Currently [kagari-exec/src/heap.rs](../../../crates/kagari-exec/src/heap.rs)
-     and [kagari-codegen-llvm](../../../crates/kagari-codegen-llvm/src/lib.rs#L37)
-     hardcode 64-bit little-endian assumptions (`size_of::<usize>()`, 8-byte
-     ref slots, 64-bit card-table stride, 33-bit inline enum shift). Introduce an
-     explicit `TargetLayout { ptr_bytes: 4 | 8, ... }` in `kagari-exec`—never
-     reading the build host's `usize::BITS`—so a 64-bit build machine can
-     cross-compile exact `wasm32` direct heap loads, `Guards`-elided bounds
-     checks, card-table marks, and `kagari_remember_parent` barrier calls.
+- **Unified banked ABI for dispatch slots:** Because `call_indirect` enforces
+  exact function signatures (trapping on mismatch, null, or OOB), a single
+  `wasm_to_vm_trampoline` cannot stand in for heterogeneous Wasm signatures.
+  Start with one uniform banked slot ABI `(ctx: i32, window: i32, out: i32) -> i32`
+  so compiled wrappers and VM trampolines are freely interchangeable in the
+  same table; add proven private typed fast paths only after stability.
+- **Collision-free slot allocation:** Do **not** pack ordinary slots in `[0..N)`
+  immediately before pinned closure/Future slots in `[N..)`—adding a new
+  ordinary function in v2 collides with slot `N`. Maintain an explicit logical
+  slot -> physical table index allocator (or separate ordinary and pinned
+  tables), handle `Table.grow` `RangeError` before publication, and commit
+  updates atomically at each actor's outer boundary.
+- **Per-actor adoption & assumptions:** Actors sharing an installation can sit
+  on different adopted generations and therefore must **not** share one
+  in-place-mutated ordinary dispatch table. Start with `Binding::Rebindable` so
+  v1 closures never inline v1 `damage(x)` across reload boundaries.
 
-### 3.5 Hot Reload and Mixed VM Fallback
+### 3.6 Cooperative Cancellation in Browser Workers and Async Execution
 
-Wasm's `funcref` table matches Kagari's [call selection model](../../spec/module-activation.md#live-installations-and-call-selection)
-directly:
+- **Cancellation (`WA01`/`WA03`):**
+  - `JitVmCtx::cancel_flag` is a pointer (`*const AtomicBool`), **not** an
+    inline boolean—generated Wasm must load the pointer and then read the
+    target flag (or use an explicit wasm32 context field), and must follow
+    `EXECUTION_CANCELLATION` / `Poll::enabled` without duplicating checks on
+    Runtime calls or turning Return/GC/allocation into polls.
+  - Explicitly separate two browser cancellation modes:
+    1. **Default mode:** Worker termination (Stop/Reset, matching current
+       `BrowserSession::cancel` limitations—no cleanup/output guarantee).
+    2. **Cooperative cross-thread mode:** Shared cancellation signal (via
+       `SharedArrayBuffer` under cross-origin isolation or a host-polled shared
+       flag) shared identically by VM and Wasm code.
+- **Async (`WA07`):** Keep `Await` and resume scheduling in the interpreter
+  until [NA08](../../plans/native-execution.md#async-native-lowering) lands the
+  verified state-machine contract, then lower explicit `entry`/`resume`
+  functions directly without suspending across a live Wasm stack frame.
+- **Certified self-tail calls (`WA07`):** Prefer lowering certified self-tail
+  restarts into an ordinary Wasm `loop` with parallel-copy parameter updates so
+  `tail-call` remains an optional optimization rather than a hard requirement.
 
-- **Shared table layout:** One actor installation owns a growable `dispatch`
-  table (`table 0 funcref`):
-  - **Ordinary stable slots `[0..N)`:** Updated atomically when an actor adopts
-    a compatible successor. Every ordinary call compiles to
-    `call_indirect (type $sig) (table $dispatch) (i32.const $slot)`.
-  - **Pinned body slots `[N..)`:** Allocated per published module generation for
-    closures, Futures, and retained bodies. Never overwritten by later updates;
-    reclaimed only after the owning generation's code lease drops to zero.
-- **Concrete reload scenario:** Module `M1` (v1) defines a closure capturing
-  multiplier `2` and calling ordinary `damage(x)` (v1 returns `x + 1`; v2 in
-  `M2` returns `x + 3`). Both `M1` and `M2` import the same `memory` and
-  `dispatch` table. Upon adopting v2, Runtime writes `M2.damage` into
-  `dispatch[slot_damage]`. Calling the retained v1 closure invokes its pinned
-  `M1` slot (keeping capture `2`), whose inner `call_indirect $slot_damage`
-  resolves to `M2.damage(10) == 13`, yielding `26`. An actor still inside a v1
-  turn sees `22` until its next outer boundary.
-- **Mixed VM fallback:** Any uncompiled body (unsupported operation, debug
-  observation active, or bytecode-only patch) populates its `dispatch` slot with
-  a lightweight `wasm_to_vm_trampoline` wrapper that hands the evaluated window
-  and slot ID to `kagari-runtime`'s interpreter.
-- **Retirement:** Once the last `code lease` for `M1` is dropped by GC, Runtime
-  clears `M1`'s pinned table slots (`ref.null func`) and drops the
-  `WebAssembly.Instance` handle so the Wasm engine reclaims compiled machine
-  code safely without native DLL unload hazards.
+### 3.7 Portable WASI / Wasmtime AOT (`WA06`)
 
-### 3.6 Cooperative Cancellation and Async Execution
-
-- **Cancellation:** At every `Poll::Call`, `Poll::Jump`, and `Poll::Taken` site
-  retained by `Graph`, emit `i32.load` on the actor context's `cancel_flag`
-  offset; if non-zero, branch to the explicit cancellation epilogue. In browser
-  Web Workers this complements [kagari-web](../../../crates/kagari-web/src/lib.rs)
-  (and when paired with SharedArrayBuffer / Worker interrupts, stops tight
-  script loops cleanly).
-- **Async:** Never suspend across a live Wasm stack frame. Initial phases keep
-  `Await` and resume scheduling in the interpreter (matching Cranelift/LLVM
-  today). Once [NA08](../../plans/native-execution.md#async-native-lowering)
-  lands the shared verified state-machine contract, `kagari-codegen-wasm` lowers
-  the explicit `entry` and `resume` functions directly as ordinary Wasm
-  functions—preserving GC-traced parked state, zero-overhead resumption, and
-  cross-reload inner call selection.
+- **Target-neutral manifest split:** `kagari-exec::native_bundle` is currently
+  Windows PE/COFF specific (`program.dll`, `MAX_PE_IMAGE_BYTES`, `stack_bytes`).
+  Split common verified identity (bytecode digest, build contract, Runtime/helper
+  ABI, update/cancellation policy, body table) from a Wasm deployment record
+  (Runtime Wasm digest, required Wasm features, memory/table/context ABI,
+  import/export layout).
+- **Distinguish `.wasm` vs `.cwasm`:** Portable `.wasm` eliminates the Kagari
+  compiler at deploy time (Wasmtime still compiles Wasm to native); Wasmtime
+  precompiled `.cwasm` eliminates Wasm compilation too, at the cost of
+  engine/CPU/version coupling. State explicitly which compiler is excluded in
+  each acceptance test.
+- **Wasmtime `Store` instance lifetime:** In Wasmtime, instances created in a
+  `Store` are reclaimed only when the entire `Store` is dropped. Therefore
+  **WA06 initially scopes Wasmtime AOT to `UpdateMode::Static`** (single actor,
+  bounded WASI capabilities, explicit `Store` lifetime). Long-lived reloadable
+  Wasmtime deployment requires a separate store-recycling/instance-reclamation
+  design rather than a naive 100-generation soak in one `Store`.
+- **Browser CSP & memory:** Document `'wasm-unsafe-eval'` CSP requirements,
+  side-effect-free instantiation checks, and separate measurement of bundle
+  size, compile peak memory, compile time, instantiation time, and warm
+  throughput.
 
 ## 4. Phased Implementation Plan and Acceptance Gates
 
 | Phase | Scope | Acceptance evidence before advancing |
 | --- | --- | --- |
-| **WA00** | Crate skeleton (`kagari-codegen-wasm` + `wasm-encoder`), *Beyond Relooper* + irreducible SCC fallback + parallel-copy unit tests. | Structural verifier (`wasmparser::Validator`) passes on synthetic reducible, diamond, switch, loop-swap, and irreducible Compact CFGs; zero frontend/runtime crate dependencies. |
-| **WA01** | Full scalar `Emit` lowering, checked/wrapping overflow, div/rem/shift guards, float ops, `Poll` cancellation, explicit two-word error epilogue, `direct_heap() = false`. | Differential test suite in Wasmtime vs VM on stripped `.kbc`: exact results, exact failing word PC, actual Return PC, NaN bits, signed zero, cancellation, and depth exhaustion. |
-| **WA02** | Runtime wasm32 integration: Reference Bank publication, `kagari_effect` + mixed Wasm<->VM call trampolines, synchronous reentry, forced GC stress. | Forced GC at argument handoff, result return, bank growth, and nested reentry; Miri/GC-oracle reachability checks pass; Host borrow/loan cleanup verified on traps. |
-| **WA03** | Browser Wasm-JIT in `kagari-web` (shared `WebAssembly.Memory` dynamic module instantiation inside Web Worker). | Real Chromium + Worker tests: cold compile/instantiate, warm repeat speedup vs VM, cancellation, Stop/Reset, panic/fault isolation, and memory reclamation. |
-| **WA04** | `kagari-exec::TargetLayout` (`Wasm32` vs `Native64`) + `direct_heap() = true`: direct fields, arrays, `Guards` bounds-check elimination, card-table write barriers. | Cross-compiled from 64-bit host; differential + GC-stress tests covering 63/64-element card boundaries, aliasing, readonly views, and committed prefixes on trap. |
-| **WA05** | Hot reload via shared `dispatch` `funcref` table + multi-module instantiation (`M1`/`M2`) + code-lease retirement. | v1/v2 closure scenario, staggered multi-actor adoption, bytecode-only fallback patch, stale-update rejection, and sustained 100-generation soak without instance/table leaks. |
-| **WA06** | Portable WASI / Wasmtime AOT bundle format (`NativeBundleManifest` wasm32 target + optional `wasm-opt` pass). | Compiler-free Wasmtime host loads verified `.kbc` + `.wasm` + manifest; rejects tampered digest, policy, target, or ABI; measures build size/time and warm throughput. |
-| **WA07** | Optional `tail-call` lowering for certified self-tail calls and async NA08 entry/resume lowering. | Differential tests on deep tail recursion (100k+ steps without stack growth) and compiled async suspension/wake/GC/reload on stripped input. |
-| **WA08** | Benchmarks and CI matrix (`kagari-web` browser suite + Wasmtime Linux/Windows/macOS). | Separate compile/instantiate from warm execution; report Wasm vs VM ratio across AWFY and game-logic kernels with exact engine versions and feature flags. |
+| **WA00** | Crate skeleton (`kagari-codegen-wasm` + `wasm-encoder`), target-aware projection hook, full function-level dispatcher baseline + *Beyond Relooper* (dominator-tree merge blocks, recursive irreducible SCC check, iterative depth guard) + taken-edge parallel-copy Phi lowering. | `wasmparser::Validator` **plus execution-level differential tests** in Wasmtime covering loop swaps, 3-variable cycles, critical edges, duplicate switch targets, `u64` switches, and nested irreducible cycles; zero frontend/runtime dependencies. |
+| **WA01** | Verified Compact scalar subset (`Emit` with exact `u8`/`u16`/`u32` `I64` boundary carriers, checked `i64` add/sub/split-mul, `MIN / -1` and `MIN % -1` guards, shift/float clamping, host-width-independent helper/Poll IDs, no cross-function inlining), internal `(i64, i64)` + explicit `ctx/args/out -> i32` adapter, `call_depth`, explicit error epilogue. | Differential Wasmtime suite vs VM on stripped `.kbc`: exact values, exact failing word PC, actual Return PC, `MIN * -1` / `u64::MAX * 2` / `2^32 * 2^32`, NaN bit transfers, cancellation, logical depth exhaustion, and clean VM fallback for unsupported bodies. |
+| **WA02** | Dedicated Wasm Runtime admission/invocation & controlled helper exports (`native_effect`, `call_from_jit`, `native_poll`, `remember`), fixed-frame `RootSite::{Inputs, Suspended}` publication, `refresh_jit_banks`, mixed Wasm<->VM calls, synchronous reentry, forced GC stress. | Forced GC on sole surviving caller alias (`update(p); read(p)`), bank reallocation/growth, nested reentry, Host borrow cleanup on traps, and GC-oracle reachability checks; no forged `stack_bytes` or `JitEntryFn` casts. |
+| **WA03** | Browser Wasm-JIT in `kagari-web`: shared `WebAssembly.Memory`, actor-owned `WebAssembly.Table` (separate from Rust indirect table), JS TypedArray view refresh, CSP check, default Worker termination vs opt-in shared-signal cooperative cancellation. | Real Chromium + Worker tests: cold compile/instantiate, warm repeat vs VM, JS view validity across `memory.grow`, `Table.grow` failure handling, Stop/Reset, fatal trap isolation, and stale installation refusal. |
+| **WA04** | Target-parameterized `TargetLayout` (`Wasm32` vs `Native64`) across `kagari-exec`/`kagari-bytecode`/`kagari-codegen` + `direct_heap() = true`: checked target byte field offsets, 32-bit ref array card table (`base + 8 + 4 * extent + (index >> 6)`), `Guards` bounds-check elimination, boxed enum preservation. | Cross-compiled from 64-bit host; differential + GC-stress tests covering 2-ref+1-scalar field offsets, **63/64, 125/126, and 127/128/129** array/card boundaries, aliasing, readonly views, and committed prefixes on trap. |
+| **WA05** | Hot reload in browser/actor runtime via uniform banked slot ABI `(ctx, window, out) -> i32`, collision-free physical slot allocator (or split tables), per-actor adopted tables, `Binding::Rebindable`, and lease cleanup. | v1/v2 closure scenario, v2 newly-added ordinary functions (no pinned-slot collision), staggered multi-actor adoption, bytecode-only fallback patch, stale-update rejection, and verified strong-reference release. |
+| **WA06** | Target-neutral manifest split + WASI / Wasmtime **`UpdateMode::Static`** bundle (distinguishing portable `.wasm` vs precompiled `.cwasm`, optional pre-digest `wasm-opt`, trusted-producer validation). | Independent Wasmtime host verifies `.kbc` + `.wasm` + manifest; rejects tampered digest, policy, features, imports/exports, or active segments; enforces explicit `Store` teardown. |
+| **WA07** | Certified self-tail restart lowered to Wasm `loop` (with optional `tail-call` evaluation) + NA08 async `entry`/`resume` lowering. | 100k+ deep self-tail recursion with constant stack, and compiled async suspension/wake/GC/reload differential tests on stripped input. |
+| **WA08** | Benchmarks and CI matrix (`kagari-web` Chromium suite + Wasmtime Linux/Windows/macOS). | Separate reporting of artifact size, compile peak memory, compile time, instantiate time, and warm throughput vs VM across AWFY and game-logic kernels. |
