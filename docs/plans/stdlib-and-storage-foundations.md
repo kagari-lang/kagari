@@ -83,14 +83,13 @@ without bumping format or ABI versions.
 
 | Step | Scope | Key deliverables & exit criteria |
 | :-: | :--- | :--- |
-| **12** | **`S3` tree fanout** | Select `B` empirically for [sorted collections](../spec/collection-access.md#sorted-maps-and-sets). Compare insert/delete, hits/misses and short/full ranges, including peak quota and GC; recheck split/merge witnesses at the chosen fanout. |
+
 | **13** | **`S4` [domain packages](../spec/packages.md#reloadable-domain-packages)** | Complete isolated [wide-value timing](../../benchmarks/README.md#domain-values) and compare build vs repeated [neighborhood queries](../performance/collections.md#spatial-neighborhood-selection) including the single-cell control. |
 
 ### Deferred timing acceptance
 
-- Measure each Step 9–11 candidate independently with matched Release targets
-  and controls. Keep the 1.05 median paired ratio gate and all samples. After
-  selection, check aggregate work parity and key targets and controls on HEAD
+- Keep the 1.05 median paired ratio gate and all samples. Check aggregate
+  work parity and key targets and controls on HEAD
   against the [pre-collection baseline](../performance/collections.md#pre-collection-comparison),
   not a full historical replay for each functional step.
 

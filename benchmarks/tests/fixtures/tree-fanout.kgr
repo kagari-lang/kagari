@@ -1,0 +1,65 @@
+use std::collections::BTreeMap;
+
+static val TREE: BTreeMap<i32, i32> = BTreeMap::new();
+
+pub fn reset() {
+    TREE.clear();
+}
+
+pub fn insert(n: i32) -> i32 {
+    for i in 0..n {
+        val x = (i * 313) % n;
+        TREE.insert(x * 2, x + 1);
+    }
+    TREE.len() as i32
+}
+
+pub fn erase(n: i32) -> i32 {
+    var sum = 0;
+    for i in 0..n {
+        val x = (i * 157) % n;
+        sum += TREE.remove(x * 2).unwrap();
+    }
+    assert(TREE.is_empty());
+    sum
+}
+
+pub fn hits(n: i32) -> i32 {
+    var sum = 0;
+    for i in 0..n {
+        sum += TREE.get(2 * ((i * 157) % n)).unwrap();
+    }
+    sum
+}
+
+pub fn misses(n: i32) -> i32 {
+    var missing = 0;
+    for i in 0..n {
+        if TREE.get(2 * ((i * 157) % n) + 1).is_none() {
+            missing += 1;
+        }
+    }
+    missing
+}
+
+fn scan(first: i32, end: i32) -> i32 {
+    val cursor = TREE.range(first..end);
+    var sum = 0;
+    while val Some((key, value)) = cursor.next() {
+        sum += key + value;
+    }
+    sum
+}
+
+pub fn short(n: i32) -> i32 {
+    var sum = 0;
+    for i in 0..(n / 8) {
+        val x = ((i * 157) % (n / 8)) * 16;
+        sum += scan(x, x + 16);
+    }
+    sum
+}
+
+pub fn full(n: i32) -> i32 {
+    scan(0, n * 2)
+}

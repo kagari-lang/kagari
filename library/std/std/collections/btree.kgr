@@ -17,7 +17,7 @@ use core::ops::{Bound, Included, Excluded, Unbounded, RangeBounds};
 use core::option::{Option, Some, None};
 
 // Non-root pages have B..=2B children. The root can be a single-record leaf.
-const B: u64 = 6u64;
+const B: u64 = 24u64;
 
 // A record owns its value. A page instead owns a full Buffer of children and
 // uses its last child's maximum key as the separator in the parent.

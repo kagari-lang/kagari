@@ -1275,6 +1275,22 @@ and idle collection. For isolated timing use `--release` without `jit-dump`;
 retain all eleven batches of 64 calls, following the paired process and
 negative-control rules below.
 
+### Tree fanout
+
+Build [tree_fanout](examples/tree_fanout/main.rs) in separate snapshots with
+`B` set to 4, 6, 12 or 24 in `btree.kgr`. Regenerate and check the standard
+images before each build. Use the [storage baseline](#storage-baseline)
+feature combinations and seven rounds, rotating arms and reversing order.
+The [fixture](tests/fixtures/tree-fanout.kgr) permutes 1,024 even keys with
+strides 313 (insert) and 157 (erase, hits and odd-key misses). Compare 128
+eight-record ranges with a full traversal. Check direct and stripped inputs;
+time only stripped calls after three warmups, excluding setup and idle GC.
+Each `batch` gives cancellation, backend, case, size, calls (one) and wall
+nanoseconds. Take the median of eleven. Separate `jit-dump` runs report
+`work` and bisect the insert-then-erase heap limit on fresh actors. `quota`
+gives cancellation, backend, failing and passing KiB, then GC count at the
+passing limit. Verify both endpoints, not just an estimated live size.
+
 ### Vec sort
 
 Build [vec_sort](examples/vec_sort/main.rs) with the four feature combinations

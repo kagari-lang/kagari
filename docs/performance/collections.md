@@ -268,6 +268,32 @@ policies; none of the alternatives met all controls.
   97.13–244.76 µs for wider values. System load was 61.71%; these are
   descriptive only, not a speed gate or a comparison of equivalent operations.
 
+## Tree fanout
+
+Choose `B = 24` for the [path-copying tree](../architecture/runtime.md#arrays-buffers-and-guards).
+The [1,024-key comparison](../../benchmarks/README.md#tree-fanout) varied only
+`B` and regenerated images from `b89f9fbce`. Fresh default-parallel locked
+Release builds, Rust 1.101.0 MSVC x64, Windows 11, i9-12900K, 64 GiB. Seven
+rotating serial rounds on logical CPU 6 averaged 31.99% system load. Ranges
+are warm paired median wall ratios to `B = 6` across VM/eager Cranelift and
+cancellation off/on. Quota columns show adjacent failing/passing KiB and
+VM/JIT collections at the passing limit for insert then erase.
+
+| B | Insert | Erase | Hit | Miss | Short | Full | KiB | GC |
+|---|---|---|---|---|---|---|---|---|
+| 4 | 1.147–1.220 | 1.085–1.190 | 1.028–1.141 | 1.030–1.135 | 1.013–1.045 | 0.976–1.016 | 53/54 | 243/319 |
+| 6 | 1 | 1 | 1 | 1 | 1 | 1 | 50/51 | 289/364 |
+| 12 | 0.905–0.946 | 0.926–0.967 | 0.987–1.006 | 0.978–1.006 | 0.965–1.005 | 0.959–0.994 | 48/49 | 259/304 |
+| 24 | 0.790–0.835 | 0.753–0.885 | 0.845–0.990 | 0.826–1.007 | 0.911–0.995 | 0.940–0.986 | 46/47 | 327/383 |
+
+Wider pages reduce path depth but copy more bytes. At default quota, moving
+from 6 to 24 cuts VM insert/erase allocations from 10,222/9,726 to 7,112/6,251
+but raises charges from 561,360/531,456 to 778,912/730,208 B. JIT charges
+rise from 688,240/571,552 to 875,616/765,152 B and replays from 85/65 to
+167/166. No default-quota sample collected. This trade is specific to tree
+edits: all 24 timing ratios passed (maximum 1.0074), with a smaller live
+quota requirement but more frequent collections at that limit.
+
 ## Spatial neighborhood selection
 
 The [spatial package](../spec/packages.md#reloadable-domain-packages) targets

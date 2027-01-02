@@ -773,8 +773,9 @@ Script B+ trees, not Runtime comparators. As in [Rust's ordered map](https://doc
 a cursor keeps its descent path. Instead of mutating borrowed nodes across
 fallible calls, edits copy the path and at most one neighbor per level.
 Each Buffer holds contiguous children in ascending order, indexed by their
-maximum keys. Non-root pages have B to 2B children, all records at equal
-depth. Overflow splits, underflow coalesces or redistributes, and a lone
+maximum keys. With [B = 24](../performance/collections.md#tree-fanout),
+non-root pages have 24 to 48 children, all records at equal depth.
+Overflow splits, underflow coalesces or redistributes, and a lone
 internal root child becomes the root. Only completed paths replace the root,
 length and revision together, without calls or back edges. Existing-key
 updates change the shared record, not the path. An independent Guard spans

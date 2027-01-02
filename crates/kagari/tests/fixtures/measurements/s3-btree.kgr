@@ -231,23 +231,25 @@ fn erase(table: BTreeMap<i32, i32>, members: BTreeSet<i32>, model: [Option<i32>]
 fn rebalance() {
     val table: BTreeMap<i32, i32> = BTreeMap::new();
     val members: BTreeSet<i32> = BTreeSet::new();
-    val model: [Option<i32>] = [None; 193];
+    // Even after one erase per four inserts, survivors exceed 48 * 48 records.
+    val size = 4093;
+    val model: [Option<i32>] = [None; size as u64];
     // Distinct strides permute a prime-sized domain. Keep survivors across rounds.
     for round in 0..3 {
-        for step in 0..193 {
-            val id = (step * 71 + round * 23) % 193;
-            val value = round * 1000 + step;
+        for step in 0..size {
+            val id = (step * 71 + round * 23) % size;
+            val value = round * size + step;
             val old = model[id as u64];
             assert(table.insert(id, value) == old && members.insert(id) == old.is_none());
             model[id as u64] = Some(value);
             if step % 4 == 3 {
-                erase(table, members, model, (step * 43 + round * 31) % 193);
+                erase(table, members, model, (step * 43 + round * 31) % size);
             }
         }
         verify(table, members, model);
         if round < 2 {
-            for step in 0..153 {
-                erase(table, members, model, (step * 89 + round * 47) % 193);
+            for step in 0..3250 {
+                erase(table, members, model, (step * 89 + round * 47) % size);
             }
             verify(table, members, model);
         }

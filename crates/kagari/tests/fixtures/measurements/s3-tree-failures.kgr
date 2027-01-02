@@ -60,14 +60,14 @@ impl RangeBounds<Key> for Bounds {
     }
 }
 
-// Ascending insertion overflows the root at 13, leaving 6 + 7 records.
+// Ascending insertion overflows the root at 49, leaving 24 + 25 records.
 // Deleting the least key then coalesces both leaves into a new root.
 pub fn prepare(merge: bool) {
     TREE.clear();
     val count = if merge {
-        13
+        49
     } else {
-        12
+        48
     };
     for i in 0..count {
         TREE.insert(key(i), i * 10);
@@ -80,7 +80,7 @@ pub fn edit(merge: bool) {
     if merge {
         assert(TREE.remove(key(0)) == Some(0));
     } else {
-        assert(TREE.insert(key(12), 120).is_none());
+        assert(TREE.insert(key(48), 480).is_none());
     }
 }
 
@@ -115,9 +115,9 @@ pub fn verify(merge: bool, committed: bool, effects: i32) {
         0
     };
     val end = if merge || committed {
-        13
+        49
     } else {
-        12
+        48
     };
     assert(TREE.len() == (end - start) as u64);
     val all = TREE.iter();

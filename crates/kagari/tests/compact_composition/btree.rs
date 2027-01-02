@@ -117,7 +117,7 @@ fn tree_drafts_charge_heap_and_removed_payloads_are_collectible() {
         for (merge, site) in [(false, "slice"), (true, "combine")] {
             let mut actor = program.runtime(limits());
             actor.call(prepare, (merge,)).unwrap();
-            actor.call(reserve, (48 * 1024 - 1280,)).unwrap();
+            actor.call(reserve, (48 * 1024 - 3840,)).unwrap();
             for _ in 0..2 {
                 actor.collect_idle().unwrap();
                 let error = actor.call(edit, (merge,)).unwrap_err();
